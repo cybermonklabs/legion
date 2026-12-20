@@ -42,11 +42,11 @@ func ciOkConclusion(t *testing.T, n NativeEvidence) string {
 }
 
 // runnerFromNative is a runner run that saw exactly what the GitHub run saw: each check the
-// runner records with GitHub's outcome, the same targets, the canary and the Postgres contract as
-// targets, and the same browser records.
+// runner records with GitHub's outcome, the same targets, and the canary and the Postgres contract
+// as targets.
 func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	checks := maps.Clone(nativeCheckOutcomes(n))
-	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, BrowserExpected: n.BrowserExpected, Checks: checks}
+	r := RunnerEvidence{Verdict: "red", Selection: n.Selection, Checks: checks}
 	if NativeVerdict(n).Green {
 		r.Verdict = "green"
 	}
@@ -59,10 +59,6 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	}
 	if s, ok := status[checks["service-settings"]]; ok {
 		r.Targets = append(r.Targets, TargetResult{Label: PostgresContract, Arch: "x86_64", Status: s})
-	}
-	for _, record := range n.BrowserRecords() {
-		record.Outputs = maps.Clone(record.Outputs)
-		r.BrowserRecords = append(r.BrowserRecords, record)
 	}
 	return r
 }
@@ -150,17 +146,36 @@ func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
 	t.Fatalf("%s has no step %q", job.name(), label)
 }
 
+// firstLegLabel is the first label test-x86_64 (1) requested in the capture; empty where it has
+// none, which t (where given) fails.
+func firstLegLabel(t *testing.T, n NativeEvidence) string {
+	labels := n.Selection.Legs["test-x86_64"]["1"].Labels
+	if len(labels) == 0 {
+		if t != nil {
+			t.Fatal("test-x86_64 (1) requested no label in the capture")
+		}
+		return ""
+	}
+	return canonicalLabel(labels[0])
+}
+
 // The mutated-run controls: each a copy of a green captured run with one owed result broken.
-// Each makes the native verdict red, and CompareGroup reports the disagreement with a runner run
-// that omitted the same check; the sixth breaks the runner side while both verdicts are green.
+// Each makes the native verdict red for its own reason, and CompareGroup reports the disagreement
+// with a runner run that omitted the same check; one breaks the runner side while both verdicts
+// are green.
 var controls = []struct {
 	name   string
 	run    string
 	native func(t *testing.T, n *NativeEvidence)
 	runner func(t *testing.T, r *RunnerEvidence)
-	// id is the check row that must disagree; label, the target row.
-	id    string
-	label string
+	// reason is a native verdict reason the control must give; empty where the verdict stays green.
+	reason string
+	// id is the check row that must disagree.
+	id string
+	// label, where set, names the x86_64 target row that must disagree, and absentOn the side that
+	// has no result of it.
+	label    func(n NativeEvidence) string
+	absentOn string
 }{
 	{
 		name: "the canary's result removed from a docker leg",
@@ -176,7 +191,8 @@ var controls = []struct {
 				t.Fatal("test-arm64 (1) has no canary step to remove")
 			}
 		},
-		id: "ci-step",
+		reason: "test-arm64 (1): check ci-step missing",
+		id:     "ci-step",
 	},
 	{
 		name: "graph-checks.sh's step concluded failure",
@@ -184,47 +200,39 @@ var controls = []struct {
 		native: func(t *testing.T, n *NativeEvidence) {
 			concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the graph, its inputs, the image triggers and the Go test name lists", "failure")
 		},
-		id: "graph-checks",
+		reason: "test-arm64 (1): check graph-checks failed",
+		id:     "graph-checks",
 	},
 	{
-		name: "one row removed from a browser test's output",
+		name: "ci-ok's browser-rows step concluded failure",
 		run:  greenBrowser,
 		native: func(t *testing.T, n *NativeEvidence) {
-			for _, leg := range n.Legs {
-				for _, record := range leg.Records {
-					for file, text := range record.Outputs {
-						if strings.HasSuffix(file, ".ran.jsonl") && strings.Count(text, "\n") > 1 {
-							_, rest, _ := strings.Cut(text, "\n")
-							record.Outputs[file] = rest
-							return
-						}
-					}
-				}
-			}
-			t.Fatal("no browser record has a ran list of more than one row")
+			concludeStep(t, jobLeg(t, n, "ci-ok", ""), "Account for every browser target's rows", "failure")
 		},
-		id: "browser-rows",
+		reason: "ci-ok: browser rows failed",
+		id:     "browser-rows",
 	},
 	{
-		name: "one requested label without a judgment",
+		name: "one requested label without a judgment, and its leg's verdict step failed",
 		run:  greenStaging,
 		native: func(t *testing.T, n *NativeEvidence) {
-			labels := n.Selection.Legs["test-x86_64"]["1"].Labels
-			if len(labels) == 0 {
-				t.Fatal("test-x86_64 (1) requested no label in the capture")
-			}
+			label := firstLegLabel(t, *n)
 			for _, leg := range n.Legs {
 				if leg.Job == "test-x86_64" && leg.Leg == "1" {
-					if _, ok := leg.BEP.Summaries[labels[0]]; !ok {
-						t.Fatalf("%s has no judgment to remove", labels[0])
+					if _, ok := leg.Summaries[label]; !ok {
+						t.Fatalf("%s has no judgment to remove", label)
 					}
-					delete(leg.BEP.Summaries, labels[0])
-					return
+					delete(leg.Summaries, label)
 				}
 			}
-			t.Fatal("no test-x86_64 (1) evidence")
+			// bazel-cache verdict fails a requested label with no judgment, so GitHub's verdict step
+			// concludes failure on such a stream.
+			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Judge this leg", "failure")
 		},
-		id: "verdict",
+		reason:   "test-x86_64 (1): check verdict failed",
+		id:       "verdict",
+		label:    func(n NativeEvidence) string { return firstLegLabel(nil, n) },
+		absentOn: "native",
 	},
 	{
 		name: "a host leg's Postgres connection check concluded failure",
@@ -232,7 +240,8 @@ var controls = []struct {
 		native: func(t *testing.T, n *NativeEvidence) {
 			concludeStep(t, jobLeg(t, n, "test-x86_64", "1"), "Check the service allows the tests' Dispatch processes", "failure")
 		},
-		id: "service-settings",
+		reason: "test-x86_64 (1): check service-settings failed",
+		id:     "service-settings",
 	},
 	{
 		name: "one requested test missing from the runner side while both verdicts are green",
@@ -248,8 +257,20 @@ var controls = []struct {
 			}
 			r.Targets = slices.Delete(r.Targets, i, i+1)
 		},
-		id:    "verdict",
-		label: "first requested x86_64 label",
+		id:       "verdict",
+		label:    func(n NativeEvidence) string { return n.Selection.Requested()["x86_64"][0] },
+		absentOn: "runner",
+	},
+	{
+		name: "ci-ok failed at its checkout",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			job := jobLeg(t, n, "ci-ok", "")
+			concludeStep(t, job, "uses actions/checkout", "failure")
+			job.Conclusion = "failure"
+		},
+		reason: `ci-ok concluded "failure"`,
+		id:     "judge",
 	},
 }
 
@@ -268,6 +289,9 @@ func TestMutatedRunsAreRedAndDisagree(t *testing.T) {
 			if control.runner == nil && v.Green {
 				t.Fatalf("the mutated run's native verdict is green")
 			}
+			if control.reason != "" && !slices.Contains(v.Reasons, control.reason) {
+				t.Fatalf("the native verdict does not give %q; reasons:\n%s", control.reason, strings.Join(v.Reasons, "\n"))
+			}
 			if control.runner != nil && (!v.Green || runner.Verdict != "green") {
 				t.Fatalf("both aggregate verdicts must be green: native %v (%s), runner %s", v.Green, strings.Join(v.Reasons, "; "), runner.Verdict)
 			}
@@ -279,30 +303,18 @@ func TestMutatedRunsAreRedAndDisagree(t *testing.T) {
 			if row < 0 || c.Checks[row].Agree {
 				t.Fatalf("check %s agrees; disagreements:\n%s", control.id, strings.Join(c.Disagreements(), "\n"))
 			}
-			if control.label != "" {
-				label := native.Selection.Requested()["x86_64"][0]
+			if control.label != nil {
+				label := control.label(native)
 				target := slices.IndexFunc(c.Targets, func(row TargetComparison) bool { return row.Label == label && row.Arch == "x86_64" })
-				if target < 0 || c.Targets[target].Agree || c.Targets[target].Runner != nil {
-					t.Fatalf("target %s on x86_64 is not reported missing on the runner side", label)
+				if target < 0 || c.Targets[target].Agree {
+					t.Fatalf("target %s on x86_64 agrees or has no row", label)
+				}
+				if absent := map[string]*TargetResult{"native": c.Targets[target].Native, "runner": c.Targets[target].Runner}[control.absentOn]; absent != nil {
+					t.Fatalf("target %s on x86_64 has a %s result, want none", label, control.absentOn)
 				}
 			}
 			t.Logf("native: %s", strings.Join(v.Reasons, "; "))
 			t.Logf("disagreements: %s", strings.Join(c.Disagreements(), "; "))
 		})
-	}
-}
-
-// BrowserRowFaults reads the captured browser run clean, and an added duplicate row as a fault.
-func TestBrowserRowFaults(t *testing.T) {
-	n := load(t, greenBrowser)
-	if len(n.BrowserExpected) == 0 || len(n.BrowserRecords()) != len(n.BrowserExpected) {
-		t.Fatalf("%d expected browser targets and %d records: the capture holds no complete browser run", len(n.BrowserExpected), len(n.BrowserRecords()))
-	}
-	if faults := BrowserRowFaults(n.BrowserExpected, n.BrowserRecords()); len(faults) > 0 {
-		t.Fatalf("the captured run's rows read faulty:\n%s", strings.Join(faults, "\n"))
-	}
-	records := n.BrowserRecords()
-	if faults := BrowserRowFaults(n.BrowserExpected, records[1:]); len(faults) == 0 {
-		t.Fatal("a missing record reads clean")
 	}
 }

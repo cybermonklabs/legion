@@ -1,11 +1,4 @@
-{"id":{"started":{}},"started":{"command":"test"}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_full_shard_16","run":1,"shard":1,"attempt":1,"configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
-{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_16","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_firefox_alone","run":1,"shard":1,"attempt":1,"configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
-{"id":{"testSummary":{"label":"//packages/dispatch:e2e_firefox_alone","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_full_shard_21","run":1,"shard":1,"attempt":1,"configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
-{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_21","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_chromium_bus","run":1,"shard":1,"attempt":1,"configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
-{"id":{"testSummary":{"label":"//packages/dispatch:e2e_chromium_bus","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
-{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}
-{"id":{"buildMetrics":{}},"lastMessage":true}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_16","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_firefox_alone","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_21","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_chromium_bus","configuration":{"id":"d89ac25eb433fc190ffcd5954d58c43bc81cafcb7c5fc97f0a38a8922ade2a3c"}}},"testSummary":{"overallStatus":"PASSED"}}

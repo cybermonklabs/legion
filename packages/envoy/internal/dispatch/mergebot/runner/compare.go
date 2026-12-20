@@ -150,14 +150,9 @@ func byTarget(results []TargetResult) map[string]*TargetResult {
 func NativeTargets(n NativeEvidence) []TargetResult {
 	var out []TargetResult
 	for _, leg := range n.Legs {
-		labels := make([]string, 0, len(leg.BEP.Summaries))
-		for label := range leg.BEP.Summaries {
-			labels = append(labels, label)
-		}
-		slices.Sort(labels)
-		for _, label := range labels {
+		for _, label := range slices.Sorted(maps.Keys(leg.Summaries)) {
 			executed, known := leg.Executed[label]
-			out = append(out, TargetResult{Label: label, Arch: ArchOf(leg.Job), Status: leg.BEP.Summaries[label], Cached: known && !executed})
+			out = append(out, TargetResult{Label: label, Arch: ArchOf(leg.Job), Status: leg.Summaries[label], Cached: known && !executed})
 		}
 	}
 	return out
@@ -186,18 +181,10 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 	return NativeStep{}, false
 }
 
-func (n NativeEvidence) leg(job NativeJob) *NativeLeg {
-	for _, leg := range n.Legs {
-		if leg.Job == job.Job && leg.Leg == job.Leg {
-			return leg
-		}
-	}
-	return nil
-}
-
-// jobOutcomes is each check ID's outcome in one job of a GitHub run: read from its steps'
-// conclusions, and for a test leg read again from its evidence: the canary on a leg whose
-// selection says docker, and its verdict over the labels its part requested.
+// jobOutcomes is each check ID's outcome in one job of a GitHub run, read from its steps'
+// conclusions; for a test leg whose selection says docker, a canary step that did not run is
+// missing. A leg's verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads
+// it; the comparison reads it and never judges the leg again.
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
 	ran := len(job.Steps) > 0
@@ -230,37 +217,10 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 		}
 		out["ci-step"] = canary
 	}
-	if len(selected.Labels) > 0 {
-		out["verdict"] = worse(out["verdict"], judgeLeg(n.leg(job), selected.Labels))
-	}
 	return out
 }
 
-// judgeLeg is the leg's verdict over its requested labels, as ci-leg.sh's judge reads
-// bazel-cache verdict: a complete stream, and each requested label with a PASSED summary. A label
-// with no judgment is missing.
-func judgeLeg(leg *NativeLeg, requested []string) Outcome {
-	if leg == nil || !leg.BEP.Present {
-		return Missing
-	}
-	outcome := Passed
-	if !leg.BEP.Started || !leg.BEP.Finished || !leg.BEP.LastMessage {
-		outcome = Failed
-	}
-	for _, label := range requested {
-		status, ok := leg.BEP.Summaries[canonicalLabel(label)]
-		switch {
-		case !ok:
-			outcome = worse(outcome, Missing)
-		case status != "PASSED":
-			outcome = worse(outcome, Failed)
-		}
-	}
-	return outcome
-}
-
-// nativeCheckOutcomes is each check ID's outcome over the whole GitHub run, ci-ok's browser rows
-// read again from the browser legs' records.
+// nativeCheckOutcomes is each check ID's outcome over the whole GitHub run.
 func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 	out := map[string]Outcome{}
 	for _, job := range n.Jobs {
@@ -268,30 +228,16 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 			out[id] = worse(out[id], o)
 		}
 	}
-	if out["browser-rows"] == Passed || out["browser-rows"] == Missing {
-		if len(BrowserRowFaults(n.BrowserExpected, n.BrowserRecords())) > 0 {
-			out["browser-rows"] = Failed
-		}
-	}
 	return out
-}
-
-// BrowserRecords is each test-browser leg's records, in leg order.
-func (n NativeEvidence) BrowserRecords() []BrowserRecord {
-	var records []BrowserRecord
-	for _, leg := range n.Legs {
-		records = append(records, leg.Records...)
-	}
-	return records
 }
 
 // NativeVerdict reproduces ci-ok's conclusion of a GitHub group run from its evidence, as
 // ci-ok-judge.sh and ci-ok's other steps reach it: each needed job succeeded, or skipped itself
 // while targets succeeded, a failed test job admitted only where the untouched step said pass; on
-// the merge bot's staging push, private-names succeeded; and ci-ok's own steps passed. A job's
-// result is read from its steps and evidence, not from its recorded conclusion alone: a leg whose
-// owed check failed or left no result (the canary of a docker leg, the verdict over a requested
-// label, the graph checks) is failed.
+// the merge bot's staging push, private-names succeeded; ci-ok's own steps passed; and ci-ok itself
+// succeeded. A job's result is read from its steps, not from its recorded conclusion alone: a leg
+// whose owed check failed or left no result (the canary of a docker leg, its verdict step, the
+// graph checks) is failed.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
 	results := map[string]string{}
@@ -354,15 +300,23 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	}
 	all := nativeCheckOutcomes(n)
 	if o := all["browser-rows"]; o == Failed || o == Missing {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: browser rows %s: %s", o, strings.Join(BrowserRowFaults(n.BrowserExpected, n.BrowserRecords()), "; ")))
+		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: browser rows %s", o))
 	}
+	ciOk := false
 	for _, job := range n.Jobs {
 		if job.Job != "ci-ok" {
 			continue
 		}
+		ciOk = true
 		if s, ok := job.step("Judge the failed test legs against the group's change"); ok && conclusionOutcome(s.Conclusion) == Failed {
 			v.Reasons = append(v.Reasons, "ci-ok: the untouched step failed")
 		}
+		if job.Conclusion != "success" {
+			v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok concluded %q", job.Conclusion))
+		}
+	}
+	if !ciOk {
+		v.Reasons = append(v.Reasons, "the run has no ci-ok job")
 	}
 	v.Green = len(v.Reasons) == 0
 	return v
@@ -420,8 +374,8 @@ func runnerTests(r RunnerEvidence) Outcome {
 	return recorded("tests")(r)
 }
 
-// runnerVerdict: the verdict reader over each architecture's requested labels: each with a
-// PASSED result, and the runner's record that its stream was complete.
+// runnerVerdict: the runner's record of bazel-cache verdict over each architecture's BEP and its
+// requested labels, and each requested label with a PASSED result among its targets.
 func runnerVerdict(r RunnerEvidence) Outcome {
 	out := recorded("verdict")(r)
 	for arch, labels := range r.Selection.Requested() {
@@ -430,13 +384,6 @@ func runnerVerdict(r RunnerEvidence) Outcome {
 		}
 	}
 	return out
-}
-
-func runnerBrowserRows(r RunnerEvidence) Outcome {
-	if len(BrowserRowFaults(r.BrowserExpected, r.BrowserRecords)) > 0 {
-		return Failed
-	}
-	return Passed
 }
 
 func runnerJudge(r RunnerEvidence) Outcome {

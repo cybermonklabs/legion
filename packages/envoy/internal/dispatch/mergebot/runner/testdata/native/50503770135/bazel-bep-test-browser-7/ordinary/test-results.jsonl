@@ -1,4 +1,4 @@
-{"id":{"label":"//packages/dispatch:e2e_firefox_alone","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}},"status":"PASSED","execution":"executed"}
-{"id":{"label":"//packages/dispatch:e2e_full_shard_21","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}},"status":"PASSED","execution":"executed"}
-{"id":{"label":"//packages/dispatch:e2e_full_shard_16","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}},"status":"PASSED","execution":"executed"}
-{"id":{"label":"//packages/dispatch:e2e_chromium_bus","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}},"status":"PASSED","execution":"executed"}
+{"id":{"label":"//packages/dispatch:e2e_firefox_alone"},"execution":"executed"}
+{"id":{"label":"//packages/dispatch:e2e_full_shard_21"},"execution":"executed"}
+{"id":{"label":"//packages/dispatch:e2e_full_shard_16"},"execution":"executed"}
+{"id":{"label":"//packages/dispatch:e2e_chromium_bus"},"execution":"executed"}

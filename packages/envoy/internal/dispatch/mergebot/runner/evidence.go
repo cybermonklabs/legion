@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,23 +130,6 @@ func ArchOf(job string) string {
 	return "x86_64"
 }
 
-// BrowserTarget is one entry of browser-expected.json: a shard target with its lane and shard, or
-// an alone target with its project.
-type BrowserTarget struct {
-	Label   string `json:"label"`
-	Lane    string `json:"lane,omitempty"`
-	Shard   int    `json:"shard,omitempty"`
-	Project string `json:"project,omitempty"`
-}
-
-// BrowserRecord is one browser target's record in a leg's evidence: its label, the leg that ran
-// it, and the files of its test.outputs by their path there.
-type BrowserRecord struct {
-	Label   string
-	Leg     string
-	Outputs map[string]string
-}
-
 // TargetResult is one test target's result on one architecture.
 type TargetResult struct {
 	Label  string
@@ -164,16 +146,14 @@ type TargetResult struct {
 type RunnerEvidence struct {
 	// Verdict is the runner's verdict: green, red or unavailable.
 	Verdict string
-	// Selection and BrowserExpected are the runner's own targets.py select output.
-	Selection       Selection
-	BrowserExpected []BrowserTarget
+	// Selection is the runner's own targets.py select output.
+	Selection Selection
 	// Checks is the runner's record of each check it runs as a script or a step of its run, by
 	// RequiredChecks ID.
 	Checks map[string]Outcome
 	// Targets is each test result on each architecture, the ci-step tests and PostgresContract
 	// included.
-	Targets        []TargetResult
-	BrowserRecords []BrowserRecord
+	Targets []TargetResult
 	// ExcludedTags is MERGE_BOT_RUNNER_EXCLUDE_TAGS as the run read it: a test left out by it is a
 	// prepare step the runner did not take over.
 	ExcludedTags []string
@@ -188,10 +168,9 @@ type NativeEvidence struct {
 	Conclusion string
 	// Jobs is each job of the run, a matrix job once for each leg, with its steps labelled by the
 	// run's own ci.yaml.
-	Jobs            []NativeJob
-	Selection       Selection
-	BrowserExpected []BrowserTarget
-	Legs            []*NativeLeg
+	Jobs      []NativeJob
+	Selection Selection
+	Legs      []*NativeLeg
 	// Untouched is the verdict of ci-ok's untouched step (pass, fail or unknown), empty where the
 	// step did not run.
 	Untouched string
@@ -213,30 +192,18 @@ type NativeStep struct {
 	Conclusion string
 }
 
-// NativeLeg is one leg's bazel-bep artifact.
+// NativeLeg is one leg's bazel-bep artifact, as the target rows read it.
 type NativeLeg struct {
-	Job, Leg  string
-	EmptyPart bool
-	BEP       BEPRun
+	Job, Leg string
+	// Summaries is each target's overall status in the ordinary run's build events.
+	Summaries map[string]string
 	// Executed is each label of test-results.jsonl and whether any of its results executed (not
 	// served by a cache).
 	Executed map[string]bool
-	Records  []BrowserRecord
 }
 
-// BEPRun is what a leg's verdict reads of its ordinary run's build events: whether the stream is
-// complete, and each target's summary status.
-type BEPRun struct {
-	Present     bool
-	Started     bool
-	Finished    bool
-	ExitCode    string
-	LastMessage bool
-	Summaries   map[string]string
-}
-
-// LoadNative reads one run's trimmed evidence under dir (testdata/native/<run id>/README.md's
-// layout).
+// LoadNative reads one run's trimmed evidence under dir (testdata/native/README.md's layout). It
+// refuses a selection that is incomplete, of another route than group, or of another head.
 func LoadNative(dir string) (NativeEvidence, error) {
 	var n NativeEvidence
 	var run struct {
@@ -244,6 +211,7 @@ func LoadNative(dir string) (NativeEvidence, error) {
 		Attempt    int    `json:"run_attempt"`
 		Event      string `json:"event"`
 		HeadBranch string `json:"head_branch"`
+		HeadSHA    string `json:"head_sha"`
 		Conclusion string `json:"conclusion"`
 	}
 	if err := readJSON(filepath.Join(dir, "run.json"), &run); err != nil {
@@ -303,13 +271,9 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err := readJSON(filepath.Join(dir, "ci-targets", "selection.json"), &n.Selection); err != nil {
 		return n, err
 	}
-	var expected struct {
-		Targets []BrowserTarget `json:"targets"`
+	if s := n.Selection; !s.Complete || s.Route != "group" || s.HeadSHA != run.HeadSHA {
+		return n, fmt.Errorf("%s: selection.json is complete=%v, route %q, head %q; want a complete group selection of the run's head %q", dir, s.Complete, s.Route, s.HeadSHA, run.HeadSHA)
 	}
-	if err := readJSON(filepath.Join(dir, "ci-targets", "browser-expected.json"), &expected); err != nil {
-		return n, err
-	}
-	n.BrowserExpected = expected.Targets
 	if b, err := os.ReadFile(filepath.Join(dir, "untouched-verdict.txt")); err == nil {
 		n.Untouched = strings.TrimSpace(string(b))
 	} else if !os.IsNotExist(err) {
@@ -338,11 +302,8 @@ func loadLeg(dir string) (*NativeLeg, error) {
 		return nil, fmt.Errorf("%s is no leg artifact name", dir)
 	}
 	leg := &NativeLeg{Job: m[1], Leg: m[2], Executed: map[string]bool{}}
-	if _, err := os.Stat(filepath.Join(dir, "empty-part")); err == nil {
-		leg.EmptyPart = true
-	}
 	var err error
-	if leg.BEP, err = readBEP(filepath.Join(dir, "ordinary", "bep.json")); err != nil {
+	if leg.Summaries, err = readSummaries(filepath.Join(dir, "ordinary", "bep.json")); err != nil {
 		return nil, err
 	}
 	results := filepath.Join(dir, "ordinary", "test-results.jsonl")
@@ -353,7 +314,6 @@ func loadLeg(dir string) (*NativeLeg, error) {
 	if err != nil {
 		return nil, err
 	}
-	var labels []string
 	for i, line := range bytes.Split(b, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -368,48 +328,22 @@ func loadLeg(dir string) (*NativeLeg, error) {
 			return nil, fmt.Errorf("%s:%d names no label", results, i+1)
 		}
 		label := canonicalLabel(r.ID.Label)
-		if _, seen := leg.Executed[label]; !seen {
-			labels = append(labels, label)
-		}
 		leg.Executed[label] = leg.Executed[label] || r.Execution == "executed"
-	}
-	if leg.Job != "test-browser" {
-		return leg, nil
-	}
-	slices.Sort(labels)
-	for _, label := range labels {
-		outputs := filepath.Join(dir, "ordinary", "testlogs", labelPath(label), "test.outputs")
-		files := map[string]string{}
-		err := filepath.WalkDir(outputs, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			rel, _ := filepath.Rel(outputs, path)
-			files[filepath.ToSlash(rel)] = string(content)
-			return nil
-		})
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		leg.Records = append(leg.Records, BrowserRecord{Label: label, Leg: filepath.Base(dir), Outputs: files})
 	}
 	return leg, nil
 }
 
-func readBEP(path string) (BEPRun, error) {
-	run := BEPRun{Summaries: map[string]string{}}
+// readSummaries is each target's overall status in a leg's build events (bep.json's testSummary
+// events). A line that is not JSON, a stream cut while Bazel wrote it, ends the reading there.
+func readSummaries(path string) (map[string]string, error) {
+	summaries := map[string]string{}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return run, nil
+		return summaries, nil
 	}
 	if err != nil {
-		return run, err
+		return nil, err
 	}
-	run.Present = true
 	for _, line := range bytes.Split(b, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -417,44 +351,28 @@ func readBEP(path string) (BEPRun, error) {
 		}
 		var e struct {
 			ID struct {
-				Started       *struct{} `json:"started"`
-				BuildFinished *struct{} `json:"buildFinished"`
-				TestSummary   *struct {
+				TestSummary *struct {
 					Label string `json:"label"`
 				} `json:"testSummary"`
 			} `json:"id"`
-			Finished *struct {
-				ExitCode struct {
-					Name string `json:"name"`
-				} `json:"exitCode"`
-			} `json:"finished"`
 			TestSummary *struct {
 				OverallStatus string `json:"overallStatus"`
 			} `json:"testSummary"`
-			LastMessage bool `json:"lastMessage"`
 		}
 		if err := json.Unmarshal(line, &e); err != nil {
-			// A line cut off while Bazel wrote it: the stream is incomplete from here.
 			break
 		}
-		switch {
-		case e.ID.Started != nil:
-			run.Started = true
-		case e.ID.BuildFinished != nil && e.Finished != nil:
-			run.Finished, run.ExitCode = true, e.Finished.ExitCode.Name
-		case e.ID.TestSummary != nil && e.TestSummary != nil:
-			label := canonicalLabel(e.ID.TestSummary.Label)
-			status := e.TestSummary.OverallStatus
-			if prior, ok := run.Summaries[label]; ok && prior != "PASSED" {
-				status = prior
-			}
-			run.Summaries[label] = status
+		if e.ID.TestSummary == nil || e.TestSummary == nil {
+			continue
 		}
-		if e.LastMessage {
-			run.LastMessage = true
+		label := canonicalLabel(e.ID.TestSummary.Label)
+		status := e.TestSummary.OverallStatus
+		if prior, ok := summaries[label]; ok && prior != "PASSED" {
+			status = prior
 		}
+		summaries[label] = status
 	}
-	return run, nil
+	return summaries, nil
 }
 
 // jobKey maps a GitHub job name to its ci.yaml job and leg: `<job> (<leg>)` for a matrix leg, the
@@ -486,15 +404,6 @@ func runnerStep(name string) bool {
 
 func canonicalLabel(label string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(label, "@@"), "@")
-}
-
-// labelPath is //<package>:<target> as <package>/<target>, the path of its testlogs directory.
-func labelPath(label string) string {
-	body := strings.TrimPrefix(canonicalLabel(label), "//")
-	if pkg, name, ok := strings.Cut(body, ":"); ok {
-		return pkg + "/" + name
-	}
-	return body + "/" + body[strings.LastIndex(body, "/")+1:]
 }
 
 func readJSON(path string, v any) error {

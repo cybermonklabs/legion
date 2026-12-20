@@ -234,7 +234,10 @@ var RequiredChecks = func() []Check {
 		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-group run", rerunReason, true),
 		setup("ci-ok", "uses actions/checkout"),
 		setup("ci-ok", "uses ./.github/actions/setup-bun"),
-		owed("browser-rows", "ci-ok", "Account for every browser target's rows", true, runnerBrowserRows),
+		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its
+		// browser-expected.json and its browser legs' evidence, as ci-ok-browser-rows.sh does, and
+		// records exit 0 as passed and exit 1 as failed; any other exit, or no record, is missing.
+		owed("browser-rows", "ci-ok", "Account for every browser target's rows", true, recorded("browser-rows")),
 		owed("untouched", "ci-ok", "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", "ci-ok", "Withhold the verdict of a group the queue no longer holds", heldReason, true),
 		owed("judge", "ci-ok", "Judge every job of this run", true, runnerJudge))

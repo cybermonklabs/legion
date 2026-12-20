@@ -34,7 +34,11 @@ func evaluate(expr, event string) truth {
 	if strings.HasPrefix(text, "${{") && strings.HasSuffix(text, "}}") {
 		text = strings.TrimSpace(text[3 : len(text)-2])
 	}
-	p := &exprParser{tokens: tokenize(text), event: event}
+	tokens, read := tokenize(text)
+	if !read {
+		return truthUnknown
+	}
+	p := &exprParser{tokens: tokens, event: event}
 	v, ok := p.or()
 	if !ok || p.pos != len(p.tokens) {
 		return truthUnknown
@@ -52,17 +56,20 @@ const (
 	kindString
 )
 
+// value is an operand's value. A value of unknown kind may still have a known truth (t): `a || b`
+// with `a` unknown and `b` truthy is truthy whichever operand it yields.
 type value struct {
 	kind valueKind
 	b    bool
 	n    float64
 	s    string
+	t    truth
 }
 
 func (v value) truth() truth {
 	switch v.kind {
 	case kindUnknown:
-		return truthUnknown
+		return v.t
 	case kindNull:
 		return truthFalse
 	case kindBool:
@@ -151,13 +158,16 @@ func (p *exprParser) or() (value, bool) {
 		if right, ok = p.and(); !ok {
 			break
 		}
-		switch l, r := left.truth(), right.truth(); {
-		case l == truthTrue || r == truthTrue:
-			left = truthValue(truthTrue)
-		case l == truthFalse && r == truthFalse:
-			left = truthValue(truthFalse)
+		// GitHub's || yields its left operand when it is truthy, else its right one.
+		switch left.truth() {
+		case truthTrue:
+		case truthFalse:
+			left = right
 		default:
 			left = value{}
+			if right.truth() == truthTrue {
+				left.t = truthTrue
+			}
 		}
 	}
 	return left, ok
@@ -171,14 +181,16 @@ func (p *exprParser) and() (value, bool) {
 		if right, ok = p.comparison(); !ok {
 			break
 		}
-		switch l, r := left.truth(), right.truth(); {
-		case l == truthFalse || r == truthFalse:
-			left = truthValue(truthFalse)
-		case l == truthTrue && r == truthTrue:
-			// && yields its right operand when the left holds.
+		// GitHub's && yields its left operand when it is falsy, else its right one.
+		switch left.truth() {
+		case truthFalse:
+		case truthTrue:
 			left = right
 		default:
 			left = value{}
+			if right.truth() == truthFalse {
+				left.t = truthFalse
+			}
 		}
 	}
 	return left, ok
@@ -283,7 +295,9 @@ func (p *exprParser) context(name string) value {
 	}
 }
 
-func tokenize(text string) []string {
+// tokenize splits an expression into tokens; false where a string has no closing quote or a
+// character no rule reads, so the whole expression reads unknown.
+func tokenize(text string) ([]string, bool) {
 	var tokens []string
 	for i := 0; i < len(text); {
 		c := text[i]
@@ -302,7 +316,10 @@ func tokenize(text string) []string {
 				}
 				j++
 			}
-			tokens = append(tokens, text[i:min(j+1, len(text))])
+			if j >= len(text) {
+				return nil, false
+			}
+			tokens = append(tokens, text[i:j+1])
 			i = j + 1
 		case strings.HasPrefix(text[i:], "&&") || strings.HasPrefix(text[i:], "||") ||
 			strings.HasPrefix(text[i:], "==") || strings.HasPrefix(text[i:], "!="):
@@ -317,12 +334,11 @@ func tokenize(text string) []string {
 				j++
 			}
 			if j == i {
-				// A character no rule reads ends the reading as unknown.
-				return append(tokens, "\x00")
+				return nil, false
 			}
 			tokens = append(tokens, text[i:j])
 			i = j
 		}
 	}
-	return tokens
+	return tokens, true
 }
