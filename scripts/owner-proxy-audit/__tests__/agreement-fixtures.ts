@@ -216,7 +216,7 @@ export function judgedAs(json: Record<string, unknown>): JudgeAnswer {
   return { verdict, text, excluded: null, models: ["acme-model-1"] };
 }
 
-/** A judge's answer of `verdict` with an act the runner takes, as the judge writes it. */
+/** A judge's answer of `verdict` with an act the judge's caller takes, as the judge writes it. */
 export function answer(
   verdict: JudgeAnswer["verdict"],
   over: Partial<JudgeAnswer> = {}
