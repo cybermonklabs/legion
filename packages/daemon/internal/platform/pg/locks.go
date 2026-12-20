@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -32,32 +33,23 @@ const (
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
+// errFactLockClass refuses the fact lock (KeyApplyFact) on a transaction whose connection does not
+// count in facts, before anything is sent. TakeLock and a typed transaction's Lock statement return
+// it alike.
+var errFactLockClass = errors.New("pg: fact lock requires a connection counted in facts")
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
-	var sql string
-	switch key {
-	case KeyApplyFact:
-		if !factCounted(q) {
-			return fmt.Errorf("pg: fact lock requires a connection counted in facts")
-		}
-		sql = takeApplyFact
-	case KeyIntakeGiveUpNotice:
-		sql = takeGiveUp
-	case KeyOutboxLifecycle:
-		sql = takeLifecycle
-	case KeyOutboxCatchUp:
-		sql = takeCatchUp
-	case KeyHookPromptsMessage:
-		sql = takeHookPrompts
-	case KeyPauseIssue:
-		sql = takePause
-	case KeyMigrate:
-		sql = takeMigrate
-	case KeyLeader:
-		sql = takeLeader
-	default:
-		return fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	if key == KeyApplyFact && !factCounted(q) {
+		return errFactLockClass
 	}
-	_, err := q.Exec(ctx, sql, params...)
+	sql, err := takeSQL(key)
+	if err != nil {
+		return err
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, params...)
 	return err
 }
 
@@ -73,18 +65,53 @@ func factCounted(q pgx.Tx) bool {
 	return inner != nil && inner.Conn() == q.Conn() && factCounted(inner)
 }
 
+// takeSQL is the statement that takes key in a transaction: one constant for each transaction key
+// of the registry. TakeLock and a typed transaction's Lock statement both take their text from it,
+// so the two send the same statement for a key.
+func takeSQL(key Key) (string, error) {
+	switch key {
+	case KeyApplyFact:
+		return takeApplyFact, nil
+	case KeyIntakeGiveUpNotice:
+		return takeGiveUp, nil
+	case KeyOutboxLifecycle:
+		return takeLifecycle, nil
+	case KeyOutboxCatchUp:
+		return takeCatchUp, nil
+	case KeyHookPromptsMessage:
+		return takeHookPrompts, nil
+	case KeyPauseIssue:
+		return takePause, nil
+	case KeyMigrate:
+		return takeMigrate, nil
+	case KeyLeader:
+		return takeLeader, nil
+	default:
+		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	}
+}
+
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
-	var sql string
+	sql, err := takeEachByKey(key)
+	if err != nil {
+		return err
+	}
+	if err := checkLockArgs(key, sql, args); err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, sql, args...)
+	return err
+}
+
+func takeEachByKey(key Key) (string, error) {
 	switch key {
 	case KeyOutboxLifecycle:
-		sql = takeEachLifecycle
+		return takeEachLifecycle, nil
 	case KeyOutboxCatchUp:
-		sql = takeEachCatchUp
+		return takeEachCatchUp, nil
 	default:
-		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
+		return "", fmt.Errorf("pg: key %q has no per-row lock", key.Name())
 	}
-	_, err := q.Exec(ctx, sql, args...)
-	return err
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
@@ -96,6 +123,9 @@ func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, erro
 		sql = tryClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var took bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&took)
@@ -113,6 +143,9 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
+	}
+	if err := checkLockArgs(key, sql, params); err != nil {
+		return false, err
 	}
 	var unlocked bool
 	err := q.QueryRow(ctx, sql, params...).Scan(&unlocked)

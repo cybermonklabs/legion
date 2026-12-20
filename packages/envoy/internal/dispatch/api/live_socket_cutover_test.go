@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -24,7 +24,7 @@ import (
 func TestLiveSocketCookieBuildCutover(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	}, nil)

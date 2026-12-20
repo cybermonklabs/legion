@@ -6,7 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
-import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit } from "./bounded-subprocess";
 import { blankFreeScratch, rowsOf, verdictsOf } from "./outside-agent-fixture";

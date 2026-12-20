@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `POST /api/v1/issues/{key}/handoffs/{phase}` and `POST /api/v2/issues/{key}/handoffs` take
+  `step_session`, the session of the step the handoff reports, which the Legion daemon of the
+  issue's own project writes while writing the record as itself. The handoff shapes answer it where
+  the record holds one.
+time: 2026-12-15T18:06:02Z
+custom:
+  Issue: pr9774

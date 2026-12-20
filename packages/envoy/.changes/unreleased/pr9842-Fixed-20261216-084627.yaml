@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Dispatch's `github_rate_reading` line no longer reads a GraphQL answer it could not measure as
+  free. The first answer of each rate window, at a process's start or after a reset, and an answer
+  in a window whose earlier used counts were all 0 used to cost 0 points in `graphql_points_own`.
+  Each such answer now adds the whole used count GitHub named, which includes its own cost, to a
+  new field, `graphql_points_bound`, by caller kind, and costs nothing in `graphql_points_own`. A
+  measured rise is now taken over the largest used count the server's own earlier answers named,
+  never over the rate reading's own read, so an answer GitHub charged before that read and answered
+  after it keeps its points. Each field is an upper bound of the points of the answers it counts.
+  Their sum is the largest used count the server's own answers named in the window, so it bounds
+  the points of every call of the server's that GitHub charged up to that answer.
+  `envoy_dispatch_github_graphql_points_total` counts the measured rises only. The lines of a pass
+  whose installation list GitHub refused write `installations` as the App's last answered list
+  counted them, suspended installations included, not only the live ones the reading holds.
+time: 2026-12-16T08:46:27Z
+custom:
+    Issue: pr9842

@@ -44,6 +44,10 @@ type Reply struct {
 	// Delay is how long the stand-in waits before it answers, or until the request is
 	// abandoned.
 	Delay time.Duration
+	// Hold, when set, keeps the call open after any Delay until the test closes it, or until the
+	// request is abandoned, so a test decides when the model answers by an event of its own
+	// rather than by a delay sized to the code's speed.
+	Hold <-chan struct{}
 	// CutBeforeStop ends a streamed Anthropic reply right after its text, before
 	// content_block_stop, message_delta and message_stop, as a proxy ends one when its upstream
 	// breaks.
@@ -164,6 +168,13 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	if reply.Delay > 0 {
 		select {
 		case <-time.After(reply.Delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if reply.Hold != nil {
+		select {
+		case <-reply.Hold:
 		case <-r.Context().Done():
 			return
 		}

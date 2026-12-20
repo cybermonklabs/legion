@@ -22,12 +22,14 @@ import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
+import { framesByHand, type HeldFrames, waitInAct } from "../issue-page/outline-fixtures";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { fullBatches, PageReadTogether } from "../refs/reference-reads-together";
+import * as referenceTarget from "../refs/reference-target";
 import { blockQuery } from "../refs/reference-target";
-import { shortForm } from "../refs/routes";
+import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "../refs/routes";
 import type { EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
@@ -214,6 +216,143 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
     expect(editors[0]?.references?.statusMark).toBe(statusGlyphElement);
   } finally {
     view.unmount();
+  }
+});
+
+/** Runs the frames `frames` holds, and lets the reads they start answer, until the host has told
+ *  `editor` to draw `drawn`. */
+async function untilDrawn(
+  editor: { references: Parameters<typeof drawnTitles>[0] },
+  frames: HeldFrames,
+  drawn: Record<string, string | null>
+): Promise<void> {
+  for (let pass = 0; !Bun.deepEquals(drawnTitles(editor.references), drawn); pass += 1) {
+    if (pass === 50) {
+      throw new Error(`the editor drew ${JSON.stringify(drawnTitles(editor.references))}`);
+    }
+    await frames.run();
+    await waitInAct(10);
+  }
+}
+
+/** The editor of a document whose references the host offers it as `keys`, once the host has
+ *  told it to draw `drawn`, the titles the cache answers: frames are run by hand
+ *  (`framesByHand`). */
+async function offeredEditor(keys: readonly string[], drawn: Record<string, string | null>) {
+  const queryClient = seededQueryClient();
+  const frames = framesByHand();
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+  await sync();
+  await waitFor(() => expect(editors[0]?.references).toBeDefined());
+  const editor = editors[0];
+  if (editor === undefined) throw new Error("editor missing");
+  act(() => editor.references?.onKeys(plain(keys)));
+  await untilDrawn(editor, frames, drawn);
+  return { editor, frames, queryClient, view };
+}
+
+/** Counts the renders of the title of the reference `route` names from here on: each render
+ *  reads its target (`useReferenceTarget`). */
+function titleRenders(route: DispatchReferenceRoute | undefined): {
+  count: () => number;
+  restore: () => void;
+} {
+  const targets = spyOn(referenceTarget, "useReferenceTarget");
+  return {
+    count: () => targets.mock.calls.filter(([read]) => Bun.deepEquals(read, route)).length,
+    restore: () => targets.mockRestore(),
+  };
+}
+
+// A document can cite hundreds of references, and their titles answer one read at a time. Each set
+// of titles handed to the editor draws the titles over the whole document, so the titles that
+// answer within a frame are handed to it together, in that frame, before it is painted, as one set
+// that replaces the last - never through none, which would drop every title and have the editor
+// read the whole document again - and a title whose own read did not change is not drawn again.
+test("the titles that answer within a frame reach the editor together in it, drawing no other title again", async () => {
+  const { editor, frames, queryClient, view } = await offeredEditor(
+    ["CORE-3", "CORE-4", AUTOLINK],
+    {
+      "CORE-3": null,
+      "CORE-4": null,
+      [AUTOLINK]: "design.md",
+    }
+  );
+  // Every set the host hands the editor from here on, none (`null`) among them.
+  const handed: unknown[] = [];
+  let current = editor.references;
+  Object.defineProperty(editor, "references", {
+    configurable: true,
+    get: () => current,
+    set: (next: typeof current) => {
+      current = next;
+      handed.push(next);
+    },
+  });
+  const documentTitle = titleRenders(parseNodeReference(AUTOLINK));
+  try {
+    act(() => {
+      queryClient.setQueryData(["issue-summary", "CORE-3"], { ...referenced, key: "CORE-3" });
+    });
+    act(() => {
+      queryClient.setQueryData(["issue-summary", "CORE-4"], { ...referenced, key: "CORE-4" });
+    });
+    expect(handed).toEqual([]);
+    act(() => {
+      frames.runNow();
+      // Drawn inside the frame's own callback, not in a task after it.
+      expect(drawnTitles(current)).toEqual({
+        "CORE-3": "CORE-3",
+        "CORE-4": "CORE-4",
+        [AUTOLINK]: "design.md",
+      });
+    });
+    expect(handed).toEqual([current]);
+    expect(documentTitle.count()).toBe(0);
+  } finally {
+    documentTitle.restore();
+    frames.restore();
+    view.unmount();
+  }
+});
+
+// Each reading of the document's text - a reference added or taken out, a question map that
+// answers - answers every reference's route in an object of its own, and a title draws again
+// when its route does.
+test("a reading of the text that changes no reference's route draws no title again", async () => {
+  const { editor, frames, view } = await offeredEditor([AUTOLINK], { [AUTOLINK]: "design.md" });
+  const documentTitle = titleRenders(parseNodeReference(AUTOLINK));
+  try {
+    act(() => editor.references?.onKeys(plain([AUTOLINK, "CORE-2"])));
+    await untilDrawn(editor, frames, { [AUTOLINK]: "design.md", "CORE-2": "CORE-2" });
+    expect(documentTitle.count()).toBe(0);
+  } finally {
+    documentTitle.restore();
+    frames.restore();
+    view.unmount();
+  }
+});
+
+// A document the reader leaves asks for no frame on its way out: React lets its host go before its
+// titles, and each title's leaving reports its name gone.
+test("a document unmounted once its titles are drawn leaves no frame asked for", async () => {
+  const { frames, view } = await offeredEditor(["CORE-2", AUTOLINK], {
+    "CORE-2": "CORE-2",
+    [AUTOLINK]: "design.md",
+  });
+  let mounted = true;
+  try {
+    for (let pass = 0; frames.asked().length > 0; pass += 1) {
+      if (pass === 20) throw new Error("the document never stopped asking for frames");
+      await frames.run();
+      await waitInAct(10);
+    }
+    view.unmount();
+    mounted = false;
+    expect(frames.asked()).toEqual([]);
+  } finally {
+    frames.restore();
+    if (mounted) view.unmount();
   }
 });
 

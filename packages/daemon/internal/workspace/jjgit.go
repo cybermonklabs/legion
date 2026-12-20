@@ -38,14 +38,16 @@ func OutputLines(out string) []string {
 // searches upward from the directory it runs in for the closest .jj and reads that repository's
 // configuration before it applies -R, so a command left standing wherever the caller's process
 // stands would read a repository nobody named (docs/testing.md). stdin is fed to the command, and
-// nil is an empty standard input. started is when the caller's budget began, which a timeout's
-// report names. A failure's report ends with a note on each stale git lock it names
-// (StaleGitLockNote). The command timed out only when the budget ended it: once the command has
-// exited on its own, procgroup.WaitDelay can hold the wait open past the budget for a child still
-// holding the command's pipes, and the command's own exit is then its answer. A command that
-// never started because an earlier one on the same budget spent it timed out too, while a command
-// the caller stopped by cancelling its context, rather than the budget ending it, reports the
-// signal its stop sent (procgroup.Err), not a timeout.
+// nil is an empty standard input. started is when the caller's budget began: a timeout's report
+// names how long ago that was and how much of it the command ran, since the commands of one
+// request share its budget and those before the command may have spent most of it. A failure's
+// report ends with a note on each stale git lock it names (StaleGitLockNote). The command timed
+// out only when the budget ended it: once the command has exited on its own, procgroup.WaitDelay
+// can hold the wait open past the budget for a child still holding the command's pipes, and the
+// command's own exit is then its answer. A command that never started because an earlier one on
+// the same budget spent it timed out too, while a command the caller stopped by cancelling its
+// context, rather than the budget ending it, reports the signal its stop sent (procgroup.Err), not
+// a timeout.
 func RunCommand(ctx context.Context, start procgroup.Starter, budget time.Duration, started time.Time, env []string, dir string, stdin []byte, args []string) (string, error) {
 	return runCommandOn(ctx, start, time.Now, budget, started, env, dir, stdin, args)
 }
@@ -67,6 +69,7 @@ func runCommandOn(ctx context.Context, start procgroup.Starter, graceNow func() 
 	// bound on the wait for a child that still holds the pipes once the command itself has gone
 	// (procgroup.ConfigureOn, which also answers whether that stop is what ended the command).
 	killed := procgroup.ConfigureOn(cmd, graceNow)
+	began := time.Now()
 	// A start that failed leaves cmd.Process nil (procgroup.Run), so a budget already spent before
 	// the start still reads as a timeout below.
 	err := procgroup.Run(cmd, start)
@@ -91,8 +94,8 @@ func runCommandOn(ctx context.Context, start procgroup.Starter, graceNow func() 
 		return "", fmt.Errorf("run %s: %w", command, procgroup.Said(runErr, report))
 	}
 	if timedOut {
-		message := fmt.Sprintf("Command timed out after %s s (ran %.1f s): %s",
-			strconv.FormatFloat(budget.Seconds(), 'f', -1, 64), time.Since(started).Seconds(), command)
+		message := fmt.Sprintf("Command timed out after %s s (%.1f s since its budget began, %.1f s of them in this command): %s",
+			strconv.FormatFloat(budget.Seconds(), 'f', -1, 64), time.Since(started).Seconds(), time.Since(began).Seconds(), command)
 		if report != "" {
 			message += "\n" + report
 		}

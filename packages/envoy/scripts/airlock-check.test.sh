@@ -283,6 +283,9 @@ printf -v decoded '%b' "$(printf '%s' "${backend#file://}" | sed 's/\\/\\\\/g; s
 label='the Cloud KMS stack init is given its state directory as a file: URL'; check test "${backend#file://}" != "$backend"
 label='that URL holds no raw ? or #'; check test "${backend//[?#]/}" = "$backend"
 label='that URL decodes to the state directory'; check test "$decoded" = "$K7_CONSUMER_WORK_DIR/pulumi/state"
+# k7_consumer_file_url escapes each byte a URL reader or a shell would read.
+label='a path holding a space, ?, #, single quote, % and a two-byte character is one file: URL'
+check test "$(k7_consumer_file_url $'/x y/q?x/h#x/sq\'x/p%x/\xc3\xa9')" = 'file:///x%20y/q%3Fx/h%23x/sq%27x/p%25x/%C3%A9'
 
 # Control: the preamble with the read and administrator logins swapped. The read call is then sent
 # the administrator's login and the administrator call the read login, which the fake curl refuses.
@@ -830,6 +833,58 @@ label="fuzz_workers fails when models cpus exits non-zero, though it printed a c
 passed=false
 [[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
 check "$passed"
+
+# --- k8_named's check of the malformed copy, read out of airlock-check.sh and run on its own
+# under set -euo pipefail, with a printf that writes its text's first line and stalls before the
+# rest, as a loaded runner can leave a writer: a parse position on the first line of several is
+# read as named. Piped from printf, grep -q left at that first line, the stalled writer's next
+# write met a pipe with no reader, and pipefail read the position as absent.
+stall_dir="$work/stalled-printf"
+mkdir -p "$stall_dir"
+cat >"$stall_dir/printf.sh" <<'EOF'
+printf() {
+  if [ "$#" -eq 2 ] && [ "$1" = '%s' ] && [[ $2 == *$'\n'* ]]; then
+    builtin printf '%s\n' "${2%%$'\n'*}" || return
+    sleep 0.3
+    builtin printf '%s' "${2#*$'\n'}"
+  else
+    builtin printf "$@"
+  fi
+}
+EOF
+definition="$(sed -n '/^k8_named() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_named()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_named.sh"
+status=0
+output="$(bash -c 'set -euo pipefail; source "$1"; source "$2"; k8_named malformed "$3"' _ \
+  "$stall_dir/printf.sh" "$stall_dir/k8_named.sh" $'parse error at line 3 column 7\nthe profiles file holds no kind' 2>&1)" || status=$?
+label="k8_named reads the malformed copy's parse position on its first line, however slowly the output is written"
+check test "$status" -eq 0
+
+# --- k8_some_answer_lacks, read out of airlock-check.sh and run on its own under set -euo
+# pipefail: k8's two reads of the brokers' answers, where an empty answer a trailing ";" or line
+# leaves counts as one that lacks the text, as the pipeline it replaced counted it.
+definition="$(sed -n '/^k8_some_answer_lacks() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no k8_some_answer_lacks()\n'; exit 1; }
+printf '%s\n' "$definition" >"$stall_dir/k8_some_answer_lacks.sh"
+lacks() { # <answers> <text>: 0 when some answer lacks the text
+  bash -c 'set -euo pipefail; source "$1"; k8_some_answer_lacks "$2" "$3"' _ "$stall_dir/k8_some_answer_lacks.sh" "$1" "$2"
+}
+for row in \
+  "1|200 served=true reason=; 200 served=true reason=|every answer was served" \
+  "0|200 served=true reason=; 403 served=false reason=judge-out-of-range|one answer was not served" \
+  "0|200 served=true reason=;;|a trailing empty answer" \
+  "1||no answer at all"; do
+  IFS='|' read -r want answers what <<<"$row"
+  status=0
+  lacks "$answers" 'served=true' || status=$?
+  label="k8_some_answer_lacks answers $want for $what"
+  check test "$status" -eq "$want"
+done
+status=0
+lacks $'200 served=true reason=\n\n' 'served=true' || status=$?
+label="k8_some_answer_lacks counts an empty last line as an answer that lacks the text"
+check test "$status" -eq 0
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

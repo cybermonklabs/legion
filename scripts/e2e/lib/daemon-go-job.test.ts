@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { scriptFunctions } from "./script-functions";
 
 const scratch = temporaryDirectories("daemon-go-job");
@@ -59,6 +60,7 @@ function checkout(dir: string): string {
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
+    "lib/daemon-go-job-checkout.sh",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
@@ -300,6 +302,41 @@ test("verdicts require top-level events and retain each package's worst result",
   );
 });
 
+test("a step's verdicts come out whole when its names pass the 128 KiB argument limit", () => {
+  const dir = scratch();
+  const log = join(dir, "step.log");
+  const names = Array.from(
+    { length: 3200 },
+    (_, index) => `TestANameListLongerThanOneArgument${String(index).padStart(5, "0")}`
+  );
+  const namesJSON = JSON.stringify(names);
+  expect(namesJSON.length).toBeGreaterThan(128 * 1024);
+  writeFileSync(
+    log,
+    `${names.map((Test) => JSON.stringify({ Action: "pass", Package: "example.test/fixture/a", Test })).join("\n")}\n`
+  );
+  const namesFile = join(dir, "names.json");
+  writeFileSync(namesFile, namesJSON);
+  // The names are read inside bash, as the runner holds them, since as an argument of bash they
+  // would meet the same limit before the runner did.
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'source "$1"; daemon_go_results "$2" "$(cat "$3")" "$4"',
+      "_",
+      runner,
+      log,
+      namesFile,
+      "example.test/fixture",
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\n`).join(""));
+});
+
 test("Go JSON events distinguish NUL output, printed pass lines and package results", () => {
   const dir = scratch();
   mkdirSync(join(dir, "a"));
@@ -434,6 +471,154 @@ test("an unpushed ref is bundled and sent as an input", () => {
   );
   expect(result.exitCode).toBe(3);
   expect(readFileSync(join(dir, "marker"), "utf8")).toContain(head.stdout.toString().trim());
+});
+
+/** The environment a fixture's git runs in: versionControlEnvironment's, on a home of its own,
+ *  without this process's GIT_ names, and with `config` as the global configuration if given. */
+function gitEnvironment(config?: string): Record<string, string | undefined> {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
+  );
+  return {
+    ...env,
+    ...versionControlEnvironment(scratch()),
+    ...(config ? { GIT_CONFIG_GLOBAL: config } : {}),
+  };
+}
+
+/** Runs git in `cwd` with the fixture's identity in gitEnvironment(config). */
+function gitIn(cwd: string, args: string[], config?: string) {
+  return Bun.spawnSync(
+    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args],
+    { cwd, env: gitEnvironment(config), stdout: "pipe", stderr: "pipe" }
+  );
+}
+
+/** gitIn's output without its last line break; a failed git fails the test. */
+function fixtureGit(cwd: string, args: string[], config?: string): string {
+  const result = gitIn(cwd, args, config);
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
+}
+
+/** Main moves on in the fixture checkout, one commit at a time: lines.txt at v1, lines.txt at
+ *  v2, then other.txt. main and origin/main name the last; the three commits are returned. */
+function mainHistory(repo: string): string[] {
+  const commits: string[] = [];
+  for (const [path, body] of [
+    ["lines.txt", "v1\n"],
+    ["lines.txt", "v2\n"],
+    ["other.txt", "main moved\n"],
+  ] as const) {
+    writeFileSync(join(repo, path), body);
+    fixtureGit(repo, ["add", path]);
+    fixtureGit(repo, ["commit", "-qm", `${path} ${body.trim()}`]);
+    commits.push(fixtureGit(repo, ["rev-parse", "HEAD"]));
+  }
+  fixtureGit(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  return commits;
+}
+
+/** The Job's checkout of `ref` into `dir`/pod by lib/daemon-go-job-checkout.sh, unpacked from
+ *  tools.tar as the Job runs it, with GitHub's URL served from `origin` as GitHub serves it: a
+ *  fetch of any commit id it holds, at a depth or under a filter. */
+function podCheckout(dir: string, origin: string, ref: string, bundle?: string) {
+  const config = join(dir, "pod.gitconfig");
+  writeFileSync(
+    config,
+    `[url "file://${origin}"]\n\tinsteadOf = https://github.com/cybermonklabs/legion\n` +
+      "[uploadpack]\n\tallowFilter = true\n\tallowReachableSHA1InWant = true\n"
+  );
+  const pod = join(dir, "pod");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(dirname(stagedRunner(dir)), "daemon-go-job-checkout.sh"),
+      pod,
+      ref,
+      ...(bundle ? [bundle] : []),
+    ],
+    { env: gitEnvironment(config), stdout: "pipe", stderr: "pipe" }
+  );
+  return { pod, config, code: result.exitCode, stderr: result.stderr.toString() };
+}
+
+// Every byte from GitHub crosses the cluster's NAT, where a clone takes every branch and tag: the
+// Job holds the commit it tests and main's commits down to it, and reads other objects on demand.
+test("the Job's checkout of a commit of main holds it at depth 1 and main's commits without trees", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [first, second, tip] = mainHistory(repo);
+  const { pod, config, ...ran } = podCheckout(dir, repo, second);
+  expect(ran).toMatchObject({ code: 0 });
+  expect(fixtureGit(pod, ["rev-parse", "HEAD"], config)).toBe(second);
+  expect(readFileSync(join(pod, "lines.txt"), "utf8")).toBe("v2\n");
+  expect(fixtureGit(pod, ["rev-parse", "--is-shallow-repository"], config)).toBe("true");
+  expect(fixtureGit(pod, ["rev-parse", "refs/remotes/origin/main"], config)).toBe(tip);
+  expect(fixtureGit(pod, ["merge-base", "--all", "HEAD", "refs/remotes/origin/main"], config)).toBe(
+    second
+  );
+  // The objects the pod holds, listed without a fetch: neither main's tip's tree nor the commit
+  // beneath HEAD is among them, and reading that commit fetches it.
+  const held = fixtureGit(
+    pod,
+    ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+    config
+  ).split("\n");
+  const tipTree = fixtureGit(pod, ["rev-parse", `${tip}^{tree}`], config);
+  expect([tipTree, first].filter((object) => held.includes(object))).toEqual([]);
+  expect(fixtureGit(pod, ["show", `${first}:lines.txt`], config)).toBe("v1");
+});
+
+// The Job holds the bundle's prerequisites at depth 1 and nothing beneath them, so the bundle
+// carries each object of the input that their trees lack: here lines.txt restored to the version
+// main held before them.
+test("an unpushed ref that restores an older file reaches the Job's checkout whole", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [, second, tip] = mainHistory(repo);
+  fixtureGit(repo, ["checkout", "-q", "-b", "work", second]);
+  writeFileSync(join(repo, "lines.txt"), "v1\n");
+  fixtureGit(repo, ["commit", "-qam", "restore lines.txt"]);
+  fixtureGit(repo, ["merge", "-q", "--no-edit", tip]);
+  const head = fixtureGit(repo, ["rev-parse", "HEAD"]);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\ncase "$*" in *legion.bundle*) cp "$4" "$BUNDLE_COPY"; exit 1;; esac\n',
+    { mode: 0o755 }
+  );
+  const bundle = join(dir, "legion.bundle");
+  const sent = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      BUNDLE_COPY: bundle,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(sent.exitCode).toBe(3);
+  const { pod, config, ...ran } = podCheckout(dir, repo, head, bundle);
+  expect(ran).toMatchObject({ code: 0 });
+  expect(fixtureGit(pod, ["rev-parse", "HEAD"], config)).toBe(head);
+  expect(readFileSync(join(pod, "lines.txt"), "utf8")).toBe("v1\n");
+  expect(readFileSync(join(pod, "other.txt"), "utf8")).toBe("main moved\n");
+  expect(fixtureGit(pod, ["merge-base", "--all", "HEAD", "refs/remotes/origin/main"], config)).toBe(
+    tip
+  );
 });
 
 test("an upload failure has no verdict and exits 3", () => {
@@ -909,31 +1094,60 @@ esac
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
   expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
-    writeFileSync(
-      join(fixture, "verdict.tsv"),
-      `1\tTestArtifact\t${verdict}\t${verdict === "MISSING" ? "none" : "./internal/intake"}`
-    );
-    const failed = client(
+  const verdictOf = (rows: string, out: string, tests = "TestArtifact") => {
+    writeFileSync(join(fixture, "verdict.tsv"), rows);
+    const run = client(
       repo,
       [
         "--ref",
         "HEAD",
         "--step",
-        "packages/daemon:./internal/intake:TestArtifact",
+        `packages/daemon:./internal/intake:${tests}`,
         "--session",
         "abc",
         "--session-title",
         "fixture",
         "--out",
-        join(dir, verdict),
+        join(dir, out),
       ],
       { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
     );
-    expect(failed.exitCode).toBe(1);
-    expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
-    expect(failed.stdout.toString()).toContain("VERDICT fail");
+    return { code: run.exitCode, stdout: run.stdout.toString() };
+  };
+  for (const verdict of ["FAIL", "MISSING"]) {
+    const where = verdict === "MISSING" ? "none" : "./internal/intake";
+    const failed = verdictOf(`1\tTestArtifact\t${verdict}\t${where}`, verdict);
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
+    expect(failed.stdout).toContain("VERDICT fail");
   }
+  // A requested test that skipped is no pass, and no failure either: the verdict names it apart.
+  const skipped = verdictOf("1\tTestArtifact\tSKIP\t./internal/intake\n", "SKIP");
+  expect(skipped.code).toBe(4);
+  expect(skipped.stdout).toContain("RESULT TestArtifact skip packages=./internal/intake\n");
+  expect(skipped.stdout).toContain("VERDICT skip tests=TestArtifact\n");
+  expect(skipped.stdout).not.toContain("VERDICT fail");
+  const besidePass = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tPASS\t./internal/intake\n",
+    "skip-beside-pass",
+    "TestArtifact,TestOther"
+  );
+  expect(besidePass.code).toBe(4);
+  expect(besidePass.stdout).toContain("VERDICT skip tests=TestArtifact\n");
+  const besideFail = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tFAIL\t./internal/intake\n",
+    "skip-beside-fail",
+    "TestArtifact,TestOther"
+  );
+  expect(besideFail.code).toBe(1);
+  expect(besideFail.stdout).toContain("VERDICT fail");
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
+  const skippedInAFailedStep = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n",
+    "skip-failed-step"
+  );
+  expect(skippedInAFailedStep.code).toBe(1);
+  expect(skippedInAFailedStep.stdout).toContain("VERDICT fail");
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
   const broken = client(
@@ -1095,7 +1309,12 @@ test("dry-run carries steps, environment and race into its Job", () => {
       template: {
         spec: {
           securityContext: unknown;
-          containers: { securityContext: unknown; env: { name: string; value?: string }[] }[];
+          volumes: { name: string; emptyDir?: unknown }[];
+          containers: {
+            securityContext: unknown;
+            env: { name: string; value?: string }[];
+            volumeMounts: { name: string; mountPath: string }[];
+          }[];
         };
       };
     };
@@ -1116,6 +1335,17 @@ test("dry-run carries steps, environment and race into its Job", () => {
     capabilities: { drop: ["ALL"] },
     seccompProfile: { type: "RuntimeDefault" },
   });
+  // The worker image's /var/run/legion/private is a root-owned, empty mount point that an issue
+  // pod binds each role's own private directory over, and that the leak guard copies a check
+  // under whenever it is there. The Job mounts a directory of its own there, as a pod does, so a
+  // test of `legion gh` or of the relay can make that copy.
+  const privateMount = parsed.spec.template.spec.containers[0]?.volumeMounts.find(
+    (mount) => mount.mountPath === "/var/run/legion/private"
+  );
+  expect(privateMount).toBeDefined();
+  expect(
+    parsed.spec.template.spec.volumes.find((volume) => volume.name === privateMount?.name)?.emptyDir
+  ).toBeDefined();
   expect(parsed.metadata.annotations["example.org/omp-session-title"]).toBe(sessionTitle);
   expect(manifest).toContain(sessionTitle);
   expect(
@@ -1124,11 +1354,13 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { name: "LEGION_EXAMPLE", value: callerEnv.LEGION_EXAMPLE },
     { name: "LEGION_COMPLEX", value: callerEnv.LEGION_COMPLEX },
   ]);
-  const encoded = parsed.spec.template.spec.containers[0]?.env.find(
-    (entry) => entry.name === "CONFIG"
-  )?.value;
-  if (encoded === undefined) throw new Error("the Job has no configuration");
-  const config = JSON.parse(Buffer.from(encoded, "base64").toString());
+  const env = parsed.spec.template.spec.containers[0]?.env ?? [];
+  const configText = readFileSync(join(out, "config.json"), "utf8");
+  expect(env.find((entry) => entry.name === "CONFIG_SHA256")?.value).toBe(
+    new Bun.CryptoHasher("sha256").update(configText).digest("hex")
+  );
+  expect(env.find((entry) => entry.name === "CONFIG")).toBeUndefined();
+  const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
   expect(config.steps).toEqual([
@@ -1153,13 +1385,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
     { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
   );
   expect(second.exitCode).toBe(0);
-  const secondManifest = readFileSync(join(secondOut, "job.yaml"), "utf8");
-  const secondParsed = Bun.YAML.parse(secondManifest) as typeof parsed;
-  const secondEncoded = secondParsed.spec.template.spec.containers[0]?.env.find(
-    (entry) => entry.name === "CONFIG"
-  )?.value;
-  if (secondEncoded === undefined) throw new Error("the second Job has no configuration");
-  const secondConfig = JSON.parse(Buffer.from(secondEncoded, "base64").toString());
+  const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
 });
 
@@ -1264,6 +1490,47 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(false);
   expect(existsSync(join(dir, "out", "artifacts", "go-ran.txt"))).toBe(false);
 });
+test("a step list past the 128 KiB argument limit reaches the Job's configuration whole", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  // Each step stays under the limit, as one argument must; together they pass it.
+  const steps = Array.from({ length: 5 }, (_, step) =>
+    Array.from(
+      { length: 800 },
+      (_, index) => `TestAStepListLongerThanOneArgumentMayBe_${step}_${index}`
+    )
+  );
+  const listed = steps.flat();
+  expect(listed.join(",").length).toBeGreaterThan(128 * 1024);
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      ...steps.flatMap((tests) => [
+        "--step",
+        `packages/daemon:./internal/admit:${tests.join(",")}`,
+      ]),
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+  expect(config.steps.flatMap((step: { tests: string[] }) => step.tests)).toEqual(listed);
+  // The client checks each of the 4,000 names in bash, which takes seconds on a busy runner.
+}, 60_000);
 
 test("a later step cannot change an earlier verdict or step status", () => {
   const dir = scratch();
@@ -1296,7 +1563,7 @@ exec sleep 30`
     "go",
     `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-test -z "\${OUTPUT+x}\${INPUT+x}\${CONFIG+x}"
+test -z "\${OUTPUT+x}\${INPUT+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
 printf '%s' "$LEGION_COMPLEX" > "$LEGION_GO_JOB_ARTIFACTS/complex.txt"
 printf '%s\\n' "$CGO_ENABLED" >> "$LEGION_GO_JOB_ARTIFACTS/cgo.txt"
@@ -1339,7 +1606,6 @@ esac`
         LEGION_COMPLEX: complexEnv,
         OUTPUT: "private-output",
         INPUT: "private-input",
-        CONFIG: "private-config",
         CGO_ENABLED: "0",
         CI_TOOLS_MANIFEST: manifest,
         CI_TOOLS_GITHUB_BASE: `file://${release}`,
@@ -1528,7 +1794,7 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
   );
   for (const [name, settings, expected] of [
     ["role", { PG_SUPER: "f" }, "rolsuper=f"],
-    ["connections", { PG_CONNECTIONS: "1015" }, "max_connections=1015"],
+    ["connections", { PG_CONNECTIONS: "1030" }, "max_connections=1030"],
     ["prepared", { PG_PREPARED: "3" }, "max_prepared_transactions=3"],
   ] as const) {
     const out = join(dir, `out-${name}`);

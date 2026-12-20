@@ -31,6 +31,7 @@ type documentTestHooks interface {
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	RecheckSchemaAdmission(ctx context.Context) (int, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -142,6 +143,29 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, state)
+}
+
+// schemaRecheckAnswer is the body POST /api/v1/artifacts/_test/schema-recheck answers: how many
+// writable document sockets the pass closed.
+type schemaRecheckAnswer struct {
+	Closed int `json:"closed"`
+}
+
+// recheckSchemaAdmission runs one pass of this process's schema-admission re-check now
+// (docs.Service.RecheckSchemaAdmission), the pass its ticker makes every live window of the
+// registry, and answers {"closed": n}: the writable document sockets the pass closed, each still
+// closing as the answer is written.
+func (s *server) recheckSchemaAdmission(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	closed, err := hooks.RecheckSchemaAdmission(r.Context())
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, schemaRecheckAnswer{Closed: closed})
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

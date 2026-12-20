@@ -286,7 +286,7 @@ type checkerWakeMessageMark struct {
 }
 
 func (h *checkerWakeMessageMark) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "with marked as (") && strings.Contains(data.SQL, "update claims set message_mark_at") {
+	if strings.Contains(data.SQL, "update claims set message_mark_at") {
 		h.once.Do(h.before)
 	}
 	return ctx
