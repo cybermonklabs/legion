@@ -5,6 +5,7 @@ package projection
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,11 +58,8 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
 		}
 	}
-	if n := len(stored.Checks); n > 0 {
-		view.Checks = make([]api.CloseWaitCheckView, n)
-		for i, check := range stored.Checks {
-			view.Checks[i] = api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since}
-		}
+	for _, check := range slices.Concat(stored.Checks, stored.NotRun) {
+		view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since})
 	}
 	if production := stored.Production; production != nil {
 		v := closeWaitProduction(*production)
@@ -106,15 +104,20 @@ func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 // list the daemon wrote empty.
 func closeWaitReason(wait *api.CloseWaitView) string {
 	const next = "It waits in verifying for the next read of its checks."
-	switch {
-	case wait == nil:
+	if wait == nil {
 		return next
+	}
+	// A check recorded not run holds the close no longer (record.CheckStateNotRun).
+	holding := slices.DeleteFunc(slices.Clone(wait.Checks), func(check api.CloseWaitCheckView) bool {
+		return check.Answer == string(record.CheckStateNotRun)
+	})
+	switch {
 	case wait.Unread != nil:
 		return closeWaitItem("a read of its checks that counts", ": ", wait.Unread.Cause)
 	case wait.Unapproved != nil:
 		return closeWaitItem("a person's approval of its Verification document", ", since these checks changed: ", strings.Join(wait.Unapproved.Checks, ", "))
-	case len(wait.Checks) > 0:
-		check := wait.Checks[0]
+	case len(holding) > 0:
+		check := holding[0]
 		if check.Answer == "" {
 			return closeWaitItem(fmt.Sprintf("check %s, which has no answer yet", check.ID), ": ", check.Reason)
 		}

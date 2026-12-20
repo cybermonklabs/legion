@@ -188,6 +188,7 @@ go_test(
         "clear_generation_test.go",
         "clear_newest_merge_test.go",
         "close_wait_document_test.go",
+        "close_wait_not_run_test.go",
         "close_wait_parse_test.go",
         "close_wait_pull_requests_test.go",
         "close_wait_repository_test.go",

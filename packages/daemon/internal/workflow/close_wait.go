@@ -87,6 +87,13 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
+	if !issue.Merge.Merged() {
+		set, err := e.pullRequestSet(ctx, tx, issue.Key)
+		if err != nil {
+			return closeView{}, err
+		}
+		facts.NothingMerged = !slices.ContainsFunc(set, func(pr record.PullRequest) bool { return record.IssueMerged(&pr) })
+	}
 	view := closeView{facts: facts, members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
@@ -194,14 +201,20 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			blocks[block.BlockID] = block
 		}
 	}
-	for _, check := range wait.Checks {
+	keep := func(check record.CheckWait) record.WaitCheck {
 		item := record.WaitCheck{ID: check.Check, When: blocks[check.Check].When, Answer: check.Answer, Reason: check.Reason, Since: now}
-		for _, was := range prior.Checks {
+		for _, was := range slices.Concat(prior.Checks, old.NotRun) {
 			if was.ID == item.ID && was.Answer == item.Answer && was.Reason == item.Reason {
 				item.Since = was.Since
 			}
 		}
-		stored.Checks = append(stored.Checks, item)
+		return item
+	}
+	for _, check := range wait.Checks {
+		stored.Checks = append(stored.Checks, keep(check))
+	}
+	for _, check := range wait.NotRun {
+		stored.NotRun = append(stored.NotRun, keep(check))
 	}
 	// The singular term carries an opening exactly when it copies a real blocker from the list.
 	// Opening and awaiting_change name a check that does not exist yet, so they carry no opening.
@@ -785,7 +798,10 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
-	merges := []record.Merge{issue.Merge}
+	var merges []record.Merge
+	if issue.Merge.Merged() {
+		merges = append(merges, issue.Merge)
+	}
 	for _, pr := range runs {
 		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
 			merges = append(merges, e.mergeOf(issue, *pr))
@@ -1478,7 +1494,24 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
+	by := "Legion (the checks of its goal passed)"
+	if notRun := checksNotRun(stored); notRun != "" {
+		by = "Legion (nothing merged; " + notRun + ")"
+	}
+	return e.leave(ctx, tx, written, "done", by)
+}
+
+// checksNotRun names each check stored records not run (StoredWait.NotRun), as "check c-1, c-2
+// not run: <reason>", "" where it records none, so a done never reads as those checks passing.
+func checksNotRun(stored record.StoredWait) string {
+	var ids []string
+	for _, check := range stored.NotRun {
+		ids = append(ids, check.ID)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("check %s not run: %s", strings.Join(ids, ", "), record.CheckNotRunNoMerge)
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
@@ -1510,7 +1543,13 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
+	reason := fmt.Sprintf("%s is done", issue.Key)
+	if stored, err := storedWaitOf(issue); err == nil {
+		if notRun := checksNotRun(stored); notRun != "" {
+			reason += "; " + notRun
+		}
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: reason})
 }
 
 // judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks

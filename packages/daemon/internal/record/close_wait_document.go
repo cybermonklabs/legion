@@ -57,6 +57,10 @@ type StoredWait struct {
 	// replaced counted, and the terms only a read gives as the wait showed them, each with its
 	// since. close-wait.md does not render it.
 	Failed *WaitFailed `json:"failed,omitempty"`
+	// NotRun is each check the close recorded not run (CheckStateNotRun, CheckNotRunNoMerge): it
+	// holds the close no longer and is never a pass, so it stands apart from Checks, which hold it.
+	// close-wait.md lists it under "Checks not run", in the last version too.
+	NotRun []WaitCheck `json:"notRun,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -189,6 +193,7 @@ const (
 	endedHeading             = "The change that ended"
 	withdrawnDefectsHeading  = "Withdrawn defects"
 	withdrawnRequestsHeading = "Withdrawn requests"
+	notRunHeading            = "Checks not run"
 	closedHeading            = "Closed"
 	unreadHeading            = "Unread"
 	unapprovedHeading        = "Unapproved"
@@ -202,7 +207,7 @@ const (
 )
 
 // closeWaitHeadings is every heading CloseWaitDocument writes, in the order it writes them.
-var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
+var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, notRunHeading, closedHeading,
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
 	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading}
 
@@ -274,6 +279,12 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	writeWithdrawn(&doc, wait.Withdrawn, false)
 	writeWithdrawn(&doc, wait.Withdrawn, true)
+	if len(wait.NotRun) > 0 {
+		writeHeading(&doc, notRunHeading)
+		for _, check := range wait.NotRun {
+			fmt.Fprintf(&doc, itemMark+"%s (%s): not run, %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), check.Reason, waitTime(check.Since))
+		}
+	}
 	if wait.Closed != nil {
 		writeHeading(&doc, closedHeading)
 		fmt.Fprintf(&doc, "%s closed at %s. Nothing holds it now.\n", issue.Key, waitTime(*wait.Closed))

@@ -61,7 +61,7 @@ func reportMerger(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fa
 		t.Fatalf("premise: %s at its merge has no open run of its merger", key)
 	}
 	mustTake(t, "the merger's completion "+id, apply(id, intake.HandoffComplete{Issue: key, Role: claim.RoleMerger, Claim: merger.Claim,
-		Generation: 1, Entry: merger.Entry.Entry, Summary: "Merging the linked pull requests (" + id + ").", Commit: "head"}))
+		Generation: storedIssue(t, pool, key).Generation, Entry: merger.Entry.Entry, Summary: "Merging the linked pull requests (" + id + ").", Commit: "head"}))
 }
 
 // The task of a run at its merge holds no pull request of its own, and its issue links pull requests

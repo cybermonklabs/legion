@@ -508,9 +508,15 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
 // that bare reason stays valid. The record holds no state that says a pull request is in the merge
 // queue (the daemon hears only GitHub's removal from it, intake.PullRequestDequeued), so the
-// notice cannot say so.
+// notice cannot say so. A child done on its checks whose stored wait records checks not run
+// (checksNotRun) says so after its first sentence, so the done never reads as their pass.
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
+	if stored, err := storedWaitOf(child); err == nil && status == record.DoneStatus {
+		if notRun := checksNotRun(stored); notRun != "" {
+			reason += "; " + notRun
+		}
+	}
 	switch {
 	case len(names) == 1:
 		reason += fmt.Sprintf(". Its pull request %s is open", names[0])

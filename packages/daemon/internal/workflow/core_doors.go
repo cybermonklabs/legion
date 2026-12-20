@@ -478,11 +478,15 @@ func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue
 // FinishMerge finishes the merge of task, which stands at its merge with nothing left to merge (the
 // workflow core's finish_merge), as the merge of a task's own pull request is taken (takeMerge): the
 // task done at its merge and the issue in verifying, or done where its close waits for nothing. The
-// merge the move happens at is repo#number, the linked pull request whose merge finished it, where it
-// is a merge of the issue; else, as for the merger's report, the newest merge of the run
-// (newestMergeOfRun), none where the run made none. A run with no plan rows awaits no merge here
-// (its scope stands at admitted), as for the take of its own pull request's merge: the step runs
-// migration leaves no such run in a working phase, and the finish is logged and moves nothing.
+// merge the move happens at, which the merge snapshot names and the checks read, is repo#number,
+// the linked pull request whose merge finished it, where it is a merge of the issue; else the newest
+// merge of the run (newestMergeOfRun); else the newest merge of the issue's set by GitHub's merge
+// time (newestMergeOfSet), such as a needed task's merge, since the run's reader drops every other
+// task's merge where the task that merges holds no pull request of its own; none where nothing of
+// the set merged, and then the close records every check not run (record.CloseFacts.NothingMerged).
+// A run with no plan rows awaits no merge here (its scope stands at admitted), as for the take of
+// its own pull request's merge: the step runs migration leaves no such run in a working phase, and
+// the finish is logged and moves nothing.
 func (e *Engine) FinishMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task, repo string, number int) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -504,6 +508,11 @@ func (e *Engine) FinishMerge(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return err
 		}
 	}
+	if pr == nil {
+		if pr, err = e.newestMergeOfSet(ctx, tx, s.issue.Key); err != nil {
+			return err
+		}
+	}
 	holds, err := e.closeMerged(ctx, tx, s, pr, pr)
 	if err != nil {
 		return err
@@ -512,6 +521,22 @@ func (e *Engine) FinishMerge(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return fmt.Errorf("finish the merge of task %s of %s: %d links of its set hold its close, which the workflow core read as free", task, issue.Key, len(holds))
 	}
 	return nil
+}
+
+// newestMergeOfSet is the merge of the issue keyed key's set (pullRequestSet) with the latest
+// GitHub merge time among those that merged as the issue's (record.IssueMerged), nil for none.
+func (e *Engine) newestMergeOfSet(ctx context.Context, tx pgx.Tx, key string) (*record.PullRequest, error) {
+	set, err := e.pullRequestSet(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	var newest *record.PullRequest
+	for i := range set {
+		if record.IssueMerged(&set[i]) && (newest == nil || set[i].MergedAt.After(newest.MergedAt)) {
+			newest = &set[i]
+		}
+	}
+	return newest, nil
 }
 
 // PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request

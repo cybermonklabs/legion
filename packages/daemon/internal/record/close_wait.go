@@ -58,6 +58,11 @@ type CloseFacts struct {
 	// OpenChange says that a next change of the issue has started and has neither merged nor
 	// ended.
 	OpenChange bool
+	// NothingMerged says that the issue's merge snapshot names no merge and no pull request of its
+	// set (the merging task's own, another task's, or one it links) merged as the issue's
+	// (IssueMerged): its merge finished with nothing a snapshot could name (workflow's FinishMerge,
+	// which takes the newest such merge where one exists). No check has a merge to read.
+	NothingMerged bool
 }
 
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
@@ -134,6 +139,10 @@ type CloseWait struct {
 	// Checks is each check whose counted state for the recorded merge is not a pass, with its
 	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
+	// NotRun is each check the close records not run, CheckStateNotRun for CheckNotRunNoMerge,
+	// where nothing merged (CloseFacts.NothingMerged): it holds the close no longer and is never a
+	// pass, so Done does not read it and every reader of a check's state shows it as not run.
+	NotRun []CheckWait
 	// Unapproved says that a check was removed or reworded since the Verification document's
 	// approved version. A block may gain subject and/or program where it lacked that mark at
 	// approval. Its text, other attributes and each mark held at approval must stay unchanged.
@@ -205,7 +214,14 @@ const (
 	// CheckStateUnknown is every other answer: a pass and a fail at one commit, a result Dispatch
 	// could not place, a read Dispatch could not make, and an answer the close does not know.
 	CheckStateUnknown CheckState = "unknown"
+	// CheckStateNotRun is a check the close did not run, for the reason CheckNotRunNoMerge: the
+	// issue's run merged nothing and no pull request it links merged, so no merge exists for the
+	// check to read (CloseFacts.NothingMerged). It is never a pass and holds the close no longer.
+	CheckStateNotRun CheckState = "not_run"
 )
+
+// CheckNotRunNoMerge is the reason of a check the close records not run (CheckStateNotRun).
+const CheckNotRunNoMerge = "no merge to check"
 
 // CheckWait is one check of the Verification document as the close reads it: its block id, its
 // state, and Dispatch's answer and reason as Dispatch gave them. Result is a fail's deciding
@@ -290,6 +306,9 @@ const (
 //     (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
 //     It waits for a check of the newest merge to open and for each check to close as recorded.
+//   - Where NothingMerged, every check of the read is recorded not run (NotRun, CheckStateNotRun
+//     for CheckNotRunNoMerge): every class of check reads a merge, and none exists. It holds the
+//     close no longer and is never a pass; the production term waits for nothing either.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
 //     request: the read answers a check's reason, and the production term a production reason, so
 //     neither holds the close as a defect. Requests is each open request for new work, listed
@@ -321,6 +340,11 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
+		if f.NothingMerged {
+			wait.NotRun = append(wait.NotRun, CheckWait{Check: check.BlockID, State: CheckStateNotRun, Answer: string(CheckStateNotRun),
+				Reason: CheckNotRunNoMerge})
+			continue
+		}
 		state, fresh := f.checkAtNewestMerge(check, answer)
 		switch {
 		case !fresh:
@@ -620,7 +644,7 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
 // over it.
 func productionTerm(f CloseFacts) string {
-	if !f.ProductionOn {
+	if !f.ProductionOn || f.NothingMerged {
 		return ""
 	}
 	var holds string

@@ -1357,7 +1357,9 @@ type CloseWaitPullRequestView struct {
 }
 
 // CloseWaitCheckView is a check with no pass: its block id, its `when`, and Dispatch's answer and
-// reason (record.WaitCheck).
+// reason (record.WaitCheck), or the answer `not_run` with the reason `no merge to check` for a
+// check the close did not run, since nothing merged (record.CheckStateNotRun), which holds the
+// close no longer and is never a pass.
 type CloseWaitCheckView struct {
 	ID     string    `json:"id"`
 	When   string    `json:"when"`
