@@ -110,17 +110,20 @@ func ProxyRate(bytesPerSecond int) ProxyOption {
 }
 
 // ProxySmallestClientWindow gives the proxy's sockets from its clients the kernel's smallest
-// receive buffer. It is set on the proxy's listener before any client dials, so the first window the
+// receive buffer, on the proxy's listener before any client dials and again on each socket the
+// proxy accepts. On Linux an accepted socket takes the listener's size, so the first window the
 // proxy offers a client is already that small (a TCP receiver does not take back a window it has
-// offered), and again on each socket the proxy accepts, since gVisor gives an accepted socket the
-// listener's size without holding it there. Once the proxy stops reading a client (Freeze), that
-// client can then put no more than that buffer past the proxy's last read.
+// offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
+// there only the accept's setting holds, and the first window is the default's, about 64 KiB.
+// Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
+// receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
 func ProxySmallestClientWindow() ProxyOption {
 	return func(p *Proxy) { p.smallestClientWindow = true }
 }
 
 // setSmallestBuffer sets the kernel's smallest size of conn's socket buffer option (SO_RCVBUF or
-// SO_SNDBUF): the kernel raises 1 to its minimum and, the size being set, sizes it no more itself.
+// SO_SNDBUF), and the size being set, the kernel sizes it no more itself. Linux raises 1 to its
+// minimum (2304 bytes for SO_RCVBUF, 4608 for SO_SNDBUF) and gVisor to 4096; XNU keeps 1 byte.
 func setSmallestBuffer(conn syscall.Conn, option int) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {

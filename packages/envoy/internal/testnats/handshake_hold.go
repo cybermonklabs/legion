@@ -460,11 +460,16 @@ type FrozenWrite struct {
 // The parked write is the first publish's, and so stalled for good: the proxy's receive buffer
 // (ProxySmallestClientWindow) and the client's send buffer (startStalledPublishes) are the
 // kernel's smallest, together less than one 64 KiB publish, so no publish can return until the link
-// thaws or the write is ended. With a send buffer the kernel sizes itself, the buffer can grow after
-// a write has parked and let later publishes return, and the row's Close can then take nats.go's
-// lock between two of them, so the frozen write's publish answers nats.go's closed connection
-// rather than the deadline. FreezeWrite fails the test when a publish returned before the write
-// parked.
+// thaws or the write is ended. Under gVisor the proxy's first window is its default's, about 64 KiB,
+// whatever the listener's buffer, and the bound comes from the client's 4096-byte send buffer:
+// what the two hold is still less than one publish. With a send buffer the kernel sizes itself, the
+// buffer can grow after a write has parked and let later publishes return, and the row's Close can
+// then take nats.go's lock between two of them, so the frozen write's publish answers nats.go's
+// closed connection rather than the deadline. FreezeWrite fails the test when a publish returned
+// without error before the write parked. Under gVisor a link thawed after its window filled
+// resumes only at the client's next zero-window probe, seconds later (4.7 s after a 3 s freeze,
+// against about a millisecond on Linux); a row that thaws and then waits on the same socket must
+// allow for it.
 //
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
@@ -480,11 +485,7 @@ func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrit
 	}); err != nil {
 		t.Errorf("%v", err)
 	}
-	passed := publishes.returned.Load()
-	if publishes.ended() {
-		passed-- // the last return is the publish that failed
-	}
-	if passed > 0 {
+	if passed := publishes.returned.Load(); passed > 0 {
 		t.Errorf("testnats: %d publishes of 64 KiB passed the frozen proxy before a write parked: the client's send buffer and the proxy's receive buffer took a whole publish, so a publish after the parked write could still return", passed)
 	}
 	return &FrozenWrite{publishes: publishes, thaw: thaw}
@@ -622,7 +623,8 @@ type stalledPublishes struct {
 	// id is the publishing goroutine's id, set before started is closed.
 	id      uint64
 	started chan struct{}
-	// returned counts the publishes that have returned.
+	// returned counts the publishes that returned without error; a publish that fails ends
+	// publishUntil (done).
 	returned atomic.Int64
 	// done is closed once publishUntil returns, after err and lasted are set: the last publish's
 	// answer, nil when stop ended the publishes, and how long its call took.
@@ -642,10 +644,10 @@ func (p *stalledPublishes) ended() bool {
 }
 
 // publishUntil records its own goroutine's id in p, then publishes 64 KiB at a time to conn,
-// counting each publish that returns, until stop closes or a publish fails, whose answer and the
-// time its call took it records before it returns. Each publish of that size flushes in place,
-// under nats.go's connection lock (natsWriter.appendBufs, nats.go v1.55.0:2364), so once the socket
-// stops taking bytes the publish parks in the socket's write holding the lock.
+// counting each publish that returns without error, until stop closes or a publish fails, whose
+// answer and the time its call took it records before it returns. Each publish of that size
+// flushes in place, under nats.go's connection lock (natsWriter.appendBufs, nats.go v1.55.0:2364),
+// so once the socket stops taking bytes the publish parks in the socket's write holding the lock.
 func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) {
 	defer close(p.done)
 	p.id = goroutineID()
@@ -660,11 +662,11 @@ func publishUntil(conn *natsgo.Conn, stop <-chan struct{}, p *stalledPublishes) 
 		began := time.Now()
 		err := conn.Publish(stalledWriteSubject, payload)
 		lasted := time.Since(began)
-		p.returned.Add(1)
 		if err != nil {
 			p.err, p.lasted = err, lasted
 			return
 		}
+		p.returned.Add(1)
 	}
 }
 
