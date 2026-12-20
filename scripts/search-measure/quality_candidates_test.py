@@ -53,7 +53,6 @@ def _record(record_id, searched_at, *, caller_kind="user", source="/api/v1/searc
 class CandidatesTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.reads = []
         self.search_queries = []
         self.search_pages = []
         self.invalid_requests = []
@@ -143,7 +142,6 @@ class CandidatesTest(unittest.TestCase):
             def do_GET(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
-                fixture.reads.append(self.path)
                 parts = urlsplit(self.path)
                 prefix = f"/api/v1/issues/{ISSUE}/artifacts"
                 if parts.path == prefix:

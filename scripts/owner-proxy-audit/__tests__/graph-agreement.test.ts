@@ -59,7 +59,6 @@ function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void
 
 interface Run {
   code: number;
-  out: string[];
   /** The backtest's --work. */
   work: string;
 }
@@ -70,25 +69,22 @@ const BASE: FixtureCommit[] = [
   { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
 ];
 
-async function backtest(
-  extra: string[],
-  judge: (dir: string) => JudgeAnswer
-): Promise<Run & { report: string }> {
+async function backtest(judge: () => JudgeAnswer): Promise<Run & { report: string }> {
   const clone = directories("clone");
   fixtureClone(clone, directories("home"), BASE);
   const work = directories("work");
   const reference = join(work, "graph-items.md");
   writeFileSync(reference, "# Judging a graph item\n");
   const report = join(work, "report.md");
-  const run: Run = { code: 0, out: [], work: join(work, "run") };
+  const run: Run = { code: 0, work: join(work, "run") };
   const deps: AgreementDeps = {
     ctx: () => ctxStub,
     dispatchGet: dispatchGetStub,
     dispatchRead: packetDeps().dispatchRead,
     gh: ghTimeline,
-    judge: async (request) => judge(request.dir),
+    judge: async () => judge(),
     now: () => new Date("2026-12-01T00:00:00Z"),
-    out: (line) => run.out.push(line),
+    out: () => undefined,
   };
   run.code = await main(
     [
@@ -119,7 +115,6 @@ async function backtest(
       report,
       "--work",
       run.work,
-      ...extra,
     ],
     deps
   );
@@ -127,7 +122,7 @@ async function backtest(
 }
 
 test("the backtest leaves out an answer the judge's caller would refuse, and counts it apart", async () => {
-  const run = await backtest([], () => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }));
+  const run = await backtest(() => judgedAs({ verdict: "hand_on", act: {}, reason: "r" }));
   const report = readFileSync(run.report, "utf8");
 
   expect(run.code).toBe(2);
@@ -202,7 +197,7 @@ function entry(id: string, item: string, at: string): GraphEntry {
 
 async function runOutcome(
   entries: GraphEntry[],
-  since = "2026-11-01T00:00:00Z"
+  since: string
 ): Promise<{ code: number; out: string[] }> {
   const state = directories("state");
   writeFileSync(

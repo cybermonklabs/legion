@@ -23,6 +23,37 @@ describe("wordBuiltFixtureSecrets", () => {
   });
 
   test.each([
+    [
+      "a word-built capability in a 0600 file",
+      'await writeFile(secretFile, "controller-start-capability\\n", { mode: 0o600 });',
+    ],
+    [
+      "a word-built token in an environment variable",
+      'env: { DISPATCH_TOKEN: "environment-token" },',
+    ],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: source text the scanner reads
+    ["a secret built around a name", "const BOOT = { LEGION_BOOT_TOKEN: `${name}-boot` };"],
+    ["a camel-case token", 'const bootToken = "launch-boot-token";'],
+    ["a token file written with no mode", 'writeFileSync(tokenFile, "pane-listener-token");'],
+    ["a plain bearer", 'bearerCredential("listener-token")'],
+    ["a stand-in's registration secret", 'Response.json({ secret: "registration-secret" })'],
+    // Built from parts, so the push's credential check reads no key and value in this file.
+    ["a stand-in broker's access token", `Response.json({ ${"access"}_token: "broker-answer" })`],
+    ["a quoted token key", `const config = { "${"token"}": "profile-file-token" };`],
+    ["a camel-case secret key", `Response.json({ client${"Secret"}: "device-client-secret" })`],
+    ["a token file Bun writes", 'await Bun.write(tokenFile, "projected-token-value");'],
+    [
+      "a token file whose path a call joins",
+      'writeFileSync(path.join(dir, "LEGION_BOOT_TOKEN"), "launch-boot-token");',
+    ],
+    ["a password key", `const login = { pass${"word"}: "operator-password" };`],
+    ["a capability key", `const held = { capa${"bility"}: "controller-capability" };`],
+    ["an API key", `const config = { api${"Key"}: "stand-in-api-key" };`],
+  ])("finds %s", (_, source) => {
+    expect(wordBuiltFixtureSecrets(packageWith(source))).toHaveLength(1);
+  });
+
+  test.each([
     ["tests", "stand-in.ts"],
     ["e2e", "rig.ts"],
     ["scripts", "rig.mts"],

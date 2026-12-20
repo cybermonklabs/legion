@@ -10,8 +10,8 @@ import { fakeDispatchRead } from "./fake-dispatch-command";
 
 // step-models-check.sh against the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH.
 // The fake answers `dispatch steps --issue <KEY>` with that issue's records, lines of
-// testdata/step-models/printed-steps-16.txt. The daemon's log and the transcript are the other
-// files of testdata/step-models. Its README says how each file was made.
+// testdata/step-models/printed-steps-16.txt. testdata/step-models/README.md says how each file was
+// made.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");
 const dir = temporaryDirectory("step-models-check-test");

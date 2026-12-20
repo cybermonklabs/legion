@@ -25,14 +25,11 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
         status, body = self.server.answers.pop(0)
-        if status is None:
-            # Close the connection without an HTTP response.
-            return
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/unexpected")
         self.end_headers()
-        self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
+        self.wfile.write(json.dumps(body).encode())
 
     def log_message(self, *_args):
         pass
@@ -55,7 +52,6 @@ class RunnerTest(unittest.TestCase):
         self.bearer.write_text("stand-in-token\n", encoding="utf-8")
         self.meta = {"meta": {"version": 2}}
         self.a = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
-        self.b = {"id": "Q2", "text": "a box", "filters": {}}
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)

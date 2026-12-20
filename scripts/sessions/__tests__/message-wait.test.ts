@@ -343,24 +343,22 @@ interface Run {
 }
 
 /**
- * One run of the script over a store, the main one unless `dsnFile` names another. Every run
- * names SESSION_ARCHIVE itself, the empty string where it names no archive: a machine that runs
- * this suite can carry an archive of its own in that variable, and a run that inherited one would
- * measure something else. A run still going after `killAfterMs` is killed, so one that hangs
- * fails its test by what it printed rather than holding the suite.
+ * One run of the script over the main store. Every run names SESSION_ARCHIVE itself, the empty
+ * string where it names no archive: a machine that runs this suite can carry an archive of its own
+ * in that variable, and a run that inherited one would measure something else. A run still going
+ * after 60 s is killed, so one that hangs fails its test by what it printed rather than holding
+ * the suite.
  */
 const measured = async (
   since: string,
   archived = "",
-  env: Record<string, string> = {},
-  dsnFile = DSN_FILE,
-  killAfterMs = 60_000
+  env: Record<string, string> = {}
 ): Promise<Run> => {
-  const child = Bun.spawn(["bun", SCRIPT, "--since", since, "--dsn-file", dsnFile], {
+  const child = Bun.spawn(["bun", SCRIPT, "--since", since, "--dsn-file", DSN_FILE], {
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, SESSION_ARCHIVE: archived, ...env },
-    timeout: killAfterMs,
+    timeout: 60_000,
   });
   const [stdout, failures, exited] = await Promise.all([
     new Response(child.stdout).text(),
@@ -411,15 +409,17 @@ let stderr = "";
 let printed: readonly string[] = [];
 /**
  * The runs over a window that reaches the archive: the store holding every archived session's
- * rows; ARCHIVED's and ABSOLUTE's rows deleted and the archive named as a directory; and the same
+ * rows; ARCHIVED's and ABSOLUTE's rows deleted and the archive named as a directory; the same
  * read through the stand-in bucket, which is the read a pod makes, with every proxy variable
- * naming the canary, with the requests the stand-in took and the connections the canary took.
+ * naming the canary, with the requests the stand-in took and the connections the canary took; and
+ * those rows deleted with no archive named, the control.
  */
 let withRows: Run;
 let fromArchive: Run;
 let throughProxy: Run;
 let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
+let withoutArchive: Run;
 
 beforeAll(async () => {
   await admin.unsafe(`create database ${DATABASE} strategy file_copy`);
@@ -473,6 +473,7 @@ beforeAll(async () => {
   });
   proxyRequests = stand.requests.slice(from);
   canaryConnections = canary.connections();
+  withoutArchive = await measured(ARCHIVE_WINDOW);
 
   ({ code, stderr, printed } = await measured("24h"));
 }, 120_000);
@@ -566,6 +567,17 @@ test("a window past 14 days reads the archive, and reads the same with those row
     expect(withRows.printed).toContain(wanted);
   }
   expect(fromArchive.printed).toEqual(withRows.printed);
+});
+
+// The control of the comparison above, over the same store with the same rows deleted: with no
+// archive named the deleted sessions are on no line and in no count, so the archive read is what
+// put them in the run above, and a run that read nothing of the archive cannot pass that test.
+test("with no archive named, the deleted sessions are in no line and in no count", () => {
+  ran(withoutArchive);
+  expect(withoutArchive.printed[0]).toBe(scopeLine(FIXTURES.length + 1, WITH_ARRIVALS + 1));
+  expect(withoutArchive.printed).not.toContain(ARCHIVED_LINE);
+  expect(withoutArchive.printed).not.toContain(ABSOLUTE_LINE);
+  expect(withoutArchive.printed).toContain(REVISED_LINE);
 });
 
 // The metadata server's answer is the pod's token, and every request to a loopback double carries

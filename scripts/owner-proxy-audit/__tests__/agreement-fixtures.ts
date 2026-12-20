@@ -20,7 +20,7 @@ export function recordText(fields: Fields): string {
   const lines = [
     "---",
     "type: question",
-    `title: ${JSON.stringify("Does Ada Lovelace review acme/graph#4?")}`,
+    'title: "Does Ada Lovelace review acme/graph#4?"',
     `status: ${fields.status}`,
     "owner: unassigned",
     "waiting_on:",

@@ -36,7 +36,7 @@ export interface Deadline {
  * the declared guard, that worker value, not the preload's `setDefaultTimeout`, would set these
  * waits' deadline.
  */
-function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
+function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
@@ -86,8 +86,8 @@ function ownCommandLine(): string[] {
  * reloads the preload, so the declaration reaches them all. A `--parallel` run of a single file
  * takes no worker and so keeps the non-parallel behaviour.
  */
-export function isParallelWorker(args: readonly string[] = ownCommandLine()): boolean {
-  return args.includes("--test-worker");
+export function isParallelWorker(): boolean {
+  return ownCommandLine().includes("--test-worker");
 }
 
 let runner: Runner | undefined;
