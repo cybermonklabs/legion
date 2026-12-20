@@ -232,26 +232,21 @@ proof=$run_evidence/base-retries/proof.log
 [ "$case_status" -ne 0 ] || fail "the build of $base_sha passed every step, so this proof tells it from this checkout in nothing"
 grep -q '^== crit-row-unread$' "$proof" 2>/dev/null ||
   fail "the build of $base_sha reached no step crit-row-unread: it failed before its proof; see $run_evidence/base-retries/transcript.log"
-line=$(grep -m1 -E '^FAIL crit-row-unread at ' "$proof") ||
-  fail "crit-row-unread passed over $base_sha; it was to fail at row-4-attempts"
-case "$line" in
-  "FAIL crit-row-unread at row-4-attempts ("*) ;;
-  *) fail "crit-row-unread failed over $base_sha elsewhere than at row-4-attempts: $line" ;;
-esac
-attempts=$(grep -m1 -oE 'row-4-attempts: row [0-9]+ has [0-9]+ attempts' "$proof" | awk '{print $(NF-1)}') ||
-  fail "the failure at row-4-attempts names no count of attempts; see $proof"
-[ "$attempts" -ge 3 ] || fail "row 4 has $attempts attempts over $base_sha, want 3 or more: the base did not retry it with no end"
-note "$line: row 4 has $attempts attempts"
-line=$(grep -m1 -E '^FAIL unknown-field-runs at ' "$proof") ||
-  fail "unknown-field-runs passed over $base_sha; it was to fail at row-7-runs"
-case "$line" in
-  "FAIL unknown-field-runs at row-7-runs ("*) ;;
-  *) fail "unknown-field-runs failed over $base_sha elsewhere than at row-7-runs: $line" ;;
-esac
-attempts=$(grep -m1 -oE 'row-7-runs: row [0-9]+ stands with [0-9]+ attempts' "$proof" | awk '{print $(NF-1)}') ||
-  fail "the failure at row-7-runs names no count of attempts; see $proof"
-[ "$attempts" -ge 3 ] || fail "row 7 has $attempts attempts over $base_sha, want 3 or more: the base did not retry it with no end"
-note "$line: row 7 has $attempts attempts"
+for expected in 'crit-row-unread row-4-attempts' 'unknown-field-runs row-7-runs'; do
+  step=${expected% *}
+  assertion=${expected#* }
+  line=$(grep -m1 -E "^FAIL $step at " "$proof") ||
+    fail "$step passed over $base_sha; it was to fail at $assertion"
+  case "$line" in
+    "FAIL $step at $assertion ("*) ;;
+    *) fail "$step failed over $base_sha elsewhere than at $assertion: $line" ;;
+  esac
+  attempts=$(grep -m1 -oE "$assertion: row [0-9]+ [a-z ]+ [0-9]+ attempts" "$proof" | awk '{print $(NF-1)}') ||
+    fail "the failure at $assertion names no count of attempts; see $proof"
+  [ "$attempts" -ge 3 ] ||
+    fail "$assertion has $attempts attempts over $base_sha, want 3 or more: the base did not retry the row with no end"
+  note "$line: $attempts attempts"
+done
 as_it_came=$(grep -E '^(ok|FAIL) ' "$proof" | grep -v -E '^(ok|FAIL) (crit-row-unread|unknown-field-runs) ' || true)
 while IFS= read -r came; do
   [ -z "$came" ] || note "as it came: $came"
