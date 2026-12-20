@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -1110,12 +1111,12 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	letGo := sync.OnceFunc(func() { _ = hold.Close() })
 	t.Cleanup(letGo)
 	stub := filepath.Join(dir, "upload-pack")
-	script := fmt.Sprintf("#!/bin/sh\n: > '%s'\nread -r line < '%s'\n: > '%s'\nexit 1\n", started, fifo, ended)
+	script := fmt.Sprintf("#!/bin/sh\n: > %s\nread -r line < %s\n: > %s\nexit 1\n", shellword.Word(started), shellword.Word(fifo), shellword.Word(ended))
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(gitDir, "o", "r")
-	o.Git(t, clone, "config", "remote.origin.uploadpack", stub)
+	o.Git(t, clone, "config", "remote.origin.uploadpack", shellword.Word(stub))
 	mergeTrees := func() int64 {
 		st, _ := conflicts.Stats(h, "o/r")
 		return st.Git["merge-tree"].Calls
