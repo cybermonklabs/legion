@@ -10,15 +10,17 @@ import (
 
 // A check run's external_id and the digest of its whole output are kept and read back on the head:
 // a delivery stores both, and its output's digest covers output.text, which the record does not
-// keep; a delivery without an external_id member keeps the stored one (plan D4); a delivery with
-// another output replaces the digest. Mutant: the digest taken of the cut output the row stores (the
-// stored digest differs from the whole output's; fails).
+// keep; a newer state without an external_id member keeps the stored one (plan D4), and with
+// another output replaces the digest. Mutants: the digest taken of the cut output the row stores
+// (the stored digest differs from the whole output's; fails); external_id cleared when the member
+// is absent (fails).
 func TestARunKeepsItsExternalIDAndTheDigestOfItsWholeOutput(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	run := newTestRun(9101)
 	output := map[string]any{"title": "Lint", "summary": "3 warnings", "text": strings.Repeat("t", 5000), "annotations_count": 3}
-	apply(t, pool, delivery(t, recorded(t, "completed", run, func(_, checkRun map[string]any) {
+	apply(t, pool, delivery(t, recorded(t, "created", run, func(b, checkRun map[string]any) {
+		withStatus("in_progress", nil, nil)(b, checkRun)
 		checkRun["external_id"] = run.sha + ":7"
 		checkRun["output"] = output
 	}), 10))
@@ -43,7 +45,8 @@ func TestARunKeepsItsExternalIDAndTheDigestOfItsWholeOutput(t *testing.T) {
 		t.Fatalf("the head reads facts %+v, want external_id %q and digest %q", facts, run.sha+":7", want)
 	}
 
-	apply(t, pool, delivery(t, recorded(t, "completed", run, func(_, checkRun map[string]any) {
+	apply(t, pool, delivery(t, recorded(t, "completed", run, func(b, checkRun map[string]any) {
+		withStatus("completed", "success", completedAt)(b, checkRun)
 		delete(checkRun, "external_id")
 		checkRun["output"] = map[string]any{"title": "Lint", "summary": "clean"}
 	}), 11))
