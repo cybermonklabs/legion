@@ -4,6 +4,7 @@ go_library(
     name = "workflowstore",
     srcs = [
         "acceptance.go",
+        "attestations.go",
         "plans.go",
         "read.go",
         "workflowstore.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
@@ -26,11 +28,13 @@ go_test(
     name = "workflowstore_test",
     timeout = "long",  # keep
     srcs = [
+        "attestations_test.go",
         "commits_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
         "plans_signal_test.go",
         "plans_test.go",
+        "pull_request_test.go",
         "rating_test.go",
         "runs_signal_test.go",
         "workflowstore_test.go",
