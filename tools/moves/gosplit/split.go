@@ -429,9 +429,10 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 	return u
 }
 
-// namedEmbeds refuses each //go:embed directive that a part takes where the file imports embed by
-// name, not blank, and the part selects nothing from embed: the part would need the blank import
-// of embed, which the file's own import line, which the join rebuilds, does not hold.
+// namedEmbeds refuses each //go:embed directive that a part, or the skeleton, holds where the file
+// imports embed by name, not blank, and that file selects nothing from embed: the file would need
+// the blank import of embed, which the shared file's own import line, which the join rebuilds, does
+// not hold.
 func (f *sharedFile) namedEmbeds(u importUse) []string {
 	var named []int
 	for i, s := range f.specs {
@@ -442,11 +443,19 @@ func (f *sharedFile) namedEmbeds(u importUse) []string {
 			named = append(named, i)
 		}
 	}
+	if len(named) == 0 {
+		return nil
+	}
 	var problems []string
 	for _, d := range u.directives {
-		if len(named) > 0 && d.part != "-" && !slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
-			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that part %s takes, where the file imports embed by name, not blank: a part that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, d.line+1, d.part))
+		if slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
+			continue
 		}
+		holder := "part " + d.part + " takes"
+		if d.part == "-" {
+			holder = "the skeleton keeps"
+		}
+		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that %s, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, d.line+1, holder))
 	}
 	return problems
 }

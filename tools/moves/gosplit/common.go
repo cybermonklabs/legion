@@ -19,9 +19,9 @@ import (
 )
 
 // run runs the program named command: it reads -local, the table and the shared path from the
-// command line and its input, which a failure names, from standard input, and writes what program
-// makes of them on standard output, or fails, naming every problem.
-func run(program func(input []byte, rows []row, shared, local string) ([]byte, []string), input string) {
+// command line and its input, which a failure names as what, from standard input, and writes what
+// program makes of them on standard output, or fails, naming every problem.
+func run(program func(input []byte, rows []row, shared, local string) ([]byte, []string), what string) {
 	local := flag.String("local", "", "the module path prefix whose imports form the last import group")
 	flag.Parse()
 	if flag.NArg() != 2 {
@@ -29,7 +29,7 @@ func run(program func(input []byte, rows []row, shared, local string) ([]byte, [
 	}
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		fail("read " + input + ": " + err.Error())
+		fail("read " + what + ": " + err.Error())
 	}
 	rows, problems := readTable(flag.Arg(0))
 	out, more := program(data, rows, flag.Arg(1), *local)

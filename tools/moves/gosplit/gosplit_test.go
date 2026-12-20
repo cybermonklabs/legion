@@ -797,7 +797,12 @@ func TestSplitRefuses(t *testing.T) {
 			src: "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
 				"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
 			table: "v.go Version",
-			says:  []string{`pkg/model/model.go:14: a //go:embed directive that part v.go takes, where the file imports embed by name, not blank: a part that selects nothing from embed needs _ "embed"`}},
+			says:  []string{`pkg/model/model.go:14: a //go:embed directive that part v.go takes, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
+		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use",
+			src: "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
+				"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
+			table: "v.go Files\n- Version",
+			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
 			says: []string{`pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 4 holds "\t\"os\"", and the canonical form holds "\t\"fmt\"" there`}},
 		{name: "an import with no parentheses", src: "package model\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint()\n", table: "a.go A",
