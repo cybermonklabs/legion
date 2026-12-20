@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // NATSServicesVariable is the setting ParseNATSServices reads.
@@ -48,8 +49,9 @@ type NATSServiceKind string
 // (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. A
 // client asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for every other
 // kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry
-// of another kind. Each kind's string is natsgrant's name for it, which the account layout places
-// identities by, so a kind has one spelling.
+// of another kind; the operator entry is also asked for by the hold's census user and each store
+// account's operator user (Users). Each kind's string is natsgrant's name for it, which the account
+// layout places identities by, so a kind has one spelling.
 const (
 	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
 	NATSListener          NATSServiceKind = natsgrant.KindListener
@@ -122,13 +124,24 @@ func (s NATSService) Name() string {
 }
 
 // User is the CONNECT user a client sends with its platform token to ask for this entry
-// (natscallout.decideService): natscred.StepDownUser for a stepdown entry, and
-// natscred.ServiceUser for an entry of every other kind.
+// (natscallout.decideService) when it has one user: natscred.StepDownUser for a stepdown entry,
+// and natscred.ServiceUser for an entry of every other kind, the operator's first user.
 func (s NATSService) User() string {
 	if s.Kind == NATSStepDown {
 		return natscred.StepDownUser
 	}
 	return natscred.ServiceUser
+}
+
+// Users are every CONNECT user that asks for this entry: for the operator entry, natscred.ServiceUser
+// as with no layout step, the hold's census user (natscred.HoldCensusUser) and the operator user of
+// each store account of each layout step (natslayout.OperatorUsers), each of which the auth service
+// admits only while the writer hold is held; for an entry of every other kind, User alone.
+func (s NATSService) Users() []string {
+	if s.Kind == NATSOperator {
+		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+	}
+	return []string{s.User()}
 }
 
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
@@ -175,10 +188,11 @@ const (
 // namespace's default account, a Google default or service-agent account); the issuer names the
 // account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
 // google: entry, and any while that list is one bare URL or unset); and an account given twice for
-// one CONNECT user (User), since one account connects as one service for each user: two stepdown
-// entries of one account, or two of one account of other kinds, naming both. An account may hold
-// one stepdown entry beside one entry of another kind, the user telling them apart. A deployment
-// may list more than one jsread entry and more than one stepdown entry, each its own account.
+// one CONNECT user (Users), since one account connects as one service for each user: two stepdown
+// entries of one account, or two of one account of other kinds, the operator's among them, naming
+// both. An account may hold one stepdown entry beside one entry of another kind, the user telling
+// them apart. A deployment may list more than one jsread entry and more than one stepdown entry,
+// each its own account.
 func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
@@ -189,14 +203,18 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if err != nil {
 			return nil, err
 		}
-		key := asked{entry.User(), entry.Account.Address}
-		if other, twice := seen[key]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
+		users := entry.Users()
+		for _, user := range users {
+			if other, twice := seen[asked{user, entry.Account.Address}]; twice {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, user)
+			}
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[key] = text
+		for _, user := range users {
+			seen[asked{user, entry.Account.Address}] = text
+		}
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}

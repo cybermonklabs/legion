@@ -10,9 +10,13 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 GO_LIST = [
     "TestEveryAdmittedKindIsDeniedTheBarriers",
     "TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth",
+    "TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount",
+    "TestEveryPlacedKindIsAKindCipherKnows",
     "TestNoAdmittedKindPublishesACatchupSession",
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheGrantPackagesLinkNoNatsServer",
+    "TestWithNoTagEveryUserIsPlacedAsOnMain",
 ]
 
 _HUB_TIMEOUT = _STORM + [
@@ -30,6 +34,7 @@ go_library(
         "holdview.go",
         "hubclock.go",
         "metrics.go",
+        "placement.go",
         "report.go",
         "scope.go",
         "tokens.go",
@@ -52,6 +57,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -70,6 +76,7 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "deps_test.go",
         "drops_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
@@ -87,6 +94,7 @@ go_test(
         "operator_unknown_test.go",
         "ossv_find_test.go",
         "parallel_rule_test.go",
+        "placement_test.go",
         "proof_frontier_test.go",
         "publishers_test.go",
         "queue_test.go",
@@ -158,6 +166,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -201,6 +210,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -244,6 +254,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -287,6 +298,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -330,6 +342,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -373,6 +386,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -416,6 +430,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -459,6 +474,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -502,6 +518,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -545,6 +562,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -588,6 +606,7 @@ go_test(
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
             "//packages/envoy/testcheckout",
             "//packages/envoy/testparallel",
             "//packages/envoy/testpool",
@@ -695,10 +714,14 @@ go_test_part(
     ],
 )
 
-# The sources natscallout_go_list_test's go list reads: config's and natsgrant's, which
-# natscallout imports.
+# The sources natscallout_go_list_test's go list reads: natscallout's and those of the packages it
+# imports, config's, natsgrant's and natslayout's among them, and natslayout/reviewed's, which it
+# does not import and whose dependencies TestTheGrantPackagesLinkNoNatsServer lists.
 # keep
 go_srcs(
     name = "go_list_go_srcs",
-    deps = [":natscallout"],
+    deps = [
+        ":natscallout",
+        "//packages/envoy/natslayout/reviewed",
+    ],
 )

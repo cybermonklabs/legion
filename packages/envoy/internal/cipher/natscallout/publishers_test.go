@@ -132,18 +132,22 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// admittedServiceGrants applies scopeGrant and guard to the service's broadest grant for each
-// kind, and each grant of the operator's hold phases.
+// reviewedProject is the project the reviewed supported operations (natslayout/reviewed) name in a
+// proof-frontier durable, the project admittedServiceGrants builds that kind's grant for.
+const reviewedProject = "PROJ"
+
+// admittedServiceGrants applies scopeGrant and guard, in the configured account, to the service's
+// broadest grant for each kind, and each grant of the operator's hold phases.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
 	} else if kind == config.NATSProofFrontier {
-		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{"EXAMPLE"}
+		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
 	}
 	var admitted []natsgrant.Permissions
 	admit := func(entry config.NATSService, grant natsgrant.Permissions) {
-		if scoped, err := scopeGrant(entry, grant); err == nil && guard(scoped) == nil {
+		if scoped, err := scopeGrant(entry, grant); err == nil && guard(config.GlobalNATSAccount, Decision{Grant: scoped}) == nil {
 			admitted = append(admitted, scoped)
 		}
 	}
@@ -210,7 +214,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-	wantSession := guard(session) == nil && publishesNotifications(session)
+	wantSession := guard(config.GlobalNATSAccount, Decision{Grant: session}) == nil && publishesNotifications(session)
 	wantJSON, err := json.Marshal(calloutPublishers{Kinds: want, Session: &wantSession})
 	require.NoError(t, err)
 

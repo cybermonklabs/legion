@@ -358,7 +358,7 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 			grant, err := scopeGrant(entry, serviceGrant(entry))
 			require.NoError(t, err)
 			require.Equal(t, natsgrant.Permissions{}, grant)
-			refusal := guard(grant)
+			refusal := guard(config.GlobalNATSAccount, Decision{Grant: grant})
 			require.NotNil(t, refusal)
 			require.Equal(t, labelOpenDirection, refusal.Label)
 		})
@@ -619,7 +619,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
 			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(decision.Grant))
+			require.Nil(t, guard(config.GlobalNATSAccount, decision))
 		})
 	}
 }
@@ -650,7 +650,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, grant.PublishDeny)
-	require.Nil(t, guard(grant))
+	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
 }
 
 // An edge listener's entry whose projects natsgrant.Edge refuses - one config.ParseNATSServices would not
@@ -660,7 +660,7 @@ func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 	t.Parallel()
 	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
 	require.Equal(t, natsgrant.Permissions{}, grant)
-	refused := guard(grant)
+	refused := guard(config.GlobalNATSAccount, Decision{Grant: grant})
 	require.NotNil(t, refused)
 	require.Equal(t, labelOpenDirection, refused.Label)
 }

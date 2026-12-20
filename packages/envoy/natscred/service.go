@@ -42,6 +42,22 @@ const HoldCensusUser = "hold-census"
 // hold row reads held, in that account.
 const OperatorUserPrefix = "operator-"
 
+// IsServiceUser reports whether user is a CONNECT user that a service presents beside its
+// platform identity token: ServiceUser, StepDownUser, HoldCensusUser, or OperatorUserPrefix and
+// one account word of lower-case letters, digits and '_'. Every other user is no service's, so the
+// auth service reads no platform token beside it. Which entry a user asks for, and whether a step
+// declares the store account an operator user names, is the auth service's to decide.
+func IsServiceUser(user string) bool {
+	switch user {
+	case ServiceUser, StepDownUser, HoldCensusUser:
+		return true
+	}
+	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
+	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+	})
+}
+
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
 // projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity
