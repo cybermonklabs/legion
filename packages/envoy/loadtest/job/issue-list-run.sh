@@ -2271,7 +2271,7 @@ run_sql_explain() {
   fills_done "${fills_v2[@]}"
   logged sql-reset "$lt/stack.sh" reset "$out/sql-dispatch.log" || fail "stack.sh reset before the SQL failed (sql-reset.log)"
   mkdir -p "$out/sql"
-  stack_psql dispatch -c 'select version()' -c 'show lc_collate' >"$out/sql/database.txt" || fail "could not read the stack's database"
+  stack_psql dispatch -c 'select version()' -c "select 'datlocprovider=' || datlocprovider::text || ' datcollate=' || datcollate from pg_database where datname = current_database()" >"$out/sql/database.txt" || fail "could not read the stack's database"
   for f in "$src/packages/envoy/loadtest/job/scratch-sql"/*.sql; do
     name=$(basename -- "$f" .sql)
     stack_psql dispatch -f "$f" >"$out/sql/$name.out" 2>"$out/sql/$name.err" || {
