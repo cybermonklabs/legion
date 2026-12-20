@@ -45,13 +45,16 @@ var tunings = struct {
 // variables it replaces. Set its durations, createDurable and log before the intakes start; its
 // atomics at any time.
 //
-// It holds one value production's does not: callWait is no bound (math.MaxInt64), so every call
+// It holds two values production's does not. callWait is no bound (math.MaxInt64), so every call
 // to NATS a test's intake makes is waited for whatever its time (callNATS), and no row depends on a
 // timer of callNATS: on the real clock a loaded machine could have the wait fire before the call
 // answered, and on an intake's own fake a move made for another timer once did
 // (intakeTuning.callClock). A row that asserts the give-up sets production's callWait and a fake
 // call clock of its own (fakeCallClock), as INFRA-3149 ruled
-// (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
+// (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192). takeIdle is zero, which
+// turns off the take's idle-transaction bound (duty.HoldOptions.TakeIdle): a take a loaded machine
+// pauses between its statements must not fail a row that does not target that bound. A row that
+// targets it sets takeIdle back to nil.
 func tuningFor(t testing.TB) *intakeTuning {
 	tunings.Lock()
 	defer tunings.Unlock()
@@ -61,6 +64,7 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
+	tuning.takeIdle = &takeIdleOff
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {
@@ -91,6 +95,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
 		log:                     from.log,
+		takeIdle:                from.takeIdle,
 	}
 	to.callWait.Store(from.callWait.Load())
 	to.drainWait.Store(from.drainWait.Load())

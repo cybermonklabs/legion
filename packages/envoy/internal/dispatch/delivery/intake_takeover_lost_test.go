@@ -306,8 +306,9 @@ func readsFrom(reads []holdRead, at time.Time) string {
 // holdReads is a standby's lease pool that notes each of its reads of its durable's hold, the one
 // statement it sends through QueryRow (duty.HoldToken), as a holdRead. A read that goes out while
 // fail reports true fails as a cut-off process's read does (cutOffRow). A read sent inside the
-// window holdUntil sets waits until that window ends, and goes to Postgres then. It notes each
-// statement it sends through Exec too, which while it holds no hold is its take (duty.TryHold).
+// window holdUntil sets waits until that window ends, and goes to Postgres then. It opens the take's
+// transaction through BeginTx and notes the take's insert through that transaction's Exec
+// (notedTakeTx), which while it holds no hold is its take (duty.TryHold).
 type holdReads struct {
 	DurableLeases
 
@@ -351,8 +352,8 @@ type holdRead struct {
 	err             error
 }
 
-// leaseExec is one statement a process sent through its lease pool's Exec, as that pool notes it
-// (holdReads.Exec).
+// leaseExec is one statement a process sent through its take transaction's Exec, as the pool notes
+// it (notedTakeTx.Exec).
 type leaseExec struct {
 	rows int64
 	err  error

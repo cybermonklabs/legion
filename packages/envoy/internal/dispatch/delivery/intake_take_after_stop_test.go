@@ -166,7 +166,6 @@ func startIntakeWithHeldTake(t *testing.T, loseAnswer bool) (leases *lateTake, p
 	leases.loseAnswer = loseAnswer
 	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
-	durable.takeIdle = &takeIdleOff
 	run, cancel := context.WithCancel(ctx)
 	ending := make(chan struct{})
 	go func() {
@@ -260,7 +259,6 @@ func TestAnIntakeRetriesAnUnansweredTakesFailedLapseBeforeStandingBy(t *testing.
 	leases := &failFirstLapse{lateTake: held}
 	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
-	durable.takeIdle = &takeIdleOff
 	done := make(chan struct{})
 	go func() { durable.takeHold(ctx); close(done) }()
 	testwait.Receive(t, "the take to reach the database", held.reached)
@@ -296,7 +294,6 @@ func TestAnIntakeStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	tuning.attempted.Store(&hook)
 	durable := newHeldDurable(tuning, client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
-	durable.takeIdle = &takeIdleOff
 	ctx, cancel := context.WithCancel(parent)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); durable.run(ctx) }()

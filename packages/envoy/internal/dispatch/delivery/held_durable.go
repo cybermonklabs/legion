@@ -301,10 +301,6 @@ type heldDurable struct {
 	// the database's clock either way: the hold's row lapses intakeHoldTTL after its last renewal on
 	// the database's now() (duty.TryHold), which no Go clock moves.
 	holdClock clock.Clock
-	// takeIdle, when set, overrides the take's idle-transaction bound (duty.HoldOptions.TakeIdle).
-	// Production leaves it nil. A test that holds the take open across its own steps sets it to a
-	// zero duration, so the bound it does not target cannot end the take on a loaded machine.
-	takeIdle *time.Duration
 
 	mu sync.Mutex
 	// delivering is the latest subscription subscribe made, which StopDelivering stops.
@@ -580,7 +576,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
 		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, Logger: d.tuning.log,
-		Clock: d.holdClock, TakeIdle: d.takeIdle,
+		Clock: d.holdClock, TakeIdle: d.tuning.takeIdle,
 	})
 	if err != nil {
 		d.unsettled.Record(err)
@@ -589,7 +585,6 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		}
 		return 0
 	}
-	d.unsettled.Record(nil)
 	if hold == nil {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return 0

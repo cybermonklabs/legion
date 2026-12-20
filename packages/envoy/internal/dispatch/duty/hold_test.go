@@ -29,6 +29,10 @@ const holdName = "dispatch-outbox"
 // (duty.HoldOptions.TakeIdle), so the test cannot fail on a loaded machine for that reason.
 var takeIdleOff time.Duration
 
+// takeIdleShort is a short idle-transaction bound for the one test that targets it, so it fires
+// quickly without a long wait. The test runs alone (duty/BUILD.bazel ALONE).
+var takeIdleShort = 100 * time.Millisecond
+
 // mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
 // released when the test ends. It turns the take's idle-transaction bound off unless the caller
 // set one, since no caller of this helper targets that bound (duty.HoldOptions.TakeIdle).
