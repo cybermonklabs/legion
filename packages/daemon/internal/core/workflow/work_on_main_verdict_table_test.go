@@ -482,3 +482,40 @@ func TestEachStepsAgentIsToldOnceOfItsFailOfWorkOnMain(t *testing.T) {
 		t.Errorf("m after both fails stands at %d, %s; want past its review at 3, done", m.At, m.State)
 	}
 }
+
+// The ProgressCloseSettle guard (Lean copy): a review of a task whose own work is on main, waiting at
+// its gate with a completed reviewer row that GitHub requested changes on, is MOVED ON by the settle,
+// not held as a stall. The settle's `rejected` is false there (verdictOf gives no fail, and the
+// request decides nothing of work on main), and the review-stall at settleAttestations is guarded by
+// `!onMain(t)`, so an on-main task falls through to moveOn. So the copy's stall set does not widen for
+// this state: it proves progress by a frame fact, and the documented stall stays as it is. Both an
+// implementing task (m, review is its last step) and an attester (c reviews a, a done) move on.
+//
+// The fault it catches is the settle holding a review of work on main as a stall, which would be a new
+// Go stall from this PR's settle change — a defect to fix in the Go, not an exclusion to widen in the
+// copy.
+func TestTheSettleMovesAReviewOfWorkOnMainWithARequestForChanges(t *testing.T) {
+	t.Parallel()
+	moved := func(s State, effects []Effect, task string) bool {
+		x, _ := taskOf(s.Tasks, task)
+		ended := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Task == task })
+		return ended && x.Wait != WaitAttestation
+	}
+	line := []LineStep{msImplStep("i"), msReviewStep}
+	m := msWaitingAt("m", line, 2, "m1",
+		Row{Task: "m", Place: 2, Role: Reviewer, Claim: "v", Commit: "m1", Record: "rec-rev", Completed: 250,
+			Decision: msDecision(DecisionChangesRequested, "m1")})
+	if got, effects := Step(m, NewSettle(300)); !moved(got, effects, "m") {
+		x, _ := taskOf(got.Tasks, "m")
+		t.Fatalf("the settle left the implementing task m at %+v with effects %+v; want it moved on, not stalled on the request", x, effects)
+	}
+	c := with(msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil), func(s *State) {
+		s.Tasks[0].State = TaskDone
+		s.Tasks[1].Wait = WaitAttestation
+		s.Rows[0].Commit, s.Rows[0].Record, s.Rows[0].Completed = "c1", "rec-rev", 250
+	})
+	if got, effects := Step(onMainFact(c, true, "c"), NewSettle(300)); !moved(got, effects, "c") {
+		x, _ := taskOf(got.Tasks, "c")
+		t.Fatalf("the settle left the attester c at %+v with effects %+v; want it moved on, not stalled on the request", x, effects)
+	}
+}
