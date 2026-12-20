@@ -11,7 +11,7 @@
   a cursor with the right event and another time answers 409 `ANSWERS_CURSOR_STALE`;
   `after` beside `max_chars` answers 400 `INVALID_QUERY`;
   and, for each step's reads after a cursor, the least `db_ms` of the server's access-log lines is under the least of the full read's.
-  Run against a build without the cursor (`DISPATCH_BIN`), the run fails at its full read, which is the proof's negative control
+  Run against a build without the cursor (`DISPATCH_BIN`), the run fails at its full read, which is the proof's negative control.
 
 ```sh
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

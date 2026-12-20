@@ -3,6 +3,7 @@ package sessionanswers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -102,22 +103,6 @@ func (f *answersFixture) requireChanged(t *testing.T, session string, changed []
 	if !slices.Equal(got, wanted) {
 		t.Errorf("the after read names %v changed, want %v", got, wanted)
 	}
-}
-
-func compareRefs(a, b model.SessionAnswerRef) int {
-	if a.Kind != b.Kind {
-		if a.Kind < b.Kind {
-			return -1
-		}
-		return 1
-	}
-	switch {
-	case a.ID < b.ID:
-		return -1
-	case a.ID > b.ID:
-		return 1
-	}
-	return 0
 }
 
 // askNamed is the fixture's ask whose question is question.
@@ -313,6 +298,36 @@ func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
 	}
 }
 
+// What an agent writes can reach the reader through a delivery source and still be in no list of
+// the reader's, since a full read renders a person's words alone: an agent's comment that mentions
+// the reader and an agent's message aimed at the reader, each written and delivered after the
+// cursor, are named neither changed nor removed by the after read, as no full read renders them.
+func TestAnAfterReadNamesNoAgentsWordsRemoved(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	at := time.Now()
+	agent := model.Actor{Kind: "session", ID: answersAsker}
+	comment := f.comment(fixtureComment{issue: "AN-2", author: agent, body: "@session-reader, the pool is resized.", at: at})
+	f.commentCreated(comment, roleTopic)
+	f.commentDelivery(comment, answersReader, "sent", at)
+	reader := answersReader
+	f.event(comment.owner, "comment.delivery", agent, model.CommentDeliveryEventPayload{
+		CommentID: comment.ID, Target: "session:" + answersReader, Attempt: 1, Delivery: "steer", SessionID: &reader, State: "sent",
+	}, at)
+	target := "session:" + answersReader
+	message := f.message(fixtureMessage{author: agent, body: "Resize the pool.", target: &target, at: at})
+	f.messageCreated(message)
+	f.messageDelivery(message, answersReader, "steer", "sent", at)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Fatalf("the after read names %v changed and %v removed, want neither the agent's comment %s nor its message %s",
+			change.Changed, change.Removed, comment.ID, message.ID)
+	}
+}
+
 // A cursor round-trips: the cursor a position writes parses back to that position, with and
 // without an unsettled publication, and a text no position writes is refused.
 func TestACursorParsesBackToItsPosition(t *testing.T) {
@@ -337,7 +352,8 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 
 // touchedItemIndexes are the indexes an after read's render may read events through: each kind's
 // index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// session's failed receipts (failed_receipt_ids).
+// session's failed receipts (failed_receipt_ids). The comment arm's type matches
+// events_comment_state's predicate as well as events_comment_created_id's, so it may take either.
 var touchedItemIndexes = []string{
 	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
 	"events_session_failed_message_deliveries",
@@ -394,10 +410,10 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 		arguments       []any
 		control         bool
 	}{
-		{"an after read's render", changed, touched, false},
-		{"an after read's render with command outcomes", commandChanged, touched, false},
-		{"an after read's reach", reached, touched, false},
-		{"an after read's reach with command outcomes", commandReached, touched, false},
+		{"an after read's render", renderQuery, touched, false},
+		{"an after read's render with command outcomes", commandRenderQuery, touched, false},
+		{"an after read's reach", reachQuery, touched, false},
+		{"an after read's reach with command outcomes", commandReachQuery, touched, false},
 		{"the full read", query, full, true},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
@@ -443,7 +459,7 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 			t.Fatalf("after read %d names %v changed, want the edited comment", read+1, change.Changed)
 		}
 	}
-	for name, statement := range map[string]string{"the render": changed, "the reach": reached} {
+	for name, statement := range map[string]string{"the render": renderQuery, "the reach": reachQuery} {
 		var generic, custom int64
 		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
 			statement).Scan(&generic, &custom); err != nil {
@@ -452,5 +468,23 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 		if generic != 2 || custom != 0 {
 			t.Errorf("two after reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
 		}
+	}
+}
+
+// An after read walks at most maxAfterEvents event ids past its cursor: with the horizon that far
+// past the cursor it reads, and one id further it refuses the cursor as stale, so the caller reads
+// the whole list rather than the log since the cursor.
+func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	cursor := f.position(t)
+	since := time.Now().Add(-7 * 24 * time.Hour)
+	if _, err := Changes(ctx, f.database.Pool, answersReader, cursor, cursor.ID+maxAfterEvents, since, false); err != nil {
+		t.Fatalf("an after read %d events behind the horizon: %v, want it read", maxAfterEvents, err)
+	}
+	_, err := Changes(ctx, f.database.Pool, answersReader, cursor, cursor.ID+maxAfterEvents+1, since, false)
+	if !errors.Is(err, ErrCursorStale) {
+		t.Fatalf("an after read %d events behind the horizon answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}
 }

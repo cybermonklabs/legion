@@ -636,13 +636,23 @@ await step("db-ms", async () => {
     return `status ${fields.get("status")}, db_ms ${fields.get("db_ms")}, db_calls ${fields.get("db_calls")}, elapsed_ms ${fields.get("elapsed_ms")}`;
   };
   for (const read of reads) note(`${read.agent}: ${timing(read.agent)}`);
-  /** The least db_ms of the reads of `group` that answered 200, and how many there were. */
+  /** The least db_ms of the reads of `group` that answered 200 and rendered its change, and how
+   *  many there were. A render that touched nothing returns before the render, so an after read
+   *  the outbox had not caught up for is the cheapest in its group and would hide the render's
+   *  cost; only after-nothing-new touches nothing by design. */
   const least = (group: string): { count: number; ms: number } => {
     const values = reads
-      .filter((read) => read.group === group && read.status === 200)
+      .filter(
+        (read) =>
+          read.group === group &&
+          read.status === 200 &&
+          (!read.after ||
+            group === "after-nothing-new" ||
+            (read.body as Changes).changed.length + (read.body as Changes).removed.length > 0)
+      )
       .map((read) => Number(lines.get(read.agent)?.get("db_ms")));
     if (values.length === 0 || values.some((ms) => !Number.isFinite(ms))) {
-      throw new Error(`the reads of ${group} answered no 200 whose line carries db_ms`);
+      throw new Error(`the reads of ${group} answered no 200 that rendered its change whose line carries db_ms`);
     }
     return { count: values.length, ms: Math.min(...values) };
   };

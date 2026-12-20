@@ -7,7 +7,9 @@
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
 // can read them all through events_person_words_with_declines and keep the session's, which costs
-// fewer buffers there and is still bounded by the window (query).
+// fewer buffers there and is still bounded by the window (query). An after read (Changes) answers
+// what changed in that list since an earlier read's position, rendering the items the events after
+// it name as List renders them.
 package sessionanswers
 
 import (
@@ -42,17 +44,25 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // event: its type, the id its payload names, and the resolution an ask.resolved carries.
 const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution`
 
-// destinationPredicate holds that arm to the events of query's S1: a person's events of the types
-// that carry a person's words to a session, created since the parameter since, whose
-// published_destinations hold the session's topic, the parameter topic. query and cutQuery name
-// them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2.
+// personWords is the SQL predicate, on the event e, of a person's event of a type that carries a
+// person's words to a session (model.PersonWordsEventTypesSQL).
+const personWords = `e.actor->>'kind' = 'user'
+		  and e.type in ` + model.PersonWordsEventTypesSQL
+
+// destinationTest is the SQL predicate, on e, of query's S1: personWords, created since the
+// parameter since, whose published_destinations hold the session's topic, the parameter topic.
+func destinationTest(since, topic string) string {
+	return personWords + `
+		  and e.created_at >= ` + since + `
+		  and e.published_destinations @> array[` + topic + `::text]`
+}
+
+// destinationPredicate holds that arm to the events of query's S1 (destinationTest). query and
+// cutQuery name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
-		where e.actor->>'kind' = 'user'
-		  and e.type in ` + model.PersonWordsEventTypesSQL + `
-		  and e.created_at >= ` + since + `
-		  and e.published_destinations @> array[` + topic + `::text]`
+		where ` + destinationTest(since, topic)
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
@@ -265,8 +275,8 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
 // message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
-// narrows nothing, which every statement of List takes, so their texts stay what they were; an
-// after read narrows each to the items it touched (touchedFilter).
+// narrows nothing, which every statement of List takes; an after read narrows each to the items it
+// touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
 }
