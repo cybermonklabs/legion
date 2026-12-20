@@ -11,13 +11,14 @@
 # apart.
 #
 # A group added at the end changes len(BROWSER_REAL_GROUPS), and with it the group of every spec
-# placed by its hash, so every real-stack spec is named here: the six that had joined by hash are
-# named in the group their hash gave them. Group 20 had grown to 3,119 row-seconds (809 to 877 s a
-# target, against the 900 s of its timeout) once textarea-undo (1,109) and done (312) joined it by
-# hash, and e2e_full_shard_20 timed out at 904 s in run 50223462540. It is split in two, by its
-# specs' mean row-seconds in the merge-group runs 50219707080, 50219709875, 50224189061 and
-# 50224193973 at 06c9f950db: group 20 keeps 1,564 (391 s at four workers), and the last group, 24,
-# takes textarea-undo, done, issue-page-g, document-delete and reading-inbox-threads, 1,555 (389 s).
+# placed by its hash, so every real-stack spec is named here: each spec that had joined by hash is
+# named in the group its hash gave it among the groups there were then. Group 20 had grown to
+# 3,119 row-seconds (809 to 877 s a target, against the 900 s of its timeout) once textarea-undo
+# (1,109) and done (312) joined it by hash, and e2e_full_shard_20 timed out at 904 s in run
+# 50223462540. It is split in two, by its specs' mean row-seconds in the merge-group runs
+# 50219707080, 50219709875, 50224189061 and 50224193973 at 06c9f950db: group 20 keeps 1,564 (391 s
+# at four workers), and the last group, 24, takes textarea-undo, done, issue-page-g,
+# document-delete and reading-inbox-threads, 1,555 (389 s).
 BROWSER_REAL_GROUPS = [
     {
         "seconds": 359,
@@ -26,6 +27,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/asked-of-cli.e2e.ts",
             "e2e/attribution-move.e2e.ts",
             "e2e/block-references.e2e.ts",
+            "e2e/board-roots.e2e.ts",
             "e2e/create-document.e2e.ts",
             "e2e/document-delete-refused-typing.e2e.ts",
             "e2e/email-links.e2e.ts",
@@ -56,6 +58,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
+            "e2e/agent-live-box.e2e.ts",
             "e2e/agent-name-band.e2e.ts",
             "e2e/agent-workspace.e2e.ts",
             "e2e/ask-answer-area.e2e.ts",
@@ -93,6 +96,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/code-line-replace.e2e.ts",
             "e2e/conversation-page-boundary.e2e.ts",
             "e2e/create-issue-related.e2e.ts",
+            "e2e/decision-change-key.e2e.ts",
             "e2e/decisions-view-defect-one.e2e.ts",
             "e2e/delivery.e2e.ts",
             "e2e/directive-like-text.e2e.ts",
@@ -144,6 +148,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/spec-form.e2e.ts",
             "e2e/steps.e2e.ts",
             "e2e/subject-extent.e2e.ts",
+            "e2e/textarea-list-tab-selection.e2e.ts",
             "e2e/unread-caret-keys.e2e.ts",
         ],
     },
@@ -214,6 +219,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/reference-kinds.e2e.ts",
             "e2e/reference-link-marks.e2e.ts",
             "e2e/result-commit.e2e.ts",
+            "e2e/textarea-list-controls.e2e.ts",
         ],
     },
     {
@@ -245,6 +251,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/rich-list-tab.e2e.ts",
             "e2e/task-items.e2e.ts",
             "e2e/text-typed-blocks.e2e.ts",
+            "e2e/textarea-undo-reveal.e2e.ts",
             "e2e/unread-caret-remote.e2e.ts",
             "e2e/verification.e2e.ts",
         ],
@@ -268,6 +275,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-cold-loads.e2e.ts",
             "e2e/inbox-drawer.e2e.ts",
             "e2e/inbox-pane-scroll.e2e.ts",
+            "e2e/inbox-reply-focus.e2e.ts",
             "e2e/inbox-view.e2e.ts",
             "e2e/insert-menu-items.e2e.ts",
             "e2e/issue-map.e2e.ts",
@@ -310,6 +318,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/search-tiers.e2e.ts",
             "e2e/span-escape.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",
+            "e2e/textarea-list-continue.e2e.ts",
             "e2e/threads.e2e.ts",
             "e2e/typed-blocks.e2e.ts",
             "e2e/workspace.e2e.ts",
@@ -424,6 +433,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/done.e2e.ts",
             "e2e/issue-page-g.e2e.ts",
             "e2e/reading-inbox-threads.e2e.ts",
+            "e2e/textarea-box-heights.e2e.ts",
             "e2e/textarea-undo.e2e.ts",
         ],
     },
