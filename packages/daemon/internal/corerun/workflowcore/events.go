@@ -35,22 +35,51 @@ func NewEvents(runner EventsRunner, c Core) Events {
 	return Events{runner: runner, core: c}
 }
 
-// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-// it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
-// whether pr is the task's own pull request. tells says that a head other than the commit of the
-// implementer's held completion is told to the architect. at is GitHub's clock of the fact that
-// observed pr, the event's source time.
+// PullRequest applies the core's pull_request event under key to issue: the pull request the record
+// holds under pr's repository and number, which the handler wrote before it raised the event,
+// opened, reopened or moved, wherever task stands; the core alone judges where it stands and whether
+// that pull request is the task's own. The event carries the stored row, spelled as pr names its
+// repository, and not the handler's own record, so the state and merge base the core reads are the
+// record's even where the handler's write changed nothing (a write onto a merged row writes nothing:
+// record.PutPullRequest). The row is read under pr's name, then under the other name of the
+// configured rename that names it; a pull request the record does not hold is an error. tells says
+// that a head other than the commit of the implementer's held completion is told to the architect.
+// at is GitHub's clock of the fact that observed pr, the event's source time.
 func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	read := e.core.pullRequestOf(stood, pr)
+	stored, err := e.core.storedPullRequest(ctx, tx, pr)
+	if err != nil {
+		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	read := e.core.pullRequestOf(stood, stored)
+	read.Repo = pr.Repo
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
+}
+
+// storedPullRequest is the row the record holds for pr: under pr's repository and number, else
+// under the other name of the configured rename that names pr's repository. A pull request the
+// record holds under neither is an error.
+func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
+	stored, err := c.store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+	if err == nil && stored == nil {
+		if partner, ok := c.flow.RepositoryRenames().Partner(pr.Repo); ok {
+			stored, err = c.store.PullRequestByNumber(ctx, tx, partner.String(), pr.Number)
+		}
+	}
+	if err != nil {
+		return record.PullRequest{}, err
+	}
+	if stored == nil {
+		return record.PullRequest{}, fmt.Errorf("the record holds no pull request %s#%d", pr.Repo, pr.Number)
+	}
+	return *stored, nil
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
