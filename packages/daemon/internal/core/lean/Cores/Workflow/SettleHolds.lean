@@ -92,34 +92,13 @@ theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.g
   dsimp only
   simp [hi]
 
-/-- A task of `x` at `m` that verifies makes a task of `x` verify. -/
-theorem verifies_of {x : Stepping} {m : Nat} (hm : m < x.s.tasks.length)
-    (hmv : (x.s.tasks.getD m default).state = TaskVerifying) : aTaskVerifies x.s.tasks = true := by
-  cases h : aTaskVerifies x.s.tasks
-  · exfalso
-    have hmem : x.s.tasks.getD m default ∈ x.s.tasks := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm, Option.getD_some]
-      exact List.getElem_mem hm
-    exact aTaskVerifies_eq_false.mp h _ hmem hmv
-  · rfl
-
-/-- Where a task of `x` verifies, one stands at an index. -/
-theorem verifying_at {x : Stepping} (hv : aTaskVerifies x.s.tasks = true) :
-    ∃ m, m < x.s.tasks.length ∧ (x.s.tasks.getD m default).state = TaskVerifying := by
-  unfold aTaskVerifies at hv
-  obtain ⟨t, ht, htv⟩ := List.any_eq_true.mp hv
-  obtain ⟨m, hm, rfl⟩ := List.getElem_of_mem ht
-  refine ⟨m, hm, ?_⟩
-  simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm, Option.getD_some]
-  simpa using htv
-
 /-- A step that writes at most the task at `n` (`Frame`), and keeps that task verifying where it does, keeps a task
 verifying. -/
 theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTaskVerifies x.s.tasks = true)
     (hn : (x.s.tasks.getD n default).state = TaskVerifying → (y.s.tasks.getD n default).state = TaskVerifying) :
     aTaskVerifies y.s.tasks = true := by
   obtain ⟨m, hm, hmv⟩ := verifying_at hv
-  refine verifies_of (m := m) (by rw [hF.1.length]; exact hm) ?_
+  refine verifies_at (m := m) (by rw [hF.1.length]; exact hm) ?_
   by_cases h : m = n
   · rw [h] at hmv ⊢; exact hn hmv
   · rcases hF.2 m h with e | ⟨hp, -⟩

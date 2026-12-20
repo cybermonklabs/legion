@@ -280,7 +280,7 @@ theorem releaseHeldRetro_unheld (st : Stepping) (h : ∀ t ∈ st.s.tasks, t.sta
   · rfl
   · have hsize : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
     rw [hsize]
-    refine SettleKeeps.forIn_range_induct _ _ _ (fun _ b => b = st) rfl ?_
+    refine forIn_range_induct _ _ _ (fun _ b => b = st) rfl ?_
     intro k b hk hb
     rw [hb]
     refine ⟨st, ?_, rfl⟩
@@ -309,7 +309,7 @@ theorem grows_releaseHeldRetro_of
   · exact ProgressEntry.Grows.refl _
   · have hsize : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
     rw [hsize]
-    refine SettleKeeps.forIn_range_induct _ _ _ (fun _ b => ProgressEntry.Grows st b) (ProgressEntry.Grows.refl _) ?_
+    refine forIn_range_induct _ _ _ (fun _ b => ProgressEntry.Grows st b) (ProgressEntry.Grows.refl _) ?_
     intro k b _ hb
     try dsimp only
     split

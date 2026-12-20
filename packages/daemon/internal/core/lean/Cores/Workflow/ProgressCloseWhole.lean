@@ -496,17 +496,10 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
 
 /-! ## A wait for a verifying, through the settle's passes -/
 
-/-- A task verifies (`aTaskVerifies`) where a task at an index of the list verifies. -/
+/-- A task verifies (`aTaskVerifies`) where a task at an index of the list verifies (`verifying_at`, `verifies_at`). -/
 theorem aTaskVerifies_getD {l : List Task} :
-    aTaskVerifies l = true ↔ ∃ k < l.length, (l.getD k default).state = TaskVerifying := by
-  unfold aTaskVerifies
-  rw [List.any_eq_true]
-  constructor
-  · rintro ⟨u, hu, hv⟩
-    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hu
-    exact ⟨k, hk, by simpa [List.getD_eq_getElem?_getD, hk] using hv⟩
-  · rintro ⟨k, hk, hv⟩
-    exact ⟨_, Rows.getD_mem hk, by simpa using hv⟩
+    aTaskVerifies l = true ↔ ∃ k < l.length, (l.getD k default).state = TaskVerifying :=
+  ⟨verifying_at, fun ⟨_, hk, hv⟩ => verifies_at hk hv⟩
 
 /-- Every wait for a verifying has a task that verifies, where a task verifies or no task waits for one. -/
 theorem verifyingStands_of {s : State}
