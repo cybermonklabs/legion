@@ -1559,7 +1559,24 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // sessionFilter is sessionConsumerFilter of topics, and the topics of topics it leaves out by its
 // fourth and fifth kinds, each with what made it go: those outside bus.NotificationTopicPrefix in
 // the order of topics, then those leaveOutLeakingMerges leaves out, in the order it finds them.
+//
+// A topic of GitHub's lane whose kind token is a wildcard (notifications.github.acme.widgets.>)
+// is followed as one filter for each kind but the CI copies' (contracts.GithubTopicWithoutCI),
+// after the rest is decided, so what is left out is named as the row spells it: the copies carry
+// each CI delivery's body whole, the busiest subjects of the lane, and a session follows them only
+// by naming their kind (notifications.github.acme.widgets.ci.>).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
+	filter, leftOut := sessionFilterRules(sessionID, topics)
+	expanded := make([]string, 0, len(filter))
+	for _, topic := range filter {
+		expanded = append(expanded, contracts.GithubTopicWithoutCI(topic)...)
+	}
+	return expanded, leftOut
+}
+
+// sessionFilterRules is sessionFilter before the GitHub expansion, which leaves nothing out:
+// a caller that reads only what is left out (planWithoutLeftOut, leftOutCache) skips it.
+func sessionFilterRules(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter := make([]string, 0, len(topics)+1)
 	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
 	var leftOut []filterLeftOut

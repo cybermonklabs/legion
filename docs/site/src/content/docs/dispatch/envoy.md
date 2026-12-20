@@ -61,7 +61,19 @@ notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
+notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 ```
+
+With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
+subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
+(its state in place of the action), and a pull request's `enqueued` and `dequeued`. Its payload is
+GitHub's body byte for byte; a body past the bus's maximum payload is a marker naming the delivery
+and its object instead. A `status` is published only when the listener's own App delivered it
+(`ENVOY_MERGE_WINDOW_APP_ID`). Dispatch's delivery intake and the Legion daemon do not read these
+copies. A session following `notifications.github.<owner>.<repo>.>` does not receive them: name
+`notifications.github.<owner>.<repo>.ci.>` to follow them.
+The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
+`github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
@@ -134,7 +146,9 @@ quoted: the `github sender` line `target_type`, `target_id` and `delivery`
 line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
-`checks_requested`).
+`checks_requested`). A CI copy's `github published` line also names, after `resent`, the
+delivery's `object_id` and `change_key`, as its `github delivery identity` line does: for a
+`workflow_job`, the job's id and its status and conclusion.
 
 For each verified delivery with a valid JSON body, the listener logs `github delivery identity`
 with `delivery`, `event`, `action`, `repository`, `object_id`, `change_key`, `target_id`,
@@ -176,7 +190,9 @@ and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also 
 number of successful stores, including zero when all observations were ignored. A delivery that
 names no pull request is `published` where it published an envelope (a finished Actions job of the
 default branch), else `ci-recorded` with `records`, the number of held records it changed, where it
-changed at least one, else `ignored`. A failed delivery
+changed at least one, else `ignored`. A stored CI copy makes the outcome `published` only for a
+`workflow_job` or `workflow_run`; for every other CI kind the outcome is what it is without the
+copy. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 

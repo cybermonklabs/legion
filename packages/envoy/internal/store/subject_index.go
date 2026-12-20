@@ -15,6 +15,13 @@ import (
 // more remaining tokens (and ends the pattern, whatever follows it), and tokens split on every ".",
 // an empty token included. Registry holds it under its mu and keeps it in step with its cache.
 //
+// A CI delivery's copy on GitHub's lane (contracts.IsGithubCICopySubject) is matched only by a
+// pattern that names its kind, ci, in the kind's place (contracts.NamesGithubCI): a pattern with a
+// `*` there, or a `>` at or before it, does not match it. So no session follows the copies, the
+// busiest subjects of the lane, through a wildcard of the lane: no fan-out hands it one, no wake
+// is owed it, no durable delivers one for it, and no publish counts it as a recipient
+// (cmd/listener), as its own consumer's filter leaves them out (contracts.GithubTopicWithoutCI).
+//
 // Each topic is indexed under every form a reader takes it in (contracts.TopicForms), so an
 // interest stored in the old form of an issue's or an agent's name matches a publish in the new
 // form, and one stored in the new form matches a publish in the old, while every reader takes
@@ -114,7 +121,7 @@ func (x *subjectIndex) remove(key string) {
 // (subjectNode.match).
 func (x *subjectIndex) match(machineID, subject string, visit func(key string)) (nodes int) {
 	if root := x.roots[machineID]; root != nil {
-		return root.match(subject, false, visit)
+		return root.match(subject, false, 0, contracts.IsGithubCICopySubject(subject), visit)
 	}
 	return 0
 }
@@ -127,7 +134,7 @@ func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) 
 	if x.all == nil {
 		return 0
 	}
-	return x.all.match(subject, false, visit)
+	return x.all.match(subject, false, 0, contracts.IsGithubCICopySubject(subject), visit)
 }
 
 // oncePerKey wraps visit so that each key reaches it once, however many times the index visits
@@ -221,10 +228,16 @@ func (n *subjectNode) empty() bool {
 	return len(n.literal) == 0 && n.star == nil && len(n.full) == 0 && len(n.ends) == 0
 }
 
+// githubKindToken is the place, from 0, of the kind token of a subject of GitHub's lane,
+// notifications.github.<owner>.<repo>.<kind>: ci for a CI delivery's copy.
+const githubKindToken = 4
+
 // match visits the keys of n's subtree that the subject's remaining tokens match: rest holds them,
-// and exhausted reports that none remain. It returns how many nodes it entered, n among them: the
-// walk's work, which a test reads and every other caller drops.
-func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) (nodes int) {
+// exhausted reports that none remain, and depth is the place of rest's first token in the subject.
+// For a CI delivery's copy (ciCopy) it leaves out the patterns that do not name its kind: a `>` at
+// or before the kind's place, and a `*` in it. It returns how many nodes it entered, n among them:
+// the walk's work, which a test reads and every other caller drops.
+func (n *subjectNode) match(rest string, exhausted bool, depth int, ciCopy bool, visit func(string)) (nodes int) {
 	nodes = 1
 	if exhausted {
 		for key := range n.ends {
@@ -232,15 +245,17 @@ func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) (no
 		}
 		return nodes
 	}
-	for key := range n.full {
-		visit(key)
+	if !ciCopy || depth > githubKindToken {
+		for key := range n.full {
+			visit(key)
+		}
 	}
 	token, next, more := strings.Cut(rest, ".")
 	if child := n.literal[token]; child != nil {
-		nodes += child.match(next, !more, visit)
+		nodes += child.match(next, !more, depth+1, ciCopy, visit)
 	}
-	if n.star != nil {
-		nodes += n.star.match(next, !more, visit)
+	if n.star != nil && (!ciCopy || depth != githubKindToken) {
+		nodes += n.star.match(next, !more, depth+1, ciCopy, visit)
 	}
 	return nodes
 }

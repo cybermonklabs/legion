@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// webhookApp is the id of the App whose webhook a test's handler serves (WithWebhookApp).
+// webhookApp is the id of the App whose webhook a test's handler serves (WithStatusApp).
 const webhookApp = "901"
 
 // postStatus posts the signed `status` delivery body with the hook target headers to handler, and
@@ -45,7 +45,7 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name    string
-		app     string            // the handler's WithWebhookApp
+		app     string            // the handler's WithStatusApp
 		headers map[string]string // the delivery's hook target headers
 		records int
 	}{
@@ -66,7 +66,7 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder, publisher := &mockRecorder{statusRecords: 1}, &mockPublisher{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithWebhookApp(row.app))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(row.app))
 			response, lines := postStatus(t, handler, logged, body, row.headers)
 			if response.Code != http.StatusOK || response.Body.String() != "ok" {
 				t.Fatalf("the delivery answered %d %q, want 200 ok", response.Code, response.Body.String())
@@ -110,7 +110,7 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	t.Run("a failed write", func(t *testing.T) {
 		logged := captureLog(t)
 		recorder := &mockRecorder{statusErr: errors.New("store unavailable")}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithWebhookApp(webhookApp))
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 503 and one `github ci status record` failure line", response.Code, failures)
@@ -123,7 +123,7 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 		logged := captureLog(t)
 		refused := fmt.Errorf("publish: %w: a record would be past its bound", bus.ErrTooLarge)
 		recorder := &mockRecorder{statusRecords: 1, statusErr: refused}
-		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithWebhookApp(webhookApp))
+		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusOK || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 200 and one `github ci status record` refusal line", response.Code, failures)
