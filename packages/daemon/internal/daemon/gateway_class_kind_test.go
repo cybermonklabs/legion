@@ -246,7 +246,7 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, err := readSandbox(cfg, project, sandbox.DispatchCredential{Bearer: workflowDispatchToken}, "", lookup(nil), quietLogger())
+	reads, err := readSandbox(cfg, project, sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}, "", lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatalf("the boot's read of the runtime's options: %v", err)
 	}

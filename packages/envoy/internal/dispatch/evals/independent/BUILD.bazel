@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "independent_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = ["read_test.go"],
     embed = [":independent"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

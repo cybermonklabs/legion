@@ -45,6 +45,22 @@ _LINK_FLAG = "//packages/daemon/internal/core/lean:link"
 _GO_TAGS = "@rules_go//go/config:tags"
 _GC_GOOPTS = "@rules_go//go/config:gc_goopts"
 
+# True turns nogo off (rules_go's own guard for nogo's dependencies), in the fuzz binary's
+# configuration alone: rules_go builds the nogo binary in the configuration of the compiles it
+# checks, with their gc_goopts, and with the fuzz binary's -d=libfuzzer the nogo binary, which is
+# not a test and links no internal/fuzz, fails to link ("undefined builtin
+# runtime.libfuzzerTraceCmp8"). nogo checks the same packages with the same tags in the
+# uninstrumented binaries' configuration (lean_go_tests).
+_NOGO_OFF = "@rules_go//go/private:bootstrap_nogo"
+
+# True where the Lean copies link: there nogo runs every vet analyzer but cgocall
+# (//bazel/go:vet_by_config). The packages that link Lean are cgo packages (link.go: leancopy &&
+# cgo), and rules_go hands nogo the generated cgo files with cgo's trimmed, relative //line paths,
+# which resolve against the generated files' .a.cgo directory, so cgocall cannot open the raw file
+# and fails the package ("can't parse raw cgo file"); nogo fails a package on any analyzer's error
+# before its exclude_files apply. The fix is a rules_go patch that resolves those paths.
+_LEAN_LINKED = "//packages/daemon/internal/core/lean:lean_linked"
+
 # The compiler flag `go test -fuzz` builds every package with but a few of the runtime's
 # (cmd/go's FuzzInstrumentFlags): the coverage counters and comparison hooks the fuzzing engine
 # reads. rules_go builds no test for -fuzz, so a binary built without it fuzzes blind: Go warns
@@ -98,6 +114,8 @@ def _lake_settings_reset_impl(_settings, _attr):
         _GC_GOOPTS: [],
         _GO_TAGS: [],
         _LINK_FLAG: Label("//packages/daemon/internal/core/lean:no_link"),
+        _NOGO_OFF: False,
+        _LEAN_LINKED: False,
     }
 
 # The Lean build reads no Go setting. The test holds the modules in the build's configuration, and
@@ -106,7 +124,7 @@ def _lake_settings_reset_impl(_settings, _attr):
 _lake_settings_reset = transition(
     implementation = _lake_settings_reset_impl,
     inputs = [],
-    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF, _LEAN_LINKED],
 )
 
 _TRANSITION_ALLOWLIST = attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist")
@@ -299,12 +317,14 @@ def _lean_go_transition_impl(_settings, attr):
         _GC_GOOPTS: attr.gc_goopts,
         _GO_TAGS: ["leancopy"],
         _LINK_FLAG: attr.link,
+        _NOGO_OFF: bool(attr.gc_goopts),
+        _LEAN_LINKED: True,
     }
 
 _lean_go_transition = transition(
     implementation = _lean_go_transition_impl,
     inputs = [],
-    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG, _NOGO_OFF, _LEAN_LINKED],
 )
 
 _LEAN_GO_ATTRS = {
@@ -350,7 +370,7 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline):
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline, timeout = None):
     """`<name>_archive`, `<name>_link`, `<name>_go_tests`, with fuzz_test `<name>_fuzz_binary`, and
     the test `<name>_test`."""
     lean_archive(
@@ -386,9 +406,9 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # which `bazel query` does not follow, so without it a change to a module only the archive
     # imports would select no test of the entry.
     data = [":" + module for module in modules] + [":%s_archive" % name]
-    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
+    _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline, timeout)
 
-def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
+def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline, timeout = None):
     """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the
     coverage-instrumented fuzz binary in FUZZ_BINARY."""
     args = list(mode_args)
@@ -408,6 +428,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
         tools = [
             "go",
             "lean",
+            "tar",
         ],
         args = args,
         data = data + [
@@ -419,6 +440,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
         env = env,
         deadline = deadline,
         tags = tags,
+        timeout = timeout,
     )
 
 def _fuzz_test(id, entry, go_tests):
@@ -466,6 +488,7 @@ def lean_cores(go_tests):
             fuzz_test = fuzz_test,
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
             deadline = _ENTRY_DEADLINE,
+            timeout = "moderate",  # CI's longest pass of a step entry is 74 s (step_daemon_test, run 50529496714); twice it is in moderate, the entry deadline's 300 s
         )
 
         # The archive the binaries link, which they reach through :link where `bazel query` does
