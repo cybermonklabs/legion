@@ -77,13 +77,13 @@ const (
 //
 // It prints the count of the 960 first registrations of its 30 trials that answered other than 200
 // once, at its end, in the line c-q1's command reads from column one (so on standard output and
-// not through t.Logf, whose lines go test indents), and fails when that count is not 0.
+// not through t.Logf, whose lines go test indents), and fails for a nonzero count or a failed step 3.
 //
-// The control is the same test with connWatch.bound returning ctx unchanged
-// (internal/bus/request_lost.go), main's counterpart of the lost-reply fix: the held relay restart
-// then reads on past the drop until its read's own deadline (relayRestartCallBudget, 5 s) and logs
-// that it could not read the session's interests, not that it lost its connection, so the first
-// trial fails at step 3 while the hub is still cut.
+// With connWatch.bound returning ctx unchanged (internal/bus/request_lost.go), the held relay
+// restart can wait until its own read deadline (relayRestartCallBudget, 5 s). A read-failure log
+// is not evidence of loss at the drop: the step-3 failure must survive even if the registration
+// count is 0. The control still prints its count once after all 960 registration answers, then
+// fails.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	// Not parallel: the held reconnect, nats.go's one-second reconnect wait, must end within
 	// sendRequestBudget's 3.5 s of each registration's arrival.
@@ -91,9 +91,7 @@ func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	failed := 0
 	for run := range heldReconnectRuns {
 		var runFailed int
-		if !t.Run(fmt.Sprintf("run%d", run+1), func(t *testing.T) { runFailed = heldReconnectRun(t, run) }) {
-			t.Fatalf("run %d did not make its %d trials", run+1, heldReconnectTrials)
-		}
+		t.Run(fmt.Sprintf("run%d", run+1), func(t *testing.T) { runFailed = heldReconnectRun(t, run) })
 		failed += runFailed
 	}
 	t.Logf("%d runs of %d trials, each with %d sessions, took %s", heldReconnectRuns, heldReconnectTrials, heldReconnectSessions, time.Since(began))
@@ -207,8 +205,8 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		return ended, ended
 	})
 	if nowLost, nowRanOut := l.restartReadEnds(held); nowLost == lost || nowRanOut != ranOut {
-		t.Fatalf("the relay restart of %s ended its read other than at the drop: want a new %q line and no new %q line for it in the listener log",
-			held, relayInterestsLost, relayInterestsRanOut)
+		t.Errorf("trial holding %s's relay restart: got %d new %q lines and %d new %q lines, want a new loss line and no new read-failure line",
+			held, nowLost-lost, relayInterestsLost, nowRanOut-ranOut, relayInterestsRanOut)
 	}
 
 	// 4. One registration of each session, each read in its consumer call and unanswered. Each
