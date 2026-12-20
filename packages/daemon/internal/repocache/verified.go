@@ -193,9 +193,6 @@ func (c *cache) historyChecked(ctx context.Context, recorded *verifiedHistory) (
 			c.opts.Log("remove the history check at " + dir + ": " + oneLine(err))
 		}
 	}()
-	if c.opts.HistoryCheckHeld != nil {
-		c.opts.HistoryCheckHeld(ctx, dir)
-	}
 	listed, err := workspace.CacheGit(ctx, c.opts.Run, gitDir, "for-each-ref", "--format=%(refname) %(objectname)")
 	if err != nil {
 		return verifiedHistory{}, "", err

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -213,23 +214,18 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 // The volume is read twice for the token: while the cache's first check of its history holds the
 // repository it copies the clone's files into, on the volume beside the clone, whose config is
 // where a token would sit; and again once that check has ended and removed it. The check is held
-// there (workspaceProcess.historyCheckHeld) because a walk that ran beside it could list that
-// repository and then find it removed.
+// at its first git command on that repository (historyCheckHold), so that the first walk reads
+// that repository's config while it exists.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
 	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken+"\n")
-	held, release := make(chan string, 1), make(chan struct{})
-	var first sync.Once
-	v.proc.historyCheckHeld = func(ctx context.Context, dir string) {
-		first.Do(func() {
-			held <- dir
-			select {
-			case <-release:
-			case <-ctx.Done():
-			}
-		})
+	checkHeld, release := make(chan string, 1), make(chan struct{})
+	first := &sync.Once{}
+	next := v.proc.newRunner
+	v.proc.newRunner = func(environ []string, timeout time.Duration, tools map[string]string) workspace.Runner {
+		return historyCheckHold{Runner: next(environ, timeout, tools), first: first, held: checkHeld, release: release}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -297,13 +293,13 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
-	check := testwait.Receive(t, "the cache's first check of its history to hold its repository", held)
+	check := testwait.Receive(t, "the cache's first check of its history to hold its repository", checkHeld)
 	if _, err := os.Stat(filepath.Join(check, "repo.git", "config")); err != nil {
 		t.Fatalf("the history check held at %s holds no repository config: %v", check, err)
 	}
 	holdsNoToken(t, v.root, "while the cache serves and its history check holds its repository")
 	close(release)
-	testwait.Eventually(t, "the history check to end and remove "+check, func() bool {
+	testwait.Eventually(t, "the history check's directory "+check+" to be gone", func() bool {
 		_, err := os.Stat(check)
 		return errors.Is(err, fs.ErrNotExist)
 	})
@@ -316,6 +312,31 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if entries, err := os.ReadDir(v.tmp); err != nil || len(entries) != 0 {
 		t.Fatalf("TMPDIR holds %v (%v) once the cache stopped, want its credential gone", entries, err)
 	}
+}
+
+// historyCheckHold is a runner that holds the first command the cache's check of its history runs
+// on the repository it copies the clone's files into: a for-each-ref in a repo.git under a
+// directory named for repocache's historyCheckPrefix. It sends that directory on held, waits until
+// release is closed or the command's context ends, and then runs the command.
+type historyCheckHold struct {
+	workspace.Runner
+	first   *sync.Once
+	held    chan<- string
+	release <-chan struct{}
+}
+
+func (r historyCheckHold) Run(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+	check := filepath.Dir(command.Dir)
+	if filepath.Base(command.Dir) == "repo.git" && strings.HasPrefix(filepath.Base(check), ".legion-history-check") && slices.Contains(command.Argv, "for-each-ref") {
+		r.first.Do(func() {
+			r.held <- check
+			select {
+			case <-r.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return r.Runner.Run(ctx, command)
 }
 
 // cmdTestBucket is the bucket the cache command's bucket test points the cache at: the

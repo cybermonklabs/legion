@@ -1366,7 +1366,8 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 }
 
 // holdsNoToken fails when any file under dir contains the provisioning token. An entry removed
-// after its directory was listed, such as a cache's history check that ended, holds nothing.
+// after the walk listed it, such as a file another process on the volume deletes meanwhile, holds
+// nothing.
 func holdsNoToken(t *testing.T, dir, when string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
