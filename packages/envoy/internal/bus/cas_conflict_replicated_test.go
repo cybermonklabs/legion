@@ -34,11 +34,12 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	// Each write is judged on the first answer the row gets for it: the row makes no write again,
-	// so a wrong write that landed with its answer lost fails the row and is never hidden behind a
-	// later write's conflict. Every write goes through a context whose requests each wait the span
-	// testnats.MaxWait reads once, to the end of a wait on the server's own fact, with no short
-	// wait, so that first answer is the server's. A Create that lost reads the key back to tell a
+	// Each raced write is judged on the first answer the row gets for it: the row makes it once, so
+	// a wrong write that landed with its answer lost fails the row and is never hidden behind a later
+	// write's conflict. The raced writes go through bucketJS, whose requests each wait the span
+	// testnats.MaxWait reads once, to the end of a wait on the server's own fact, with no short wait,
+	// so that first answer is the server's. The fixture put before each is not judged, and is sent
+	// until a stream takes it (testnats.PutFixture). A Create that lost reads the key back to tell a
 	// deleted key from one that is there, and a direct get goes to whichever copy the server
 	// picks, a remote one over a route the hold freezes. So this bucket's stream takes no
 	// direct gets, as TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict's does:
@@ -84,10 +85,9 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
-			// takes it (testnats.PutFixture), and not through kv, whose half-second wait is for the
-			// raced write's read-back alone: sent once with that wait just after the move of the
-			// leader, the put fails on an answer later than half a second, and on none.
+			// The fixture put goes through the bucket's own jetstream handle and is sent until a
+			// stream takes it (testnats.PutFixture); only the raced write below is judged on its first
+			// answer.
 			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
 			err := row.write(row.key, revision)
@@ -132,8 +132,9 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. The
-	// row's reads, its update of the stream and its writes go through it; only the start above
-	// takes js, whose sends each end at the bus's ten seconds (memberJetStream).
+	// row's reads, its update of the stream and its Create go through it; the fixture put and delete
+	// go through the bucket's own jetstream handle (testnats.PutFixture, testnats.AwaitWrite), and
+	// only the start above takes js, whose sends each end at the bus's ten seconds (memberJetStream).
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
