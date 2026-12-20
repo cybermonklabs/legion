@@ -223,9 +223,8 @@ func keyStatementSettings(read v2IssueListRead) (set, restore string) {
 // sendKeyStatement sends read's key statement, text with arguments, on tx in one batch with the
 // statements around it: the transaction's synchronous_commit off
 // (issueContinuationAsyncCommitStatement), the settings it runs under (keyStatementSettings), the
-// key statement, whose results scan reads, and the settings' restore. So the first page reaches
-// its key statement's answer one round trip after its BEGIN, where each statement sent alone took
-// a round trip of its own.
+// key statement, whose results scan reads, and the settings' restore, so the first page reaches
+// its key statement's answer one round trip after its BEGIN rather than one for each statement.
 func sendKeyStatement(ctx context.Context, tx pgx.Tx, read v2IssueListRead, text string, arguments []any, scan func(pgx.BatchResults) error) error {
 	set, restore := keyStatementSettings(read)
 	batch := &pgx.Batch{}

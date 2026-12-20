@@ -1848,7 +1848,7 @@ type v2IssueListRead struct {
 	// priority= and advances= from the stored membership, as the same list read without
 	// continuation=true does (issueStoredContinuedV2Query), and windowed one whose filters hold a
 	// time window (updated_from, updated_to, closed_from or closed_to), whose key statement keeps the
-	// plan pins (keyStatementTakesPins).
+	// plan pins (keyStatementSettings).
 	stored   bool
 	windowed bool
 }
