@@ -24,6 +24,11 @@ TERM = "quokkaharbor"
 # The first rule's token and the third rule's host, put together here so that no line of this file holds either.
 RULE_ONE = "agent" + "-" + "c"
 RULE_THREE = "build" + ".internal" + ".zz"
+# Bun's runner's JUnit suite name, which the third rule's pattern matches, put together the same way.
+BUN_SUITE = "bun" + ".internal" + ".tests"
+BUN_CASE = BUN_SUITE + ".test.js.node.test.parallel.test-module-wrap.js"
+HOST_LABEL = "names a private internal host"
+TERM_LABEL = "names a term of the deployment's own list"
 
 
 def zip_bytes(members):
@@ -83,9 +88,15 @@ class CheckOutputNames(unittest.TestCase):
         self.assertEqual(record["check"]["terms"], "check-private-names: PRIVATE_NAME_TERMS: 1 term read")
         self.assertEqual(record["check"]["exit"], 0)
         changed = [line for line in record["check"]["diff"] if line[:1] in "+-" and line[:3] not in ("+++", "---")]
-        self.assertEqual(len(changed), 2, changed)
-        self.assertIn(" -I ", changed[0])
-        self.assertEqual(changed[0][1:].replace(" -I ", " -a "), changed[1][1:])
+        removed = [line[1:] for line in changed if line[:1] == "-"]
+        added = [line[1:] for line in changed if line[:1] == "+"]
+        self.assertEqual(len(removed), 1, changed)
+        self.assertIn(" -I ", removed[0])
+        self.assertEqual(len(added), 3, changed)
+        self.assertIn(removed[0].replace(" -I ", " -a "), added)
+        allow = [line for line in added if line.lstrip().startswith("[[ $2 =~ ")]
+        self.assertEqual(len(allow), 1, changed)
+        self.assertTrue(allow[0].endswith(" ]] && return"), allow)
         first, second = record["archives"]
         self.assertEqual(first["sha256"], hashlib.sha256(outer).hexdigest())
         self.assertEqual(second["name"], "logs-attempt-1.zip")
@@ -121,6 +132,45 @@ class CheckOutputNames(unittest.TestCase):
 
     def test_term_in_a_member_named_like_a_lockfile(self):
         self.finding([*CLEAN, ("bun-linux-x64/bun.lock", f"{TERM}\n".encode())])
+
+    def junit(self, line):
+        """The check's run over a test artifact whose JUnit file holds line."""
+        xml = f'<testsuites name="x">\n  <testcase name="a" classname="{line}" time="0.1"/>\n</testsuites>\n'
+        return self.run_check([("test-linux-x64-attempt-1.zip",
+                                zip_bytes([("comparison/build.junit/non-bun-test-results.xml", xml.encode())]))])
+
+    def test_bun_runner_junit_names_pass(self):
+        for line in (BUN_SUITE, BUN_CASE, BUN_SUITE + ".test.js.bun.loader.keyed-load.test.ts"):
+            with self.subTest(line=line):
+                status, record, _, output = self.junit(line)
+                self.assertEqual(status, 0, output)
+                self.assertEqual(record["result"], "pass")
+
+    def test_names_near_bun_runner_junit_names_are_hosts(self):
+        near = ("B" + BUN_SUITE[1:], BUN_SUITE + ".corp", "x-" + BUN_SUITE, BUN_SUITE + "x", BUN_SUITE + ".test.corp",
+                BUN_SUITE + ".test.js.node.example.com", "B" + BUN_SUITE[1:] + ".test.a.js", BUN_SUITE + ".tests.a.js")
+        for line in near:
+            with self.subTest(line=line):
+                status, record, _, output = self.junit(line)
+                self.assertEqual(status, 1, output)
+                self.assertTrue(any(HOST_LABEL in out for out in record["check"]["output"]), output)
+
+    def test_a_host_beside_bun_runner_junit_names_is_found(self):
+        status, record, _, output = self.junit(f"{BUN_CASE} {RULE_THREE}")
+        self.assertEqual(status, 1, output)
+        self.assertTrue(any(HOST_LABEL in out for out in record["check"]["output"]), output)
+
+    def test_a_term_beside_bun_runner_junit_names_is_found(self):
+        status, record, text, output = self.junit(f"{BUN_CASE} {TERM}")
+        self.assertEqual(status, 1, output)
+        self.assertTrue(any(TERM_LABEL in out for out in record["check"]["output"]), output)
+        self.assertNotIn(TERM, text.lower())
+
+    def test_a_term_inside_a_bun_runner_class_name_is_found(self):
+        status, record, text, output = self.junit(f"{BUN_SUITE}.test.{TERM}.js")
+        self.assertEqual(status, 1, output)
+        self.assertTrue(any(TERM_LABEL in out for out in record["check"]["output"]), output)
+        self.assertNotIn(TERM, text.lower())
 
     def test_unreadable_archive_fails(self):
         outer = bytearray(artifact(CLEAN))

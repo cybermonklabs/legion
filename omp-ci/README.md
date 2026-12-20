@@ -253,9 +253,12 @@ unsupported compressed content. It writes names and metadata as text and payload
 such as `bun.lock` cannot invoke the text scanner's lockfile exclusion. It scans raw bytes and a second view with
 invalid UTF-8 bytes replaced by spaces. Both run under `C.UTF-8`.
 
-The checker verifies the trusted scanner's SHA-256 and makes a scratch copy whose only diff changes the content
-grep's `-I` to `-a`. The coverage record includes that diff and both hashes, the scanner's masked output and
-term-count line, each outer archive digest, and every member name, byte count, digest and numeric alias.
+The checker verifies the trusted scanner's SHA-256 and makes a scratch copy whose diff holds two changes: the content
+grep's `-I` becomes `-a`, and `allowed()` passes the whole matches that Bun's runner writes as its JUnit package name
+and the class names built from it (`scripts/runner.node.ts:3193` at BUN-REL), which the host rule matches but which
+name no host; the term rule still reads them. The coverage record includes that diff and both hashes, the scanner's
+masked output and term-count line, each outer archive digest, and every member name, byte count, digest and numeric
+alias.
 A finding or unreadable archive produces a failed record without the unmasked inventory.
 Step summaries contain what `measure.sh` and `compare.ts` also print in logs and retain in artifacts.
 

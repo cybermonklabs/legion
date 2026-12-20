@@ -17,8 +17,10 @@ expression at such a byte, so a name beside one would not be found in the raw by
 the check's lockfile names, which it skips.
 
 <check-private-names.sh> must be legion main's copy (its SHA-256 is pinned below). The check runs as a scratch copy
-whose one change is the content search's -I, which skips binary files, made -a, so a payload holding NUL bytes is read;
-its rules and its masking are unchanged, and the copy's SHA-256 is pinned too. It runs in C.UTF-8, as on GitHub's
+with two changes: the content search's -I, which skips binary files, made -a, so a payload holding NUL bytes is read;
+and the whole matches that Bun's runner writes as its JUnit suite and class names, which allowed() passes since the
+third rule's host pattern matches them but they name no host; the fourth rule's terms still apply to them. Its other
+rules and its masking are unchanged, and the copy's SHA-256 is pinned too. It runs in C.UTF-8, as on GitHub's
 Ubuntu runners, with PRIVATE_NAME_TERMS from this process's environment, so under
 `agent-secrets PRIVATE_NAME_TERMS -- …` it reads the deployment's terms.
 
@@ -47,7 +49,16 @@ import zipfile
 CHECK_SHA256 = "2f144700f317b3349c48f2f0d2ad2b8e61a1d8cd7d9913edab8fae761bc5c755"
 CHECK_SOURCE = "cybermonklabs/legion b13e819d57758044a6879fb02979b07cb6a8e333 .github/scripts/check-private-names.sh"
 CONTENT_GREP = 'search -n -o -H -Z -I "$@" -- < "$files"'
-PATCH_SHA256 = "6e8182494adea2195058e3f18b19d02ee143ed2b0c1eb369184073b048fafde4"
+PATCH_SHA256 = "05da73644930c7037e458e98a6fcb5e547b3a6be0bce0647c1f8b905a938a2bc"
+ALLOWED_HEAD = "allowed() {\n  local match=${2,,}\n"
+# Bun's runner names its JUnit suite with its package name and each case with that name, a dot and the test path with
+# each / as a dot (scripts/runner.node.ts:3193 at BUN-REL). Only the committed rules consult allowed(), so the term
+# rule still reads these names: an internal host needs no delegated top-level domain.
+BUN_JUNIT_ALLOW = (
+    "  # Bun's runner's JUnit suite name and its suite.<test path> class names (scripts/runner.node.ts:3193 at"
+    " BUN-REL); the term rule still applies.\n"
+    "  [[ $2 =~ ^bun[.]internal[.]tests([.]test[.][[:alnum:].-]+[.](js|mjs|cjs|ts|mts|cts|jsx|tsx))?$ ]] && return\n"
+)
 LOCALE = "C.UTF-8"
 CHUNK = 1 << 20
 # Leading bytes of the archive and compressed-stream kinds this check does not open.
@@ -88,14 +99,17 @@ def kind(path):
 
 
 def scratch_check(source, root):
-    """The pinned check with its content search made -a; returns the copy's path and the diff."""
+    """The pinned check with its content search made -a and Bun's JUnit names allowed; returns the copy and the diff."""
     if sha256_file(source) != CHECK_SHA256:
         raise CheckError(f"the check is not legion main's copy (SHA-256 {CHECK_SHA256})")
     with open(source, encoding="utf-8") as f:
         original = f.read()
     if original.count(CONTENT_GREP) != 1:
         raise CheckError("the check's content search is not where the pinned copy has it")
+    if original.count(ALLOWED_HEAD) != 1:
+        raise CheckError("the check's allowed() is not where the pinned copy has it")
     patched = original.replace(CONTENT_GREP, CONTENT_GREP.replace(" -I ", " -a "))
+    patched = patched.replace(ALLOWED_HEAD, ALLOWED_HEAD + BUN_JUNIT_ALLOW)
     copy = os.path.join(root, "check-private-names.sh")
     with open(copy, "w", encoding="utf-8") as f:
         f.write(patched)
