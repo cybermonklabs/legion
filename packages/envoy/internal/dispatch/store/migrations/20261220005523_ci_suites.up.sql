@@ -139,6 +139,10 @@ create table ci_workflow_runs (
 
 create index ci_workflow_runs_suite on ci_workflow_runs (check_suite_id);
 
+-- A head's workflow runs, which the repair's view reads (W2-E4: need 9's quiet check, the head's last
+-- delivery).
+create index ci_workflow_runs_head on ci_workflow_runs (lower(repo), head_sha);
+
 -- Need 9's heads (plan D7): a merge-group head, or a default-branch push head, stored in the last 30
 -- days.
 create index ci_workflow_runs_quiet_heads on ci_workflow_runs (first_stored_at)
