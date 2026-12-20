@@ -17,15 +17,19 @@ func windowGitHubReadsOf(fake *windowTestGitHub) windowGitHubReads {
 	return windowGitHubReads{lists: fake.listReads, queues: fake.queueReads, direct: fake.directReads}
 }
 
-// A repository's complete read happens once, at its cold start, and never again while GitHub's
-// events keep the window's state: over the hour after Run's first attempt, which reads acme/widgets
-// whole because no complete read of it is recorded, each period's repair pass reads no list of open
-// pull requests and no pull request either, since none owes a repair. Its one fixed read is the
-// merge queue (which also answers the default branch and its head, the one repair of a lost push to
-// the base and of a lost queue move): one a period. Today's Run reads the repository whole at its
-// first attempt and at each of the twelve periods after it.
+// A repository's complete read happens at its cold start and then once an hour, never at each
+// period, while GitHub's events keep the window's state: over the hour after Run's first attempt,
+// which reads acme/widgets whole because no complete read of it is recorded, each period's repair
+// pass reads no list of open pull requests and no pull request either, since none owes a repair,
+// until the attempt an hour after the cold start, the slow reconcile, which reads it whole again
+// (windowColdReadPeriods): so no event lost without a trace leaves a pull request's state wrong
+// longer than an hour. The repair pass's one fixed read is the merge queue (which also answers the
+// default branch and its head, the one repair of a lost push to the base and of a lost queue
+// move): one a period. Today's Run reads the repository whole at its first attempt and at each of
+// the twelve periods after it. The test logs every request the hour made of GitHub, the figure
+// the pull request's body gives.
 //
-// Fails at the base: 13 list reads in the hour.
+// Fails at the base: 13 list reads in the hour. Fails without the slow reconcile: 1.
 func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -43,9 +47,10 @@ func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	if passes != 13 {
 		t.Fatalf("control: Run made %d attempts in the hour, want its first and one each of the twelve periods", passes)
 	}
-	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 1, queues: 13}); got != want {
-		t.Errorf("over the hour the window read %+v of GitHub, want %+v: the cold start's one complete read, one queue read a period, and no named read since nothing owes one", got, want)
+	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 2, queues: 13}); got != want {
+		t.Errorf("over the hour the window read %+v of GitHub, want %+v: the cold start's complete read and the slow reconcile's an hour later, one queue read a period, and no named read since nothing owes one", got, want)
 	}
+	t.Logf("GitHub requests of the hour, for one repository with nothing owed: %d in all, %+v", fake.requests.Load(), windowGitHubReadsOf(fake))
 }
 
 // A window event lost after the listener answered GitHub is caught at the first repair pass after

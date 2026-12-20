@@ -100,7 +100,9 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 // stream created again; the delivery durable created again at the stream's next message with no
 // start of its own while the window holds events it applied (Intake.recordTipCreateGap); the
 // durable not caught up for the stream's MaxAge less windowGapAgeMargin; and an envelope of the
-// repository that does not decode. The pass after the cold start, the loss over, makes no complete
+// repository that does not decode. A loss no gap records is bounded by the slow reconcile: a
+// repository whose last complete read began more than an hour ago, by the database's clock, owes
+// one too (windowColdReadAge). The pass after the cold start, the loss over, makes no complete
 // read. Negative control: the same passes with nothing lost read no list.
 func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	t.Parallel()
@@ -132,6 +134,12 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			if in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", errors.New("not JSON")) {
 				t.Fatal("the gap of an envelope that does not decode was not recorded")
+			}
+		}},
+		{"an hour since the last complete read", func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
+			if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set complete_read_at = clock_timestamp() - interval '61 minutes'
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
 			}
 		}},
 	} {
