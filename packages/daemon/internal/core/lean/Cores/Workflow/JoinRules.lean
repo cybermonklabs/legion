@@ -938,12 +938,22 @@ theorem completion_passes :
 /-- info: 'Workflow.JoinRules.report_lateMember_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_lateMember_refused
 
--- The axioms of the six theorems CHECK's review found unguarded (N5), printed to fix each guard's exact set.
-#print axioms readMember_passed
-#print axioms returnGroup_once
-#print axioms rerunTask_clears
-#print axioms rerunsOf_stale
-#print axioms servesNoRun_noRun
-#print axioms member_free_starts
+/-- info: 'Workflow.JoinRules.readMember_passed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms readMember_passed
+
+/-- info: 'Workflow.JoinRules.returnGroup_once' depends on axioms: [propext] -/
+#guard_msgs in #print axioms returnGroup_once
+
+/-- info: 'Workflow.JoinRules.rerunTask_clears' depends on axioms: [propext] -/
+#guard_msgs in #print axioms rerunTask_clears
+
+/-- info: 'Workflow.JoinRules.rerunsOf_stale' depends on axioms: [propext] -/
+#guard_msgs in #print axioms rerunsOf_stale
+
+/-- info: 'Workflow.JoinRules.servesNoRun_noRun' depends on axioms: [propext] -/
+#guard_msgs in #print axioms servesNoRun_noRun
+
+/-- info: 'Workflow.JoinRules.member_free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms member_free_starts
 
 end Workflow.JoinRules
