@@ -55,8 +55,12 @@
 #   .github/scripts/check-pr-text.sh
 # GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
 # <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2 or reaches
-# no verdict, or the check's report or the receipt cannot be read, printed or written.
+# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2, sed loses
+# the check's report, or the report or the receipt cannot be read, built or written. A check that
+# stops otherwise keeps its own code (a signal's, 126 when it cannot start, 1 when it stops
+# partway), and none of those prints a receipt. A write of this script's own that a signal ends
+# (141 for a closed pipe) keeps that signal's code: before the receipt, while it prints the report
+# or the receipt, no receipt is printed; in the footer after it, the receipt already printed stands.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
@@ -532,7 +536,8 @@ PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-pr
 status=${pipe[0]}
 if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
 # no_receipt <why>: the run has no verdict. The status is set before anything is written, so a
-# write that fails too (stdout gone) still leaves exit 2.
+# write that returns a failure too still leaves exit 2. A write to a closed pipe can end the shell
+# by SIGPIPE first (exit 141): still red, and still no receipt.
 no_receipt() {
   status=2
   echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
@@ -544,8 +549,9 @@ if ! cat "$work/report"; then no_receipt "the check's report could not be printe
 # rule as a whole and prints no receipt. A run with the list that the check says read no term (it
 # warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
 # title rule alone. Each read of the report tells "absent" (grep's 1) from a failed read (its 2 or
-# more), and a report it cannot print or read, or a receipt it cannot write, leaves the run with
-# no verdict: exit 2, no receipt.
+# more). What this script guarantees on its own failures is the receipt, not the exact code: a
+# report it cannot read or print, or a receipt it cannot build or write, prints no receipt, and the
+# run exits 2 (or, where a write ends the shell by a signal, that signal's status).
 # report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
 report_has() {
   local found=0
