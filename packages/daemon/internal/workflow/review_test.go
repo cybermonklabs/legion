@@ -1400,14 +1400,15 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 // failed read before the review arrives): a round the reviewer completed undecided stays stuck, the
 // architect is told nothing more, and the review App's decision, submitted before the other review
 // but delivered after it, still ends the round. The review App's own reviews decide by its login
-// and the reviewer's session their footers name (byReviewer), never by write access: GitHub gives
-// its bot account no collaborator permission of its own.
+// and the claim that the daemon's record of submitting them names (byReviewer), never by write
+// access: GitHub gives its bot account no collaborator permission of its own.
 //
 // Under `review_on_github: comment` (Config.CommentReviews) no review of the review App decides,
 // the reviewer's own included: its APPROVE and its REQUEST_CHANGES leave the round as stuck as a
-// stranger's, refused at every head for that reason, whether or not the reviewer's claim records a
-// session yet, so the daemon's read of the list judges them once, and the architect is told that
-// the reviewer's verdict decides. A writer's review decides as before.
+// stranger's, refused at every head for that reason, against the reviewer's claim and against no
+// claim alike (reviewersClaim reads none where the reviewer's step has no worker), so the daemon's
+// read of the list judges them once, and the architect is told that the reviewer's verdict decides.
+// A writer's review decides as before.
 func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
