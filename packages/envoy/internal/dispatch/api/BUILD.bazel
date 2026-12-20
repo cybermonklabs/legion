@@ -1958,6 +1958,7 @@ go_test(
         "steps_capture_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
+        "steps_pull_request_test.go",
         "steps_test.go",
         "steps_words_test.go",
         "stopped_agent_delivery_test.go",
