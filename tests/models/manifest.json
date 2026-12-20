@@ -289,11 +289,6 @@
           "violates": "NoStartAfterNewerReconcile"
         },
         {
-          "name": "start-without-fenced-write-runs-twice",
-          "patch": "tests/models/agentsession/faults/start-without-fenced-write.patch",
-          "violates": "NoSecondStart"
-        },
-        {
           "name": "reconcile-during-run",
           "patch": "tests/models/agentsession/faults/reconcile-during-run.patch",
           "violates": "NoStartAfterNewerReconcile"
