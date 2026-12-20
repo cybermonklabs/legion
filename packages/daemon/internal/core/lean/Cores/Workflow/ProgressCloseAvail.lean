@@ -400,6 +400,16 @@ theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fie
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 
+theorem Fields.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity}
+    (h : Fields a st) : Fields a (rejoinBlockingAttesters st input identity) := by
+  fields_unfold [Workflow.rejoinBlockingAttesters]
+  repeat' fields_step
+
+theorem Fields.releaseBlockingAttesters {st : Stepping} (h : Fields a st) :
+    Fields a (releaseBlockingAttesters st) := by
+  fields_unfold [Workflow.releaseBlockingAttesters]
+  repeat' fields_step
+
 theorem Fields.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Fields a st) : Fields a (takeMerge st t line claim n) := by
   fields_unfold [Workflow.takeMerge]
