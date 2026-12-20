@@ -180,7 +180,10 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	}
 	start()
 	if !windowWaitFor(t, "the durable to hold four deliveries outstanding", func() bool {
-		return deliveryConsumerInfo(t, observer).NumAckPending == 4
+		// The restarted intake binds the durable on its own goroutine: until it has, there is none to
+		// read, which is not yet, rather than a failure.
+		info, err := observer.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.NumAckPending == 4
 	}) {
 		t.Fatalf("the durable never held four deliveries outstanding while the window's writes waited")
 	}

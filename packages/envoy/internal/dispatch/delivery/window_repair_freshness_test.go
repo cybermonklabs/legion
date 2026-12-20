@@ -58,7 +58,9 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Fatalf("control: the cold start stamped read_at %s and complete_read_at %s, want one time", cold, complete)
 	}
 
-	feed.consumer.AckFloor = feed.stream.LastSeq - 1
+	// Behind: a window event the durable has not delivered, below the stream's last sequence. A
+	// floor below that sequence with nothing pending is caught up (another lane's message came last).
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass while the events lag: %v", err)
 	}
@@ -66,7 +68,7 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Errorf("read_at after a pass whose durable had not reached the stream's last sequence = %s, want it left at %s", lagging, cold)
 	}
 
-	feed.consumer.AckFloor = feed.stream.LastSeq + 5
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq+5, 0
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass caught up: %v", err)
 	}
@@ -182,7 +184,9 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 		t.Fatalf("the read after the base move: %v", err)
 	}
 	lists := windowGitHubReadsOf(fake).lists
-	for pass := 1; pass < windowUnknownReads; pass++ {
+	// The base move's own complete read is the first of the run; windowUnknownReads more follow it
+	// while an answer is missing.
+	for pass := 1; pass <= windowUnknownReads; pass++ {
 		if err := r.Repair(ctx); err != nil {
 			t.Fatalf("the pass after %d unknown answers: %v", pass, err)
 		}
@@ -193,7 +197,7 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the pass past the bound: %v", err)
 	}
-	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads-1; got != want {
+	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
 		t.Errorf("past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", windowUnknownReads, got, want)
 	}
 
@@ -245,7 +249,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			}
 		}},
 		{"an outage past the stream's MaxAge", func(t *testing.T, r *WindowReconcile, feed *windowTestFeed) {
-			feed.consumer.AckFloor = 0
+			feed.consumer.AckFloor, feed.consumer.Pending = 0, 1
 			if _, err := r.pool.Exec(t.Context(), `update merge_window_event_stream set caught_up_at = clock_timestamp() - interval '72 hours'`); err != nil {
 				t.Fatal(err)
 			}
