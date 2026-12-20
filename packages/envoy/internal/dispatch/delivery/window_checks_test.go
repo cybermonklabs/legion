@@ -46,10 +46,11 @@ func seedOlderBuildsView(t *testing.T, ctx context.Context, pool *store.Pool) {
 }
 
 // A view of the record replaces the held one where its generation is greater, and where it is equal
-// and the view differs, as a view of the same record under rules read since; a view of a lower
-// generation changes nothing, and the same view again writes nothing. Mutants: a lower generation
-// that replaces the held view (build passes at step 2; fails); a greater one that does not (build
-// stays failed at step 3; fails); an equal generation that never replaces (step 5; fails).
+// and the view differs, as a view of the same record under rules read since (here a status merged
+// into it); a view of a lower generation changes nothing, and the same view again writes nothing.
+// Mutants: a lower generation that replaces the held view (build passes at step 2; fails); a
+// greater one that does not (build stays failed at step 3; fails); an equal generation that never
+// replaces (step 5; fails).
 func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -61,6 +62,8 @@ func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 		}
 		return wrote
 	}
+	differs := windowBuildView(3, "success")
+	differs.MergeStatuses([]cievents.WindowStatus{{Context: "ci/legacy", State: "pending"}})
 	for i, step := range []struct {
 		view  cievents.WindowChecks
 		wrote bool
@@ -70,7 +73,7 @@ func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 		{windowBuildView(1, "success"), false, "failed=[build] source=lane generation=2"},
 		{windowBuildView(3, "success"), true, "failed=[] source=lane generation=3"},
 		{windowBuildView(3, "success"), false, "failed=[] source=lane generation=3"},
-		{cievents.WindowView(windowRecord(3, windowRecordRun{"build", 3, "success"}), ""), true, "failed=[] source=lane generation=3"},
+		{differs, true, "failed=[] source=lane generation=3"},
 	} {
 		if wrote := record(step.view); wrote != step.wrote {
 			t.Errorf("step %d wrote %t, want %t", i+1, wrote, step.wrote)
