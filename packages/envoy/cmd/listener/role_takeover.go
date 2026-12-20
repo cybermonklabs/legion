@@ -1357,9 +1357,10 @@ func publishPromptWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerCon
 // answered a duplicate of (publishPromptWithdrawal): original's own fact on its index subject,
 // validated against the actual original (decodeWithdrawalFact), is a withdrawal; original's own
 // takeover copy on the role's lane for its keep time (takenCopyRecord, takenFrameDedupeKey) is not.
-// A legacy mark, a record of another frame, a malformed record and a read that failed are each
-// unsettled (errLateFrameUnsettled), never taken for either. The keptMarkRead seam answers this
-// read as it answers keptMarkAt's.
+// A legacy mark, a copy with no topic (which takenRoleFrameOutcome refuses too), a record of
+// another frame, a malformed record and a read that failed are each unsettled
+// (errLateFrameUnsettled), never taken for either. The keptMarkRead seam answers this read as it
+// answers keptMarkAt's.
 func promptWithdrawalReceipt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, original roleStoredFrame, seq uint64) (bool, error) {
 	if read := cfg.takeoverFaults.faults().keptMarkRead; read != nil {
 		if err := read(role, seq); err != nil {
@@ -1380,7 +1381,7 @@ func promptWithdrawalReceipt(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if err != nil {
 		return false, err
 	}
-	if copy.DedupeKey != takenFrameDedupeKey(frameForwardKey(original.frame.DedupeKey), original.stored.Sequence) {
+	if copy.Topic == "" || copy.DedupeKey != takenFrameDedupeKey(frameForwardKey(original.frame.DedupeKey), original.stored.Sequence) {
 		return false, fmt.Errorf("%w: the record under the frame's arbitration id at %d is neither its withdrawal fact nor its takeover copy", errLateFrameUnsettled, seq)
 	}
 	return false, nil
