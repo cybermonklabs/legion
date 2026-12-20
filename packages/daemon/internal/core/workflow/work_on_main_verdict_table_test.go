@@ -407,12 +407,14 @@ func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
 	if commit, _ := ended(got, effects, "x"); commit != "x1" {
 		t.Errorf("the second control's step, reported at x0 and approved at x1, ended at %q; want x1, the approval's head", commit)
 	}
-	// Work on main whose reviewer approved with no report of its step yet: the settle moves the step
-	// on at the approval's head, since no report names one (endingOf's fallback).
+	// On main a GitHub approval does not pass the step without the report: the report alone decides
+	// (spec v135, "A review round"). A task at its gate with an approved but UNCOMPLETED reviewer row
+	// waits for the report; it does not move on the approval (the headless-approval path is off-main
+	// only, attest.go's settle).
 	noReport := msWaitingAt("x", line, 2, "x2", Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Decision: msDecision(DecisionApproved, "x2")})
 	got, effects = Step(noReport, NewSettle(300))
-	if commit, _ := ended(got, effects, "x"); commit != "x2" {
-		t.Errorf("the step of work on main approved at x2 with no report ended at %q; want x2, the approval's head", commit)
+	if commit, _ := ended(got, effects, "x"); commit != "" {
+		t.Errorf("on main an approved but uncompleted review ended the step at %q; want no move, the report alone decides on main", commit)
 	}
 }
 
@@ -546,5 +548,72 @@ func TestTheSettleWaitsForGitHubOnAReviewerFailOffMain(t *testing.T) {
 	if got, effects := Step(onMainFact(c, false, "c"), NewSettle(300)); !stalled(got, effects, "c") {
 		x, _ := taskOf(got.Tasks, "c")
 		t.Fatalf("off main, the settle left the attester c at %+v with effects %+v; the witness records whether Go stalls (waits for GitHub) or moves it", x, effects)
+	}
+}
+
+// passAttested's off-main approval-head clause (attest.go): a review passes at the head its approval
+// names, not the head its report read. c reviews a: a passed at a1, c's join c1 contains a1, c's own
+// pull request approves c1, and c's reviewer reports at a1 (reviewing a's head). Off main the round
+// passes on the approval, and c's step passes at c1 — c's own approved head — so c.PassedHead and
+// c.JoinedHead are c1, not a1. On main the same review would pass at the report head
+// (TestAReviewOfWorkOnMainPassesAtItsReportsHead).
+//
+// The fault it catches is passAttested reading the report head off main (head = row.Commit): then
+// c.PassedHead and c.JoinedHead become a1, the reviewed input's head, not c's approved head.
+func TestAnAttestersReviewPassesAtItsApprovalHeadOffMain(t *testing.T) {
+	t.Parallel()
+	got, effects := Step(wovIntegration(msDecision(DecisionApproved, "c1")), wovReview("c", "a1", ""))
+	c, _ := taskOf(got.Tasks, "c")
+	ended := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Task == "c" })
+	if !ended || c.PassedHead != "c1" || c.JoinedHead != "c1" {
+		t.Fatalf("off main, c's review (approved c1, reported a1) left c passed %q joined %q, ended %t; want both c1 and an end_step", c.PassedHead, c.JoinedHead, ended)
+	}
+}
+
+// The off-main reviewer-fail wait is not silent (the owner's condition on the ProgressCloseSettle
+// exclusion): a reviewer that completes off main with a fail verdict and no GitHub decision leaves the
+// round undecided — the verdict is read as none off main — and Legion tells the owner a review-stuck
+// notice, exactly as for a reviewer who completed with no verdict. If neither told, the wait would be
+// a quiet stall, a Go defect; this test fails in that case.
+func TestAReviewerFailOffMainWithNoDecisionTellsTheStuckRound(t *testing.T) {
+	t.Parallel()
+	toldStuck := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(f Effect) bool {
+			return f.Kind == EffectNotice && f.Notice.Kind == NoticeReviewStuck && f.Notice.To != ""
+		})
+	}
+	start := msImplementing(PullRequestOpen, []LineStep{msImplStep("i"), msReviewStep}, 2, Reviewer, "v", ReviewDecision{}, nil, true)
+	_, noneEffects := Step(onMainFact(start, false, "m"), wovReview("m", "m1", ""))
+	if !toldStuck(noneEffects) {
+		t.Fatalf("a reviewer completing off main with no verdict and no decision told no review-stuck notice to the owner: %+v", noneEffects)
+	}
+	_, failEffects := Step(onMainFact(start, false, "m"), wovReview("m", "m1", VerdictFail))
+	if !toldStuck(failEffects) {
+		t.Fatalf("a reviewer completing off main with a fail verdict and no decision told no review-stuck notice to the owner (a silent stall): %+v", failEffects)
+	}
+}
+
+// The linked tell's told key names the head the linked review DECIDED at, not the linked pull
+// request's current head, so the engine's told key (which keys on the decision head too,
+// attestation.go) and the core's are one even after a push moves the linked head past the decision.
+// m's own work is on main; its round holds a linked request for changes whose decision is at l1 while
+// the linked pull request's head has moved to l2.
+//
+// The fault it catches is rejectedPull keying on the linked pull request's head (l2): the key then
+// differs from the engine's, and one linked request tells twice.
+func TestTheLinkedTellKeysOnTheDecisionHeadNotTheMovedPullHead(t *testing.T) {
+	t.Parallel()
+	moved := msLinkedRejected
+	moved.Head = "l2"
+	moved.Decision.Head = "l1"
+	start := msImplementing(PullRequestOpen, []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, Reviewer, "v",
+		msDecision(DecisionApproved, "m1"), []PullRequest{moved}, true)
+	got, _ := Step(onMainFact(start, true, "m"), wovReview("m", "m1", VerdictPass))
+	var told []string
+	for _, mk := range got.Told {
+		told = append(told, mk.Key)
+	}
+	if want := "L-7:3:m:1:0:o/r#13:l1"; !slices.Contains(told, want) {
+		t.Fatalf("the linked request's told key is %q, want one keyed on the decision head %q", told, want)
 	}
 }
