@@ -2570,8 +2570,9 @@ var errAttestationNoStep = errors.New("the attestation names no step record: no 
 
 // publishAttestationRecord writes one attestation of an issue onto Dispatch, under the row's issue
 // and the attestation's key. Dispatch replaces the attestation's fact with a write whose attempt and
-// entry are not below the ones it holds and changes nothing for one below them, so a write that
-// runs again after a lost answer, or arrives after a later attempt's, does no harm. A row that names
+// entry are not below the ones it holds and changes nothing for one below them. An equal pair
+// replaces, so the outbox sends one attestation's rows in the order they were made (outboxInOrder),
+// and a write that runs again after a lost answer sends the same fact again. A row that names
 // no step record ends without a write (errAttestationNoStep). A Dispatch that has not got the route
 // yet answers its router's 404, which execute makes a wait; every other answer is decided by
 // recordRefused, as a step record's is.

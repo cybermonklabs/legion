@@ -10,8 +10,9 @@ Deploy Dispatch first, then the daemon.
 A Dispatch of the release before has no attestation route, and its router answers 404, which the outbox's row waits on (`execute` in `internal/daemon/outbox.go`) until Dispatch rolls.
 It ignores `attesters`, a member its plan write does not declare, so it stores each plan this release's daemon writes to it with every task's attesters not recorded.
 Dispatch's check of a Legion pull request will refuse a plan whose attesters are not recorded, once it reads them.
-No repository may require Dispatch's check of a pull request for a project until that project's daemon runs this release and has written the plan of each run that check gates: a run whose plan an earlier release wrote has no attesters in Dispatch until Legion takes a later version of its plan.
-A later write of a plan at the same version fills attesters the plan holds none of (`PutPlan` in `workflowstore/plans.go`), so the daemon's next write of that plan records them.
+No repository may require Dispatch's check of a pull request for a project until that project's daemon runs this release and has written the plan of each run that check gates: a run whose plan an earlier release wrote has no attesters in Dispatch until Legion takes a later version of its plan, and an attestation an earlier release wrote reaches Dispatch only when its step runs again.
+No repository may require the check for a project until each task attested before the upgrade has been attested again or its run has ended, because this release sends an attestation only when its row changes (`PutAttestation`, `CarryPlan`) and backfills none.
+Nor until each run without task attestations (`run_retros.task_attestations` false, or no plan rows) has ended, because such a run publishes `[]` attesters, which the check reads as no attestation required.
 
 At the rollback, with the project's daemon stopped and before the earlier image is pinned, run [attestation_record_way_back.sql](../../../packages/daemon/internal/store/attestation_record_way_back.sql) once, with `<PROJECT>` the key of the project whose daemon rolls back.
 It deletes each queued `attestation_record` row of that project, and takes `attesters` off each task of each queued `plan_record` row of that project, leaving the rest of the row as it was.

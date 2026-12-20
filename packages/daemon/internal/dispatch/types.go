@@ -191,7 +191,8 @@ type Client interface {
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
 	// PutAttestation writes one attestation of the issue onto Dispatch under its key. Dispatch
 	// replaces the attestation's fact with a write whose attempt and entry are not below the ones
-	// it holds and changes nothing for one below them, so a write sent again or late does no harm.
+	// it holds and changes nothing for one below them; an equal pair replaces, so the outbox sends
+	// one attestation's writes in the order they were made.
 	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
