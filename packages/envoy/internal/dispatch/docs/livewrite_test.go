@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement already past its entry check when a transaction opens its write can reach the
@@ -52,10 +51,8 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	})
 	select {
 	case <-paused:
-	case <-settled:
-		t.Fatal("the settlement returned without reaching its warm hook")
-	case <-testwait.Context(t).Done():
-		t.Fatal("the settlement never reached its warm hook by the test's give-up")
+	case <-time.After(5 * time.Second):
+		t.Fatal("settlement never reached its warm hook")
 	}
 
 	ctx := context.Background()
@@ -82,7 +79,11 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
-	testwait.Receive(t, "the paused settlement to finish", settled)
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("paused settlement did not finish")
+	}
 	ledger.publish()
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -241,7 +242,11 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	// document's lock, as one lingering for the keystrokes after it is.
 	appends.armed.Store(true)
 	editAsPeer(t, service, artifactID, appendBlocks(t, "Browser words.\n"))
-	testwait.Receive(t, "the browser's update to reach the room's persistence", appends.entered)
+	select {
+	case <-appends.entered:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the browser's update never reached the room's persistence")
+	}
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const markID = "00000000-0000-4000-8000-000000000605"

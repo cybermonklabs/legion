@@ -237,6 +237,11 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_bun_version holds only the files these three lists
+# keep, and the files this gate opens by path (PIN_FILE, CI_IMAGES, MISE_PATHS, MODULE.bazel), as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this gate
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 workflows = [
     path

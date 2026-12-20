@@ -305,8 +305,7 @@ func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 // does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
 // resolve of the issue's repository and the issue's attributed heads.
 func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+	t.Parallel()
 	r := newPartCIGateRig(t)
 	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks); err != nil || !got.Read || got.CIHeads != 3 {

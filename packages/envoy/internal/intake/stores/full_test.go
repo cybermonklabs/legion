@@ -91,6 +91,8 @@ func (a account) requireReadBack(t *testing.T, stored []delivery.Delivery) {
 // (full_store) on; the receiver's own answer is held by its rows, which need a receiver.
 func TestAFullStoreRefusesWith503AndKeepsEveryStoredDelivery(t *testing.T) {
 	t.Parallel()
+	// small is an issue comment body of about 8 KiB (fixturetest's issue-comment-created scenario,
+	// built from GitHub's recorded payload), so the byte limit's row stores a few before it is full.
 	small := func(t *testing.T) []byte { return intaketest.GitHubFixture(t, "issue-comment-created.json") }
 	for _, row := range []struct {
 		name        string
@@ -98,7 +100,7 @@ func TestAFullStoreRefusesWith503AndKeepsEveryStoredDelivery(t *testing.T) {
 		body        func(t *testing.T, n int) []byte
 		description string
 	}{
-		{"the delivery stream at its byte limit", intaketest.DeliveriesLimit(8 << 10), func(t *testing.T, _ int) []byte { return small(t) }, "maximum bytes exceeded"},
+		{"the delivery stream at its byte limit", intaketest.DeliveriesLimit(32 << 10), func(t *testing.T, _ int) []byte { return small(t) }, "maximum bytes exceeded"},
 		{"the delivery stream at its message limit", intaketest.DeliveriesMessages(3), func(t *testing.T, _ int) []byte { return small(t) }, "maximum messages exceeded"},
 		{"the body store at its byte limit", intaketest.BodiesLimit(2 << 20), largeBody, "maximum bytes exceeded"},
 	} {

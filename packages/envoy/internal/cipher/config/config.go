@@ -713,8 +713,9 @@ type Config struct {
 	// secret BROKER_AZURE_LOGIN_SECRET names.
 	AzureIssuer string
 	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
-	// agent secret mints an access token for, and each anthropic-federation agent secret mints
-	// the identity token of for Anthropic's token exchange, whitespace-separated
+	// agent secret mints an access token for, each anthropic-federation agent secret mints the
+	// identity token of for Anthropic's token exchange, and each userdata agent secret mints the
+	// access token of that it downscopes to a person's prefix, whitespace-separated
 	// <SECRET NAME>=<account email> entries, such as
 	// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
 	// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
@@ -728,24 +729,25 @@ type Config struct {
 	// secrets, since only the secret's name is the key.
 	//
 	// This setting, and not a secret's stored value, is what chooses the account a
-	// google-service-account or anthropic-federation secret mints for
-	// (secrets.GoogleServiceAccount.Accounts and secrets.AnthropicFederation.Accounts, which the
-	// broker fills from it): the broker holds roles/iam.serviceAccountTokenCreator on every
+	// google-service-account, anthropic-federation or userdata secret mints for
+	// (secrets.GoogleServiceAccount.Accounts, secrets.AnthropicFederation.Accounts and
+	// secrets.UserData.Accounts, which the broker fills from it): the broker holds
+	// roles/iam.serviceAccountTokenCreator, or another role that mints an access token, on every
 	// account bound here, so a stored value alone choosing the account would let whoever may
 	// create an agent secret store another person's service account in a secret of their own,
 	// list themselves among its requesters and mint that person's token. A mint happens only
 	// where this binding and the stored value name the same account; either missing or the two
 	// disagreeing is refused before any call reaches Google.
 	//
-	// Unset, no secret is bound and every google-service-account and anthropic-federation mint is
-	// refused with secrets.ErrMintNotBound, logged class=binding. That is the window a deployment is in
-	// between this build and the apply that writes its bindings, and it is deliberately the
-	// safe side of the change: a broker that went on minting on the stored value alone until
-	// the setting arrived is the very thing the setting exists to stop. Nothing else needs it:
-	// a broker with no binding still boots and still serves every other type. The policy loader
-	// reads it as well (policy.Loader.ServiceAccounts), for one rule — a secret bound to a
-	// dev-<name> account is one person's own, so it may list no registered service among its
-	// requesters.
+	// Unset, no secret is bound and every google-service-account, anthropic-federation and
+	// userdata mint is refused with secrets.ErrMintNotBound, logged class=binding. That is the
+	// window a deployment is in between this build and the apply that writes its bindings, and it
+	// is deliberately the safe side of the change: a broker that went on minting on the stored
+	// value alone until the setting arrived is the very thing the setting exists to stop. Nothing
+	// else needs it: a broker with no binding still boots and still serves every other type. The
+	// policy loader reads it as well (policy.Loader.ServiceAccounts), for one rule — a secret
+	// bound to a dev-<name> account is one person's own, so it may list no registered service
+	// among its requesters.
 	ServiceAccountSecrets map[string]string
 	// BROKER_KMS_APP_SECRETS: the one Cloud KMS key version each github-app-kms agent secret may
 	// have the broker sign the App's JSON Web Token with, whitespace-separated
@@ -1812,10 +1814,11 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 }
 
 // parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
-// entries, the deployment's binding of each google-service-account agent secret to the one Google
-// service account the broker may mint a token for it, and answers them keyed by secret name, the
-// map secrets.GoogleServiceAccount.Accounts and policy.Loader.ServiceAccounts are both filled
-// from. Its grammar is its own and not parseServiceAccounts' <service>=<ServiceAccount subject>:
+// entries, the deployment's binding of each google-service-account, anthropic-federation and
+// userdata agent secret to the one Google service account the broker may mint a token for it, and
+// answers them keyed by secret name, the map the minters' Accounts and
+// policy.Loader.ServiceAccounts are filled from. Its grammar is its own and not
+// parseServiceAccounts' <service>=<ServiceAccount subject>:
 // the name is an agent secret's, held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET
 // is in Load, and the value is a Google account address, held to
 // secrets.ValidServiceAccountEmail, the rule the minter itself applies, so a binding can never

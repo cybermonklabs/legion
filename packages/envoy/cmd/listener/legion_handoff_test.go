@@ -33,6 +33,25 @@ const (
 	handoffArchitect = "ses-arch"
 )
 
+// The hand-off gate takes a role token of a Legion workflow role alone: a project controller's
+// token, which the registry takes for the controller's entry (legionagents.ValidateRoleToken), is
+// none, so no message for a controller is handed off. The control is the workflow role's token,
+// which passes, and a message to a session, which names no role token.
+func TestTheHandOffGateTakesAWorkflowRolesTokenAndNoControllers(t *testing.T) {
+	t.Parallel()
+	h := &legionHandoff{}
+	for token, want := range map[string]bool{
+		handoffRoleToken:          true,
+		"":                        true,
+		"legion-infra-controller": false,
+		"reviewer":                false,
+	} {
+		if got := h.mayHandOff(legionHandoffTarget{roleToken: token}); got != want {
+			t.Errorf("mayHandOff of role token %q = %t, want %t", token, got, want)
+		}
+	}
+}
+
 // handoffRig is one listener's hand-off over its own connection, with the /v1 routes that write
 // the registry and the project's answering record beside it, and the log both write (logs).
 type handoffRig struct {

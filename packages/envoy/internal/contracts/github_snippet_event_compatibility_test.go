@@ -104,7 +104,7 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 			delivery := fmt.Sprintf("00000000-3130-4000-8000-%012d", index+1)
 			want := tc.want
 			want.Delivery = delivery
-			envelopes := GithubEnvelopes(GithubEnvelopeInput{Body: readGitHubEvent(t, tc.file), Delivery: delivery, Event: tc.event}, "@legion")
+			envelopes := GithubEnvelopes(GithubEnvelopeInput{Body: testGithubEvent(tc.event, readGitHubEvent(t, tc.file)), Delivery: delivery, Event: tc.event}, "@legion")
 			if len(envelopes) != 1 {
 				t.Fatalf("GithubEnvelopes published %d envelopes for a %s delivery, want one: %+v", len(envelopes), tc.event, envelopes)
 			}
@@ -142,7 +142,7 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 				t.Errorf("with a newer listener's optional field: %+v, %v, %v; want %+v", got, ok, err, want)
 			}
 
-			added := GithubEnvelopes(GithubEnvelopeInput{Body: withUnknownFields(t, readGitHubEvent(t, tc.file)), Delivery: delivery, Event: tc.event}, "@legion")
+			added := GithubEnvelopes(GithubEnvelopeInput{Body: testGithubEvent(tc.event, withUnknownFields(t, readGitHubEvent(t, tc.file))), Delivery: delivery, Event: tc.event}, "@legion")
 			if len(added) != 1 {
 				t.Fatalf("GithubEnvelopes published %d envelopes for a delivery with fields GitHub added, want one", len(added))
 			}

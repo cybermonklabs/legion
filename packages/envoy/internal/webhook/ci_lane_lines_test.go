@@ -191,7 +191,7 @@ func TestACILaneLineNamesTheAppThatDeliveredIt(t *testing.T) {
 		for _, target := range []string{"5341240", `app id="202"`} {
 			t.Run(tc.event+" "+tc.result+" "+target, func(t *testing.T) {
 				logged := captureLog(t)
-				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 					WithCILane(answeringLane{ack: tc.ack}, metrics.New().NewCounter(ciLaneCounter, "test")))
 				delivery := uuid.NewString()
 				postDelivery(t, handler, tc.event, delivery, tc.body(t), appDelivery(target))

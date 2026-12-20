@@ -320,6 +320,7 @@ DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
+DOC_SOCKET_CREDENTIAL_REFUSED 401 # #5588, the document socket admits a sign-in or a broker-issued token and refuses every other credential
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -347,6 +348,7 @@ NODE_STATE_NOT_WRITABLE 409 # #4193, a node state transition the route does not 
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
 OPENED_HIT_NOT_AT_RANK 409 # INFRA-5536, the command bar records the hit a person opens from a search
 PARENT_STATUS_CONFLICT 409 # #4631, a parent and child would break the status rule
+PERSON_POD_TOKEN 403 # INFRA-9191, a person's pod's token acts for its person, and an answer, an approval, a decline or a hand-on of that person's ask is the person's own decision
 PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POINTER_ALREADY_ASSERTED 409 # #4193, a second has_kind or retargeting a pre-mortem lens away from pre-mortem

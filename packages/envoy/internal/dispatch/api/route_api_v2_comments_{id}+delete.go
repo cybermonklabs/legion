@@ -24,6 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"while the delete is being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send " +
 			"the delete again under a new Idempotency-Key, since the key keeps this 409. A comment of a closed issue " +
 			"is deleted too; a second delete is 409 POST_DELETED. " +
+			"A delete whose reject of a pending insert suggestion rewrote kept text that a concurrent change removed " +
+			"before version capture answers 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. " +
 			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND.",
 		Handler:  s.deleteCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",

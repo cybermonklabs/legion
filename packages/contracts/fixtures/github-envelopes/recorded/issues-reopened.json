@@ -1,0 +1,19 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-1.Hello-World.issue.1",
+      "payload_summary": "issue reopened: scrubbed-login-1/Hello-World#1 Spelling error in the README file",
+      "payload": {
+        "action": "reopened",
+        "author": "scrubbed-login-1",
+        "author_association": "OWNER",
+        "kind": "issue",
+        "number": "1",
+        "repo": "scrubbed-login-1/Hello-World",
+        "title": "Spelling error in the README file",
+        "url": "https://example.invalid/scrubbed-login-1/Hello-World/issues/1"
+      }
+    }
+  ],
+  "ci_observations": []
+}

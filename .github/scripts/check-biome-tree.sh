@@ -40,8 +40,11 @@ fi
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
+# --skip=plugin: the sleep rule's plugin (.github/biome/no-test-sleep.grit) runs in its own target,
+# //.github/scripts:check_biome_sleeps (check-biome-sleeps.sh), which reserves the runner's CPUs for
+# it; here it would multiply this check's time by about eight.
 set +e
-"$biome" check . --colors=off --max-diagnostics=none 2>&1 | tee "$log"
+"$biome" check . --skip=plugin --colors=off --max-diagnostics=none 2>&1 | tee "$log"
 biome_status=${PIPESTATUS[0]}
 set -e
 

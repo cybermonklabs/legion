@@ -62,18 +62,6 @@
         "string"
       ]
     },
-    "pull_request": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
-    "repo": {
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "report": {
       "type": [
         "null",

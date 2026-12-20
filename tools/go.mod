@@ -12,10 +12,28 @@ require (
 )
 
 require (
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
+	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
+	github.com/reearth/ygo v1.49.5 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/yuin/goldmark v1.8.6 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 )
 
 replace github.com/sjawhar/envoy => ../packages/envoy
+
+// A replace acts only in a main module: the root go.work applies packages/envoy/go.mod's to this
+// module, but a build of it on its own (GOWORK=off), as the proof reader's workflow builds
+// ci-test-results, reads only this one; ci-test-results reaches ygo through dispatchbody. Keep it
+// equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
+// go.work would leave this line stale under GOWORK=off.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+
+// github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
+// of this module with no workspace.
+// With a later one ygo's closing handshake ends on a reset; the hold ends when the fork fixes it.
+replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

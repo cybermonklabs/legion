@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "precondition": {
+      "$ref": "#/components/schemas/EditPrecondition"
+    }
+  },
+  "required": [
+    "precondition"
+  ],
+  "type": "object"
+}

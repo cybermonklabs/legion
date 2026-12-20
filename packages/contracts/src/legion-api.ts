@@ -1336,10 +1336,10 @@ const legionIssue = z.object({
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-   * own suppression readable — a held issue of a lingering tree is served no reason, so without
-   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-   * tell which. */
+   * only a root carries a linger, and a re-admission or a request on the root clears it. It is
+   * what keeps `holdReason`'s own suppression readable — a held issue of a lingering tree is
+   * served no reason, so without this an absent reason means either no reason or a tree that
+   * lingers, and a reader cannot tell which. */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
@@ -2507,10 +2507,10 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * that run when no later turn's report has reached the daemon before it
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
  * host's own classifier (Oh My Pi's `isCyberPolicyRefusal`, the reading that sets a prompt
- * result's `code`): `cyber_policy` alone, OpenAI's refusal of the session's content, which fails
- * nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309 failed an
- * `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before contract entry
- * 20261125174608 (cyber-policy) refuses a body that carries it. */
+ * result's `code`): `cyber_policy` alone, OpenAI's refusal of the content of the one request it
+ * answers, which fails nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309
+ * failed an `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before
+ * contract entry 20261125174608 (cyber-policy) refuses a body that carries it. */
 const turnOutcomeFields = {
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),

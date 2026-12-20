@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
@@ -173,15 +174,11 @@ func ciResultsRun(t *testing.T) []byte {
 }
 
 // githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on, as
-// contracts.GithubEnvelopes gives them.
+// contracts.GithubEnvelopes gives them from the body decoded as the route decodes it.
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 	t.Helper()
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatal(err)
-	}
 	var topics []string
-	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: payload, EventID: "e", TraceID: "t"}, "@legion") {
+	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowRun, Delivery: delivery, Body: contractstest.Github(t, contracts.GithubWorkflowRun, body), EventID: "e", TraceID: "t"}, "@legion") {
 		topics = append(topics, item.Topic)
 	}
 	return topics

@@ -1603,7 +1603,7 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 				"or (from_kind = 'block' and from_id like 'lens/%' " +
 				"and kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')))",
 		},
-		migration: "20261218033500_graph_tuples_current_in.up.sql",
+		migration: "20261220000107_graph_tuples_current_in.up.sql",
 	},
 }
 

@@ -136,11 +136,10 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	}()
 	select {
 	case <-queued:
-	case <-testwait.Context(t).Done():
-		t.Error("the commits past the buffer did not return by the test's give-up: a commit into the room waited on its persistence worker")
+	case <-time.After(roomWait(t)):
 		unlock()
-		testwait.Receive(t, "the commits past the buffer to return once the lock was released", queued)
-		t.FailNow()
+		testwait.Receive(t, "the commits past the buffer once the lock was released", queued)
+		t.Fatalf("the commits past the buffer did not return within %s: a commit into the room waited on its persistence worker", roomWait(t))
 	}
 
 	applied, unsubscribe := sendAsBrowser(t, service, room, browser, "before, edited\n\nafter\n")
@@ -178,13 +177,16 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// settleWithin settles room's current generation on the test's goroutine, since its hooks can
-// call t.Fatal. A watchdog waits only until the shared deadline, then records the parked
-// persistence hand-off and calls unwind to break the cycle. The test joins the watchdog before
-// reading its result, including when settlement fails.
+// settleWithin settles room's current generation and fails the test if the settlement has not
+// returned within roomWait, naming the goroutine parked in ygo's persistence hand-off, the one a
+// commit that waits on the worker parks in. The settlement runs on the test's goroutine, because
+// it and the hooks it calls fail the test with t.Fatal, which ends only the goroutine it runs on. A
+// watchdog on a goroutine of its own reads the parked stack once roomWait has passed and calls
+// unwind, which breaks the cycle so the settlement returns and the test binary is not held by it.
+// The watchdog calls no t.Fatal, and settleWithin waits for it to end before it returns or fails.
 func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 	t.Helper()
-	expired := testwait.Context(t).Done()
+	wait := roomWait(t)
 	settled := make(chan struct{})
 	watched := make(chan struct{})
 	// Written by the watchdog alone, and read only once it has ended (watched).
@@ -195,7 +197,7 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		select {
 		case <-settled:
 			return
-		case <-expired:
+		case <-time.After(wait):
 		}
 		fired = true
 		for _, stack := range goroutinetest.Traces() {
@@ -214,6 +216,6 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		settleCurrentGeneration(t, service, room)
 	}()
 	if fired {
-		t.Fatalf("the settlement did not return by the test's give-up: a commit into the room waited on its persistence worker\n%s", parked)
+		t.Fatalf("the settlement did not return within %s: a commit into the room waited on its persistence worker\n%s", wait, parked)
 	}
 }

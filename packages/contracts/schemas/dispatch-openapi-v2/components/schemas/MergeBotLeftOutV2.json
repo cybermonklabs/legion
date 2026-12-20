@@ -16,6 +16,9 @@
     "number": {
       "type": "integer"
     },
+    "rank": {
+      "$ref": "#/components/schemas/MergeBotRankV2"
+    },
     "reason": {
       "enum": [
         "not_approved",
@@ -41,6 +44,7 @@
   "required": [
     "number",
     "head",
+    "rank",
     "reason",
     "check",
     "behind",
