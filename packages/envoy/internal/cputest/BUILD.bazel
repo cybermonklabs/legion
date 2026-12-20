@@ -4,6 +4,8 @@ go_library(
     name = "cputest",
     srcs = [
         "cputest.go",
+        "process_unix.go",
+        "process_windows.go",
         "thread_unix.go",
         "thread_windows.go",
     ],

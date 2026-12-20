@@ -4,7 +4,8 @@
 // so growth comparisons sample each side more than once.
 //
 // OnThread counts the OS thread a call runs on; MeasureThread resolves short calls and Growth
-// compares two input sizes. This is an ordinary package because Go cannot share test-only code
+// compares two input sizes. Process counts every thread of the process, for a call whose work runs
+// on goroutines of its own. This is an ordinary package because Go cannot share test-only code
 // across packages (see internal/stacktest's identical reasoning).
 package cputest
 
