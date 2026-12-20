@@ -796,10 +796,12 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // endRetroAtReturn ends issue's open retro beside the merge of its current run as stopped by the
 // merger's return (record.RetroEndReturn), with no rating, as a todo ends an open retro
-// (EndOpenRetro, through stopRetro): any move of the issue out of merging back into its steps ends
-// that retro then, its step row ends stopped at the fact's settle, and any queued retro_bound or
-// retro start row of that run is dropped from the outbox. A run with no open retro on this
-// generation changes nothing.
+// (EndOpenRetro, through stopRetro): every move of the task that merges out of its merge ends that
+// retro then — a move back into its steps (transition), the restart of that task stopped there,
+// whether it starts or waits for a need (startAtFirstStep), and a later version's removal of it
+// (writeVersion) — so in the workflow an open retro run's task stands at its merge. Its step row
+// ends stopped at the fact's settle, and any queued retro_bound or retro start row of that run is
+// dropped from the outbox. A run with no open retro on this generation changes nothing.
 func (e *Engine) endRetroAtReturn(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil || open.Generation != issue.Generation {
