@@ -45,7 +45,7 @@ type Hub struct {
 // container runtime. Any other value of the setting fails the test.
 func Cluster(t testing.TB, config RigConfig) *Hub {
 	t.Helper()
-	users := newUsers(t, config.Durables, config.Partitions)
+	users := newUsers(t, config)
 	authorization := users.authorization(t)
 	switch setting := os.Getenv(ClusterSetting); setting {
 	case "image":

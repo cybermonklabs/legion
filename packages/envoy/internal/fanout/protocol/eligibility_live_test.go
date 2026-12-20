@@ -19,13 +19,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// memoryBucket is envoy_context_records as a test fills it: each key's value.
+// memoryBucket is envoy_context_records as a test fills it: each key's value, read in the bucket's
+// own account, whose source names no API prefix.
 type memoryBucket map[string][]byte
 
 func (b memoryBucket) Value(_ context.Context, key string) ([]byte, bool, error) {
 	value, ok := b[key]
 	return value, ok, nil
 }
+
+func (memoryBucket) SourcePrefix(context.Context) (string, error) { return "", nil }
 
 // holdContext fills bucket with h's context's authority parts and the text of each topic h named,
 // as the catch-up service stores them.

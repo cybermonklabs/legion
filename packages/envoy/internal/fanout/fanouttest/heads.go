@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,8 +34,12 @@ import (
 // contexts as production does: through heads the source stored, whose Nats-Stream-Source no
 // publisher can forge.
 
-// headsDeliverSubject is where the first epoch's consumer pushes the bucket's heads to the source.
-const headsDeliverSubject = "envoy.fanouttest.context.heads.1"
+// headsDeliverSubject is where epoch's consumer pushes the bucket's heads to the source, a subject
+// of nativeaccounts.ContextSourceDeliveries, which crosses into ENVOY_NOTIFICATIONS' account where
+// a case places the bucket in another.
+func headsDeliverSubject(epoch uint64) string {
+	return strings.TrimSuffix(nativeaccounts.ContextSourceDeliveries, ">") + strconv.FormatUint(epoch, 10)
+}
 
 // Heads writes contexts' records into envoy_context_records as the catch-up service writes them,
 // each head conditional on the revision it read, and waits until the bucket's source has stored
@@ -47,25 +52,34 @@ type Heads struct {
 	records, notifications *bus.Client
 	// stream is the SHA-256 of ENVOY_NOTIFICATIONS' identity, a registration's registration_stream.
 	stream string
+	// origin is the bucket's stream identity, its logical generation, which each commit's identity
+	// names (listenerwire.CatchupHeadIdentity), and mailboxes ENVOY_MAILBOXES' identity, which each
+	// registration's watermark names.
+	origin, mailboxes string
 }
 
-// ContextHeads makes envoy_context_records in its store account (nativeaccounts.AccountOf), with
-// the copies ENVOY_NOTIFICATIONS keeps, one version of each key and no age limit, and the bucket's
-// source into ENVOY_NOTIFICATIONS as provisioning configures it for the first epoch: the durable
-// consumer store.ContextHeadsConsumer(1) of the bucket's stream, pushed to the source and
-// acknowledged by flow control, from sequence 1, filtered to the head keys and the sync key, and the
-// source's two subject transforms onto the head subjects and the sync subject. It returns a writer
-// of heads as the bucket's operator. nats.go declares no consumer of a source, so the consumer and
-// the source are made by the API's own requests, each as the operator of the account that holds
-// its stream.
+// ContextHeads is ContextHeadsOf the first epoch, with envoy_context_records in the store account
+// ops' placement names.
 func ContextHeads(t testing.TB, ops Operators) *Heads {
 	t.Helper()
+	return ContextHeadsOf(t, ops, 1, ops.placement.Of(store.ContextRecordsStream))
+}
+
+// ContextHeadsOf makes envoy_context_records in account where account holds none, with the copies
+// ENVOY_NOTIFICATIONS keeps, one version of each key and no age limit, and the bucket's source into
+// ENVOY_NOTIFICATIONS as provisioning configures it for epoch: the durable consumer
+// store.ContextHeadsConsumer(epoch) of the bucket's stream, pushed to the source and acknowledged
+// by flow control, from the sequence after the bucket's last, filtered to the head keys and the
+// sync key, and the source's two subject transforms onto the head subjects and the sync subject.
+// The source takes the place of every source ENVOY_NOTIFICATIONS held, and reads the bucket
+// through nativeaccounts.ContextSourceAPIPrefix where account is not ENVOY_NOTIFICATIONS' (the
+// case's crossing, nativeaccounts.Crossings). It returns a writer of heads as account's operator.
+// nats.go declares no consumer of a source, so the consumer and the source are made by the API's
+// own requests, each as the operator of the account that holds its stream.
+func ContextHeadsOf(t testing.TB, ops Operators, epoch uint64, account string) *Heads {
+	t.Helper()
 	ctx := testnats.Context(t)
-	recordsConn, notificationsConn := ops.Conn(store.ContextRecordsStream), ops.Conn(bus.Stream)
-	if recordsConn != notificationsConn {
-		t.Fatalf("envoy_context_records sits in %s and ENVOY_NOTIFICATIONS in %s: a source across accounts names its API prefix in each head's Nats-Stream-Source, which fan-out's head-record adapter takes as no record",
-			nativeaccounts.AccountOf(store.ContextRecordsStream), nativeaccounts.AccountOf(bus.Stream))
-	}
+	recordsConn, notificationsConn := ops.AccountConn(account), ops.Conn(bus.Stream)
 	notifications, err := jetstream.New(notificationsConn)
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -79,21 +93,33 @@ func ContextHeads(t testing.TB, ops Operators) *Heads {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	kv, err := records.CreateKeyValue(ctx, jetstream.KeyValueConfig{
-		Bucket: native.ContextRecordsBucket, History: 1, Storage: jetstream.FileStorage, Replicas: info.Config.Replicas,
-	})
-	if err != nil {
-		t.Fatalf("create %s: %v", native.ContextRecordsBucket, err)
+	kv, err := records.KeyValue(ctx, native.ContextRecordsBucket)
+	if errors.Is(err, jetstream.ErrBucketNotFound) {
+		kv, err = records.CreateKeyValue(ctx, jetstream.KeyValueConfig{
+			Bucket: native.ContextRecordsBucket, History: 1, Storage: jetstream.FileStorage, Replicas: info.Config.Replicas,
+			Metadata: map[string]string{bus.StreamIDMetadataKey: id.New()},
+		})
 	}
-	consumer := store.ContextHeadsConsumer(1)
+	if err != nil {
+		t.Fatalf("open %s in %s: %v", native.ContextRecordsBucket, account, err)
+	}
+	bucketStream, err := records.Stream(ctx, store.ContextRecordsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", store.ContextRecordsStream, err)
+	}
+	origin := bucketStream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+	if origin == "" {
+		t.Fatalf("%s in %s names no stream identity", store.ContextRecordsStream, account)
+	}
+	consumer, deliver := store.ContextHeadsConsumer(epoch), headsDeliverSubject(epoch)
 	keys := "$KV." + native.ContextRecordsBucket + "."
 	apiRequest(t, recordsConn, "$JS.API.CONSUMER.DURABLE.CREATE."+store.ContextRecordsStream+"."+consumer, map[string]any{
 		"stream_name": store.ContextRecordsStream,
 		"config": map[string]any{
 			"durable_name":    consumer,
-			"deliver_subject": headsDeliverSubject,
+			"deliver_subject": deliver,
 			"deliver_policy":  "by_start_sequence",
-			"opt_start_seq":   1,
+			"opt_start_seq":   bucketStream.CachedInfo().State.LastSeq + 1,
 			"ack_policy":      "flow_control",
 			"flow_control":    true,
 			"idle_heartbeat":  time.Second,
@@ -105,17 +131,26 @@ func ContextHeads(t testing.TB, ops Operators) *Heads {
 		Config map[string]any `json:"config"`
 	}
 	apiAnswer(t, notificationsConn, "$JS.API.STREAM.INFO."+bus.Stream, nil, &current)
-	current.Config["sources"] = []any{map[string]any{
+	source := map[string]any{
 		"name":     store.ContextRecordsStream,
-		"consumer": map[string]any{"name": consumer, "deliver_subject": headsDeliverSubject},
+		"consumer": map[string]any{"name": consumer, "deliver_subject": deliver},
 		"subject_transforms": []any{
 			map[string]any{"src": keys + native.ContextHeadKeyToken + ".*.*", "dest": native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
 			map[string]any{"src": native.ContextSyncKeySubject, "dest": native.ContextSyncSubject},
 		},
-	}}
+	}
+	if account != ops.placement.Of(bus.Stream) {
+		source["external"] = map[string]any{"api": nativeaccounts.ContextSourceAPIPrefix}
+	}
+	current.Config["sources"] = []any{source}
 	apiRequest(t, notificationsConn, "$JS.API.STREAM.UPDATE."+bus.Stream, current.Config)
 	sum := sha256.Sum256([]byte(info.Config.Metadata[bus.StreamIDMetadataKey]))
-	return &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:])}
+	mailboxes, err := ops.JetStream(native.MailboxStream).Stream(ctx, native.MailboxStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	return &Heads{t: t, kv: kv, records: &bus.Client{Conn: recordsConn}, notifications: &bus.Client{Conn: notificationsConn}, stream: hex.EncodeToString(sum[:]),
+		origin: origin, mailboxes: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]}
 }
 
 // apiRequest sends body to JetStream's API on subject as conn and fails the test on an error
@@ -274,22 +309,26 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	if c.head != nil && c.head.Lost == "" {
 		statusBefore = c.head.Status
 	}
-	id := changeID(c.h.t)
+	change := changeID(c.h.t)
+	identity := listenerwire.CatchupHeadIdentity{Origin: c.h.origin}
 	head := listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Accepted: slices.Sorted(maps.Keys(accepted)),
-			Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}, Transfer: transfer,
+			ID: change, Identity: identity, Accepted: slices.Sorted(maps.Keys(accepted)),
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: c.h.mailboxes, At: time.Now().UTC()}, Transfer: transfer,
 		},
 		Follows: slices.Sorted(maps.Keys(accepted)),
-		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
+		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
 		Parts:   c.parts,
 	}
 	if c.head == nil {
 		c.create()
 	}
 	cut := c.Write(head)
+	// The confirmation rewrites the commit's record, so its identity names the commit's revision.
+	commit := c.revision
 	confirmed := head
+	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
 	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
 	key, err := native.ContextHeadKey(c.SID, c.Ctx)
 	if err != nil {
@@ -311,10 +350,10 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
 		}
 		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
-		if err != nil || stored.Registration.ID != id || stored.Change.ID != id ||
+		if err != nil || stored.Registration.ID != change || stored.Change.ID != change ||
 			stored.Registration.Seq == nil || *stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
 			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
-				c.SID, c.Ctx, id, cut, c.h.stream, msg.Data, err)
+				c.SID, c.Ctx, change, cut, c.h.stream, msg.Data, err)
 		}
 		revision, confirmed = msg.Sequence, stored
 	} else if err != nil {
@@ -374,7 +413,7 @@ func (c *HeadContext) change(kind listenerwire.CatchupContextChangeKind, follow 
 	head := *c.head
 	head.StatusBefore = head.Status
 	head.Follows = slices.Sorted(maps.Keys(after))
-	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Kind: kind, Topics: nonNil(touches)}
+	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Identity: listenerwire.CatchupHeadIdentity{Origin: c.h.origin}, Kind: kind, Topics: nonNil(touches)}
 	head.Collect = nil
 	return c.Write(head)
 }
@@ -385,7 +424,7 @@ func (c *HeadContext) Retire() uint64 {
 	head := *c.head
 	head.StatusBefore = head.Status
 	head.Status = listenerwire.CatchupStatusRetired
-	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: changeID(c.h.t), Identity: listenerwire.CatchupHeadIdentity{Origin: c.h.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	head.Collect = nil
 	return c.Write(head)
 }

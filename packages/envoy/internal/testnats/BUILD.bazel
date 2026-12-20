@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_
 go_library(
     name = "testnats",
     srcs = [
+        "account_connections.go",
         "buckets.go",
         "callout.go",
         "callout_image.go",

@@ -1,20 +1,21 @@
-Control head-without-source-check of fanout-v-eligibility: the head-record adapter takes a message
-on a head subject whose Nats-Stream-Source names another stream than the bucket's.
+Control head-without-source-check of fanout-v-eligibility: the head-record adapter, through the shared
+reader of the source header, takes a message on a head subject whose Nats-Stream-Source names
+another stream than the bucket's.
 It must fail TestTheRuleInForceDecidesEachCase, its row of a message whose Nats-Stream-Source names
 another stream:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRuleInForceDecidesEachCase$/a_message_whose_Nats-Stream-Source_names_another_stream' ./internal/fanout/protocol/
 
---- a/packages/envoy/internal/fanout/store/heads.go
-+++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -146,8 +146,9 @@
- 	if len(fields) < 5 {
- 		return SourcedHead{}, false, nil
+--- a/packages/envoy/internal/contextstate/source.go
++++ b/packages/envoy/internal/contextstate/source.go
+@@ -69,9 +69,8 @@
+ 		return SourceOrigin{}, false
  	}
--	name, consumer, ok := strings.Cut(fields[0], ":C=")
--	if !ok || name != ContextRecordsStream || strings.Contains(consumer, ":") {
-+	// Control head-without-source-check: a head whose Nats-Stream-Source names another stream is taken.
-+	_, consumer, ok := strings.Cut(fields[0], ":C=")
-+	if !ok || strings.Contains(consumer, ":") {
- 		return SourcedHead{}, false, nil
- 	}
- 	origin, err := native.ContextHeadKeySubject(sid, ctx)
+ 	name, parts, qualified := strings.Cut(first, ":")
+-	if name != stream {
+-		return SourceOrigin{}, false
+-	}
++	// Control head-without-source-check: a header of any stream reads as the bucket's.
++	_ = name
+ 	origin := SourceOrigin{Revision: revision}
+ 	if !qualified {
+ 		return origin, true

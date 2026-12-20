@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
     ],

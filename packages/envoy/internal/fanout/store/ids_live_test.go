@@ -115,8 +115,9 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			}),
 		},
 		"registration marker": marker(
-			store.Marker{Kind: native.MarkerRegistration, Registration: source.Position()},
-			native.FanoutMarker{Kind: native.MarkerRegistration, SourceStreamID: notifications, SourceSeq: source.Seq}),
+			store.Marker{Kind: native.MarkerRegistration, Registration: source.Position(), RegistrationOrigin: recordsOrigin, RegistrationRevision: 1},
+			native.FanoutMarker{Kind: native.MarkerRegistration, SourceStreamID: notifications, SourceSeq: source.Seq,
+				RegistrationOrigin: recordsOrigin, RegistrationRevision: 1, NotificationsStreamID: notifications}),
 		"rebuild_complete marker": marker(
 			store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"},
 			native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),

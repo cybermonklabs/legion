@@ -178,6 +178,14 @@ func newChangeID() string {
 	return fmt.Sprintf("%032x", headRevisions.Add(1))
 }
 
+// recordsOrigin is the stream identity of envoy_context_records each commit of the tests' heads
+// names as its origin (listenerwire.CatchupHeadIdentity), and watermarkMailboxes the identity of
+// ENVOY_MAILBOXES each registration's watermark names.
+const (
+	recordsOrigin      = "context-records-1"
+	watermarkMailboxes = "mailboxes-1"
+)
+
 // registrationOf is the commit of a registration of a context under testScope, accepting topics
 // and following them.
 func registrationOf(topics ...string) protocol.ContextRecord {
@@ -187,6 +195,7 @@ func registrationOf(topics ...string) protocol.ContextRecord {
 // registrationWith is registrationOf of a registration that activates transfer, nil for none.
 func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...string) protocol.ContextRecord {
 	id := newChangeID()
+	identity := listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, d := range digestsOf(topics...) {
 		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
@@ -194,10 +203,10 @@ func registrationWith(transfer *listenerwire.CatchupHeadTransfer, topics ...stri
 	return headRecord(listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{At: time.Now().UTC()}, Transfer: transfer,
+			ID: id, Identity: identity, Accepted: digestsOf(topics...), Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, At: time.Now().UTC()}, Transfer: transfer,
 		},
 		Follows: digestsOf(topics...),
-		Change:  listenerwire.CatchupHeadChange{ID: id, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:   1,
 	}, topics...)
 }
@@ -213,7 +222,7 @@ func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextReco
 		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true})
 	}
 	head.StatusBefore, head.Follows = head.Status, slices.Compact(followed)
-	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeFollow, Topics: touches}
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}, Kind: listenerwire.CatchupChangeFollow, Topics: touches}
 	return headRecord(head, topics...)
 }
 
@@ -221,7 +230,7 @@ func followOf(rec protocol.ContextRecord, topics ...string) protocol.ContextReco
 func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
 	head := *rec.Head
 	head.StatusBefore, head.Status = head.Status, listenerwire.CatchupStatusRetired
-	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: recordsOrigin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 	return headRecord(head)
 }
 

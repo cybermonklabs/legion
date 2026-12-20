@@ -26,12 +26,14 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // bucket's source the owner's head-record adapter knows (HeadRecords.Epoch).
 //
 // The confirmation is the same head with src's own position, src.Seq and native.RegistrationStream
-// of src.StreamID, every other member kept, lost included, written on the head key of
-// envoy_context_records conditional on rec.Revision, the registration's revision, with no
-// Nats-Msg-Id, no landing check and no sync (bus.Client.PublishIfLastSubjectSequence). Admission
-// takes it as a settling write on the reservation that catch-up made when it admitted the
-// registration, which already holds the bytes of the head the bucket's source stores in
-// ENVOY_NOTIFICATIONS: no reading, no further charge, and no refusal at the soft limit.
+// of src.StreamID, and, since it rewrites the registration's commit record, rec.Revision as the
+// revision of the registration's identity and its change's where the head names none, every other
+// member kept, lost included, written on the head key of envoy_context_records conditional on
+// rec.Revision, the registration's revision, with no Nats-Msg-Id, no landing check and no sync
+// (bus.Client.PublishIfLastSubjectSequence). Admission takes it as a settling write on the
+// reservation that catch-up made when it admitted the registration, which already holds the bytes
+// of the head the bucket's source stores in ENVOY_NOTIFICATIONS: no reading, no further charge, and
+// no refusal at the soft limit.
 //
 // Before it writes, the owner reads the head key at the bucket stream's leader, and over a head that
 // carries a loss mark it writes nothing and applies nothing (lost). A refusal on that revision means
@@ -57,6 +59,13 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 	}
 	own := *rec.Head
 	own.Registration.Seq, own.Registration.Stream = &src.Seq, stream
+	if own.Registration.Identity.Revision == nil {
+		commit := rec.Revision
+		own.Registration.Identity.Revision = &commit
+		if own.Change.ID == own.Registration.ID && own.Change.Identity.Revision == nil {
+			own.Change.Identity.Revision = &commit
+		}
+	}
 	value, err := listenerwire.EncodeCatchup(own)
 	if err != nil {
 		return nil, err

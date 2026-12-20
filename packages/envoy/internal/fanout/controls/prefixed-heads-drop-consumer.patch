@@ -1,0 +1,29 @@
+Control prefixed-heads-drop-consumer of fanout-v-eligibility, case (m7): fan-out's head-record
+adapter drops the consumer hash of a head whose Nats-Stream-Source carries a prefix part, and takes
+the head as one of the first epoch's source, so a head of epoch 2, stored across accounts after the
+restore into the Store account, is taken as a record of epoch 1.
+It must fail TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -6,6 +6,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strconv"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -190,6 +191,11 @@
+ 	if !ok || origin.ConsumerHash == "" {
+ 		return SourcedHead{}, false, nil
+ 	}
++	// Control prefixed-heads-drop-consumer: a head with a prefix part loses its consumer hash and
++	// is taken as one of the first epoch's source.
++	if first, _, _ := strings.Cut(value, " "); strings.Count(first, ":") > 1 {
++		origin.ConsumerHash = contextstate.SourceHash(ContextHeadsConsumer(1))
++	}
+ 	epoch, ok := h.epochs[origin.ConsumerHash]
+ 	if !ok {
+ 		return SourcedHead{}, false, fmt.Errorf("%w: consumer hash %s", errUnknownEpoch, origin.ConsumerHash)

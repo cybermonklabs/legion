@@ -16,6 +16,7 @@ go_library(
         "readers.go",
         "recovery.go",
         "retirement.go",
+        "rewind.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/store",
@@ -25,6 +26,7 @@ go_library(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/softlimit",
@@ -48,7 +50,9 @@ go_test(
         "copy_live_test.go",
         "delivery_live_test.go",
         "fence_live_test.go",
+        "heads_vectors_live_test.go",
         "ids_live_test.go",
+        "pull_live_test.go",
         "readers_live_test.go",
         "restore_live_test.go",
         "retirement_live_test.go",
@@ -56,14 +60,15 @@ go_test(
         "transfer_head_live_test.go",
         "writer_rig_live_test.go",
     ],
+    data = ["//packages/envoy/internal/contextstate:source_origin_vectors"],  # keep
     deadline = 600,  # keep
+    embed = [":store"],
     tagged = "natslive",  # keep
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":store",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/config",
@@ -76,6 +81,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
+        "//packages/envoy/internal/fanout/router",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

@@ -7,7 +7,6 @@ go_library(
         "owner.go",
         "route.go",
         "router.go",
-        "tail.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/router",
@@ -30,6 +29,7 @@ go_library(
 go_test(
     name = "router_test",
     srcs = [
+        "readers_live_test.go",
         "replica_loss_live_test.go",
         "restore_live_test.go",
         "rig_live_test.go",
