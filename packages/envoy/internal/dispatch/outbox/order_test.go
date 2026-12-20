@@ -659,8 +659,13 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 			written = append(written, write(person, "last, by a person"))
 			publisher := &recordingPublisher{failTopic: topic}
-			outbox := holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher}))
-			outbox.scan(ctx, unfenced{})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			outbox := holding(t, deps)
+			// The first attempt is one batch: a scan's wake from the owner it settles early runs
+			// another batch, whose read a loaded machine delays past the first event's back-off.
+			if _, err := scanBatch(ctx, deps, unfenced{}, outbox.instance); err != nil {
+				t.Fatalf("scan the first attempt's batch: %v", err)
+			}
 
 			if got := topicsOf(publisher.all()); len(got) != 0 {
 				t.Fatalf("the batch sent %v while the first event's topic send failed, want nothing: the last event's copy for the session went before the first event reached the topic family", got)

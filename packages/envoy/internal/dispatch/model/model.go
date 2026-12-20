@@ -303,6 +303,12 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
+// DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
+// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// the one rule and a process of the release before, which ranked each project by its own setting,
+// answers no decision.
+var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
+
 // MemberKind is how a person belongs to the deployment: a full member signed in under the
 // sign-in domain, and a restricted member signed in because a project's access list names them.
 // MemberNone is a login no `people` row holds.
@@ -555,20 +561,31 @@ type Project struct {
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
-	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
-	// A project with no stored value reads priority_first. A reader treats an absent
-	// rank_order from an older release as priority_first.
-	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
-	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
-	// its visibility advances; a project whose setting and visibility never changed is at 0. The
-	// project reads answer it, and project.created and project.updated carry it as their row.
+	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
+	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
+	// and visibility never changed is at 0. The project reads answer it, and project.created and
+	// project.updated carry it as their row.
 	RankRevision *int64    `json:"rank_revision,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 // WithRankRevision records the project's delivery-rank revision at event insertion.
 func (p Project) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
+// ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
+// visibility after the write, which Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
+// Project, which carries no visibility.
+type ProjectCreatedPayload struct {
+	Project
+	Visibility string `json:"visibility" enum:"public,private"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
 }
@@ -692,11 +709,13 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project, which change it was
-// and the project's delivery-rank revision, and nothing else: every reader of the project's events
-// reads it - the event log, the live socket's events view and the bus, credentials without the
-// person scope included - so it carries no email, group name or channel id. Who the change named,
-// and the project's owner and visibility as it left them, are the server's own record of the event
+// visibility, access list or Slack channels committed. It names the project, which change it was,
+// the project's visibility as the write left it and its delivery-rank revision, and nothing else:
+// every reader of the project's events reads it - the event log, the live socket's events view and
+// the bus, credentials without the person scope included - so it carries no email, group name or
+// channel id. The visibility is what Legion's event store reads to keep a private project's rows
+// out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
+// the project's owner as it left it, are the server's own record of the event
 // (project_access_changes), which a later slice's live resume is to read to tell whether the
 // change moved what its caller sees. A reader that needs the list reads it under the read rule of
 // the route a later slice adds, and every reader that resolved a viewer resolves again. It is
@@ -704,6 +723,8 @@ const (
 type ProjectAccessEventPayload struct {
 	Project string `json:"project"`
 	Change  string `json:"change"`
+	// Visibility is ProjectPublic or ProjectPrivate, the project's visibility after the write.
+	Visibility string `json:"visibility" enum:"public,private"`
 	// RankRevision is the project's delivery-rank revision after the change, which a change of
 	// its visibility advances.
 	RankRevision *int64 `json:"rank_revision,omitempty"`
@@ -3882,8 +3903,8 @@ const (
 // them and read the newest event's payload each time. The exhaustive model of this order
 // (TestTheMentionCopyOrderModel in internal/dispatch/outbox) holds this rule, and
 // TestTheModelsCopyRuleIsTheSQLRule runs both on the same rows, through copyrule.Holder. It is a
-// constant so that a guard reading a statement's SQL can read it (the keyed-write guard of
-// internal/dispatch/api).
+// constant so that a rule reading a statement's SQL can read it (the code-rule analyzer
+// keyedwrite, internal/lint/keyedwrite).
 const MentionCopyHolderSQL = `select k.id, k.publish_error
 		from events c
 		cross join lateral (
@@ -3935,7 +3956,7 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
 // internal/dispatch/outbox). Its one reader is copyrule.Holder, which both roads of a copy call
-// (TestOnlyHolderReadsTheCopyRule).
+// (the code-rule analyzer copyrule, internal/lint/copyrule).
 const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQL + `)
 	select ''::text as role_topic, id, publish_error from holder
 	union all
@@ -4646,7 +4667,10 @@ type HandoffRecordedEventPayload struct {
 // write them). StartCommit and EndCommit are the commits the task's head was at when the run
 // started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
 // fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them).
+// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
+// worked on, its repository as owner/name and its number, both null where the record holds none:
+// a run of a Legion daemon before the field, or one that named no pull request (PUT
+// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4675,6 +4699,8 @@ type StepRecord struct {
 	StartCommit  *string      `json:"start_commit"`
 	EndCommit    *string      `json:"end_commit"`
 	FixCheck     *string      `json:"fix_check"`
+	Repo         *string      `json:"repo"`
+	PullRequest  *int         `json:"pull_request"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with

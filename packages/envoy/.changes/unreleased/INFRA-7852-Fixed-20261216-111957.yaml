@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  The four `internal/dispatch/delivery` tests of the stated take-over bound, a dead or cut-off
+  holder replaced within `intakeHoldTTL` plus one `durableBindInterval`, no longer measure that
+  bound on the wall clock. On loaded CI runners the take-over's database and NATS statements took
+  more than the 2 s the bound leaves past the lapse: the cut-off row failed at 17.106 s, 17.158 s and
+  18.607 s with every other check holding. Each row now reads the bound on the standby's hold clock,
+  a fake the row moves, so it checks what the take-over's code decides and the waits it makes on
+  that clock, and no longer how long Postgres, NATS and the machine take to answer:
+
+  - `TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor` and
+    `TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBound` take their first
+    fetch on that clock, from the standby's lapse timer, once the hold's row has lapsed on the
+    database's clock.
+  - `TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound` requires
+    the standby to take the durable over by its next poll, and a take-over whose read was dropped,
+    when it ends without the durable, to have failed as lost with its connection.
+  - `TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase` places the worst phase on the
+    clocks and the hold's row it controls, where it placed it within 10 ms windows of the wall clock
+    and tried up to five times.
+
+  The four rows run beside the package's other tests. Waits of the production code's own on the
+  wall clock remain: the step before a take-over (3 s) and the consumer lease's statements (5 s).
+time: 2026-12-16T11:19:57Z
+custom:
+    Issue: INFRA-7852
