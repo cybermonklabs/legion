@@ -1,6 +1,13 @@
 import { afterAll, afterEach, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
@@ -131,14 +138,13 @@ export function temporaryDirectories(
     removed.push(...removing);
   }, NO_HOOK_LIMIT);
   afterAll(async () => {
-    const back = removed.splice(0).filter(({ directory }) => existsSync(directory));
+    const back = removed.splice(0).filter(({ directory }) => present(directory));
     // Every directory still listed was made after the afterEach last began. With none begun yet,
     // as when the maker was made inside a row and Bun runs a hook registered there in its own
     // order, the afterEach still removes them.
     const unremoved =
-      rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => existsSync(directory));
+      rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => present(directory));
     if (back.length === 0 && unremoved.length === 0) return;
-    // What each holds, two levels down, says what wrote there.
     const found = [
       ...back.map((entry) => ({ entry, how: "exists again after its row's afterEach removed it" })),
       ...unremoved.map((entry) => ({
@@ -147,7 +153,7 @@ export function temporaryDirectories(
       })),
     ].map(
       ({ entry, how }) =>
-        `${entry.directory} ${how}; made at ${entry.madeAt}; it holds ${held(entry.directory, 2).join(", ") || "nothing"}`
+        `${entry.directory} ${how}; made at ${entry.madeAt}; ${what(entry.directory)}`
     );
     // The naming must survive a removal that fails too, so a refusal joins the message.
     const refused = await removeEvery(
@@ -169,6 +175,32 @@ export function temporaryDirectories(
 
 /** A directory a maker made, and where its maker was called (`madeAt`). */
 type Made = { readonly directory: string; readonly madeAt: string };
+
+/**
+ * Whether anything is at `path`, a symbolic link included, which `existsSync` would follow to a
+ * target that may be gone. Only a path that is not there, or under something that is no
+ * directory, is absent; any other refusal counts as present, so it is named rather than missed.
+ */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
+/** What is at `path`, which says what wrote there: a link's target, or the names it holds two
+ *  levels down. */
+function what(path: string): string {
+  try {
+    if (lstatSync(path).isSymbolicLink()) return `it is a symbolic link to ${readlinkSync(path)}`;
+  } catch {
+    // Gone since `present` read it: what it holds is then nothing.
+  }
+  return `it holds ${held(path, 2).join(", ") || "nothing"}`;
+}
 
 /** How many frames a maker's call keeps: a row's helpers rarely nest deeper. */
 const MADE_AT_FRAMES = 6;

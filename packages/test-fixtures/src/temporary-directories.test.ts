@@ -646,11 +646,14 @@ const BACK_CHILD_BOUND_MS = 30_000;
 
 /**
  * A directory a write still running after its row makes again, and one a row's leftover work makes
- * after its row's afterEach, each fail the file at its end, naming where it was made. This reads a
- * `bun test` of its own: its first row makes a directory through a helper of its file, so the
- * failure names the helper's line and then the row's; its second makes one of its own, makes the
- * first again, and asks for one more from an `onTestFinished`, which Bun runs after the row's
- * afterEach. Both leftovers are removed with the failure, so the child's TMPDIR ends empty.
+ * after its row's afterEach, each fail the file at its end, naming where it was made, and so does a
+ * dangling symbolic link left at either path, which `existsSync` would read as absent. This reads a
+ * `bun test` of its own: its first row makes two directories, one through a helper of its file, so
+ * the failure names the helper's line and then the row's; its second makes one of its own, makes
+ * the first again and leaves a dangling link where the other was, and asks for three more from an
+ * `onTestFinished`, which Bun runs after the row's afterEach: one it keeps, one it replaces with a
+ * dangling link, and one it removes, which is not named. The leftovers are removed with the
+ * failure, links and all, so the child's TMPDIR ends empty.
  */
 describe("a directory a row leaves behind", () => {
   const makeDirectory = temporaryDirectories("test-fixtures-back");
@@ -663,22 +666,31 @@ describe("a directory a row leaves behind", () => {
       mkdirSync(childTmp);
       const child = [
         `import { onTestFinished, test } from "bun:test";`,
-        `import { mkdirSync } from "node:fs";`,
+        `import { mkdirSync, rmSync, symlinkSync } from "node:fs";`,
         `import { join } from "node:path";`,
         `import { temporaryDirectories } from ${fixtureModule};`,
         `const make = temporaryDirectories("back");`,
         // Work after the call keeps the helper's frame: Bun's transpiler folds a call whose result is
         // returned at once into a tail call, and JavaScriptCore gives a module's tail call no frame.
         `const helper = (suffix: string) => { const directory = make(suffix); console.log(\`helper made \${directory}\`); return directory; };`,
+        `const said = (directory: string) => { console.log(\`made \${directory}\`); return directory; };`,
         `let first = "";`,
-        `test("a row whose directory a later write makes again", () => {`,
-        `  first = helper("first");`,
-        `  console.log(\`made \${first}\`);`,
+        `let linked = "";`,
+        `test("a row whose directories later writes make again", () => {`,
+        `  first = said(helper("first"));`,
+        `  linked = said(make("linked"));`,
         `});`,
-        `test("a row that writes there, and asks for a directory once it has ended", () => {`,
+        `test("a row that writes there, and asks for directories once it has ended", () => {`,
         `  make("second");`,
         `  mkdirSync(join(first, "turns"), { recursive: true });`,
-        `  onTestFinished(() => console.log(\`made \${make("late")}\`));`,
+        `  symlinkSync(\`\${linked}-target\`, linked);`,
+        `  onTestFinished(() => {`,
+        `    said(make("late"));`,
+        `    const lateLink = said(make("late-link"));`,
+        `    rmSync(lateLink, { recursive: true });`,
+        `    symlinkSync(\`\${lateLink}-target\`, lateLink);`,
+        `    rmSync(said(make("gone")), { recursive: true });`,
+        `  });`,
         `});`,
         "",
       ];
@@ -693,15 +705,25 @@ describe("a directory a row leaves behind", () => {
       );
       const stdout = run.stdout.toString();
       const output = `${stdout}${run.stderr.toString()}`;
-      const [first, late] = [...stdout.matchAll(/^made (.+)$/gm)].map((line) => line[1] ?? "");
+      const [first, linked, late, lateLink, gone] = [...stdout.matchAll(/^made (.+)$/gm)].map(
+        (line) => line[1] ?? ""
+      );
       const at = (text: string) => `${file}:${child.findIndex((line) => line.includes(text)) + 1}`;
 
       expect(output).toContain(
         `${first} exists again after its row's afterEach removed it; made at ${at("make(suffix)")}, called from ${at('helper("first")')}; it holds turns`
       );
       expect(output).toContain(
+        `${linked} exists again after its row's afterEach removed it; made at ${at('make("linked")')}; it is a symbolic link to ${linked}-target`
+      );
+      expect(output).toContain(
         `${late} was made after its row's afterEach, so nothing removed it; made at ${at('make("late")')}; it holds nothing`
       );
+      expect(output).toContain(
+        `${lateLink} was made after its row's afterEach, so nothing removed it; made at ${at('make("late-link")')}; it is a symbolic link to ${lateLink}-target`
+      );
+      expect(gone).not.toBe("");
+      expect(output).not.toContain(`${gone} `);
       expect(readdirSync(childTmp)).toEqual([]);
       expect(run.exitCode).not.toBe(0);
     },
