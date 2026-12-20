@@ -101,7 +101,9 @@ var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressReport.settle_preserves",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_grows_of",
-	"Workflow.ProgressReport.settleAttestations_keeps")
+	"Workflow.ProgressReport.settleAttestations_keeps",
+	"Workflow.ProgressReport.grows_acceptedMove",
+	"Workflow.ProgressReport.acceptedMove_keeps")
 
 func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
@@ -121,6 +123,14 @@ func TestLean_ProgressReport_settleAttestations_grows_of(t *testing.T) {
 
 func TestLean_ProgressReport_settleAttestations_keeps(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settleAttestations_keeps")
+}
+
+func TestLean_ProgressReport_grows_acceptedMove(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.grows_acceptedMove")
+}
+
+func TestLean_ProgressReport_acceptedMove_keeps(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.acceptedMove_keeps")
 }
 
 var progressModProgressAvailable = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAvailable",
@@ -1394,6 +1404,28 @@ func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settle_of")
+}
+
+var progressModProgressSignOff = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSignOff",
+	"Workflow.ProgressSignOff.settleSignOffs_of",
+	"Workflow.ProgressSignOff.settleSignOffs_keeps",
+	"Workflow.ProgressSignOff.signOff_cases",
+	"Workflow.ProgressSignOff.eventKeeps_signOff")
+
+func TestLean_ProgressSignOff_settleSignOffs_of(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_of")
+}
+
+func TestLean_ProgressSignOff_settleSignOffs_keeps(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_keeps")
+}
+
+func TestLean_ProgressSignOff_signOff_cases(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.signOff_cases")
+}
+
+func TestLean_ProgressSignOff_eventKeeps_signOff(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.eventKeeps_signOff")
 }
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",

@@ -1287,6 +1287,7 @@ MODULES = {
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProgressSettle",
+        "Cores.Workflow.ProgressSignOff",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.EnterExact",
@@ -1336,6 +1337,7 @@ MODULES = {
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
         "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProgressSignOff",
     ],
     "Cores.Workflow.ProgressFact": [
         "Cores.Workflow.ProgressCloseWhole",
@@ -1414,6 +1416,11 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.LastImpl",
         "Cores.Workflow.SettleKeeps",
+    ],
+    "Cores.Workflow.ProgressSignOff": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.ProgressAttestPass",
+        "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.ProgressStalls": [
         "Cores.Workflow.ProgressClose",
@@ -1886,6 +1893,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressReportTaken",
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
+            "Cores.Workflow.ProgressSignOff",
             "Cores.Workflow.ProgressStalls",
             "Cores.Workflow.ProgressStallsReview",
             "Cores.Workflow.ProgressStated",

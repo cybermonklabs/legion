@@ -132,6 +132,7 @@
       "Cores.Workflow.ProgressReportTaken",
       "Cores.Workflow.ProgressSelfCovered",
       "Cores.Workflow.ProgressSettle",
+      "Cores.Workflow.ProgressSignOff",
       "Cores.Workflow.ProgressStalls",
       "Cores.Workflow.ProgressStallsReview",
       "Cores.Workflow.ProgressStated",
@@ -6981,6 +6982,16 @@
       "test": "TestLean_ProgressReport_settleAttestations_keeps"
     },
     {
+      "name": "Workflow.ProgressReport.grows_acceptedMove",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_grows_acceptedMove"
+    },
+    {
+      "name": "Workflow.ProgressReport.acceptedMove_keeps",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_acceptedMove_keeps"
+    },
+    {
       "name": "Workflow.ProgressAvailable.eventKeeps_agentAvailable_of",
       "module": "Cores.Workflow.ProgressAvailable",
       "test": "TestLean_ProgressAvailable_eventKeeps_agentAvailable_of"
@@ -8184,6 +8195,26 @@
       "name": "Workflow.ProgressSettle.eventKeeps_settle_of",
       "module": "Cores.Workflow.ProgressSettle",
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.settleSignOffs_of",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_settleSignOffs_of"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.settleSignOffs_keeps",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_settleSignOffs_keeps"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.signOff_cases",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_signOff_cases"
+    },
+    {
+      "name": "Workflow.ProgressSignOff.eventKeeps_signOff",
+      "module": "Cores.Workflow.ProgressSignOff",
+      "test": "TestLean_ProgressSignOff_eventKeeps_signOff"
     },
     {
       "name": "Workflow.Progress.Stalls.Stalls.refutes",
