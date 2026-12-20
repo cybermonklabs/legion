@@ -277,11 +277,9 @@
 //     its new Entry and MovedBack, and the Report the task carries, from the row the report just
 //     completed: Word, the handoff word of the reported phase where r.Role writes its record and ""
 //     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as
-//     Body and Record; the runner tells that Report and reads no row where the same step entered the
-//     reporting step again and cleared its row (enteredRow); Reason, the move's reason the task
-//     names: a request for changes' Body; and, owed for an input an attestation returned, Failed: the
-//     attesting Task and the Place of its step, the Input and the Head it failed at, and the review's
-//     head and body.
+//     Body and Record; Reason, the move's reason the task names: a request for changes' Body; and,
+//     owed for an input an attestation returned, Failed: the attesting Task and the Place of its
+//     step, the Input and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -552,14 +550,14 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs; the
-//     inputs of a task that implements are its JoinedInputs but the keys of what was read of them,
-//     attestation:, head: and read:, as record.StoredPlan.CompletionInputs leaves them out) and
-//     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
-//     proves it).
-//     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
-//     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
-//     reviewer and does not fail, else pass.
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry than entry's, attempt, head
+//     or inputs, r.Entry being rule 8's alone; the inputs of a task that implements are its
+//     JoinedInputs but the keys of what was read of them, attestation:, head: and read:, as
+//     record.StoredPlan.CompletionInputs leaves them out) and ATTESTATION_OLD_HEAD (r.Commit is not
+//     an input's head, is not T's join holding it, and no read proves it).
+//     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
+//     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
+//     the reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400

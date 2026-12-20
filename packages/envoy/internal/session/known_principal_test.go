@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -904,4 +905,126 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 			}
 		})
 	}
+}
+
+// errWriteUnanswered is what writesLandUnanswered's updates answer once they have landed.
+var errWriteUnanswered = errors.New("the write landed and its answer was lost")
+
+// writesLandUnanswered is a bucket handle whose update at a revision is made and then answered
+// with errWriteUnanswered, as a write whose answer a reconnect lost is: the record moved, and the
+// writer was not told. Every other call is the embedded handle's. A registration's write goes
+// through the bucket's jetstream handle (bus.KeyValue.UpdateWithin), so the fault is its twin's
+// as well (landsUnansweredJS, jetstream_twins_test.go).
+type writesLandUnanswered struct{ nats.KeyValue }
+
+func (h writesLandUnanswered) Update(key string, value []byte, last uint64) (uint64, error) {
+	if _, err := h.KeyValue.Update(key, value, last); err != nil {
+		return 0, err
+	}
+	return 0, errWriteUnanswered
+}
+
+func (h writesLandUnanswered) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return landsUnansweredJS{KeyValue: inner}
+}
+
+// landsUnansweredJS is writesLandUnanswered's jetstream twin: an update at a revision is made and
+// then answered with errWriteUnanswered.
+type landsUnansweredJS struct{ jetstream.KeyValue }
+
+func (j landsUnansweredJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if _, err := j.KeyValue.Update(ctx, key, value, last); err != nil {
+		return 0, err
+	}
+	return 0, errWriteUnanswered
+}
+
+// A registration's write that no answer settled is sent again (RecordRegistrationAgainWithin),
+// still a compare-and-swap at the admission's revision. Where the first attempt landed with its
+// answer lost, the retry's compare-and-swap is refused and the leader names the registration's own
+// principal: the retry is ErrRecordStands beside ErrRecordWrittenSince, which the registration
+// route answers 200, and nothing is written over the record. A record another principal's
+// registration wrote since is left as it is, and the retry stays ErrPrincipalUnrecorded, the
+// route's 503. A retry of a write that never landed writes the record.
+func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	const (
+		person  = "ada@example.com"
+		service = "example-fleet"
+	)
+	clock := time.Now()
+	now := func() time.Time { return clock }
+	revisionOf := func(t *testing.T, known *KnownSessions, sessionID string) uint64 {
+		t.Helper()
+		entry, err := known.watch().KV().Get(sessionID)
+		if err != nil {
+			t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
+		}
+		return entry.Revision()
+	}
+	admit := func(t *testing.T, known *KnownSessions, sessionID, principal string) Admission {
+		t.Helper()
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
+			t.Fatalf("record the first registration: %v", err)
+		}
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal)
+		if err != nil {
+			t.Fatalf("admit the registration as %q: %v", principal, err)
+		}
+		return admission
+	}
+
+	t.Run("case: the first attempt landed with its answer lost", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_landed"
+		admission := admit(t, known, sessionID, service)
+		useKnownKV(t, known, writesLandUnanswered{known.watch().KV().Legacy()})
+		record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: service}
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record); !errors.Is(err, errWriteUnanswered) {
+			t.Fatalf("the first attempt answered %v; want its lost answer, %v", err, errWriteUnanswered)
+		}
+		landed := revisionOf(t, known, sessionID)
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, record)
+		if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
+			t.Fatalf("the retry answered %v; want ErrRecordStands beside ErrRecordWrittenSince, for the route's 200", err)
+		}
+		if got := revisionOf(t, known, sessionID); got != landed {
+			t.Errorf("the retry moved the record from revision %d to %d; want it left as the first attempt wrote it", landed, got)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != service {
+			t.Errorf("the bucket's record names %q; want the registration's %q", stored, service)
+		}
+	})
+
+	t.Run("control: a record another principal's registration wrote since is left as it is", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_written_since"
+		admission := admit(t, known, sessionID, person)
+		since := behindCopy(t, known, sessionID, []string{"notifications.team.between"}, clock.UnixMilli(), service, service)
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person})
+		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrRecordStands) {
+			t.Fatalf("the retry answered %v; want ErrPrincipalUnrecorded beside ErrRecordWrittenSince, for the route's 503", err)
+		}
+		if got := revisionOf(t, known, sessionID); got != since {
+			t.Errorf("the retry moved the record from revision %d to %d; want the record written since left as it is", since, got)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != service {
+			t.Errorf("the bucket's record names %q; want the later registration's %q", stored, service)
+		}
+	})
+
+	t.Run("control: a retry of a write that never landed writes the record", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_unlanded"
+		admission := admit(t, known, sessionID, person)
+		if err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}); err != nil {
+			t.Fatalf("the retry answered %v; want nil", err)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != person {
+			t.Errorf("the bucket's record names %q; want the registration's %q", stored, person)
+		}
+	})
 }

@@ -542,8 +542,8 @@ type Owe struct {
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
 // session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
-// The runner tells a report from what the Handoff carries where the step that carried it may have
-// cleared the row it came from (an entry's enteredRow, a rejoin's rejoinedRow).
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64

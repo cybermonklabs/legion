@@ -17,9 +17,10 @@ import (
 // A step that fails with no step of the type implementation before it runs again itself (the core's
 // returnPlace), and its entry clears that step's row (enteredRow) in the same step that completed
 // it, while the owe_task the entry emits carries that row's report. The start the runner composes
-// for that owe tells the report the owe carries: the checker of plan `checker implementer` fails at
-// step 1, as the completion route applies it (the workflow core's runner, then the engine), and is
-// started again at step 1 with its own report, one pass counted. The control is plan
+// for that owe tells that report, the one this apply's step applied (the runner's appliedRow): the
+// checker of plan `checker implementer` fails at step 1, as the completion route applies it (the
+// workflow core's runner, then the engine), and is started again at step 1 with its own report,
+// one pass counted. The control is plan
 // `implementer checker`: the checker at step 2 fails back to the implementer at step 1, another
 // place, whose entry clears no row of the checker's.
 //
@@ -122,6 +123,65 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	if len(told) == 0 || !strings.Contains(told[len(told)-1], "Step 2 (checker) reported: fail.") ||
 		strings.Contains(told[len(told)-1], "Step 1 (checker) reported: fail.") {
 		t.Fatalf("the checker's starts = %q, want the last to tell step 2's report from its own row", told)
+	}
+}
+
+// A step that runs again itself and finds its agent busy keeps the start its apply composed, with
+// the report that apply's step applied, and starts it whole once the agent is free, reading no row
+// (the runner's owedStart skips its report read for an owe the core made from its wait for an agent,
+// Owe.FromAgentWait). Tasks y `checker:k implementer` and x `checker:k` share agent k, and y's
+// checker runs on k while x waits for it. y's checker fails at step 1, with no implementation step
+// before it, so y runs that step again; the failure frees k, x has waited longer and takes it, and
+// y's start waits for k. x's checker passes, k is free, and y's checker starts again, told its own
+// failure.
+//
+// The fault it catches: a start after the wait for an agent that is composed again from the
+// record, which finds the row the entry cleared and a report the freeing apply did not apply, so
+// the freeing completion fails on "the record holds no completed row of that report".
+func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "y", steps: []string{"checker:k", "implementer"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"checker:k"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and role = 'checker'", root.Key); err != nil {
+		t.Fatalf("store the type of checker: %v", err)
+	}
+	firstStep(t, pool, engine, root.Key)
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
+	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
+
+	ran := roleEntryOf(t, pool, engine, root.Key, "checker")
+	fail := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: ran.Claim, Summary: "checks fail",
+		Commit: stepHead, Verdict: "fail", Entry: ran.Entry.Entry}
+	result, err := selfReturnApply(t, pool, engine, "y-checker-fail", fail)
+	if err != nil {
+		t.Fatalf("y's checker's failure of step 1 was not applied: %v", err)
+	}
+	mustTake(t, "y's checker's failure", result)
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
+	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
+	if starts := startsOfTaskStep(t, pool, root.Key, "checker", "y"); len(starts) != 1 {
+		t.Fatalf("y's checker starts after its failure = %+v, want its first alone: the start again waits for k", starts)
+	}
+
+	ran = roleEntryOf(t, pool, engine, root.Key, "checker")
+	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: ran.Claim, Summary: "checks pass",
+		Commit: stepHead, Verdict: "pass", Entry: ran.Entry.Entry}
+	if result, err = selfReturnApply(t, pool, engine, "x-checker-pass", pass); err != nil {
+		t.Fatalf("x's checker's pass, which frees k for y's kept start, was not applied: %v", err)
+	}
+	mustTake(t, "x's checker's pass", result)
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
+	starts := startsOfTaskStep(t, pool, root.Key, "checker", "y")
+	if len(starts) != 2 || !strings.Contains(starts[1].Task, "Step 1 (checker) reported: fail.") {
+		t.Fatalf("y's checker starts once k is free = %+v, want a second, told its own failure of step 1", starts)
 	}
 }
 

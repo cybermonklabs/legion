@@ -279,10 +279,7 @@ func holdEnd(o workflow.Owe) bool {
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
 // place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
-// phase of the place it enters again; else the row of o's report (handoffOf). A step that ran again
-// itself (selfReturn) cleared that row as it entered its place again (the core's enteredRow), and
-// Save wrote it so: where the record holds no row of the report, its start carries the row of the
-// report o carries (carriedRow) at o's place, and that place's phase.
+// phase of the place it enters again; else the row of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -296,28 +293,7 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}
-	row, from, found, err := c.handoffOf(ctx, tx, on, o.Report)
-	switch {
-	case err != nil || found:
-		return row, from, err
-	case selfReturn(on.line, o):
-		// Safe only because handoffOf takes a row whose report is o's exactly (its version, session,
-		// body, commit as head, verdict and summary): the row the entry cleared matches none of them,
-		// so the start falls here, while a row of the same role at another place that still holds
-		// the report (a fail whose returnTo names that place) matches and keeps its own place.
-		row = carriedRow(on.issue.Key, o.Report)
-		row.StepTask, row.StepPlace = on.line.rowKey(o.Place)
-		return row, on.line.phases[o.Place-1], nil
-	}
-	return record.PhaseRow{}, "", noReportRow(on, o.Report)
-}
-
-// selfReturn says whether o is the start of a step that runs again itself after it failed (the
-// core's returnPlace with no step of the type implementation before it): no failed input, moved
-// back, into a place of l whose role wrote o's report.
-func selfReturn(l line, o workflow.Owe) bool {
-	return o.Failed.Input == "" && o.MovedBack && o.Report.Role != "" && o.Report.Role == o.Role && o.Place >= 1 &&
-		o.Place <= int64(len(l.phases)) && string(l.role(o.Place)) == o.Role
+	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
@@ -474,18 +450,18 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
 // Every other report is a row whose work stands as the core reads it: a completion the record
-// holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
-// moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). It answers whether the record holds such a row: the caller decides what a
-// report the record does not hold means (noReportRow, or the carried report of a step that ran again
-// itself, reportOf).
-func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, bool, error) {
+// holds, the completion the core made from the report this apply's step applied where the start it
+// owes carries that report and the record holds none (appliedRow), or the reviewer's own approval
+// (ownApproval), on which the core's settle of attestations moves the task on before the reviewer
+// completes, as the engine's settle did (its transition on the reviewer's row). A report neither the
+// record holds nor this step applied is an error.
+func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
-		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, true, nil
+		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
 	}
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {
-		return record.PhaseRow{}, "", false, err
+		return record.PhaseRow{}, "", err
 	}
 	var found record.PhaseRow
 	var place int64
@@ -506,15 +482,14 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 		}
 	}
 	if place == 0 {
-		return record.PhaseRow{}, "", false, nil
+		row, at, ok := appliedRow(ctx, on, h)
+		if !ok {
+			return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
+				h.Role, on.line.task.Task, on.issue.Key)
+		}
+		return row, on.line.phases[at-1], nil
 	}
-	return found, on.line.phases[place-1], true, nil
-}
-
-// noReportRow is the error of a start whose report h the record holds no completed row of.
-func noReportRow(on owed, h workflow.Handoff) error {
-	return fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
-		h.Role, on.line.task.Task, on.issue.Key)
+	return found, on.line.phases[place-1], nil
 }
 
 // acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
@@ -878,17 +853,65 @@ type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
-// step Save left to the owe_task carrier that enters it, by task; and each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady). owns says the apply opened
-// the engine's fact it settles. Its entries are data the adapter runs by its own methods, not
-// functions, so each write they reach is a call a reader of the code can follow.
+// step Save left to the owe_task carrier that enters it, by task; each move of a task past its
+// last step, whose ready tasks start at the apply's settle (runReady); and the report the apply's
+// step applied, with where the core read it (keepReport). owns says the apply opened the engine's
+// fact it settles. Its entries are data the adapter runs by its own methods, not functions, so each
+// write they reach is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
 	ready           []passed
+	report          *applied
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+}
+
+// applied is the report an apply's step applied to the issue subject, at the step's time, and where
+// the core read it on the state before the step (workflow.ReportSiteOf), sited false where no task
+// of that state is the report's.
+type applied struct {
+	subject string
+	at      core.Time
+	report  workflow.Report
+	site    workflow.ReportSite
+	sited   bool
+}
+
+// keepReport keeps r, the report the apply's step applies to subject at at, and site, where the
+// core reads it (appliedRow); without a queue nothing reads it.
+func keepReport(ctx context.Context, subject string, at core.Time, r workflow.Report, site workflow.ReportSite, sited bool) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.report = &applied{subject: subject, at: at, report: r, site: site, sited: sited}
+	}
+}
+
+// appliedRow is the row the core completed from the report this apply's step applied, and the
+// core's place of that row, where h is that report and the core read it at a place of on's task:
+// the record row of the report's site (workflow.ReportSiteOf) with the report written onto it as the
+// core completes a row (core/workflow's report: the claim, the commit, the verdict, the summary, the
+// record, its version, the body, the session and the step's time). The core completes that row and,
+// returning the task to the place it stands at (a failure with no earlier implementation step),
+// enters the place again in the same step, which puts a fresh row over it, so the record never holds
+// that completion while the start the core owes there carries h. An owe is the core's decision to
+// carry h: a report the core refused, or holds without carrying it, is carried by no owe, and a
+// report another step applied is not this one, so neither reads as a row here. Nothing writes the row.
+func appliedRow(ctx context.Context, on owed, h workflow.Handoff) (record.PhaseRow, int64, bool) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok || q.report == nil || !q.report.sited || q.report.subject != on.issue.Key {
+		return record.PhaseRow{}, 0, false
+	}
+	r, at := q.report.report, q.report.site.Row.Place
+	if r.Role != h.Role || r.Session != h.Session || r.Version != h.Version || r.Body != h.Body || r.Commit != h.Head ||
+		r.Verdict != h.Verdict || r.Summary != h.Summary || q.report.site.Row.Task != on.line.task.Task ||
+		at < 1 || at > int64(len(on.line.phases)) {
+		return record.PhaseRow{}, 0, false
+	}
+	task, place := on.line.rowKey(at)
+	return record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(r.Role), StepTask: task, StepPlace: place, Claim: claim.Token(r.Claim),
+		HandoffCommit: r.Commit, Verdict: r.Verdict, Summary: r.Summary, HandoffRecord: r.Record, HandoffVersion: int(r.Version),
+		HandoffReport: r.Body, HandoffSession: r.Session, CompletedAt: clockOf(q.report.at)}, at, true
 }
 
 // passed is a move Save wrote of task of subject past its last step, a step of role.
