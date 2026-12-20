@@ -5790,7 +5790,11 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
         have hr : ((finishAttested st).s.tasks.getD n default).state = TaskRunning := by
           by_cases hq : ((finishAttested st).s.tasks.getD n default).state = TaskRunning
           · exact hq
-          · exact absurd (by simp [hq]) hcont
+          · refine absurd ?_ hcont
+            have hq' : ¬((finishAttested st).s.tasks[n]?.getD default).state = TaskRunning := by
+              rw [← List.getD_eq_getElem?_getD]
+              exact hq
+            simp [hq']
         have hxn : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
           rcases hkeep n (Nat.le_refl n) with e | ⟨hp, -⟩
           · exact e
