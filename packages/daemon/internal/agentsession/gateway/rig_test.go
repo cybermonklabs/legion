@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"sync"
@@ -33,6 +34,13 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test"}, nil)
+}
+
+// newRigWith is a rig whose gateway has opts and, where wrap is not nil, reaches the log through
+// wrap's answer; the test itself writes to the log directly.
+func newRigWith(t *testing.T, opts Options, wrap func(r *rig, log Log) Log) *rig {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
 	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), sessionlog.Config{})
@@ -43,11 +51,42 @@ func newRig(t *testing.T) *rig {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	g, err := New(ctx, log, Options{Agent: "default", Executor: "local", Version: "test"})
-	if err != nil {
+	r := &rig{t: t, ctx: ctx, log: log, epochs: map[uuid.UUID]int64{}}
+	var gatewayLog Log = log
+	if wrap != nil {
+		gatewayLog = wrap(r, log)
+	}
+	if r.g, err = New(ctx, gatewayLog, opts); err != nil {
 		t.Fatal(err)
 	}
-	return &rig{t: t, ctx: ctx, log: log, g: g, epochs: map[uuid.UUID]int64{}}
+	return r
+}
+
+// hookedLog is a Log whose AppendInput of an input calls before first.
+type hookedLog struct {
+	Log
+	before func(sid uuid.UUID)
+}
+
+func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	if in.Kind == event.KindInput {
+		h.before(sid)
+	}
+	return h.Log.AppendInput(ctx, sid, in, opts)
+}
+
+// errorData reads the legionacp data of a JSON-RPC error.
+func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {
+	t.Helper()
+	var re *acp.RequestError
+	if !errors.As(err, &re) {
+		t.Fatalf("got %v, want a JSON-RPC error", err)
+	}
+	var data legionacp.ErrorData
+	if err := json.Unmarshal(re.Data, &data); err != nil {
+		t.Fatalf("the error %v has no legionacp data: %v", err, err)
+	}
+	return re.Code, data
 }
 
 // dialStdio connects a client to the gateway over a pipe, as a client that starts the harness
