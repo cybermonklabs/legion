@@ -133,10 +133,13 @@ func unansweringWorker(t *testing.T) *conflicts.Client {
 // a hold of one of three kinds: held by Q, whose change conflicts with P's; waiting for the queue
 // cap of 1, whose one place now goes to Q; or Not judged, the worker unable to say whether P's
 // change conflicts with Q's. With one write left in the hour the pass posts P's hold and leaves
-// Q's success; the retry, once the hour frees, posts Q's.
+// Q's success; the retry, once the hour frees, posts Q's. In the last row GitHub takes P's first
+// success but its answer is lost, so P has no posted row, only a write not yet settled, while
+// GitHub shows P passing: its hold revokes that pass all the same.
 // Negative controls: posting every freeing change before every hold posts Q's success in the one
 // write while P still passes, and each row fails; putting a hold only before the freeing change of
-// a holder its verdict names fails the queue cap's and the Not judged rows, which name none.
+// a holder its verdict names fails the queue cap's and the Not judged rows, which name none;
+// counting as revoking only a hold at a head with a posted row fails the last row.
 func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -145,15 +148,16 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 		// pFile is the file P's change edits: s.txt, which Q's edits too, makes them conflict.
 		pFile string
 		// queueCap is o/r's queue cap, none at 0; unanswered is whether the worker answers no
-		// question once P passes.
-		queueCap   int
-		unanswered bool
+		// question once P passes; lostAnswer is whether the answer to P's first create is lost.
+		queueCap               int
+		unanswered, lostAnswer bool
 		// hold is the start of the title of P's hold.
 		hold string
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},
 		{name: "not_judged_against_the_pull_request_it_frees", pFile: "s.txt", unanswered: true, hold: "Not judged: the conflict of #1 with #2"},
+		{name: "held_after_its_first_success_lost_its_answer", pFile: "s.txt", lostAnswer: true, hold: "Held by #2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -187,8 +191,17 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 					t.Fatalf("%s posted\n  %s\nwant\n  %s", step, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 				}
 			}
+			if row.lostAnswer {
+				h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+			}
 			h.Pass()
 			requirePosts("the pass before Q is approved", "POST success P "+freeTitle(1))
+			if row.lostAnswer {
+				var rows int
+				if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where head_sha = $1`, x.p).Scan(&rows); err != nil || rows != 0 {
+					t.Fatalf("P's posted rows after its lost create = %d, %v; want none, the row's premise", rows, err)
+				}
+			}
 			if row.unanswered {
 				h.Evaluator.Worker = unansweringWorker(t)
 			}
