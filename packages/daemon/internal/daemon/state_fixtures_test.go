@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
@@ -300,7 +301,7 @@ func (s *seeding) served(c composition) []byte {
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), cfg, clock.Now, log)
+	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
 	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
 	// serves no run, as the boot decides it (openWorkflow).
