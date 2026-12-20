@@ -63,10 +63,19 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if passed {
 		from = s.workPhase()
 	}
-	if step, ok := standingStep(s); ok && !passed {
+	step, inStep := standingStep(s)
+	if inStep && !passed {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
 			return nil, err
 		}
+	}
+	// The run of the step the stop ends, ended once the stop has read its worker from it
+	// (taskWorkerNamed), which an ended run no longer names.
+	endStopped := func() error {
+		if !inStep || passed {
+			return nil
+		}
+		return e.endStoppedRun(ctx, tx, s, step)
 	}
 	// The task held for its children moves running to that phase's place, its retro's (Walk.PlaceOf,
 	// which reads the retro's place on the line of the retro beside the merge too), since a move of
@@ -118,18 +127,24 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
 		"wait", waited)
 	if waited != record.StepWaitNone || passed || held {
-		return nil, nil
+		return nil, endStopped()
 	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue, w.Task)
 	if err != nil || role == "" {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		return nil, endStopped()
 	}
 	named, err := e.taskWorkerNamed(ctx, tx, s, role)
 	if err != nil {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
-		Generation: issue.Generation, Reason: said})
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named,
+		Generation: issue.Generation, Reason: said}); err != nil {
+		return nil, err
+	}
+	return nil, endStopped()
 }
 
 // StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped
