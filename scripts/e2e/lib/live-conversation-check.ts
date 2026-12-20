@@ -3178,9 +3178,19 @@ async function preparePhase({
           recordedPage === undefined
             ? []
             : [
-                ...pageUnjudgedWords(liveName, live.page, recordedPage.beforeReload),
+                ...pageUnjudgedWords(
+                  liveName,
+                  live.page,
+                  recordedPage.beforeReload,
+                  reference?.sameFrames === true
+                ),
                 ...(replay !== undefined && reloaded !== undefined
-                  ? pageUnjudgedWords(reloadName, replay.page, reloaded)
+                  ? pageUnjudgedWords(
+                      reloadName,
+                      replay.page,
+                      reloaded,
+                      reference?.sameFrames === true
+                    )
                   : []),
               ];
         reports.push({

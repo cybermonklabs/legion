@@ -383,13 +383,18 @@ function pagePairProblems(
     // A row the head's web restyles on purpose keeps its place and order, and is judged by the
     // event check of the case that takes it.
     const restyled = head.restyled === true;
+    // A Send row whose frame an observation does not hold is compared by its drawn words, which
+    // both views draw of the same stored message, in place of its frame.
+    const unframedSend =
+      sameFrames && !styled && (head.words.frame === undefined || theirs.words.frame === undefined);
+    const worded = unframedSend
+      ? head.words.drawn !== theirs.words.drawn
+      : otherWords(head.words, theirs.words, head.model || theirs.model);
     const otherwise = [
       ...(styled && !restyled && (head.style !== theirs.style || head.source !== theirs.source)
         ? [`as ${drawnAs(head)}, where main's web draws ${drawnAs(theirs)}`]
         : []),
-      ...(!restyled && otherWords(head.words, theirs.words, head.model || theirs.model)
-        ? ["in other words than main's web draws"]
-        : []),
+      ...(!restyled && worded ? ["in other words than main's web draws"] : []),
       // A row's frame is the one its id names.
       ...(sameFrames &&
       (styled || (head.words.frame !== undefined && theirs.words.frame !== undefined)) &&
@@ -412,17 +417,31 @@ function pagePairProblems(
  * The pairs of the page's rows, in `main`'s order, whose words `pageProblems` does not compare
  * (`wordsUncompared`), as observation `when` drew them, Send rows apart: each with each run's frame
  * id and drawn words, for a person to judge. A row the head's web restyles on purpose is judged by
- * its case's event check instead.
+ * its case's event check instead, and a Send row whose frame an observation does not hold, where
+ * both views draw the same sessions' frames (`sameFrames`), by its drawn words.
  */
 export function pageUnjudgedWords(
   when: string,
   observed: PageRecord,
-  recorded: PageRecord
+  recorded: PageRecord,
+  sameFrames: boolean
 ): UnjudgedWords[] {
-  const pairs = (which: string, mine: readonly PageRow[], main: readonly PageRow[]) =>
+  const pairs = (
+    which: string,
+    mine: readonly PageRow[],
+    main: readonly PageRow[],
+    sends: boolean
+  ) =>
     mine.flatMap((head, at): UnjudgedWords[] => {
       const theirs = main[at];
       if (theirs === undefined || head.restyled === true) return [];
+      if (
+        sends &&
+        sameFrames &&
+        (head.words.frame === undefined || theirs.words.frame === undefined)
+      ) {
+        return [];
+      }
       if (!wordsUncompared(head.words, theirs.words, head.model || theirs.model)) return [];
       const side = ({ id, words, drawnWords }: PageRow) => ({
         ...(words.frame !== undefined && { frame: id }),
@@ -431,8 +450,8 @@ export function pageUnjudgedWords(
       return [{ when: which, row: at + 1, of: main.length, main: side(theirs), head: side(head) }];
     });
   return [
-    ...pairs(when, observed.rows, recorded.rows),
-    ...pairs(`${when}, Send rows`, observed.sends, recorded.sends),
+    ...pairs(when, observed.rows, recorded.rows, false),
+    ...pairs(`${when}, Send rows`, observed.sends, recorded.sends, true),
   ];
 }
 

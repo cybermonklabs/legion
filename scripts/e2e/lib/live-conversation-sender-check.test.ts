@@ -3056,6 +3056,54 @@ test("Beside main's view, a reply of an earlier phase, whose frame the live capt
   ]);
 }, 90_000);
 
+test("Beside main's view, each Send row of an earlier phase, whose frame the live capture no longer holds, is compared by its drawn words, so two Sends of other words swapped fail and two of the same words pass", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const dateFrame = eventFrame("e:a1", date, "Today's date is 2026-12-20.");
+  const dateRow = eventDrawn("e:a1", date, "Today's date is 2026-12-20.");
+  // An earlier phase's two stored Sends, whose frames the capture dropped at that phase's end.
+  const judged = async (first: string, second: string) => {
+    const sends = [row("u:s1", first, "send-1"), row("u:s2", second, "send-2")];
+    const drawn = [dateRow, ...sends];
+    const replayed = [dateFrame, frame("u:s1", first), frame("u:s2", second)];
+    const view = snapshotView([
+      {
+        opening: {
+          rows: [dateRow, ...sends.toReversed()],
+          frames: [{ frame: dateFrame, mode: "frame" }],
+        },
+      },
+      { opening: { rows: drawn, frames: replayed.map((frame) => ({ frame, mode: "replay" })) } },
+    ]);
+    const main = drawnTwice(drawn, [dateFrame], replayed);
+    main.olderDispatch = true;
+    main.recordsReference = true;
+    view.beside = main;
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [dated],
+      journal: new Journal(file),
+      mode: "frame",
+      phase: "Claude Code native inputs",
+      scope: (taken) => taken,
+      view,
+    });
+    return reports.find(({ kind }) => kind === PAGE_ROWS)?.failures;
+  };
+  const [other, same] = await Promise.all([
+    judged("The first Send.", "The second Send."),
+    judged("The same Send.", "The same Send."),
+  ]);
+  expect(other).toEqual([
+    'live: Send row 1 of the page, u:s2 "The second Send.", is drawn in other words than main\'s web draws, beside main\'s u:s1 "The first Send."',
+    'live: Send row 2 of the page, u:s1 "The first Send.", is drawn in other words than main\'s web draws, beside main\'s u:s2 "The second Send."',
+  ]);
+  // Nothing the pages draw differs.
+  expect(same).toEqual([]);
+}, 90_000);
+
 test("Against main's drawing, a row the head's web restyles on purpose, an old plugin's Envoy card, keeps its place on the page and is judged by its case's event check alone", async () => {
   const words = "Reply CONVERSATION-PI-ENVOY-ACK. Do not call tools.";
   const source = "Envoy message from conversation-driver";
