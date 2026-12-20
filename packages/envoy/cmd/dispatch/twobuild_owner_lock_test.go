@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -284,8 +285,8 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
 // requireOwnerLockRefusal fails the test unless p, a boot the database refused, exited 1 without
-// serving and logged each of want.
-func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
+// serving and logged each of want and, when nonempty, the SQL state.
+func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, want ...string) {
 	t.Helper()
 	output := p.Output.String()
 	if strings.Contains(output, p.listeningLine()) {
@@ -299,6 +300,9 @@ func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
 			t.Errorf("the refused boot did not log %q:\n%s", part, output)
 		}
 	}
+	if sqlState != "" && !store.TextNamesSQLState(output, sqlState) {
+		t.Errorf("the refused boot did not log SQLSTATE %s:\n%s", sqlState, output)
+	}
 }
 
 // requirePublishRefusal waits for p, a protocol-0 build with its web app, to exit, and fails the
@@ -306,7 +310,7 @@ func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, want ...string) {
 func requirePublishRefusal(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	testwait.Receive(t, "the protocol-0 build to exit once its dashboard publish is refused", p.Exited)
-	requireOwnerLockRefusal(t, p, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal, "SQLSTATE 23514")
+	requireOwnerLockRefusal(t, p, pgerrcode.CheckViolation, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal)
 }
 
 // startProtocolZeroBuild starts a process of legacy on the pair's database, serving webDist: the
@@ -444,7 +448,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 			return readWith(false, refused.Output), false
 		}
 	})
-	requireOwnerLockRefusal(t, refused, "dispatch: register this server process", "server_processes"+protocolZeroRefusal, "SQLSTATE 23514")
+	requireOwnerLockRefusal(t, refused, pgerrcode.CheckViolation, "dispatch: register this server process", "server_processes"+protocolZeroRefusal)
 
 	var registered int
 	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from server_processes where owner_lock_protocol = 0`).Scan(&registered); err != nil {
@@ -496,7 +500,7 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 			return readWith(false, refused.Output), false
 		}
 	})
-	requireOwnerLockRefusal(t, refused,
+	requireOwnerLockRefusal(t, refused, "",
 		"dispatch: migrate database",
 		"cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.",
 		"server_processes instance "+instance)
