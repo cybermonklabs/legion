@@ -186,9 +186,13 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- The pass's return cases are the case before the decisions and the decided cases. -/
-theorem returnsLacking_iff (s : State) (t : Task) : returnsLacking s t = (lackingCase s t || unreadCase s t) := by
+/-- The pass's return cases are the case before the decisions and the decided cases, where the task's pass did not go
+stale (`passMoved`). -/
+theorem returnsLacking_iff (s : State) (t : Task) (hm : passMoved s t = false) :
+    returnsLacking s t = (lackingCase s t || unreadCase s t) := by
   unfold returnsLacking lackingCase unreadCase
+  rw [hm]
+  simp only [Bool.and_false, Bool.or_false]
   generalize s.attests = a
   generalize s.lingers = l
   generalize readLacksInput s t = r
@@ -218,9 +222,11 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     simp only [hrest]
 
 /-- From every stepping no task of which is in a decided case, neither returned as one the settle cannot read nor
-rejoined, the settle's last pass is the pass before the decisions: the same state and the same effects. -/
+rejoined, nor stale nor waiting for the read of whether only merges of main lead to its pull request's head,
+the settle's last pass is the pass before the decisions: the same state and the same effects. -/
 theorem returnLacking_frame (st : Stepping)
-    (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false) :
+    (h : ∀ t ∈ st.s.tasks, unreadCase st.s t = false ∧ rejoinsUnread st.s t = false ∧ passMoved st.s t = false ∧
+      (forwardWaits st.s t).2 = false) :
     returnLacking st = lackingPass st := by
   rw [returnLacking_eq]
   unfold lackingPass
@@ -229,7 +235,7 @@ theorem returnLacking_frame (st : Stepping)
   · rfl
   · refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep
-    rw [returnsLacking_iff, (h t ht).1, Bool.or_false, (h t ht).2]
+    rw [returnsLacking_iff _ _ (h t ht).2.2.1, (h t ht).1, Bool.or_false, (h t ht).2.1, (h t ht).2.2.2]
     split
     · rw [← returnInput_moved]
     · rfl

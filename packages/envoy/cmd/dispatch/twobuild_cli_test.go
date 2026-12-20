@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,6 +103,16 @@ func (r cliRun) String() string {
 	return fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 }
 
+// program is the program a run of the CLI starts: argv's first as hosttool.Path names it.
+func (c cliBuild) program(t *testing.T) string {
+	t.Helper()
+	program, err := hosttool.Path(c.argv[0])
+	if err != nil {
+		t.Fatalf("%s runs under %s: %v", c.name, c.argv[0], err)
+	}
+	return program
+}
+
 // run runs the CLI against server with args. Its environment is written here, never inherited:
 // a Legion pane exports its own Dispatch's URL and token, which the command would otherwise use.
 // HOME and DISPATCH_STATE_DIR are home, so it reads no developer's envoy.json.
@@ -112,7 +123,7 @@ func (c cliBuild) run(t *testing.T, server *dispatchProcess, home string, args .
 		t.Fatalf("measure %s's bundle: %v", c.name, err)
 	}
 	component.requirePath(t, c.argv[1])
-	cmd := exec.CommandContext(testwait.Context(t), c.argv[0], append(slices.Clone(c.argv[1:]), args...)...)
+	cmd := exec.CommandContext(testwait.Context(t), c.program(t), append(slices.Clone(c.argv[1:]), args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
