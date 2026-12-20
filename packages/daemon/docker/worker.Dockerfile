@@ -169,7 +169,7 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
 # or merge in a partial clone stops again on an object the clone lacks, or a push hides the lines
 # the hook printed last.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261219-123052
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -185,8 +185,8 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261216-034156 pin, jj's at its
-# 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# Oh My Pi's was read at its 18.18.6-sami.20261218-162745 pin, jj's at its
+# 0.46.0-sami.20261219-123052 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
@@ -195,10 +195,10 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+# 6a81aedddb6b6271304b52c43bedaa50fced56af --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=95c1dacd763c7ed1746c96ec668f45e4354b0f912189f63974eb0b740476adc2
-ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
+ARG OMP_SHA256=1f07b38d1e2f94d31717161e97e14bd9755499d6148cc157a0e5f7c25b45e12f
+ARG JJ_SHA256=3af45bb9a693334e5eeb400ab92e0a750200da8ab562cba58511461c799781e9
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -454,6 +454,7 @@ COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # --ignore-scripts skips the lifecycle script of every package installed here, so the install
 # fetches what bun.lock pins and nothing else. better-sqlite3 is the reason for it:
 # packages/proof-editor reaches that package through proof-sdk, and under Bun its install script
@@ -1236,7 +1237,7 @@ ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # hadolint ignore=DL3008
 RUN install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -1251,8 +1252,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 
 WORKDIR /src/pg_textsearch
 # v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    git init \
+    && sh /tmp/retry-fetch.sh git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
