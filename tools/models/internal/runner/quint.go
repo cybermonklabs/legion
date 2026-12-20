@@ -150,10 +150,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		return err
 	}
 	tasks := make(faultTasks)
-	for _, f := range m.Faults {
-		if !f.InTest() || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates && p.ChecksAt(s.options.Depth) }) {
-			continue
-		}
+	for _, f := range m.TestStageFaults(s.options.Depth) {
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			return oneCheck(ctx, func(ctx context.Context) []report.Row {
 				return []report.Row{s.testFault(ctx, m, f, settings, unique, passed)}

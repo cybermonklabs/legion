@@ -41,7 +41,8 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
 // property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
 // so neither ties two legs. A planted fault is checked against its property's results, so it goes
-// with them.
+// with them; a fault with tests runs in the test stage, so test goes in the leg that decides its
+// property, which is the only leg that selects that property.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -130,6 +131,18 @@ func (v validator) legs(m object, facts modelFacts) error {
 					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
 						field, in[deciding[0]], deciding[0], field, in[stage], stage, i, p.name))
 				}
+			}
+		}
+		for j, f := range facts.faults {
+			i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })
+			if len(f.tests) == 0 || !facts.props[i].routing().ChecksAt(name) {
+				continue
+			}
+			p := facts.props[i]
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			if len(deciding) != 0 && in["test"] != in[deciding[0]] {
+				return v.error(field, fmt.Sprintf("faults[%d] (%s) runs in test, which %s[%d] runs, but %s[%d] runs %s, which decides its property %s; put test in the leg that decides the property",
+					j, f.name, field, in["test"], field, in[deciding[0]], deciding[0], p.name))
 			}
 		}
 	}

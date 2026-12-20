@@ -151,6 +151,18 @@ type Fault struct {
 // InTest reports whether the test stage checks f, by its named scripted runs, in place of a search.
 func (f Fault) InTest() bool { return len(f.Tests) != 0 }
 
+// TestStageFaults are the faults with tests that m's test stage runs at depth: those whose
+// property m selects and checks there. In a CI leg, m selects only the properties the leg decides.
+func (m Model) TestStageFaults(depth string) []Fault {
+	var faults []Fault
+	for _, f := range m.Faults {
+		if f.InTest() && slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates && p.ChecksAt(depth) }) {
+			faults = append(faults, f)
+		}
+	}
+	return faults
+}
+
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
