@@ -693,8 +693,7 @@ func dispatchTakeOverDurables() []string {
 // until Dispatch's server and listener pins pass it, so add one only after they have.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
-// an allow, so the whole lane must come off the deny for those messages to reach the stream
-// (dispatch://INFRA-3663/comment/52d92525-a17e-42a0-8c28-3bd9d8742ce5).
+// an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),

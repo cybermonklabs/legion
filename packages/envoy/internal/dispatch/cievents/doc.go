@@ -1,5 +1,5 @@
-// Package cievents is Dispatch's CI record, written only from CI-lane messages (INFRA-3663, plan
-// plan-ci-from-events, W2-E1 to W2-E4): the GitHub deliveries the listener publishes on the lane,
+// Package cievents is Dispatch's CI record, written only from CI-lane messages: the GitHub
+// deliveries the listener publishes on the lane,
 // and the repair and backfill answers Dispatch publishes there. The CI-lane intake
 // (internal/dispatch/delivery) applies each message with the handlers of its kind (handlers.go)
 // inside one transaction a batch; this package holds those handlers and the reader of the record.
