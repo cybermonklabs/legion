@@ -596,7 +596,9 @@ done
 if [ -n "$rescore" ]; then
   shopt -s nullglob
   for evidence in "$out"/*/evidence.json; do
-    jq -f "$KIT_LIB/score.jq" "$evidence" >"${evidence%/*}/rows.json.new" && mv "${evidence%/*}/rows.json.new" "${evidence%/*}/rows.json"
+    # A scorer that fails must stop the rescore: the old rows would otherwise stand as the new ones.
+    jq -f "$KIT_LIB/score.jq" "$evidence" >"${evidence%/*}/rows.json.new" && mv "${evidence%/*}/rows.json.new" "${evidence%/*}/rows.json" ||
+      { echo "harness-acp-clients: scoring $evidence failed" >&2 && exit 1; }
   done
   shopt -u nullglob
 fi
@@ -619,12 +621,13 @@ jq -s 'add // {}' "${metas[@]}" </dev/null | publish clients.json
 # PASS, then C5 = steer, then an Apache-2.0 or MIT licence, then the newer release.
 jq --slurpfile meta "$out/clients.json" '
   ($meta[0]) as $m
+  # The client E6 pins drives the Legion harness, so the harness agents rank when the matrix has
+  # them (coordinator, 2026-12-20), and the omp and claude stand-ins otherwise, decided once for the
+  # whole matrix: a client with no ranked rows shows no agents and 0. No apostrophes here.
+  | (if any(.[]; .agent == "legion" or .agent == "legion-split") then ["legion", "legion-split"] else ["omp", "claude"] end) as $ranked
   | [group_by(.client)[] | .[0].client as $c | select($m[$c].kind == "tui")
-     # The client E6 pins drives the Legion harness, so the harness agents rank when the matrix has
-     # them (coordinator, 2026-12-20), and the omp and claude stand-ins otherwise. No apostrophes.
-     | (if any(.[]; .agent == "legion" or .agent == "legion-split") then ["legion", "legion-split"] else ["omp", "claude"] end) as $ranked
      | map(select(.agent as $a | $ranked | index($a))) as $rs
-     | {client: $c, client_version: $m[$c].version, licence: $m[$c].licence, released: $m[$c].released,
+     | {client: $c, client_version: $m[$c].version, licence: $m[$c].licence, released: $m[$c].released, ranked_on: $ranked,
         agents: ($rs | map(.agent) | unique),
         pass: ($rs | map(select(.result == "PASS" and (.item | ltrimstr("C") | tonumber) <= 11)) | length),
         # The PASS rule of C10 comes from the kit (score.jq), not the plan, so the count without

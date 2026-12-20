@@ -200,22 +200,30 @@ def after_key_pane($s): .steps[$s].notes.after_key_pane // empty;
   # data, Toad's message). An error counts unless its log holds injected frames and it does not
   # name a method or update kind that the agent itself sent in that log; the rest are listed as
   # answers to injected frames.
-  ([$e.steps[] | .records[]?]) as $rs
-  | ($rs | frames | map(select(.dir == "c2a" and (.frame | has("method") | not) and (.frame | has("id")) and .frame.id == null and .frame.error != null))
-     | map({at: at, file: .file, code: .frame.error.code, about: (.frame.error
-       | (.data | if type == "string" then . elif type == "object" then (.error // "" | capture("unknown variant `(?<v>[^`]+)`") | .v) else empty end)
-         // (.message // "" | capture("'(?<m>[^']+)' is not an exposed method") | .m)
-         // (if (.message // "" | test("SessionUpdate")) then "a session/update variant" else null end))})) as $null
-  | ($null | map(. as $n
-     | ([$rs[] | select(.file == $n.file and .dir == "inj")] | length > 0) as $injectedLog
-     | ([$rs[] | select(.file == $n.file and .dir == "a2c" and .frame.method != null) | .frame.method, (.frame.params.update.sessionUpdate // empty)]) as $sent
-     | $n + {agent_sent: (($injectedLog | not) or ($n.about != null and ($sent | index($n.about)) != null))})) as $judged
-  | ($judged | map(select(.agent_sent))) as $counted
-  | row("C10"; (if ($counted | length) == 0 then "PASS" else "FAIL" end);
-      {rule: "the kit's: PASS when no c2a error whose id is null answers a frame the agent sent",
-       null_id_errors: ($counted | map(del(.file, .agent_sent))),
-       injected_null_id_errors: ($judged | map(select(.agent_sent | not) | del(.file, .agent_sent)))};
-      $counted | map(.at)),
+  (([$e.steps[] | .records[]?]) as $rs
+  | ([$rs[] | select(.dir == "a2c" and .frame.method != null and (.frame | has("id") | not))] | length) as $notes
+  | if $notes == 0 then row("C10"; "UNKNOWN"; {why: "the agent sent no notification, so no reply could be judged"}; [])
+    else ($rs | frames | map(select(.dir == "c2a" and (.frame | has("method") | not) and (.frame | has("id")) and .frame.id == null and .frame.error != null))
+       | map({at: at, file: .file, code: .frame.error.code, about: (.frame.error
+         | (.data | if type == "string" then . elif type == "object" then (.error // "" | capture("unknown variant `(?<v>[^`]+)`") | .v) else empty end)
+           // (.message // "" | capture("'(?<m>[^']+)' is not an exposed method") | .m)
+           // (if (.message // "" | test("SessionUpdate")) then "a session/update variant" else null end))})) as $null
+    | ($null | map(. as $n
+       | ([$rs[] | select(.file == $n.file and .dir == "inj")]) as $inj
+       | ([$rs[] | select(.file == $n.file and .dir == "a2c" and .frame.method != null) | .frame.method, (.frame.params.update.sessionUpdate // empty)]) as $sent
+       | ([$inj[] | .frame.method, (.frame.params.update.sessionUpdate // empty)]) as $injected
+       | $n + {source: (if ($inj | length) == 0 then "agent"
+           elif $n.about != null and ($sent | index($n.about)) != null then "agent"
+           elif $n.about != null and ($injected | index($n.about)) != null then "injected"
+           else "unattributed" end)})) as $judged
+    | ($judged | map(select(.source == "agent"))) as $counted
+    | row("C10"; (if ($counted | length) == 0 then "PASS" else "FAIL" end);
+        {rule: "the kit's: PASS when no c2a error whose id is null answers a frame the agent sent",
+         null_id_errors: ($counted | map(del(.file, .source))),
+         injected_null_id_errors: ($judged | map(select(.source == "injected") | del(.file, .source))),
+         unattributed_null_id_errors: ($judged | map(select(.source == "unattributed") | del(.file, .source)))};
+        $counted | map(.at))
+    end),
 
   # C11: on each quit the agent exits within 5 s. A quit of a client that had already exited
   # exercised nothing, a run that started no agent (acpx's S6 reads its own store) has none to
