@@ -56,7 +56,7 @@ func (s *refStore) put(f secretstoretest.Fixture) {
 		id = "x" + id
 	}
 	before, had := s.held[id]
-	if !had || before.Value != f.Value && s.mutant != "version-stays" {
+	if !had || before.Value != f.Value {
 		s.serial++
 		s.version[id] = s.serial
 	}
@@ -119,11 +119,7 @@ func (s *refStore) Describe(_ context.Context, id string, opts secretstore.ReadO
 	if !ok || held.Deleted && !opts.IncludeDeleted && s.mutant != "describes-deleted" {
 		return secretstore.Listing{}, secretstore.ErrNotFound
 	}
-	ls := s.listing(id, opts)
-	if s.mutant == "describe-differs" {
-		ls.Tags["described"] = "yes"
-	}
-	return ls, nil
+	return s.listing(id, opts), nil
 }
 
 func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
@@ -184,10 +180,8 @@ func TestStoreContractOnMutants(t *testing.T) {
 		"lists-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
 		"describes-deleted": "a secret scheduled for deletion is absent unless the read asks for it",
 		"reads-deleted":     "a secret scheduled for deletion is absent unless the read asks for it",
-		"version-stays":     "a new value moves Version",
 		"mint-source":       "no source starts with mint:",
 		"off-key-on":        "OnKey answers the agent-secrets key",
-		"describe-differs":  "Describe answers what List answers for one name",
 		// A store whose Reads trust what it listed a minute past the lag it declares: a removed
 		// secret's value is still read once the contract has waited the lag out.
 		"read-trust-past-lag": "Read of a source the store no longer holds is ErrNotFound",

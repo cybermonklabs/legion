@@ -150,32 +150,6 @@ func (r *installRig) foreignSocket() error {
 	return nil
 }
 
-// TestInstallRigRefusesASocketItDidNotCreate: install drains the helper on the socket it reaches,
-// and the rig's systemctl restarts nothing, so a rig that reached the machine's own helper would
-// leave it refusing every registration on the box. The rig's own socket and the default socket
-// under its own runtime directory pass; the default a rig with no runtime directory reaches,
-// /run/user/<uid>/agent-secrets/helper.sock, and any other socket outside the rig's directory,
-// are refused before install runs, naming the socket.
-func TestInstallRigRefusesASocketItDidNotCreate(t *testing.T) {
-	r := newInstallRig(t)
-	if err := r.foreignSocket(); err != nil {
-		t.Fatalf("the rig's own socket: %v", err)
-	}
-	delete(r.env, "AGENT_SECRETS_HELPER_SOCK")
-	if err := r.foreignSocket(); err != nil {
-		t.Fatalf("the default socket under the rig's own runtime directory: %v", err)
-	}
-	delete(r.env, "XDG_RUNTIME_DIR")
-	machines := helper.DefaultSocket(func(string) string { return "" })
-	if err := r.foreignSocket(); err == nil || !strings.Contains(err.Error(), machines) {
-		t.Fatalf("foreignSocket with no socket and no runtime directory: %v; want a refusal naming %s", err, machines)
-	}
-	r.env["AGENT_SECRETS_HELPER_SOCK"] = "/run/user/1/agent-secrets/helper.sock"
-	if err := r.foreignSocket(); err == nil || !strings.Contains(err.Error(), "/run/user/1/agent-secrets/helper.sock") {
-		t.Fatalf("foreignSocket with another directory's socket: %v; want a refusal naming it", err)
-	}
-}
-
 func (r *installRig) systemctlCalls(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(r.calls)

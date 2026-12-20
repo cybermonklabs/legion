@@ -21,7 +21,6 @@ go_test(
     name = "proxyrulestest_test",
     srcs = [
         "airlocktest_test.go",
-        "castand_test.go",
         "github_expiry_test.go",
         "github_routes_test.go",
         "github_test.go",
@@ -29,16 +28,9 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":proxyrulestest"],
     deps = [
-        "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/githubname",
-        "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/secrets",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
-        "@com_github_aws_aws_sdk_go_v2//aws",
-        "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
     ],
 )

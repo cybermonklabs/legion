@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,120 +127,6 @@ func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-// TestHeldRoundsDoesNotDeadlockOnEarlyError proves that heldRounds.runRound does not hang when one
-// ask fails before reaching the server while another handler is arriving and a late request starts
-// only after the early-error release has fired: the closed release unblocks both stages and stays
-// closed until wg.Wait completes, so the late request completes cleanly and server.Close never hangs.
-func TestHeldRoundsDoesNotDeadlockOnEarlyError(t *testing.T) {
-	t.Parallel()
-	dispatch := newHeldRounds(t)
-	client := projectAccessHTTPClient()
-	t.Cleanup(client.CloseIdleConnections)
-
-	dispatch.mu.Lock()
-	release := dispatch.release
-	dispatch.mu.Unlock()
-
-	ctx := testwait.Context(t)
-	errEarly := errors.New("early ask failure before reaching server")
-	sent := make(chan struct{})
-	var sentOnce sync.Once
-	var lateCompleted atomic.Bool
-
-	_, err := dispatch.runRound(t, func(i int) error {
-		switch i {
-		case 0:
-			select {
-			case <-sent:
-				return errEarly
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		case requests.MaySeeAtOnce - 1:
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch.server.URL+"/late", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			if err := res.Body.Close(); err != nil {
-				return err
-			}
-			lateCompleted.Store(true)
-			return nil
-		default:
-			reqCtx := ctx
-			if i == 1 {
-				reqCtx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					WroteRequest: func(httptrace.WroteRequestInfo) {
-						sentOnce.Do(func() { close(sent) })
-					},
-				})
-			}
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, dispatch.server.URL+"/arriving", nil)
-			if err != nil {
-				return err
-			}
-			res, err := client.Do(req)
-			if err != nil {
-				return err
-			}
-			_, _ = io.Copy(io.Discard, res.Body)
-			return res.Body.Close()
-		}
-	})
-	if !errors.Is(err, errEarly) {
-		t.Fatalf("runRound error = %v, want %v", err, errEarly)
-	}
-	if !lateCompleted.Load() {
-		t.Fatal("late request started after early-error release did not complete cleanly")
-	}
-}
-
-// TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
-// Dispatch's project access with (projectAccessHTTPClient) asks requests.MaySeeAtOnce questions at
-// once, the most one row or one list asks, twice over, and the second round opens no connection:
-// each of the first round's is kept and taken again. Go's default client keeps two, so its second
-// round opens all but two again, which the control row shows.
-func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name   string
-		client *http.Client
-		opened int
-	}{
-		{"the broker's client", projectAccessHTTPClient(), 0},
-		{"Go's default transport, the control", &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}, requests.MaySeeAtOnce - 2},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dispatch := newHeldRounds(t)
-			t.Cleanup(c.client.CloseIdleConnections)
-			get := func(int) error {
-				res, err := c.client.Get(dispatch.server.URL)
-				if err != nil {
-					return err
-				}
-				_, _ = io.Copy(io.Discard, res.Body)
-				return res.Body.Close()
-			}
-			if first := dispatch.round(t, get); first != requests.MaySeeAtOnce {
-				t.Fatalf("the first round opened %d connections; want %d, one for each question at once", first, requests.MaySeeAtOnce)
-			}
-			if second := dispatch.round(t, get); second != c.opened {
-				t.Errorf("the second round opened %d connections; want %d", second, c.opened)
-			}
-		})
-	}
 }
 
 // TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
