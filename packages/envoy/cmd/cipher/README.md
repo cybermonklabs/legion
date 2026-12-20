@@ -259,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the

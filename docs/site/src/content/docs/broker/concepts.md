@@ -63,7 +63,8 @@ service, and Dispatch records its writes under that account. An entry of that se
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
 `legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
-records, its plans and its role-holder publications. No other token the exchange mints holds
+records, its plans, its role-holder publications and its project's one outage issue. No other
+token the exchange mints holds
 `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
@@ -305,8 +306,13 @@ a person, which looks each second. A grant is lost, and a request cancelled, if 
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
 one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed and each trade that failed; one stopped by
-SIGTERM or SIGINT writes no line.
+directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
+it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
+also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
+exits, so the sign-in's renewers are read from that directory rather than from every process on
+the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
+and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+act on a pid from that directory.
 
 ### When no broker is serving
 

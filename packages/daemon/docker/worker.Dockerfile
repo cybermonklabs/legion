@@ -231,7 +231,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v49
+ARG LEAK_CHECK_TAG=leak-check-v53
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -939,6 +939,17 @@ RUN test -n "$LEGION_REVISION" \
 # variable the final stage's ENV sets is one `runtime.kubernetes.pod.env` may not set
 # (sandbox/operatorpod.go ImageEnv). A go.env default leaves GOPROXY to an operator, a role or a
 # command that names its own. The process environment outranks go.env, so each of those wins.
+# Because the file proxy comes first, this cache serves a module's bytes, but not its checksum (the
+# go-modules stage says why), so the first fetch of a module into a go.sum that lacks it asks
+# sum.golang.org, and a module the cache does not hold falls through proxy.golang.org to `direct`,
+# which fetches from the host the module's path names: github.com for a github.com path, and for
+# a vanity path such as golang.org/x that host and then the source host it points to
+# (go.googlesource.com). A download fault rig for the go command therefore faults
+# proxy.golang.org, sum.golang.org and the module's source host: with proxy.golang.org alone
+# faulted, the module comes through `direct` and the build goes on. It names a module the image's
+# cache does not hold, runs with an empty GOMODCACHE of its own (`GOMODCACHE=$(mktemp -d)`), since
+# a role's own GOMODCACHE keeps what an earlier run fetched, and judges its result by the fault
+# proxy's log as well as the exit status.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
@@ -1556,6 +1567,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line
 # say how).
+# No make and no g++ are on this list, while gcc, and with it cc, is, so a dependency whose
+# install falls back to node-gyp, which needs python3, make and g++, fails in a pod with
+# `gyp ERR! stack Error: not found: make`, and the exit status of that install says nothing about
+# its downloads: judge it by what it fetched (its download lines, a fault proxy's log, the
+# lockfile's sha512), or run it with --ignore-scripts on a cold cache, so its exit status is about
+# its downloads. The full install is CI's, on a runner that has make and g++.
 # python3-yaml: Debian's PyYAML for the image's python3, so `python3 -c "import yaml"` answers in a
 # pod. Six of this repository's own gates run python3 with `import yaml`:
 # .github/scripts/check-action-pins.sh, check-bun-version.sh, check-ci-images.sh,
