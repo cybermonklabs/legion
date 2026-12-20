@@ -163,6 +163,8 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
+  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }

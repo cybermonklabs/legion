@@ -522,6 +522,8 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
+        "Cores.Workflow.Faults.MergeAtClosedPull",
+        "Cores.Workflow.Faults.MergePullIgnored",
         "Cores.Workflow.Faults.MergeTakenOffMain",
         "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateWaits",
@@ -594,12 +596,14 @@ MODULES = {
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
+        "Cores.Workflow.MergePullRules",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.MergedNeverBackReport",
         "Cores.Workflow.MergedNeverBackStep",
         "Cores.Workflow.MergedNeverBackWalk",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.MergerNoPullRules",
         "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
@@ -882,6 +886,12 @@ MODULES = {
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
     ],
+    "Cores.Workflow.Faults.MergeAtClosedPull": [
+        "Cores.Workflow.MergerNoPullRules",
+    ],
+    "Cores.Workflow.Faults.MergePullIgnored": [
+        "Cores.Workflow.MergePullRules",
+    ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",
     ],
@@ -1153,6 +1163,10 @@ MODULES = {
         "Cores.Workflow.DoneKeptWalk",
         "Cores.Workflow.Rows.Return",
     ],
+    "Cores.Workflow.MergePullRules": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -1181,6 +1195,9 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.MergerNoPullRules": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.SettleAttest",
@@ -1509,6 +1526,7 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentRelease": [
         "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentSettle",
     ],
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",

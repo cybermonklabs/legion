@@ -278,14 +278,14 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
-  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, fwk]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
@@ -306,7 +306,7 @@ theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, -⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
@@ -467,12 +467,31 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
 stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
 00:51Z); it ends a hold as a refusal only of a task not on main, and a hold of a task on main as work on main (LEGION
-2026-12-18 20:12Z). -/
+2026-12-18 20:12Z); at a task's merge, rule 2 starts its merger only of a running task (INFRA-6532). -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
   unfold pullRequestEvent
   simp only [Id.run_pure, Id.run_bind]
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact mout_same hN []
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    simp only [Bool.and_eq_true, beq_iff_eq] at hm
+    have hR : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
+    refine mout_keeps (t := t) (KeepsMerged.atMergePull (KeepsMerged.mk hR rfl) fun hrun =>
+      ⟨KeepsMerged.fresh_id hR p.task, ?_⟩)
+    obtain ⟨-, -, hid⟩ := C5Frames.taskIndex_found hm.1
+    show onMain _ = true → stepsPassed _ = false
+    rw [hid]
+    intro _
+    dsimp only
+    simp only [stepsPassed, hrun]
+    decide
+  rw [if_neg hm]
   repeat' split
   all_goals first
     | exact mout_same hN []

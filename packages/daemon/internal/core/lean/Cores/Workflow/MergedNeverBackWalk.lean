@@ -853,6 +853,38 @@ theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
     | (guard_target =ₛ StartOK a t; exact ht)
     | exact ht.2
 
+/-- Rule 2's run end writes no task: it withdraws owed tasks, ends a run and drops it from the open runs. -/
+theorem KeepsMerged.endMergeRun {a x : Stepping} {r : OpenRun} (h : KeepsMerged a x) :
+    KeepsMerged a (endMergeRun x r) := by
+  unfold Workflow.endMergeRun
+  have h1 : KeepsMerged a (if r.entry > 0 then
+      Workflow.mootOwed x (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd else x) := by
+    split
+    · exact KeepsMerged.mootOwed h
+    · exact h
+  exact KeepsMerged.mk (KeepsMerged.emit (f := { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }) h1) rfl
+
+/-- Rule 2 at a task's merge keeps what `Back` reads: the run end and the tell write no task, and the merger's start,
+made only of a running task, is an entry of it (`KeepsMerged.enter`). -/
+theorem KeepsMerged.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KeepsMerged a x)
+    (ht : t.state = TaskRunning → StartOK a t) : KeepsMerged a (atMergePull x t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact KeepsMerged.endMergeRun h
+    · split
+      · exact KeepsMerged.emit (KeepsMerged.emit h)
+      · exact h
+  · split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      exact KeepsMerged.enter h (ht hc.1.2)
+    · exact h
+
 theorem km_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsMerged a init) (hf : ∀ y t, KeepsMerged a y → KeepsMerged a (f y t)) :
     KeepsMerged a (l.foldl f init) := by

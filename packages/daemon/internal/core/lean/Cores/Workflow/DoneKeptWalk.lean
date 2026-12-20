@@ -647,6 +647,35 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
     | (guard_target =ₛ EnterPast a t; exact ht)
     | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
 
+/-- Rule 2's run end writes no task: it withdraws owed tasks, ends a run and drops it from the open runs. -/
+theorem KeepsPast.endMergeRun {a x : Stepping} {r : OpenRun} (h : KeepsPast a x) : KeepsPast a (endMergeRun x r) := by
+  unfold Workflow.endMergeRun
+  have h1 : KeepsPast a (if r.entry > 0 then
+      Workflow.mootOwed x (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd else x) := by
+    split
+    · exact KeepsPast.mootOwed h
+    · exact h
+  exact KeepsPast.mk (KeepsPast.emit (f := { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }) h1) rfl rfl
+
+/-- Rule 2 at a task's merge: the run end and the tell write no task, and the merger's start is an entry of the task
+where it stands (`KeepsPast.enter`). -/
+theorem KeepsPast.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (atMergePull x t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact KeepsPast.endMergeRun h
+    · split
+      · exact KeepsPast.emit (KeepsPast.emit h)
+      · exact h
+  · split
+    · exact KeepsPast.enter h ht
+    · exact h
+
 /-- The settle's finish, on a plan that attests: it keeps the plan, the task count and the shapes
 (`KeepsDone.finishAttested` from its own stepping), and every task it makes done is of a plan that attests. -/
 theorem KeepsPast.finishAttested {a x : Stepping} (h : KeepsPast a x) (ha : x.s.attests = true) :

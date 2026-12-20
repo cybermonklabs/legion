@@ -1,12 +1,11 @@
 import Cores.Workflow.MergerNoPullRules
-import Cores.Workflow.Faults.StaleEvidenceStalls
 
 /-!
 # MergeAtClosedPull: the merger's report taken while the record holds no pull request leaves the merge with no move
 
 ProgressProof's `cx_mergeAtClosedPull` and `fact_mergeAtClosedPull` (`ProgressCloseCx.lean:226-300` on
-`infra-6532/progress` b66fed97), replayed on this copy's own step, as `Faults/StaleEvidenceStalls.lean` writes a fact
-(its acts, then its close: `Settle`, then `AgentAvailable`). ClassifyB measured the stall SHARED:
+`infra-6532/progress` b66fed97), replayed on this copy's own step as a fact: its acts, then its close (`closeFact`:
+`Settle`, then `AgentAvailable`). ClassifyB measured the stall SHARED:
 `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove` (origin/infra-6532/classify-merge-closed-pull
 e7e63fbe) is red on #10082 0d2156a2 and on main 6ad3bb3e. LEGION's ruling of 2026-12-18 23:26Z is rule 16a
 (`MergerNoPullRules`).
@@ -30,7 +29,11 @@ e7e63fbe) is red on #10082 0d2156a2 and on main 6ad3bb3e. LEGION's ruling of 202
 namespace Workflow.Faults.MergeAtClosedPull
 
 open Workflow Workflow.MergerNoPullRules
-open Workflow.Faults.StaleEvidenceStalls (closeFact)
+
+/-- The close of a fact: `Settle`, then `AgentAvailable` at the issue's generation. -/
+def closeFact (s : State) («at» : Core.Time) : State :=
+  let s1 := (step s (NewSettle «at»)).1
+  (step s1 (NewAgentAvailable «at» s1.generation)).1
 
 /-! ## The plant: today's report -/
 
@@ -68,7 +71,7 @@ def mergeOwed : State :=
 def mergerReport : Report :=
   { (default : Report) with
     key := "merger-1", claim := "m", role := Merger, task := "m", generation := 3, serving := 3, entry := 1,
-    commit := "hp", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "hp", record := "rec", version := 1, session := "s" }
 
 def e1 : Event := NewReport 200 mergerReport
 

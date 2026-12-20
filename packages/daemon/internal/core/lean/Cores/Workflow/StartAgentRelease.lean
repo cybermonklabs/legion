@@ -570,11 +570,15 @@ theorem pullRequest_keeps_of
   have hc : ∀ X : State, X.tasks = s.tasks → X.owed = s.owed → X.runningAgents = s.runningAgents →
       X.runningAgentsKnown = s.runningAgentsKnown → X.ownArchitect = s.ownArchitect → AgentInv X :=
     fun X h1 h2 h3 h4 h5 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)) h
-  split
-  · exact h
-  split
-  · rename_i hm
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact h
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
     exact atMergePull_keeps s at_ p h ((Bool.and_eq_true _ _).mp hm).1
+  rw [if_neg hm]
   split
   · exact hc _ rfl rfl rfl rfl rfl
   rename_i hfound

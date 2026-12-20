@@ -914,6 +914,31 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
+/-- Rule 2's run end writes the owed starts, the effects and the open runs alone. -/
+theorem Ph.endMergeRun {st : Stepping} {r : OpenRun} (h : Ph st) : Ph (endMergeRun st r) := by
+  unfold Workflow.endMergeRun
+  have h1 : Ph (if r.entry > 0 then
+      Workflow.mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd else st) := by
+    split
+    · exact Ph.mootOwed h
+    · exact h
+  unfold Ph
+  intro a ha
+  exact h1 a ha
+
+/-- Rule 2 at a task's merge writes no evidence: the run end, the tell, or the merger's start (`Ph.enter`). -/
+theorem Ph.atMergePull {st : Stepping} {t : Task} {pr : PullRequest} (h : Ph st) : Ph (atMergePull st t pr) := by
+  unfold Workflow.atMergePull
+  split
+  · split
+    · exact Ph.endMergeRun h
+    · split
+      · exact ph_emit (ph_emit h)
+      · exact h
+  · split
+    · exact Ph.enter h
+    · exact h
+
 theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
     Ph (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]

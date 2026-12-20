@@ -201,6 +201,15 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact pastOut_same hN []
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    exact pastOut_keeps (KeepsPast.atMergePull ha (KeepsPast.fresh_id (KeepsPast.refl (ref s) hN) p.task))
+  rw [if_neg hm]
   repeat' split
   all_goals first
     | exact pastOut_same hN []

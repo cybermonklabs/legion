@@ -612,7 +612,8 @@ def endMergeRun (st : Stepping) (r : OpenRun) : Stepping :=
 /-- Rule 2 (LEGION 2026-12-18 23:44Z, run end 2026-12-19, INFRA-6532): `t`'s own pull request `pr` while `t` stands at
 its merge. Merged into another issue's branch, it ends the open merge run in the same step (`endMergeRun`), and `t`
 stands at its merge with no run, until a pull request of its own opens. Open, with the merger's run still open, it
-tells that merger and starts nothing new, so one live start per agent holds. Open, with no merger run of `t` open and
+gives that run its work (`run_pull_request`, which the runner applies to the run's task text) and tells that merger,
+starting nothing new, so one live start per agent holds. Open, with no merger run of `t` open and
 `t` running at its merge with no wait, it starts the merger on it (`enter`: the entry of the merge place, as the move
 into merging owes). A task that waits at its merge's gate has no merger yet, and its gate's release starts it. The
 merger's report (handoff_complete, before each merge) ends no run. -/
@@ -621,7 +622,12 @@ def atMergePull (st : Stepping) (t : Task) (pr : PullRequest) : Stepping :=
   | some r =>
     if pr.state == PullRequestMerged && pr.mergedIntoIssueBase then endMergeRun st r
     else if pr.state == PullRequestOpen then
-      (emit st { (default : Effect) with
+      (emit (emit st { (default : Effect) with
+          kind := EffectRunPullRequest
+          step := { (default : StepRecord) with
+            task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+            generation := r.generation }
+          merge := { repo := pr.repo, number := pr.number } }).2 { (default : Effect) with
         kind := EffectRoleMessage
         message := { «to» := r.claim, role := Merger, body := mergerNewPullWords st.s.issue t.id pr } }).2
     else st

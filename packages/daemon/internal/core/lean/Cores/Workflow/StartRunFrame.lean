@@ -575,7 +575,7 @@ theorem Rf.atMergePull {st : Stepping} {t : Task} {pr : PullRequest} (h : Rf X G
   · split
     · exact Rf.endMergeRun h
     · split
-      · exact rf_emit h
+      · exact rf_emit (rf_emit h)
       · exact h
   · split
     · exact Rf.enter h
@@ -677,11 +677,19 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold pullRequestEvent
   simp only [id_pure, id_run]
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact runsKept_same s
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    exact runsKept_of (Rf.atMergePull h0)
+  rw [if_neg hm]
   repeat' split
   all_goals first
     | (refine runsKept_of ?_
        first
-         | ((with_reducible apply Rf.atMergePull); exact h0)
          | ((with_reducible apply Rf.applyOnMain); exact h0)
          | ((with_reducible apply Rf.endHold); exact h0)
          | ((with_reducible apply Rf.moveOn); exact h0)

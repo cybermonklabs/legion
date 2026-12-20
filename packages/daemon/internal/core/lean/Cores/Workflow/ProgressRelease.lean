@@ -472,15 +472,19 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hG : GitHubWrite s pr s.rows s.tasks :=
     ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl,
       fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩, fun h => h.elim Or.inl fun h' => Or.inr (Or.inl h')⟩⟩
+  have hstand : standing t = Implementing := by
+    unfold standing
+    simp only [hidleT.1, beq_self_eq_true, Bool.true_or, ↓reduceIte]
+    rw [show stepAt t t.«at» = ((stepAt t t.«at»).1, true) from Prod.ext rfl hstepT]
+    exact himpT
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
   · unfold EventOK
-    simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
-  · have hstand : standing t = Implementing := by
-      unfold standing
-      simp only [hidleT.1, beq_self_eq_true, Bool.true_or, ↓reduceIte]
-      rw [show stepAt t t.«at» = ((stepAt t t.«at»).1, true) from Prod.ext rfl hstepT]
-      exact himpT
-    have hsp : stepsPassed t = false := by
+    refine ⟨?_, ?_, ?_, ?_, fun _ _ => ⟨rfl, rfl, fun hm => ?_⟩⟩
+    all_goals try simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
+    have hix : taskIndex s.tasks (NewPullRequest «at» (ownEvent t pr)).pullRequest.task = (i, true) := hti
+    rw [hix] at hm
+    exact absurd (hstand.symm.trans hm) (by decide)
+  · have hsp : stepsPassed t = false := by
       simp [stepsPassed, hidleT.1, TaskRunning, TaskPassed, TaskVerifying, TaskDone]
     have hlets : appliesImplementation pr = true := by
       simp [appliesImplementation, letsImplementationMove, hopen, hmib, PullRequestOpen]
@@ -493,9 +497,10 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     case eq =>
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
+      have hnm : (Implementing == Merging) = false := by decide
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
         Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
-        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind, hnm]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>

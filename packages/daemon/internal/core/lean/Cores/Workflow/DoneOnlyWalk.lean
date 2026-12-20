@@ -688,7 +688,7 @@ theorem KeepsDone.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h 
   · split
     · exact KeepsDone.endMergeRun h
     · split
-      · exact KeepsDone.emit h
+      · exact KeepsDone.emit (KeepsDone.emit h)
       · exact h
   · split
     · exact KeepsDone.enter h ht

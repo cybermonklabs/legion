@@ -3524,7 +3524,7 @@ theorem Ok.atMergePull {t : Core.Time} (he : e.kind = EventPullRequest) (hown : 
       · exact ok_endRun (r := r) h (Or.inr ⟨he, hown, hc.1, hc.2, hrole⟩) (by assumption)
       · exact ok_emit' (f := runEnd r) h (by rfl)
     · split
-      · exact ok_emit' h (by rfl)
+      · exact ok_emit' (ok_emit' h (by rfl)) (by rfl)
       · exact h
 
 set_option maxHeartbeats 1000000 in

@@ -7,8 +7,9 @@ import Cores.Workflow.C5
 LEGION's rule 2 (INFRA-6532, 2026-12-18 23:44Z; its run end 2026-12-19, Main's relay of LEGION's answer): when a task
 stands at its merge and its own pull request changes, the copy's `atMergePull` (`Step.lean`) answers.
 
-- (i) The pull request opens while a merger run of the task is open at its merge: that run's merger is told of the new
-  pull request (one role message to the run's claim), and nothing new starts, so one live start per agent holds.
+- (i) The pull request opens while a merger run of the task is open at its merge: that run is given the pull request's
+  work (`run_pull_request`, which the runner applies to the run's task text) and its merger is told of it (one role
+  message to the run's claim), and nothing new starts, so one live start per agent holds.
 - (ii) The pull request opens while no merger run of the task is open, the task running at its merge with no wait: the
   merger starts on it, by the copy's entry of the task's merge place (`enter`), as the move into merging owes.
 - The run end: the pull request merged into another issue's branch while a merger run of the task is open: that run
@@ -17,8 +18,8 @@ stands at its merge and its own pull request changes, the copy's `atMergePull` (
 
 Theorems:
 
-- `told_not_started`: case (i), whole output: the state with the pull request recorded, one role message to the run's
-  claim, nothing owed, run or open run added.
+- `told_not_started`: case (i), whole output: the state with the pull request recorded, the run's `run_pull_request`
+  and one role message to the run's claim, nothing owed, run or open run added.
 - `starts_merger`: case (ii), whole output: the copy's entry of the task's merge place.
 - `run_ends`: the run end, whole output, and the run gone from the open runs.
 - `no_run_after_end`: after the run end no merger run of the task stays open (where that run was the task's one open
@@ -58,15 +59,22 @@ theorem pullRequestEvent_atMerge {s : State} {t : Core.Time} {p : PullRequestEve
     Bool.and_self, Id.run]
   rfl
 
-/-- **(i)** The pull request opens while the merger's run `r` of `T` is open: that merger is told, and nothing else
-changes but the recorded pull request and the effect allocator: no task owed, no run and no open run added. -/
+/-- **(i)** The pull request opens while the merger's run `r` of `T` is open: that run is given the pull request's work
+and its merger is told, and nothing else changes but the recorded pull request and the effect allocator: no task owed,
+no run and no open run added. -/
 theorem told_not_started {s : State} {t : Core.Time} {p : PullRequestEvent} {ti : Nat} {T : Task} {r : OpenRun}
     (h : AtMerge s p ti T) (hr : openMergeRun { s with pullRequest := p.pullRequest } T = some r)
     (ho : p.pullRequest.state = PullRequestOpen) :
     pullRequestEvent s t p =
-      ({ s with pullRequest := p.pullRequest, lastEffect := s.lastEffect + 1 },
+      ({ s with pullRequest := p.pullRequest, lastEffect := s.lastEffect + 1 + 1 },
         [{ (default : Effect) with
-          id := s.lastEffect + 1, kind := EffectRoleMessage
+          id := s.lastEffect + 1, kind := EffectRunPullRequest
+          step := { (default : StepRecord) with
+            task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+            generation := r.generation }
+          merge := { repo := p.pullRequest.repo, number := p.pullRequest.number } },
+         { (default : Effect) with
+          id := s.lastEffect + 1 + 1, kind := EffectRoleMessage
           message := { «to» := r.claim, role := Merger, body := mergerNewPullWords s.issue T.id p.pullRequest } }]) := by
   rw [pullRequestEvent_atMerge h]
   unfold atMergePull

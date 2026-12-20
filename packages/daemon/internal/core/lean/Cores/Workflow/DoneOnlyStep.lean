@@ -316,6 +316,16 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact doneOut_same hN []
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    exact doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha
+      (KeepsDone.atMergePull (KeepsDone.refl _ hN) (EnterOK.fresh_ref (s := { s with pullRequest := p.pullRequest }) hN _))
+  rw [if_neg hm]
   repeat' split
   all_goals first
     | exact doneOut_same hN []
@@ -324,7 +334,6 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kd_step
        all_goals first
          | exact fun hd => Or.inl hd
-         | exact EnterOK.fresh_ref hN _
          | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)

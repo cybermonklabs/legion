@@ -589,6 +589,9 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
+/-- Go's `EffectRunPullRequest`: the open run `step` names takes the work of the pull request `merge` names, the
+task's own pull request that opened while that run works its merge (rule 2, INFRA-6532). -/
+def EffectRunPullRequest : EffectKind := "run_pull_request"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers

@@ -844,7 +844,7 @@ theorem KeepsStarts.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (
   · split
     · exact KeepsStarts.endMergeRun h
     · split
-      · exact KeepsStarts.emit h
+      · exact KeepsStarts.emit (KeepsStarts.emit h)
       · exact h
   · split
     · exact KeepsStarts.enter h
@@ -1070,6 +1070,16 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  by_cases hown : (!p.own) = true
+  · rw [if_pos hown]
+    exact keptBy_same rfl
+  rw [if_neg hown]
+  by_cases hm : ((taskIndex s.tasks p.task).snd &&
+      standing (s.tasks.getD (taskIndex s.tasks p.task).fst default) == Merging) = true
+  · rw [if_pos hm]
+    exact keptBy_of (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t })
+      (KeepsStarts.atMergePull (KeepsStarts.refl _)) rfl
+  rw [if_neg hm]
   repeat' split
   all_goals first
     | exact keptBy_same rfl

@@ -113,14 +113,17 @@ def pr60open : PullRequestEvent :=
   { task := "m", own := true, tells := false,
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h60", repo := "r", number := 60 } }
 
-/-- **(i)** #60 opens beside the open run: the copy tells the run's merger and starts nothing; the plant does nothing. -/
+/-- **(i)** #60 opens beside the open run: the copy gives the run #60's work and tells its merger, and starts nothing;
+the plant does nothing. -/
 theorem told :
-    (step mergeAt (NewPullRequest 300 pr60open)).2.map (·.kind) = [EffectRoleMessage] ∧
-      ((step mergeAt (NewPullRequest 300 pr60open)).2.getD 0 default).message.«to» = "m" ∧
+    (step mergeAt (NewPullRequest 300 pr60open)).2.map (·.kind) = [EffectRunPullRequest, EffectRoleMessage] ∧
+      ((step mergeAt (NewPullRequest 300 pr60open)).2.getD 0 default).step.entry = 1 ∧
+      ((step mergeAt (NewPullRequest 300 pr60open)).2.getD 0 default).merge.number = 60 ∧
+      ((step mergeAt (NewPullRequest 300 pr60open)).2.getD 1 default).message.«to» = "m" ∧
       (step mergeAt (NewPullRequest 300 pr60open)).1.openRuns = [mergerOpenRun] ∧
       (step mergeAt (NewPullRequest 300 pr60open)).1.owed = mergeAt.owed ∧
       (stepToday mergeAt (NewPullRequest 300 pr60open)).2 = [] := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **The run end**: #45 merges into another issue's branch. The copy ends the merger's run (its owed task withdrawn
 as run end, its `end_step` stopped, the open run gone); the plant keeps it open and owed. -/
@@ -160,7 +163,7 @@ theorem refutes : ¬ MergePullRule stepToday := by
   have hat : AtMerge mergeAt pr60open 0 mergeTask := ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩
   have h1 := congrArg Prod.snd (h mergeAt (NewPullRequest 300 pr60open) 0 mergeTask rfl hat)
   have h2 : (PullRequestRules.atMerge mergeAt 300 pr60open mergeTask).2 ≠ [] := by decide +kernel
-  exact h2 (h1.symm.trans told.2.2.2.2)
+  exact h2 (h1.symm.trans told.2.2.2.2.2.2)
 
 /-! ## The controls -/
 

@@ -470,7 +470,11 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own pull request event of a task
+at its merge carries the task's own pull request: the engine raises it there only for the row the record ranks for the
+task (`workflow/pullrequest.go`, `ownAtMerge`: `Store.PullRequestRowOfTask`), and the loader reads the task's pull
+request fields from that same row (`corerun/workflowcore/load.go`, `task`), so the task's state and base read as the
+event's (rule 2, INFRA-6532). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -481,7 +485,11 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase ∧
+      (standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = Merging →
+        (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default).pullState = e.pullRequest.pullRequest.state ∧
+          (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default).pullMergedIntoIssueBase =
+            e.pullRequest.pullRequest.mergedIntoIssueBase))
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
 `guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of
