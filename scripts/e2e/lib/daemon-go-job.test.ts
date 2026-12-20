@@ -1989,6 +1989,70 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/leakguard","Test"
   }
 });
 
+test("the runner starts its PostgreSQL with every setting of CI's Postgres services and the preload of CI's pg_stat server", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const started = join(dir, "pg_ctl-arguments");
+  writeFileSync(join(bin, "pg_ctl"), `#!/bin/sh\nprintf '%s\\n' "$@" > "$PG_CTL_ARGUMENTS"\n`, {
+    mode: 0o755,
+  });
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/envoy"}}'; exit 0; fi
+echo '{"Action":"pass","Package":"example.test/envoy/internal/dispatch/api","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [
+        { dir: "packages/envoy", packages: ["./internal/dispatch/api"], tests: ["TestFake"] },
+      ],
+    })
+  );
+  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
+    cwd: root,
+    env: { ...process.env, PG_CTL_ARGUMENTS: started, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const args = readFileSync(started, "utf8").split("\n");
+  // Each `-c <name>=<value>` of a command line.
+  const setting = /-c (\S+)/g;
+  const job = [...(args[args.indexOf("--options") + 1] ?? "").matchAll(setting)].map((m) => m[1]);
+  const ci = [...postgresCommand.stdout.toString().matchAll(setting)].map((m) => m[1]);
+  expect(ci.length).toBeGreaterThan(0);
+  expect(ci.filter((name) => !job.includes(name))).toEqual([]);
+  const pgStat = /name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
+    readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
+  );
+  const preload = /"(shared_preload_libraries=[^"]+)"/.exec(pgStat?.[1] ?? "")?.[1];
+  expect(preload).toBeDefined();
+  expect(job).toContain(preload);
+});
+
 test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
