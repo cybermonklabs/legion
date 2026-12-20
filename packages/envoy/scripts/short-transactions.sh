@@ -2099,7 +2099,6 @@ where e.project_key = :'project' and e.kind in ('issue', 'document_block', 'comm
   and e.embedding is not null and e.model is not null and o.project_key = :'project';
 create index short_transactions_meaning_graph_owner on public.short_transactions_meaning_graph (kind, owner_id);
 create index short_transactions_meaning_graph_id on public.short_transactions_meaning_graph (kind, id);
-create index short_transactions_meaning_graph_owner_seek on public.short_transactions_meaning_graph (kind, owner_id, id);
 set maintenance_work_mem = :'memory';
 set max_parallel_maintenance_workers = :workers;
 create index short_transactions_meaning_graph_hnsw on public.short_transactions_meaning_graph
