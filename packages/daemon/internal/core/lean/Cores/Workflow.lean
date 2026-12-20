@@ -182,6 +182,10 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffBeforeJoin
+import Cores.Workflow.Faults.SignOffJoinedReplaces
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
