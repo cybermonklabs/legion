@@ -50,14 +50,9 @@ func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) 
 	w.requireVersions(t, bus.Stream, subject, 2)
 }
 
-// (dl7) A copy's store answered as a duplicate counts as stored only once a read of the answered
-// sequence returns the copy, and as a foreign duplicate only once it returns another message there:
-// a read that answers no message, as a deposed leader or a failed load answers it, decides nothing
-// (store.ErrUndecided). The copy of a source is stored; its store again is answered as a duplicate
-// of it, and the read of the answered sequence answers no message: the store is undecided, no nonce
-// key is created, no duplicate is counted foreign, and the mailbox holds the copy once. The next
-// store again reads the copy there and answers its sequence.
-func TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce(t *testing.T) {
+// A missing exact read confirms neither ownership nor a collision. A raw-id attempt records one
+// nonce and republishes; later failures keep that nonce and leave the source unsettled.
+func TestADuplicateReadThatAnswersNoMessageRepublishesUnderAPersistedNonce(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
 	a, _, proxy := w.acquire(t, 0, config(p, holderA))
@@ -65,29 +60,34 @@ func TestADuplicateReadThatAnswersNoMessageStoresNoCopyUnderANonce(t *testing.T)
 	src := w.storedSource(t, w.source(t, p))
 	w.advanceTo(t, a, src.Seq-1)
 	write := copyTo(src, sid(p), ctxN(1))
-	stored, err := cw.Store(testnats.Context(t), write, src)
-	if err != nil {
-		t.Fatalf("the copy's store: %v", err)
-	}
-
+	stored := storeOne(t, cw, write, src)
 	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.SeqRead(stored), 1)
-	_, again := cw.Store(testnats.Context(t), write, src)
-	fanouttest.RequireReplaced(t, "the read of the sequence the duplicate answer named", missing)
-	w.requireOneMessage(t, write.Mailbox, stored)
-	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
-		t.Fatalf("after the duplicate read that answered no message partition %d's nonce keys are %+v, want none", p, nonces)
+	replacement := storeOne(t, cw, write, src)
+	fanouttest.RequireReplaced(t, "the duplicate's unconfirmed exact read", missing)
+	if replacement <= stored {
+		t.Fatalf("the unconfirmed duplicate settled at %d, want a new copy after %d", replacement, stored)
 	}
-	if got := cw.ForeignDuplicates(); got != 0 {
-		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want none", got)
+	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	copyID := copyIDOf(t, digest, write.Mailbox)
+	keys := w.nonceKeys(t, p)
+	nonce, ok := keys[copyID]
+	if len(keys) != 1 || !ok || len(nonce.Nonce) != 32 {
+		t.Fatalf("the republish left nonce keys %+v, want one durable nonce", keys)
 	}
-	if !errors.Is(again, store.ErrUndecided) {
-		t.Fatalf("the copy's store again, whose read of the duplicate answered no message: %v, want it undecided", again)
+	requireHeader(t, "the re-published logical copy", w.messageAt(t, native.MailboxStream, replacement), native.HeaderNatsMsgID, native.FanoutMsgIDPrefix+copyID+":"+nonce.Nonce)
+	if cw.ForeignDuplicates() != 0 || cw.UnconfirmedDuplicates() != 1 {
+		t.Fatalf("duplicate counts: foreign %d, unconfirmed %d; want 0 and 1", cw.ForeignDuplicates(), cw.UnconfirmedDuplicates())
 	}
-
-	if seq, err := cw.Store(testnats.Context(t), write, src); err != nil || seq != stored {
-		t.Fatalf("the copy's store again once the read answers: %d, %v; want the copy at %d", seq, err, stored)
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq-1 {
+		t.Fatalf("the writer advanced the source checkpoint to %d before its caller settled it", checkpoint.SourceSeq)
 	}
-	w.requireOneMessage(t, write.Mailbox, stored)
+	if again := storeOne(t, cw, write, src); again != replacement {
+		t.Fatalf("the persisted nonce stored again at %d, want %d", again, replacement)
+	}
+	messages := w.mailboxItems(t, write.Mailbox)
+	if len(messages) != 2 {
+		t.Fatalf("the mailbox holds %d application messages, want the original and one nonce retry", len(messages))
+	}
 }
 
 // (dl4) A rebuild passes its restore boundary, and stores rebuild_complete, only at a read that

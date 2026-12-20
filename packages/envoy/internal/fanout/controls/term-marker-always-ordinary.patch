@@ -1,0 +1,12 @@
+Control term-marker-always-ordinary of fanout-v-softlimit, case (6) and (dl17): a term marker before
+a sender notice's settling copy is admitted as an ordinary write, so the soft limit refuses it.
+It must fail TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverAtBothSoftLimitsInstallsBothFencesWithinFifteenSeconds$' ./internal/softlimit/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -651,3 +651,3 @@
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
+-	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
++	admitted, err := w.owner.cfg.Mailboxes.Admit(softlimit.Ordinary, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
+ 	if err != nil {

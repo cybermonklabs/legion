@@ -24,5 +24,4 @@ func WriteKinds() []string {
 // this list and adds its rows to each inventory.
 var NotWrittenYet = map[string]string{
 	"context_unknown": "R9, the session hold",
-	"term":            "R5, the predecessor's term marker",
 }
