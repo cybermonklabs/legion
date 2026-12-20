@@ -5,14 +5,6 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
-# The tests that walk every non-test Go file under internal/dispatch and cmd (dispatchSourceFiles,
-# block_index_fence_test.go), which docs_walks_test runs with those two trees in its data, so that
-# docs_test and its other parts do not read, and run again on, every source file there.
-WALKS = [
-    "TestAStaleWriteCannotAssertAParentANewerEditReplaced",
-    "TestTheIndexPassesAreStoreWritersAndNoRepairExists",
-]
-
 go_library(
     name = "docs",
     srcs = [
@@ -154,7 +146,6 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -184,6 +175,7 @@ _NORACE_TESTS = [
     "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -382,6 +374,7 @@ go_test(
         "pending_authors_test.go",
         "persist_never_waits_test.go",
         "persistence_test.go",
+        "placement_cap_plain_test.go",
         "plan_task_size_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
@@ -435,6 +428,7 @@ go_test(
         "room_appends_test.go",
         "room_behind_head_test.go",
         "room_catch_up_cause_test.go",
+        "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
         "room_door_test.go",
@@ -526,16 +520,15 @@ go_test(
         "xid_window_test.go",
     ],
     # The third group of test_groups.bzl, and every test no group names, less the tests
-    # docs_norace_test runs. The block-path test runs in docs_block_path_test, since it runs go,
-    # and the source walks in docs_walks_test.
+    # docs_norace_test runs. The block-path test runs in docs_block_path_test, since it runs go.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + BLOCK_PATH + WALKS),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + BLOCK_PATH),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         # corpus_rooms_test.go and room_heap_test.go read pmdoc's corpus (../pmdoc/testdata/corpus).
-        # Each part but docs_block_path_test and docs_walks_test, which name their own data, takes
+        # Each part but docs_block_path_test, which names its own data, takes
         # this data, so a test moved between groups keeps its files.
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
@@ -561,9 +554,8 @@ go_test(
     # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
     # uncached on a 16-CPU build pod (RUSAGE_CHILDREN's ru_maxrss, Job
     # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
-    # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_walks_test
-    # 1,319,676 kB (1,351 MB), docs_block_path_test 1,973,140 kB (2,020 MB). The reservation
-    # schedules the target; it does not cap it. docs_walks_test takes docs_test's.
+    # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_block_path_test
+    # 1,973,140 kB (2,020 MB). The reservation schedules the target; it does not cap it.
     tags = [
         "resources:memory:2600",
     ],  # keep
@@ -583,7 +575,6 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -664,8 +655,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
-        "-test.skip",
-        anchored(WALKS),
     ],
     race = "on",
     race_memory_limit_kb = 8388608,
@@ -673,29 +662,6 @@ go_test_part(
         "merge-group-placement",
         "resources:memory:3700",
     ],
-)
-
-# The two source walks, under the race and cleanup detectors with docs_test's Postgres server:
-# dispatchSourceFiles reads every non-test Go file under internal/dispatch ("..") and cmd
-# ("../../../cmd"), and the fence test also reads refs' sources (../refs), which the runfiles hold
-# only through these two trees. An edit to any file there runs these two tests again, and not
-# docs_test.
-# keep
-go_test_part(
-    name = "docs_walks_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(WALKS),
-    ],
-    data = [
-        "//packages/contracts:files_fixtures_decision_blocks_any",
-        "//packages/envoy/cmd:tree",
-        "//packages/envoy/internal/dispatch:tree",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ],
-    race = "on",
-    race_memory_limit_kb = 8388608,
 )
 
 # The block-path test, in the race build as the race-docs job ran it, which builds this package's
