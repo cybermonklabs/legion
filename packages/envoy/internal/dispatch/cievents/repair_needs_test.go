@@ -320,6 +320,31 @@ func TestAShortSuiteIsListedAndOneThatIsNotShortIsNeverListed(t *testing.T) {
 	w.wantDue(mins(100), "suite_runs 520/1 need 3")
 }
 
+// Before it lists a re-run suite's newest attempt, the step reads the suite's held runs and whether
+// each is placed in that attempt. A run no workflow_job row or listing places is held and not placed:
+// a placement unknown is no placement, not an error that ends the read before its listing (a run of
+// attempt 2 with no job row and no listed_attempt made the placement null, so every pass ended at
+// the scan and never listed the suite). Mutant: the null placement left (the read fails; fails).
+func TestARunNothingPlacesIsHeldNotPlacedBeforeTheListing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(23)
+	w.openHead(testRepo, 23, sha)
+	w.attempt(attemptSeed{run: 623, attempt: 2, suite: 523, sha: sha, status: "completed", startedAt: new(mins(6)), updatedAt: mins(9),
+		firstStored: mins(6), firstDelivery: new(mins(6)), lastDeliv: new(mins(9))})
+	w.doneRun(231, 523, sha, testApp, mins(1))
+	w.doneRun(232, 523, sha, testApp, mins(7))
+	w.job(232, 623, 2, sha, "completed", mins(7))
+	w.doneSuite(523, sha, 1, 2, mins(10))
+	held, err := w.step().listedRuns(w.t.Context(), 523, 2)
+	if err != nil {
+		t.Fatalf("read suite 523's held runs before listing attempt 2: %v", err)
+	}
+	if len(held) != 2 || held[231].placed || !held[232].placed {
+		t.Errorf("held runs = %+v; want 231 held not placed in attempt 2 and 232 placed by its job row", held)
+	}
+}
+
 // A GitHub Actions suite the record lacks that a held run names is read by need 2 once its newest
 // attempt's workflow run is stored completed; a suite no held run names is never read, whatever its
 // workflow run says. Mutant: suites read from workflow runs alone (fails).

@@ -1,7 +1,7 @@
 -- 20261220005523_ci_suites.up.sql
 --
--- Dispatch's CI record of check suites, their workflow runs and workflow jobs (INFRA-3663, plan
--- plan-ci-from-events v12.6, W2-E2). Only the CI-lane intake writes these tables
+-- Dispatch's CI record of check suites, their workflow runs and workflow jobs. Only the CI-lane
+-- intake writes these tables
 -- (internal/dispatch/cievents), from the GitHub deliveries the listener publishes on the CI lane and
 -- the repair and backfill answers Dispatch publishes there. Each stream sequence is kept beside its
 -- stream epoch (microseconds since the Unix epoch), as in ci_check_runs.

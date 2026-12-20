@@ -250,7 +250,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 // run clear the contexts again: the run's start is in each message's id, so the second run's
 // answers are not the first run's duplicates. Then a third gap makes two of the heads incomplete
 // again, and the full run reads them and the head with no row, and never the merge-group head,
-// which is no pull request's head (INFRA-7179's architect, c-one-writer of Verification v19).
+// which is no pull request's head.
 // Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
@@ -287,9 +287,13 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig.github.head(s3, &fakeHead{statuses: []map[string]any{fakeStatus(32, "ci/z", "success", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(former, &fakeHead{statuses: []map[string]any{fakeStatus(42, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(group, &fakeHead{statuses: []map[string]any{fakeStatus(62, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
+	// The head with no row is, on GitHub, one completed GitHub Actions suite of one run, so the full
+	// run's reads make it whole.
 	rig.github.head(unheld, &fakeHead{
-		runs:     []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
-		statuses: []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
+		runs:         []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
+		suites:       []map[string]any{fakeCheckSuite(51, unheld, 1)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(951, 51, unheld)},
+		statuses:     []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
 	})
 	rig.startIntake()
 
