@@ -91,10 +91,12 @@ func (startup *startupState) startStoreLoops() {
 	// build below). Two writers keep it, both started here, among the loops, and stopping with ctx
 	// as they do.
 	//
-	// The worker runs in every process with no lease: every second it drains the queue the
-	// triggers fill inside each person's write, at once again while a batch is full, and each of
-	// its batches takes the one transaction lock the fill's batches take, so two processes'
-	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
+	// The worker runs in every process with no lease of the lease pool: every second it drains the
+	// queue the triggers fill inside each person's write, at once again while a batch is full.
+	// Each batch first tries for the lease search-items-worker for its transaction alone, and a
+	// tick that finds another process's batch holding it ends there; holding it, the batch takes
+	// the one transaction lock the fill's batches take, so the worker and the fill write the table
+	// one batch at a time (api.RunSearchItemsWorker).
 	// Timer that stays.
 	go api.RunSearchItemsWorker(ctx, database)
 	// The fill writes the row of every item stored before the triggers, once, in the background
