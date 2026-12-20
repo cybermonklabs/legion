@@ -18,7 +18,6 @@ import {
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
 import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
-import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
 import { field, stringField } from "../owner-proxy/graph/json.ts";
 import {
   judgeHomeOf,
@@ -31,18 +30,13 @@ import {
   datedFacts,
   gitHistory,
   githubHistory,
-  OUTCOME_WINDOW_MS,
   OUTCOMES,
-  type Outcome,
   type OutcomeEvent,
   outcomeEvents,
-  outcomeOf,
   type RecordOutcomes,
   type RecordVersion,
   rfc3339,
-  shadowVerdicts,
   type UndatedOutcome,
-  undatedOf,
   verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { packetText } from "../owner-proxy/graph/packet.ts";
@@ -81,8 +75,7 @@ export interface AgreementDeps {
 
 const USAGE = `usage:
   graph-agreement backtest --clone <dir> --server <ctx server> --person <name> --github <login> --email <addr> --records-project <P> --since <t> --until <t> --seed <n> --model <id> --reference <graph-items.md> --out <report.md> [--always-ask <kind of change>]... [--per-class <n>] [--work <dir>] [--no-cut] [--omp <binary>]
-  graph-agreement outcome --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --until <t>
-  graph-agreement labels --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --out <labels.json>`;
+  graph-agreement outcome --state <dir> --repository <owner/repo> --server <ctx server> --person <name> --github <login> --email <addr> --since <t> --until <t>`;
 
 const PERCENT = `${Math.round(DEFAULT_CONFIDENCE * 100)}%`;
 
@@ -416,34 +409,19 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
 function outcomesReader(
   o: Record<"repository" | "server" | "person" | "github" | "email", string>,
   deps: AgreementDeps
-): {
-  history: (path: string) => Promise<RecordVersion[]>;
-  outcomes: (path: string) => Promise<RecordOutcomes>;
-} {
+): (path: string) => Promise<RecordOutcomes> {
   const now = rfc3339(deps.now().getTime());
   const read = githubHistory(o.repository, deps.gh);
   const facts = datedFacts(deps.ctx(o.server), deps.dispatchGet, deps.gh);
   const who = { person: o.person, github: o.github, email: o.email };
-  const histories = new Map<string, Promise<RecordVersion[]>>();
   const outcomes = new Map<string, Promise<RecordOutcomes>>();
-  const history = (path: string) => {
-    let known = histories.get(path);
+  return (path) => {
+    let known = outcomes.get(path);
     if (known === undefined) {
-      known = read(path, EPOCH, now);
-      histories.set(path, known);
+      known = read(path, EPOCH, now).then((versions) => outcomeEvents(path, versions, who, facts));
+      outcomes.set(path, known);
     }
     return known;
-  };
-  return {
-    history,
-    outcomes: (path) => {
-      let known = outcomes.get(path);
-      if (known === undefined) {
-        known = history(path).then((versions) => outcomeEvents(path, versions, who, facts));
-        outcomes.set(path, known);
-      }
-      return known;
-    },
   };
 }
 
@@ -463,8 +441,10 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
     return 2;
   }
   const entries = await readStateEntries(o.state);
-  const reader = outcomesReader(o, deps);
-  const rows = await verdictOutcomes(entries, reader.outcomes, { from: o.since, to: o.until });
+  const rows = await verdictOutcomes(entries, outcomesReader(o, deps), {
+    from: o.since,
+    to: o.until,
+  });
   const reading = agreementOf(rows);
   const head = `graph_items shadow, outcome within 7 days, ${o.since} to ${o.until}`;
   const named = rows.flatMap(({ entry, undated, unreadable: why }) => [
@@ -503,95 +483,10 @@ async function outcome(argv: string[], deps: AgreementDeps): Promise<number> {
   return 0;
 }
 
-/** One row of C-eval's `labels.json`: a shadow verdict, its outcome and the commit it judged. */
-interface Label {
-  source: "owner-proxy graph_items shadow";
-  labeller: "outcome within 7 days (prx-g14)";
-  entry: string;
-  path: string;
-  verdict: Outcome | null;
-  outcome: Outcome | null;
-  judged_at: string | null;
-}
-
-/**
- * One label per final shadow entry made since `--since`. `judged_at` is the newest commit at or
- * before the entry whose text hashes to the entry's revision, and null when no version does: an
- * entry holds the hash of the text it judged and no commit, so a commit is never guessed. An entry
- * whose record's history or sources cannot be read gets no row, since neither field is known; nor
- * does one whose outcome within 7 days has no date, since its outcome is not known.
- */
-async function labels(argv: string[], deps: AgreementDeps): Promise<number> {
-  const o = options(
-    argv,
-    ["state", "repository", "server", "person", "github", "email", "since", "out"] as const,
-    ["since"]
-  );
-  if (o === null) {
-    deps.out(USAGE);
-    return 2;
-  }
-  const entries = await readStateEntries(o.state);
-  if (entries.length === 0) {
-    deps.out(`graph_items labels: UNKNOWN: no entry in ${join(o.state, "entries.jsonl")}`);
-    return 2;
-  }
-  const now = deps.now().getTime();
-  const reader = outcomesReader(o, deps);
-  const rows: Label[] = [];
-  const undated: string[] = [];
-  const unreadable: string[] = [];
-  for (const entry of shadowVerdicts(entries, { from: o.since, to: rfc3339(now) })) {
-    const at = Date.parse(entry.at);
-    try {
-      const judged = (await reader.history(entry.item))
-        .filter((v) => Date.parse(v.at) <= at && sha256Hex(v.text) === entry.revision)
-        .at(-1);
-      // Until 7 days have passed, an outcome can still come.
-      let event: OutcomeEvent | null = null;
-      if (now - at >= OUTCOME_WINDOW_MS) {
-        const found = await reader.outcomes(entry.item);
-        event = outcomeOf(entry, found.events);
-        const noDate = event === null ? undatedOf(entry, found.undated) : null;
-        if (noDate !== null) {
-          undated.push(undatedLine(entry, noDate));
-          continue;
-        }
-      }
-      rows.push({
-        source: "owner-proxy graph_items shadow",
-        labeller: "outcome within 7 days (prx-g14)",
-        entry: entry.id,
-        path: entry.item,
-        verdict: entry.verdict,
-        outcome: event?.outcome ?? null,
-        judged_at: judged?.commit ?? null,
-      });
-    } catch (error) {
-      if (!(error instanceof Unreadable)) throw error;
-      unreadable.push(`unreadable: ${entry.id} ${entry.item}: ${error.message}`);
-    }
-  }
-  if (rows.length === 0 && undated.length + unreadable.length > 0) {
-    deps.out(
-      `graph_items labels: UNKNOWN: of ${undated.length + unreadable.length} shadow verdicts, ${unreadable.length} have a record that cannot be read and ${undated.length} an outcome that has no date; nothing written`
-    );
-    for (const line of [...undated, ...unreadable]) deps.out(line);
-    return 2;
-  }
-  await writeFile(o.out, `${JSON.stringify(rows, null, 2)}\n`);
-  deps.out(
-    `graph_items labels: ${rows.length} rows from ${entries.length} entries read, to ${o.out}; ${rows.filter((r) => r.outcome === null).length} with no outcome, ${rows.filter((r) => r.judged_at === null).length} with no judged_at, ${undated.length} with an outcome that has no date, ${unreadable.length} unreadable`
-  );
-  for (const line of [...undated, ...unreadable]) deps.out(line);
-  return 0;
-}
-
 export async function main(argv: string[], deps: AgreementDeps): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "backtest") return backtest(rest, deps);
   if (command === "outcome") return outcome(rest, deps);
-  if (command === "labels") return labels(rest, deps);
   deps.out(USAGE);
   return 2;
 }
