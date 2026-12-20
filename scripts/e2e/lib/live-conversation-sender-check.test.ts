@@ -49,6 +49,7 @@ import {
   replayedRowIds,
   replaySize,
   rowWatchProblems,
+  runVerdict,
   type SendTake,
   sessionWindows,
   takePlaceInversions,
@@ -3355,6 +3356,41 @@ test("main's view cannot stand as the drawing the head's is judged against where
   ).toEqual([]);
 });
 
+test("A run beside main's view whose main view drew no frame of a case, or never settled, ends an invalid proof with exit 2 and that reason among its failures", () => {
+  const phase = "Claude Code native inputs";
+  const report = (kind: string, failures: string[]): Report => ({
+    baseline: "shown",
+    failures,
+    kind,
+    operation: "inspect rendered thread",
+    phase,
+  });
+  const cases = [report("model-facing attachment (date)", [])];
+  const judged = (recorded: Report[]) =>
+    runVerdict({
+      cases,
+      failures: [],
+      browserErrors: [],
+      main: { view: { errors: [], recorded }, log: "" },
+      proves: "drawn as main draws",
+    });
+  expect(judged([report("model-facing attachment (date)", [])])).toEqual({
+    verdict: "drawn as main draws",
+    exitCode: 0,
+    failures: [],
+  });
+  for (const [kind, failure] of [
+    ["model-facing attachment (date)", "reload replay: no matching frame"],
+    ["settled conversation", "the live observation did not settle"],
+  ] as const) {
+    expect(judged([report(kind, [failure])])).toEqual({
+      verdict: "invalid proof",
+      exitCode: 2,
+      failures: [`main's view: ${phase} / ${kind}: ${failure}`],
+    });
+  }
+});
+
 test("Against main's drawing, a case's own check that main's row fails too holds the head's row to failing only the conditions main's fails, and both lists are printed", async () => {
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(
@@ -3417,6 +3453,64 @@ test("Against main's drawing, a case's own check that main's row fails too holds
   ]);
 }, 90_000);
 
+test("Against main's drawing, a row both views draw in another style is still held to its case's own content, so a head row without the words main's row holds fails and one in main's words passes", async () => {
+  const file = join(temporary(), "pi.jsonl");
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: "message", id: "p1", message: { role: "user", content: "x" } })}\n`
+  );
+  const typed: Check = {
+    baseline: "shown",
+    id: "u:p1",
+    kind: "typed prompt",
+    marker: "CONVERSATION-OWN-CHECK",
+    operation: "Pi prompt",
+    personText: "CONVERSATION-OWN-CHECK alone",
+    role: "user",
+    select: (rows) => rows[0],
+    testId: "agent-message-user",
+  };
+  const otherStyle = (id: string, words: string): Row => ({
+    ...row(id, words),
+    testId: "agent-message-other",
+  });
+  const mainSaid = "CONVERSATION-OWN-CHECK in main's words";
+  const mainSent = [frame("u:p1", mainSaid)];
+  const phase = "Oh My Pi native inputs";
+  // Each run's frame holds the words its row draws, so the rows' words are not compared across
+  // the runs (`otherWords`) and only the case's own check holds the head's row to them.
+  const judged = async (headSaid: string) => {
+    const journal = new Journal(file);
+    const headSent = [frame("u:p1", headSaid)];
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [typed],
+      journal,
+      mode: "frame",
+      phase,
+      reference: referenceOf(
+        phase,
+        [typed],
+        await journal.read(),
+        [otherStyle("u:p1", mainSaid)],
+        mainSent,
+        mainSent
+      ),
+      scope: (taken) => taken,
+      view: drawnTwice([otherStyle("u:p1", headSaid)], headSent, headSent),
+    });
+    return reports[0];
+  };
+  const [unmarked, same] = await Promise.all([
+    judged("words of the head's own with no marker"),
+    judged(mainSaid),
+  ]);
+  const marker =
+    "the case's own check fails on marker, which main's row passes (main's fails on person text, style)";
+  expect(unmarked?.failures).toEqual([`live: ${marker}`, `reload replay: ${marker}`]);
+  expect(same?.failures).toEqual([]);
+}, 90_000);
+
 test("Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not", async () => {
   const prompt = "Use Bash once with `printf CONVERSATION-CC-FG`, then reply.";
   const file = join(temporary(), "claude.jsonl");
@@ -3473,15 +3567,15 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
   ]);
 }, 90_000);
 
-// `reference` is a hand-built record of main's view of the case Oh My Pi native inputs / hidden
-// Envoy card, as `main-view.json` holds a case. The case's recorded fields and the first row's word
-// digests are main's own drawing of it, by main's plugins on main's Dispatch and web. Built by hand
-// from that run's trace: each observation's rows, with each row's place, frame time and drawn
-// words, the second row's digests, and both pages, cut to their first 11 rows, made with
-// `pageRecord` from the snapshot's rows and the frames of the two notices. Its `misses`, the own
-// check's conditions main's row fails, is added by hand too: `style`, as the case expects the
-// person's row and main's web draws an event row. `head` is old plugins'
-// drawing of the case on this branch's web, from the same kind of run: the journal rows of the two
+// `reference` is a recording of main's view of the case Oh My Pi native inputs / hidden Envoy card,
+// as `main-view.json` holds a case: the d76cd4c7 reference run's, main's plugins on main's Dispatch
+// and web, in its Oh My Pi native inputs phase. The case's count, index and wire keys and the first
+// row's word digests are that run's report's. Each observation's rows, with each row's place,
+// frame time and drawn words, the second row's digests, and both pages, cut to their first 11 rows,
+// are read from that run's trace: the snapshot at trace.trace line 81 and its page's live frames.
+// The own check's result (`source`, `misses`) is this checker's `assess` on that snapshot's rows,
+// those frames and the envoy-message row of that run's Pi journal. `head` is old plugins' drawing
+// of the case on this branch's web, from the same run's step 1: the journal rows of the two
 // notices, their live and replayed frames and the snapshot's rows. Both sides leave out the bodies
 // of the rows no case takes, and read the page after each reload as the live one.
 const oldClients = JSON.parse(
@@ -3491,7 +3585,7 @@ const oldClients = JSON.parse(
   head: { journal: Fields[]; frames: { live: Fields[]; replay: Fields[] }; rows: Row[] };
 };
 
-test("Against a hand-built record of main's view, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
+test("Against a recording of main's view, the d76cd4c7 reference run's, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
   const { reference, head } = oldClients;
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(file, `${head.journal.map((row) => JSON.stringify(row)).join("\n")}\n`);
@@ -3705,9 +3799,10 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
   // whose frames hold the same words in both runs, and each case's own check both views fail.
   const line = (when: string) =>
     `Words not compared: ${phase} / compaction, ${when}, row 1 of 1: main e:b1 "${heading}: ${mainWords}" | head e:b1 "${heading}: ${headWords}"`;
-  // Both views draw each event row, which the baseline's case expects as the person's, as an event.
+  // Both views draw each event row, which the baseline's case expects as the person's, as an event,
+  // and an event case names no marker its row holds.
   const both = (when: string) =>
-    `  main fails this check too: ${when}: main fails style | head fails style`;
+    `  main fails this check too: ${when}: main fails marker, style | head fails marker, style`;
   expect(reports.flatMap((item) => reportLines(item, ""))).toEqual([
     `shown ${phase} / compaction`,
     both("live"),

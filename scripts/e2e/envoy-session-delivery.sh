@@ -925,16 +925,18 @@ fi
 # this checkout's listeners with the plugins of an earlier release.
 plugins_tree=$tree
 plugins_label=$tree_label
+plugins_revision=""
 if [[ -n "$plugins_from" ]]; then
   rev=$(git -C "$repo_root" rev-parse --verify --quiet "${plugins_from}^{commit}") ||
     refuse "--plugins-from $plugins_from names no commit git can read"
+  plugins_revision=$rev
   plugins_tree="$work/plugins-tree-${rev:0:12}"
   mkdir -p "$plugins_tree"
   git -C "$repo_root" archive "$rev" | tar -x -C "$plugins_tree" ||
     fail "git archive $rev | tar -x failed"
   plugins_label="$rev (git archive into $plugins_tree)"
 fi
-readonly plugins_tree
+readonly plugins_tree plugins_revision
 # The build note, table.txt's first line and the --expect-lost verdict describe each part's source.
 # Without a prebuilt input, the listener and bridge are built from the listener tree, while natsd,
 # fixturebuckets, Dispatch and the identity issuer are built from this checkout.
@@ -2023,6 +2025,7 @@ write_manifest() {
     --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
     --arg mainUrl "$main_dispatch_url" --arg mainDispatchLog "$work/logs/main-dispatch.log" \
     --arg mainDispatchSha256 "$prebuilt_main_dispatch_sha256" --arg mainWebSha256 "$prebuilt_main_web_sha256" \
+    --arg pluginsRevision "$plugins_revision" \
     --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
     '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
       ccRuntime: $ccRuntime,
@@ -2031,6 +2034,7 @@ write_manifest() {
       pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
       cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
       + (if $codex == null then {} else {codex: $codex} end)
+      + (if $pluginsRevision == "" then {} else {pluginsRevision: $pluginsRevision} end)
       + (if $mainUrl == "" then {} else {mainUrl: $mainUrl, mainDispatchLog: $mainDispatchLog,
           mainDispatchSha256: $mainDispatchSha256, mainWebSha256: $mainWebSha256} end)' \
     >"$work/conversation.json.tmp"

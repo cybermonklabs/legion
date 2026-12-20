@@ -835,17 +835,19 @@ export function assess(
   };
   // The case's own check of its drawn row, condition by condition: `source` holds where none
   // fails, and `misses` names each that does, so a head judged against `main`'s drawing can be held
-  // to failing no condition `main`'s row passed.
+  // to failing no condition `main`'s row passed. A drawn row of a finished frame is judged on its
+  // branch's conditions whatever its style, so a row both views draw in another style is still
+  // held to its words and the rest of its content.
   let conditions: [string, boolean][] = [];
-  const gate =
+  const drawn =
     dom &&
     !dom.pending &&
     wire &&
     isRenderableFrame(wire) &&
     wire.kind === "message" &&
-    wire.message.streaming !== true &&
-    dom.testId === (styledEvent ? eventRow : check.testId);
-  if (!gate) {
+    wire.message.streaming !== true;
+  const styled = dom !== undefined && dom.testId === (styledEvent ? eventRow : check.testId);
+  if (!drawn) {
     conditions = [
       ["drawn row", dom !== undefined],
       ["settled row", dom !== undefined && !dom.pending],
@@ -857,7 +859,7 @@ export function assess(
           wire.kind === "message" &&
           wire.message.streaming !== true,
       ],
-      ["style", dom !== undefined && dom.testId === (styledEvent ? eventRow : check.testId)],
+      ["style", styled],
     ];
   } else if (tool) {
     // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
@@ -1035,8 +1037,9 @@ export function assess(
       ],
     ];
   }
+  if (drawn) conditions.push(["style", styled]);
   const misses = conditions.flatMap(([name, held]) => (held ? [] : [name]));
-  const source = gate === true && misses.length === 0;
+  const source = drawn === true && misses.length === 0;
   const pictureDrawn =
     check.picture === true && picturesDrawn && dom !== undefined
       ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
@@ -1410,6 +1413,53 @@ export function mainViewFailures(
         .map((failure) => `main's view: ${phase} / ${kind}: ${failure}`)
     ),
   ];
+}
+
+/** What a run that holds no failure proves. */
+export type RunProof =
+  | "drawn as main draws"
+  | "negative control proved"
+  | "reference recorded"
+  | "head passed";
+
+/**
+ * A run's verdict and exit status: what it proves (`proves`) where every case passed, it holds no
+ * failure of its own (`failures`), and its page logged no browser error, or only the history
+ * probe's answers that `historyProbeExcused` excuses where the run may hold them (`excused`).
+ * Beside `main`'s view (`main`), each reason that view cannot stand (`mainViewFailures`) is one
+ * more failure. `failures` comes back with those reasons added.
+ */
+export function runVerdict({
+  cases,
+  failures,
+  browserErrors,
+  excused,
+  main,
+  proves,
+}: {
+  cases: readonly Report[];
+  failures: readonly string[];
+  browserErrors: readonly string[];
+  excused?: Omit<HistoryProbeRecord, "session" | "errors">;
+  main?: { view: Pick<ConversationPage, "errors" | "recorded">; log: string };
+  proves: RunProof;
+}): { verdict: RunProof | "invalid proof"; exitCode: number; failures: string[] } {
+  const all = [...failures, ...(main === undefined ? [] : mainViewFailures(main.view, main.log))];
+  const browserHeld =
+    excused === undefined
+      ? browserErrors.length === 0
+      : historyProbeExcused({ errors: [...browserErrors], ...excused });
+  const valid =
+    cases.length > 0 &&
+    cases.every((item) => item.failures.length === 0) &&
+    browserHeld &&
+    all.length === 0;
+  const verdict = valid ? proves : "invalid proof";
+  return {
+    verdict,
+    exitCode: verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0,
+    failures: all,
+  };
 }
 
 /**

@@ -308,7 +308,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, mainViewFailures, sessionWindows },
+    { dispatchLogRefusals, runVerdict, sessionWindows },
     { reportLines },
     { claudeQuestionScenario },
   ] = await Promise.all([
@@ -412,6 +412,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   let webDigest: string | undefined;
   let cases: Report[] = [];
   let mainPage: ConversationPage | undefined;
+  let mainDispatchLog: string | undefined;
   let browserErrors: string[] = [];
   let historyProbeErrors: string[] = [];
   let historyProbeResponses: HistoryProbeResponse[] = [];
@@ -684,7 +685,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       }
     }
     if (mainPage !== undefined && rig.mainDispatchLog !== undefined) {
-      failures.push(...mainViewFailures(mainPage, await readFile(rig.mainDispatchLog, "utf8")));
+      mainDispatchLog = await readFile(rig.mainDispatchLog, "utf8");
     }
     webDigest = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
@@ -751,28 +752,27 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   // witness, a reference run, which still records its rows, and the baseline of --codex-history
   // alone, whose `main` reads no page. Either may hold those errors as `historyProbeExcused` allows,
   // and every other run, each head run among them, stays invalid on any browser error.
-  const probeErrorsExcused = historyProbeExcused({
-    errors: browserErrors,
-    historyProbeErrors,
-    historyProbeResponses,
-    historyProbeFailures,
-  });
   const historyControl =
     values.baseline === true && codexSteps.length === 1 && codexSteps[0] === "codex-history";
-  const valid =
-    cases.length > 0 &&
-    cases.every((item) => item.failures.length === 0) &&
-    (label === "reference" || historyControl ? probeErrorsExcused : browserErrors.length === 0) &&
-    failures.length === 0;
-  const verdict = !valid
-    ? "invalid proof"
-    : mainWeb !== undefined
-      ? "drawn as main draws"
-      : values.baseline
-        ? "negative control proved"
-        : label === "reference"
-          ? "reference recorded"
-          : "head passed";
+  const judged = runVerdict({
+    cases,
+    failures,
+    browserErrors,
+    ...((label === "reference" || historyControl) && {
+      excused: { historyProbeErrors, historyProbeResponses, historyProbeFailures },
+    }),
+    ...(mainPage !== undefined &&
+      mainDispatchLog !== undefined && { main: { view: mainPage, log: mainDispatchLog } }),
+    proves:
+      mainWeb !== undefined
+        ? "drawn as main draws"
+        : values.baseline
+          ? "negative control proved"
+          : label === "reference"
+            ? "reference recorded"
+            : "head passed",
+  });
+  const { verdict } = judged;
   const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
   await Bun.write(
     join(
@@ -791,7 +791,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses,
         historyProbeFailures,
         cases,
-        failures,
+        failures: judged.failures,
         label,
         mainView: mainWeb === undefined ? undefined : "main-view.json",
         mergeBase,
@@ -830,6 +830,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       `${JSON.stringify(
         {
           plugins: rig?.plugins,
+          pluginsRevision: rig?.pluginsRevision,
           dispatchSha256: rig?.mainDispatchSha256,
           web: mainWeb,
           webSha256: rig?.mainWebSha256,
@@ -847,9 +848,9 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       values.baseline && mainWeb === undefined ? `; baseline expects ${item.baseline}` : "";
     for (const line of reportLines(item, expectation)) console.log(line);
   }
-  for (const failure of [...browserErrors, ...failures]) console.error(failure);
+  for (const failure of [...browserErrors, ...judged.failures]) console.error(failure);
   console.log(`Conversation proof: ${verdict}`);
-  return verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0;
+  return judged.exitCode;
 }
 
 try {

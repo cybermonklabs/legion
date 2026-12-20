@@ -55,6 +55,8 @@ export type Rig = {
   mainDispatchLog?: string;
   mainDispatchSha256?: string;
   mainWebSha256?: string;
+  /** The full commit `--plugins-from` resolved to, the plugins' revision, where it names one. */
+  pluginsRevision?: string;
   /** This file, which the stack writes again after each restart. */
   manifest: string;
   /** How many times each session has started; each restart writes the manifest again. */
