@@ -209,7 +209,7 @@ func roomFailureClass(err error) string {
 			return known.class
 		}
 	}
-	if _, answered := errors.AsType[*pgconn.PgError](err); answered {
+	if store.ReadSQLState(err).PgError() != nil {
 		return "postgres"
 	}
 	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
@@ -224,8 +224,8 @@ func roomFailureClass(err error) string {
 // (40001) apart, and never the answer's message. For any other error, or a code of any other
 // shape, it is the empty attribute, which a handler drops.
 func roomFailureSQLState(err error) slog.Attr {
-	answered, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
+	answered := store.ReadSQLState(err).PgError()
+	if answered == nil || roomFailureClass(err) != "postgres" || !sqlStateShaped(answered.Code) {
 		return slog.Attr{}
 	}
 	return slog.String("sqlstate", answered.Code)
