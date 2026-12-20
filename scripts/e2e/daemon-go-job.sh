@@ -145,11 +145,14 @@ prepush_strace=null nats_server=null
 # cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
 # its SHA-256; a run that loses the race to upload reads the copy that won.
 daemon_go_shared() {
-  local object=$1 file=$2 read
+  local object=$1 file=$2 read sha
   shift 2
   if ! read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$read" ]; then
     "$@" "$file" >&2 || return 1
-    gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$(sha256sum "$file" | cut -d ' ' -f1)" "$file" "$object" >&2 || true
+    sha=$(sha256sum "$file") || return 1
+    sha=${sha%% *}
+    [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
+    gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "$file" "$object" >&2 || true
     read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || return 1
   fi
   [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
@@ -161,13 +164,22 @@ daemon_go_snapshot() { git -C "$root" rev-list --objects --no-walk "$1" | git -C
 # module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
 daemon_go_modules() {
-  local tree=$work/modules proxy dir
+  local tree=$work/modules proxy dir want
   mkdir -p "$tree" "$work/gomod/cache/download"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
   proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
   for dir in "${module_dirs[@]}"; do
     GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
   done
+  # The Go release the tested tree asks for, so a worker image with an older Go switches to it from
+  # the cache and not from the module proxy. A client on that release downloads no toolchain above.
+  if [ -f "$tree/go.work" ]; then
+    want=$(go work edit -json "$tree/go.work" | jq -r '.Toolchain.Name // ("go" + .Go)') || return 1
+  else
+    want=$(go mod edit -json "$tree/${module_dirs[0]}/go.mod" | jq -r '.Toolchain.Name // ("go" + .Go)') || return 1
+  fi
+  GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" ||
+    echo "warning: no Go toolchain $want in the module cache, so a worker image with an older Go fetches it from the module proxy" >&2
   tar -C "$work/gomod/cache" -cf "$1" download
 }
 if [ "$dry" = false ]; then
