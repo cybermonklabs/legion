@@ -19,8 +19,8 @@ const entryDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 // resultGrant is a grant of one run, made under entryDigest and ending at expires.
 func resultGrant(hash string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
-		ID: uuid.NewString(), PlaceholderSHA256: hash, Subject: "workflow-results:o/r/.github/workflows/ci-results.yaml",
-		Session: "ci-results:o/r/.github/workflows/ci-results.yaml", Principal: "workflow-results:o/r/.github/workflows/ci-results.yaml",
+		ID: uuid.NewString(), PlaceholderSHA256: hash, Subject: "workflow-results:o/r/.github/workflows/results.yaml",
+		Session: "ci-results:o/r/.github/workflows/results.yaml", Principal: "workflow-results:o/r/.github/workflows/results.yaml",
 		Scopes: []string{"results"}, Extra: map[string]any{"ci": map[string]any{"check_run_id": "97"}, "person": "ada@example.com"},
 		EntryDigest: entryDigest, ExpiresAt: expires.UTC().Truncate(time.Microsecond),
 	}

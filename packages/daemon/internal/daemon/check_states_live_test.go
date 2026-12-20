@@ -133,7 +133,7 @@ type statesProof struct {
 	// current is the row being made, and failed every row that failed.
 	current string
 	failed  []string
-	// dispatchStarted is when a row last started Dispatch again, zero before one does.
+	// dispatchStarted is when the run's setup or a row last started Dispatch again.
 	dispatchStarted time.Time
 }
 
@@ -220,10 +220,17 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
-	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
-	// repository, which teaches it, at its first pass after the project exists.
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
+	// the pass's (statesGitHub), and the pass's App check, which lists the installation's
+	// repositories, teaches it. A process's App check runs at its first pass and then at most
+	// hourly (cireconcile.AppCheckInterval), and lists nothing while no project defaults to a
+	// repository, as at this Dispatch's start: so Dispatch starts again now that the project
+	// defaults to one, and its new first pass lists.
+	restarted := time.Now()
+	r.dispatch.stop()
+	r.dispatchStarted = restarted
+	r.dispatch.start()
+	r.github.awaitReconcileToken(restarted, statesWait)
+	r.note("started Dispatch again once the project defaults to %s; the stand-in of GitHub knows the CI reconcile pass's token from its App check's listing of the installation's repositories", liveRepo)
 	r.seed()
 
 	rt := fake.NewRuntime()

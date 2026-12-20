@@ -13,8 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
 // pacedBound gives the pass a fake clock that its own pace moves: each pause the pass leaves
@@ -43,24 +41,6 @@ type pacedPassClock struct {
 func (c pacedPassClock) Sleep(ctx context.Context, d time.Duration) error {
 	c.fake.Advance(d)
 	return ctx.Err()
-}
-
-// readByAnEarlierProcess records a read of attempt 1 of each of runs of the harness's repository,
-// as the reads of a process before the one under test left them: refused, which a later listing
-// finds recorded, so it reads nothing of the run. No read looks at the project of a read it finds.
-func (h *harness) readByAnEarlierProcess(runs ...int64) {
-	h.t.Helper()
-	for _, id := range runs {
-		if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
-			RunKey:       specresults.RunKey{Repository: rowRepository, RunID: id, Attempt: 1},
-			Project:      "CIR1",
-			WorkflowPath: contracts.CIResultsPath,
-			Event:        "schedule",
-			HeadSHA:      runsHead,
-		}, "READ_BEFORE", "a process before this one read the run"); err != nil {
-			h.t.Fatalf("record a read of CI-results run %d: %v", id, err)
-		}
-	}
 }
 
 // wantRunCompleted fails the test unless state, the record of the head what names, holds ci-ok
@@ -116,40 +96,30 @@ func wantRepairs(t *testing.T, h *harness, pulls ...fakePull) {
 	}
 }
 
-// A process that starts with no waits repairs the CI records of completed heads and records a
-// completed CI-results run in its first pass, even behind more heads with no CI at all than its
-// bound reads, more held heads than it reads, and a 72-day sweep of more CI-results runs than its
-// share of the bound lists. The preceding process reads completed fork heads no webhook marked,
-// leaving each unread and waiting; a restart forgets those waits. Before the restarted process's
-// first pass, as many heads as it held are pushed with no record and no CI at all, each event newer
-// than every other head's. Four completed heads have a record that lacks what GitHub holds, each
-// event older than every held head's: the witness, a head with no record, the oldest; a head whose
-// record carries nothing, an earlier process's read while its run ran, in progress and with no
-// webhook mark; a head whose marked record carries it while it holds its run in progress; and a
-// head whose marked record carries it on GitHub Actions' suite alone, waiting for a person to
-// approve its run. GitHub lists each one's run completed, and the last one's suite approved. The
-// restarted process's first pass runs one Interval after the restart, as its loop first ticks,
-// asks GitHub in one query for the CI rollup of every head whose record does not carry it and of
-// the two carried heads, whose records wait on an end, takes up the heads whose CI concluded
-// before the heads with no CI -- among them the head with no record first, then the records that
-// wait on an end, then the held heads -- reads the carried heads whose CI concluded rather than
-// stamping them, and begins its CI-results runs where its heads leave the rest of its bound to
-// them (CIResultsShare). The run is the oldest CI-results run created in the hour before the
-// restart, 59 minutes before it, with no read recorded, ahead of 12 more with none, more than the
-// runs' share of the bound reads at a call each five seconds; the sweep's older windows hold a run
-// with no read in its oldest window and 150 runs whose reads an earlier process recorded. The first
-// pass writes the four completed heads' records and the run's result and ends in its listing of
-// the hour, so the oldest window's run has no read after it, and a later pass records that run and
-// asks for no rollup. The control is the start order alone, which takes up the heads with no record
-// first, newest first, then the rest, newest first, and stamps a carried head with no read: its
-// first pass spends its bound on the no-CI heads and leaves the four completed heads unread. A pass
-// that takes the newest event first with no start read, that lists a new process's runs as a sweep
-// alone, oldest window first, or that lists the hour before its runs began rather than the hour
-// before the restart, leaves the witness unread or the run unlisted.
-func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIResultsRunInItsFirstPass(t *testing.T) {
+// A process that starts with no waits repairs the CI records of completed heads in its first pass,
+// even behind more heads with no CI at all than its bound reads and more held heads than it reads.
+// The preceding process reads completed fork heads no webhook marked, leaving each unread and
+// waiting; a restart forgets those waits. Before the restarted process's first pass, as many heads
+// as it held are pushed with no record and no CI at all, each event newer than every other head's.
+// Four completed heads have a record that lacks what GitHub holds, each event older than every held
+// head's: the witness, a head with no record, the oldest; a head whose record carries nothing, an
+// earlier process's read while its run ran, in progress and with no webhook mark; a head whose
+// marked record carries it while it holds its run in progress; and a head whose marked record
+// carries it on GitHub Actions' suite alone, waiting for a person to approve its run. GitHub lists
+// each one's run completed, and the last one's suite approved. The restarted process's first pass
+// runs one Interval after the restart, as its loop first ticks, asks GitHub in one query for the CI
+// rollup of every head whose record does not carry it and of the two carried heads, whose records
+// wait on an end, takes up the heads whose CI concluded before the heads with no CI -- among them
+// the head with no record first, then the records that wait on an end, then the held heads -- and
+// reads the carried heads whose CI concluded rather than stamping them. The first pass writes the
+// four completed heads' records and ends at its bound, and later passes ask for no rollup. The
+// control is the start order alone, which takes up the heads with no record first, newest first,
+// then the rest, newest first, and stamps a carried head with no read: its first pass spends its
+// bound on the no-CI heads and leaves the four completed heads unread. A pass that takes the newest
+// event first with no start read leaves the witness unread.
+func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadInItsFirstPass(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	runs := newCIResultsRuns(t, h)
 	h.besideAListenerThatMarksRecords()
 
 	const backlogPace = 5 * time.Second
@@ -175,8 +145,7 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	h.pacedBound()
 	paced := h.bound.Now()
 	// The restarted process's loop first runs a pass one Interval after the restart, as
-	// cmd/dispatch's loop first ticks, on a clock its paced bound moves from paced on, so the pass
-	// begins its CI-results runs where the heads' share of its bound ends.
+	// cmd/dispatch's loop first ticks, on a clock its paced bound moves from paced on.
 	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
 
 	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
@@ -202,28 +171,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo.Add(time.Hour+time.Duration(i)*time.Minute))
 		noCI = append(noCI, pull.number)
 	}
-	// The sweep's older windows: run 6000 completed with no read, the oldest of them, then 150 runs
-	// an earlier process read, one each 11 hours from 71 days before the restart.
-	const oldest, swept = int64(6000), 150
-	runs.addAt(oldest, "completed", restarted.Add(-71*24*time.Hour-12*time.Hour))
-	for i := range swept {
-		id := int64(6001 + i)
-		runs.addAt(id, "completed", restarted.Add(-71*24*time.Hour+time.Duration(i)*11*time.Hour))
-		h.readByAnEarlierProcess(id)
-	}
-	// The hour before the restart: run 8001, 59 minutes before it, then hourRuns more with no read,
-	// one each 4 minutes from 50 minutes before it, more than the runs' share of the first pass
-	// reads, so that pass's listing of the hour ends at its bound before the sweep begins.
-	const hourRuns = 12
-	runs.addAt(8001, "completed", restarted.Add(-59*time.Minute))
-	for i := range hourRuns {
-		runs.addAt(int64(8002+i), "completed", restarted.Add(-50*time.Minute+time.Duration(i)*4*time.Minute))
-	}
-	for _, id := range []int64{oldest, 8001} {
-		if stored, found := h.readOf(id); found {
-			t.Fatalf("CI-results run %d already has a read before the new process's first pass: %+v", id, stored)
-		}
-	}
 	settlements := h.subscribe()
 
 	from := h.github.count()
@@ -243,12 +190,6 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 	wantRunCompleted(t, approved, "after the new process's first pass the head whose marked record held a suite waiting for approval")
 	if approved != nil && approved.Suites["900"].Conclusion != "success" {
 		t.Errorf("after the new process's first pass the head approved on GitHub records suite 900 as %+v, want it completed with success", approved.Suites["900"])
-	}
-	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
-		t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
-	}
-	if stored, found := h.readOf(oldest); found {
-		t.Errorf("the new process's first pass read CI-results run %d, in the sweep's oldest window: %+v; want it left to a later pass", oldest, stored)
 	}
 	line := h.passLine()
 	if line["deadline_reached"] != true {
@@ -290,23 +231,12 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadAndRecordsACIR
 		t.Errorf("the start summary at %d must precede the repair line at %d", summaryAt, repairAt)
 	}
 
-	// The passes after the first take up the heads it left, the no-CI backlog among them, each to
-	// the heads' share of its bound, and read in the rest of it the runs the first left: the rest of
-	// the hour, then the sweep from its oldest window, whose run one of them records. None of them
-	// reads the start again or asks for a rollup.
-	const laterPasses = 4
+	// The passes after the first take up the heads it left, the no-CI backlog among them. None of
+	// them reads the start again or asks for a rollup.
+	const passes = 2
 	from = h.github.count()
-	passes := 0
-	for passes < laterPasses {
+	for range passes {
 		h.pass()
-		passes++
-		if stored, found := h.readOf(oldest); found && stored.Outcome == specresults.ReadRecorded {
-			break
-		}
-	}
-	if stored, found := h.readOf(oldest); !found || stored.Outcome != specresults.ReadRecorded {
-		t.Errorf("after %d more passes of the new process CI-results run %d, in the sweep's oldest window, has outcome %q, found %t; want %q",
-			passes, oldest, stored.Outcome, found, specresults.ReadRecorded)
 	}
 	if missing := h.lines(startMissingLine); len(missing) != held+1 {
 		t.Errorf("after %d more passes the new process logged %d start lines for missing records, want still %d", passes, len(missing), held+1)
@@ -619,25 +549,23 @@ func TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFi
 
 // A new process's first pass reads the CI rollups of its heads within a share of the pass's period
 // of its own, and its first failed query ends that read (RollupShare), so a GitHub slow to answer
-// the queries, or failing them, leaves the heads the rest of their share of the bound. The process
-// starts behind UnreadPerPass heads with no record and no CI at all, of one installation, so its
-// read of their rollups takes five queries; its first pass is bound as a deployment's is, at one
-// Interval and a pace of five seconds, one Interval after the restart, and the CI-results runs it
-// reads in its share of the bound include run 8001, created 59 minutes before the restart, with no
-// read recorded. GitHub takes five seconds of the pass's clock over each query and answers it 502;
-// or takes fifteen seconds, or nine and a half, and answers it; or answers each at once with no
-// field and an errors entry that names none, which fails the whole query. A query that fails ends
-// the read, and a query whose wait after the query before it would pass the read's share, or whose
-// pause after that wait ends past it, is not sent: either way the pass sends GitHub one
-// query, its rollups line counts unread every head that query did not class and names the failure
-// that ended the read, the share where the share did, and the pass reads at least 20 heads, the
-// newest head the read left unread first, and records run 8001. The controls are a read that goes
-// on past a failed query, which sends a second query after a 502 at five seconds, its wait of 25
-// seconds inside the share, and four more after the answer that names no field; a read that sends
-// a query once its pause is over, which sends a second at nine and a half seconds, 62 seconds into
-// the read; and a read with no share of its own, whose five queries at fifteen seconds, each after
-// the first waiting five times the query before it, go past the whole bound and end the pass
-// inside the read.
+// the queries, or failing them, leaves the heads the rest of the bound. The process starts behind
+// UnreadPerPass heads with no record and no CI at all, of one installation, so its read of their
+// rollups takes five queries; its first pass is bound as a deployment's is, at one Interval and a
+// pace of five seconds, one Interval after the restart. GitHub takes five seconds of the pass's
+// clock over each query and answers it 502; or takes fifteen seconds, or nine and a half, and
+// answers it; or answers each at once with no field and an errors entry that names none, which
+// fails the whole query. A query that fails ends the read, and a query whose wait after the query
+// before it would pass the read's share, or whose pause after that wait ends past it, is not sent:
+// either way the pass sends GitHub one query, its rollups line counts unread every head that query
+// did not class and names the failure that ended the read, the share where the share did, and the
+// pass reads at least 20 heads, the newest head the read left unread first. The controls are a read
+// that goes on past a failed query, which sends a second query after a 502 at five seconds, its
+// wait of 25 seconds inside the share, and four more after the answer that names no field; a read
+// that sends a query once its pause is over, which sends a second at nine and a half seconds, 62
+// seconds into the read; and a read with no share of its own, whose five queries at fifteen
+// seconds, each after the first waiting five times the query before it, go past the whole bound and
+// end the pass inside the read.
 func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -682,7 +610,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			runs := newCIResultsRuns(t, h)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 			h.restart()
 			restarted := h.ciClock.Now()
 			h.reconciler.Pace = 5 * time.Second
@@ -704,7 +632,6 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 				pulls[i] = head(int64(1000 + i))
 				h.seedHead(gitHubRepository, pulls[i].number, pulls[i].sha, "open", longAgo.Add(time.Duration(i)*time.Minute))
 			}
-			runs.addAt(8001, "completed", restarted.Add(-59*time.Minute))
 
 			from := h.github.count()
 			h.pass()
@@ -721,15 +648,11 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 			} else if row.names != "" && !strings.Contains(failure, row.names) {
 				t.Errorf("the rollups line's error is %q, want it to name %s", failure, row.names)
 			}
-			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
-				t.Errorf("the new process's first pass left CI-results run 8001 with outcome %q, found %t; want %q", stored.Outcome, found, specresults.ReadRecorded)
-			}
-			// The heads' share of the bound is four fifths of Interval, 240 s (CIResultsShare). The
-			// read spends row.took of it, or 62 s at nine and a half seconds a query with its wait
-			// and pause, and a head with no CI two requests five seconds apart, 10 s, so some 18 to
-			// 24 heads fit in the 178 s to 240 s left, and more after the CI-results runs.
+			// The read spends row.took of the bound, Interval, or 62 s at nine and a half seconds a
+			// query with its wait and pause, and a head with no CI two requests five seconds apart,
+			// 10 s, so some 23 to 29 heads fit in the 238 s to 295 s left.
 			if read := number(t, h.passLine(), "heads"); read < 20 {
-				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the heads' share", read)
+				t.Errorf("the new process's first pass read %d heads, want at least 20 in what the read of the rollups left of the bound", read)
 			}
 			// The read leaves unread every head its one query did not class, the newest of them
 			// the batch's first after that query's heads, which the start order takes up first.

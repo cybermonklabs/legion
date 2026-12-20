@@ -246,12 +246,6 @@ func CheckWorkflowRef(ref string) error {
 	return nil
 }
 
-// ResultSession is the session a result entry's token writes under: ci-results:<repository>/<the
-// workflow's path>, one name for every run of the workflow, whatever its ref and its pattern.
-func ResultSession(repository, workflow string) string {
-	return "ci-results:" + repository + "/" + workflow
-}
-
 // Open builds the GitHub provider from this configuration: the issuer
 // BROKER_EXCHANGE_GITHUB_ISSUER names, read through keys only where it is set, which refuses the
 // boot where it cannot be read, its audience, and the exchange's workflow entries.

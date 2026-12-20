@@ -1,0 +1,15 @@
+kind: Removed
+body: |-
+  Dispatch no longer reads CI runs for results: each CI job writes its own results to
+  `POST /api/v1/projects/{key}/results`. The GitHub intake no longer reads a completed run of
+  `.github/workflows/ci-results-push.yaml` or `.github/workflows/ci-results.yaml`, the CI
+  reconcile pass no longer lists those runs, and its pass line loses the `ci_results_*` counts.
+  The listener publishes no `workflow_run` that names a pull request, whatever its workflow file.
+  The refusal codes only that read recorded (`RUN_NOT_THE_PAIRS`, `CALL_NOT_MAINS`,
+  `CALLER_SHAPE_REFUSED`, `ARTIFACT_MISSING`, `ARTIFACT_NOT_THE_RUNS`, `ARTIFACT_EXPIRED`,
+  `ARTIFACT_NOT_ITS_DIGEST` and `ARTIFACT_SHAPE_REFUSED`) are gone. Nothing writes
+  `spec_check_run_reads` now; `GET /api/v1/projects/{key}/results` still answers the reads it
+  holds as `run_reads`.
+time: 2026-12-17T23:21:24Z
+custom:
+    Issue: pr7710

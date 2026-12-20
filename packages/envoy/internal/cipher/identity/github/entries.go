@@ -33,9 +33,9 @@ type WorkflowEntry struct {
 // issue that CI proves and whose ci_check names the run's check run (POST
 // /api/v1/issues/{key}/results). Every field is required. The token a run is minted holds the
 // OAuth scope oauthwire.ScopeResults and the project scope exchange.ProjectScopeResults, acts for
-// Person, writes under ResultSession(Repository, Workflow), and carries the run (exchange.Claims.CI).
-// A resource server accepts such a token only where it asks to, and Dispatch serves it on the
-// routes its results list names and nowhere else.
+// Person, writes under oauthwire.ResultSession(Repository, Workflow), and carries the run
+// (exchange.Claims.CI). A resource server accepts such a token only where it asks to, and Dispatch
+// serves it on the routes its results list names and nowhere else.
 //
 // It is a list of its own, BROKER_EXCHANGE_RESULT_WORKFLOWS, for the reason the kubernetes
 // provider's read entries are one: a broker of a build that predates it reads none of its entries
@@ -45,7 +45,7 @@ type ResultEntry struct {
 	// Repository is the repository the run belongs to, as WorkflowEntry.Repository is.
 	Repository string
 	// Workflow is the workflow file's path inside the repository, compared exactly, as
-	// WorkflowEntry.Workflow is: .github/workflows/ci-results.yaml, for one.
+	// WorkflowEntry.Workflow is: .github/workflows/results.yaml, for one.
 	Workflow string
 	// WorkflowRef is the ref the entry takes Workflow at: a branch's ref spelled out whole,
 	// refs/heads/<name>, with no wildcard (CheckWorkflowRef). It must be the repository's default

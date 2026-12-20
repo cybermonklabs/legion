@@ -17,7 +17,7 @@ import (
 const (
 	// resultsWorkflow is taken at the default branch; resultsCaller on each tested branch calls
 	// that copy. workflowSHA names the job's workflow file, not the commit the run tests.
-	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflow    = ".github/workflows/results.yaml"
 	resultsWorkflowRef = "refs/heads/main"
 	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsPattern     = "refs/heads/*/*"

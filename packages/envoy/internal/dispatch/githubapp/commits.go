@@ -1,10 +1,10 @@
 package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
-// holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites
-// and its commit statuses).
+// holds a commit at all, a commit's parents, and the reads a recorded check result is placed by —
+// whether a commit sits on a branch, a repository's default branch, and the reads of one pull
+// request's head a background pass fills Envoy's listener records in from (its check runs, its
+// check suites and its commit statuses).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -277,6 +277,38 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 		return "", fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
 	}
 	return repository.DefaultBranch, nil
+}
+
+// RepositoryIDs are GitHub's ids of a repository and of the account that owns it. A rename keeps
+// both, and a repository another account later registers under the same `owner/name` has others.
+type RepositoryIDs struct {
+	ID, OwnerID int64
+}
+
+// RepositoryIDs is GitHub's ids of owner/repo and of its owner (`GET /repos/{owner}/{repo}`, `id`
+// and `owner.id`). A 403 or 404 is ErrRepositoryUnreadable, and an answer that names no positive id
+// of either is an error.
+func (c *Client) RepositoryIDs(ctx context.Context, token, owner, repo string) (RepositoryIDs, error) {
+	if c == nil {
+		return RepositoryIDs{}, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo), owner+"/"+repo)
+	if err != nil {
+		return RepositoryIDs{}, err
+	}
+	var repository struct {
+		ID    int64 `json:"id"`
+		Owner struct {
+			ID int64 `json:"id"`
+		} `json:"owner"`
+	}
+	if err := json.Unmarshal(body, &repository); err != nil {
+		return RepositoryIDs{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
+	}
+	if repository.ID <= 0 || repository.Owner.ID <= 0 {
+		return RepositoryIDs{}, fmt.Errorf("%s/%s: GitHub named no id of the repository or of its owner", owner, repo)
+	}
+	return RepositoryIDs{ID: repository.ID, OwnerID: repository.Owner.ID}, nil
 }
 
 // RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.

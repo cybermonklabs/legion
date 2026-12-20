@@ -35,14 +35,14 @@ func resultsToken(jkt string, life time.Duration) ciphertoken.Introspection {
 }
 
 // resultsSession is the session a result entry's token writes under, its workflow's own.
-const resultsSession = "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml"
+const resultsSession = "ci-results:example-org/example-repo/.github/workflows/results.yaml"
 
 // resultsRun is the run resultsToken carries, a fresh copy each call so a test may spoil one
 // field of it: a run of a branch whose job is written in the result entry's workflow at the
 // default branch, at a commit of that file other than the one the run tested.
 func resultsRun() *ciphertoken.CIRun {
 	return &ciphertoken.CIRun{
-		Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
+		Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/results.yaml@refs/heads/main",
 		JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
 		EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 	}
@@ -101,7 +101,7 @@ func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
 	run := &oauthwire.Run{
 		Repository: claims.Repository, WorkflowRef: claims.WorkflowRef, JobWorkflowSHA: claims.JobWorkflowSHA, Ref: claims.Ref, SHA: claims.SHA,
 		EventName: claims.EventName, RunnerEnvironment: claims.RunnerEnvironment,
-		Workflow: ".github/workflows/ci-results.yaml", ID: 7, Attempt: 1, CheckRun: 97,
+		Workflow: ".github/workflows/results.yaml", ID: 7, Attempt: 1, CheckRun: 97,
 	}
 	want := ciphertoken.Caller{Session: resultsSession, Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: ciphertoken.ProjectScopeResults, ResultsOnly: true, CI: run}
 	if err != nil || !sameCaller(decided, want) {
@@ -206,7 +206,7 @@ func TestAResultsTokenWithoutCIIsRefused(t *testing.T) {
 			a.CI.CheckRunID = "99999999999999999999"
 		}),
 		"a run whose workflow_ref names a commit and no branch": spoiled(func(a *ciphertoken.Introspection) {
-			a.CI.WorkflowRef = "example-org/example-repo/.github/workflows/ci-results.yaml@0123456789abcdef0123456789abcdef01234567"
+			a.CI.WorkflowRef = "example-org/example-repo/.github/workflows/results.yaml@0123456789abcdef0123456789abcdef01234567"
 		}),
 		"a run naming no workflow commit":    spoiled(func(a *ciphertoken.Introspection) { a.CI.JobWorkflowSHA = "" }),
 		"a run with a short workflow commit": spoiled(func(a *ciphertoken.Introspection) { a.CI.JobWorkflowSHA = "89abcdef" }),

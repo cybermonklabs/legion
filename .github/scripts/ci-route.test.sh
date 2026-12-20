@@ -1103,13 +1103,26 @@ class Shape(unittest.TestCase):
             self.assertEqual(document["jobs"][job]["strategy"]["matrix"],
                              {"leg": f"${{{{ fromJSON(needs.targets.outputs.legs)['{job}'] }}}}"}, job)
 
+    def test_the_leg_limits_hold_the_results_step(self):
+        """targets.py adds the results step's own timeout-minutes to the limit of each leg of a job
+        that ends with that step, so the jobs and minutes it names are the step's in ci.yaml."""
+        module = targets_module()
+        document = load(CI_TEXT)
+        steps = {job: [step for step in document["jobs"][job]["steps"]
+                       if str(step.get("uses", "")) == "./.github/actions/dispatch-results"] for job in TEST_JOBS}
+        self.assertEqual({job for job, found in steps.items() if found}, set(module.RESULTS_JOBS))
+        for job in module.RESULTS_JOBS:
+            self.assertEqual([step.get("timeout-minutes") for step in steps[job]], [module.RESULTS_STEP_MINUTES], job)
+
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
+        # The test legs read their own check run for their results step (checks: read); no job
+        # writes one.
         for name, job in document["jobs"].items():
-            self.assertNotIn("checks", job.get("permissions") or {}, name)
-        self.assertNotIn("checks", document.get("permissions") or {})
+            self.assertNotEqual((job.get("permissions") or {}).get("checks"), "write", name)
+        self.assertNotEqual((document.get("permissions") or {}).get("checks"), "write")
 
     # The jobs of ci.yaml that ci-ok does not need, each with why. The old catalog harness's
     # every-job-has-a-class, whose lasting duty is this: a job either decides the verdict or says
@@ -1170,12 +1183,13 @@ class Shape(unittest.TestCase):
 def leg_own(step):
     """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which
     validate reads the change base in, its selection's download, its evidence's upload,
-    ci-leg.sh's subcommands, which decide an empty part themselves, and group-held.sh's checks
-    that the queue still holds the run's group."""
+    ci-leg.sh's subcommands, which decide an empty part themselves, group-held.sh's checks that
+    the queue still holds the run's group, and its results step, which finds no spec report and
+    writes nothing."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
     return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
-        "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
+        "actions/checkout", "actions/download-artifact", "actions/upload-artifact", "./.github/actions/dispatch-results")
 
 
 def graph_step(step):

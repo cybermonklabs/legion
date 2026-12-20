@@ -20,7 +20,7 @@ const B = "b2".repeat(20);
 const C = "c3".repeat(20);
 const REPOSITORY = "example-org/probe";
 const DEEP = ".github/workflows/formal-models-deep-jobs.yaml";
-const AUDIENCE = "proof-only";
+const AUDIENCE = "https://dispatch.example.test";
 /** A candidate's DISPATCH_SERVER_URL, the audience when --audience is omitted. */
 const SERVER_URL = "http://127.0.0.1:43210";
 const options: ProofOptions = {
@@ -203,7 +203,7 @@ describe("Actions result proof contract", () => {
     ).toMatchObject({ audience: AUDIENCE });
   });
 
-  test("an explicit http(s) origin audience is also a served origin", () => {
+  test("an explicit http(s) origin audience reaches the candidate as a served origin alone", () => {
     for (const [given, origin] of [
       ["https://dispatch.example.test", "https://dispatch.example.test"],
       ["https://dispatch.example.test/", "https://dispatch.example.test"],
@@ -211,17 +211,24 @@ describe("Actions result proof contract", () => {
       ["https://10.0.0.7:8443", "https://10.0.0.7:8443"],
       ["https://xn--bcher-kva.example", "https://xn--bcher-kva.example"],
     ] as const) {
-      expect(audienceEnvironment(given)).toEqual({
-        DISPATCH_RESULTS_OIDC_AUDIENCE: origin,
-        DISPATCH_SERVED_ORIGINS: origin,
-      });
-      expect(proofAudience(given, SERVER_URL)).toBe(origin);
+      const parsed = proofOptions([
+        ...ARGUMENTS,
+        "--probe-context",
+        "standalone",
+        "--audience",
+        given,
+      ]);
+      expect(audienceEnvironment(parsed?.audience)).toEqual({ DISPATCH_SERVED_ORIGINS: origin });
+      expect(proofAudience(parsed?.audience, SERVER_URL)).toBe(origin);
     }
   });
 
-  test("an explicit audience that is no origin as Dispatch writes one names the audience alone", () => {
+  // A candidate takes a token minted for its DISPATCH_SERVER_URL or a served origin, and no other
+  // audience, so the driver refuses one that is no origin as Dispatch writes one before it builds
+  // or starts anything.
+  test("an explicit audience that is no origin as Dispatch writes one is refused", () => {
     for (const given of [
-      AUDIENCE,
+      "proof-only",
       "dispatch-actions-result-proof",
       "https://dispatch.example.test/results",
       "https://dispatch.example.test//",
@@ -239,8 +246,10 @@ describe("Actions result proof contract", () => {
       "ws://dispatch.example.test",
       "dispatch.example.test",
     ]) {
-      expect(audienceEnvironment(given)).toEqual({ DISPATCH_RESULTS_OIDC_AUDIENCE: given });
-      expect(proofAudience(given, SERVER_URL)).toBe(given);
+      expect(
+        () => proofOptions([...ARGUMENTS, "--probe-context", "standalone", "--audience", given]),
+        given
+      ).toThrow("--audience must be an http(s) origin");
     }
   });
 

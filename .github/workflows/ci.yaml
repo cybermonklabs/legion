@@ -415,8 +415,11 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-arm64'] }}
+    # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
     permissions: &leg-permissions
       contents: read
+      checks: read
+      id-token: write
     services:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -719,6 +722,15 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
+      - &results
+        name: Report the results of this leg's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          report: ${{ runner.temp }}/spec-report/*.jsonl
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
@@ -917,6 +929,7 @@ jobs:
       - *upload-warning
       - *verdict
       - *failed-targets
+      - *results
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -934,7 +947,8 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(needs.targets.outputs.legs)['test-browser'] }}
-    permissions: *leg-permissions
+    permissions:
+      contents: read
     env:
       GOPROXY: https://proxy.golang.org|direct
       # The container's image and options, which every test of this class runs in: the service step

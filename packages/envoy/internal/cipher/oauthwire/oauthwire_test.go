@@ -19,22 +19,22 @@ func TestAWorkflowPathIsWhatTheRunsRepositoryAndRefLeave(t *testing.T) {
 		name, workflowRef, ref, path string
 		ok                           bool
 	}{
-		{name: "a plain path on a plain branch", workflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/legion/ACME-1",
-			ref: "refs/heads/legion/ACME-1", path: ".github/workflows/ci-results.yaml", ok: true},
+		{name: "a plain path on a plain branch", workflowRef: repository + "/.github/workflows/results.yaml@refs/heads/legion/ACME-1",
+			ref: "refs/heads/legion/ACME-1", path: ".github/workflows/results.yaml", ok: true},
 		{name: "a workflow file whose name holds an @", workflowRef: repository + "/.github/workflows/ci@probe.yaml@refs/heads/legion/ACME-1",
 			ref: "refs/heads/legion/ACME-1", path: ".github/workflows/ci@probe.yaml", ok: true},
-		{name: "a branch whose name holds an @", workflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/legion/a@b",
-			ref: "refs/heads/legion/a@b", path: ".github/workflows/ci-results.yaml", ok: true},
+		{name: "a branch whose name holds an @", workflowRef: repository + "/.github/workflows/results.yaml@refs/heads/legion/a@b",
+			ref: "refs/heads/legion/a@b", path: ".github/workflows/results.yaml", ok: true},
 		{name: "both at one time", workflowRef: repository + "/.github/workflows/ci@probe.yaml@refs/heads/legion/a@b",
 			ref: "refs/heads/legion/a@b", path: ".github/workflows/ci@probe.yaml", ok: true},
-		{name: "a workflow_ref that ends in another ref", workflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/main",
+		{name: "a workflow_ref that ends in another ref", workflowRef: repository + "/.github/workflows/results.yaml@refs/heads/main",
 			ref: "refs/heads/legion/ACME-1"},
-		{name: "a workflow_ref under another repository", workflowRef: "example-org/other-repo/.github/workflows/ci-results.yaml@refs/heads/main",
+		{name: "a workflow_ref under another repository", workflowRef: "example-org/other-repo/.github/workflows/results.yaml@refs/heads/main",
 			ref: "refs/heads/main"},
-		{name: "a workflow_ref under a repository whose name starts with the run's", workflowRef: repository + "-two/.github/workflows/ci-results.yaml@refs/heads/main",
+		{name: "a workflow_ref under a repository whose name starts with the run's", workflowRef: repository + "-two/.github/workflows/results.yaml@refs/heads/main",
 			ref: "refs/heads/main"},
 		{name: "a workflow_ref with no path", workflowRef: repository + "/@refs/heads/main", ref: "refs/heads/main"},
-		{name: "a workflow_ref with no ref", workflowRef: repository + "/.github/workflows/ci-results.yaml", ref: "refs/heads/main"},
+		{name: "a workflow_ref with no ref", workflowRef: repository + "/.github/workflows/results.yaml", ref: "refs/heads/main"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path, ok := oauthwire.WorkflowPath(row.workflowRef, repository, row.ref)
@@ -57,21 +57,21 @@ func TestAJobWorkflowPathEndsAtTheLastBranchMark(t *testing.T) {
 		name, jobWorkflowRef, path string
 		ok                         bool
 	}{
-		{name: "a plain path at the default branch", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/main",
-			path: ".github/workflows/ci-results.yaml", ok: true},
+		{name: "a plain path at the default branch", jobWorkflowRef: repository + "/.github/workflows/results.yaml@refs/heads/main",
+			path: ".github/workflows/results.yaml", ok: true},
 		{name: "a workflow file whose name holds an @", jobWorkflowRef: repository + "/.github/workflows/ci@probe.yaml@refs/heads/main",
 			path: ".github/workflows/ci@probe.yaml", ok: true},
 		{name: "a workflow file whose name holds @refs/heads/", jobWorkflowRef: repository + "/.github/workflows/a@refs/heads/b.yaml@refs/heads/main",
 			path: ".github/workflows/a@refs/heads/b.yaml", ok: true},
-		{name: "a branch whose name holds an @", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/a@b",
-			path: ".github/workflows/ci-results.yaml", ok: true},
-		{name: "a workflow at a commit", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml@0123456789abcdef0123456789abcdef01234567"},
-		{name: "a workflow at a tag", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/tags/v1"},
-		{name: "a workflow under another repository", jobWorkflowRef: "example-org/other-repo/.github/workflows/ci-results.yaml@refs/heads/main"},
-		{name: "a workflow under a repository whose name starts with the run's", jobWorkflowRef: repository + "-two/.github/workflows/ci-results.yaml@refs/heads/main"},
+		{name: "a branch whose name holds an @", jobWorkflowRef: repository + "/.github/workflows/results.yaml@refs/heads/a@b",
+			path: ".github/workflows/results.yaml", ok: true},
+		{name: "a workflow at a commit", jobWorkflowRef: repository + "/.github/workflows/results.yaml@0123456789abcdef0123456789abcdef01234567"},
+		{name: "a workflow at a tag", jobWorkflowRef: repository + "/.github/workflows/results.yaml@refs/tags/v1"},
+		{name: "a workflow under another repository", jobWorkflowRef: "example-org/other-repo/.github/workflows/results.yaml@refs/heads/main"},
+		{name: "a workflow under a repository whose name starts with the run's", jobWorkflowRef: repository + "-two/.github/workflows/results.yaml@refs/heads/main"},
 		{name: "no path", jobWorkflowRef: repository + "/@refs/heads/main"},
-		{name: "no branch's name", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/"},
-		{name: "no ref", jobWorkflowRef: repository + "/.github/workflows/ci-results.yaml"},
+		{name: "no branch's name", jobWorkflowRef: repository + "/.github/workflows/results.yaml@refs/heads/"},
+		{name: "no ref", jobWorkflowRef: repository + "/.github/workflows/results.yaml"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path, ok := oauthwire.JobWorkflowPath(row.jobWorkflowRef, repository)
@@ -96,14 +96,14 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 		ran        = "89abcdef0123456789abcdef0123456789abcdef"
 	)
 	run := oauthwire.CIRun{
-		Repository: repository, WorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/main", JobWorkflowSHA: ran,
+		Repository: repository, WorkflowRef: repository + "/.github/workflows/results.yaml@refs/heads/main", JobWorkflowSHA: ran,
 		Ref: "refs/heads/legion/ACME-1", SHA: tested, EventName: "push", RunID: "7", RunAttempt: "1",
 		RunnerEnvironment: "github-hosted", CheckRunID: "97",
 	}
 	read, err := oauthwire.ParseCIRun(run)
 	want := oauthwire.Run{
 		Repository: repository, WorkflowRef: run.WorkflowRef, JobWorkflowSHA: ran, Ref: run.Ref, SHA: tested,
-		EventName: "push", RunnerEnvironment: "github-hosted", Workflow: ".github/workflows/ci-results.yaml",
+		EventName: "push", RunnerEnvironment: "github-hosted", Workflow: ".github/workflows/results.yaml",
 		ID: 7, Attempt: 1, CheckRun: 97,
 	}
 	if err != nil || read != want {
@@ -117,7 +117,7 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 		}
 	}
 	atCommit := run
-	atCommit.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@" + ran
+	atCommit.WorkflowRef = repository + "/.github/workflows/results.yaml@" + ran
 	if _, err := oauthwire.ParseCIRun(atCommit); err == nil || !strings.Contains(err.Error(), "job_workflow_ref claim") {
 		t.Errorf("ParseCIRun(a run whose job's workflow is at a commit) = %v, want a refusal naming job_workflow_ref", err)
 	}

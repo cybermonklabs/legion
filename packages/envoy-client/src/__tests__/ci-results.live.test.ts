@@ -737,6 +737,7 @@ console.log(JSON.stringify(answers));
     }, 120_000);
 
     // A3. Two runs of the workflow share its session, and each grant is still its own run's alone.
+    // Each run's four writes at once store its check run's one row, and the other three answer it.
     test("A3: two runs cannot use each other's capability", async () => {
       const x = "a3".repeat(20);
       const y = "b3".repeat(20);
@@ -768,7 +769,7 @@ console.log(JSON.stringify(answers));
         two: two.code === 0 ? "" : `${two.stdout}${two.stderr}`,
         x: await runsAt(x),
         y: await runsAt(y),
-      }).toEqual({ one: "", two: "", x: ["11", "11", "11", "11"], y: ["12", "12", "12", "12"] });
+      }).toEqual({ one: "", two: "", x: ["11"], y: ["12"] });
     }, 180_000);
 
     // A5. The private destination is an exception for the one bound host: with the grant's proxy
@@ -804,7 +805,8 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     // A6. One grant's writes reach both brokers, as a deployment's pods take a job's connections
-    // in turn, and each pod serves the grant from the database.
+    // in turn, and each pod serves the grant from the database. The first write stores the check
+    // run's one row, and each later write of the same verdict answers that row.
     test("A6: two brokers serve one grant", async () => {
       const at = "a6".repeat(20);
       const checkRunId = 206;
@@ -835,7 +837,7 @@ console.log(JSON.stringify(answers));
         said: "",
         brokersThatLogged: [true, true],
         grants: 1,
-        observed: [1, 2, 3, 4].map((i) => `write ${i} of one grant`),
+        observed: ["write 1 of one grant"],
       });
     }, 180_000);
 

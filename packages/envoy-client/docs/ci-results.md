@@ -2,26 +2,30 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
-result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
-("A run Dispatch reads", below).
+("The `dispatch` command") describes.
+The jobs of `ci.yaml` that run their Go tests natively, `envoy-go` and `envoy-go-race-docs`, report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
 session's (`jobResultCommand` in `dispatch-commands/job-result.ts`). It reads no `DISPATCH_HOST`, no envoy.json
 and no session state, and it asks no listener. A refusal is written to a session's
-ledger only where the environment names a session id, as every refusal of the command is. The job
-runs it under `agent-secrets result-grant -- …`, which exchanges the run's token at the secrets
-broker for the proxy placeholder of a result grant and gives it to the command in
-`DISPATCH_RESULTS_TOKEN`, beside the airlock proxy's settings. Dispatch is `DISPATCH_URL`, and the
-credential is that placeholder alone (`ownIdentityDispatch` in `dispatch-config.ts`,
-`airlockCredential` in `airlock-credential.ts`): the write carries it as its one `Authorization`
-header, `DPoP <placeholder>`, and no proof of its own, and the airlock proxy puts the run's
-results token and a proof of its own key in its place. The command reads no bearer and no broker
-variable, so it trades nothing, `AGENT_SECRETS_MACHINE_IDENTITY` included, and holds no Dispatch
-credential. With no placeholder it sends nothing and exits 2, naming `agent-secrets
-result-grant`. The body is `{commit, check, verdict, observed}` and nothing else, and the write
-sends that one `POST` and nothing else to Dispatch's host. A result keeps 2000
+ledger only where the environment names a session id, as every refusal of the command is.
+Dispatch is `DISPATCH_URL`, and the credential is the value of `DISPATCH_RESULTS_TOKEN` alone
+(`ownIdentityDispatch` in `dispatch-config.ts`, `resultsCredential` in `results-credential.ts`),
+the write's one `Authorization` header. A value that reads as a JWT (three base64url parts, whose
+first two decode to JSON objects, the second holding an `iss`) is the job's own GitHub Actions
+OIDC token, which `.github/actions/dispatch-results` asks GitHub for: it goes out as
+`Bearer <token>`, with no proof, and Dispatch's results route verifies it and decides alone who
+issued it, so the command needs to know no issuer. Any other value is the proxy placeholder of a
+result grant, which `agent-secrets result-grant -- …` gives the command after it exchanges the
+run's token at the secrets broker, beside the airlock proxy's settings: it goes out as
+`DPoP <placeholder>`, with no proof of its own, and the airlock proxy puts the run's results token
+and a proof of its own key in its place. The broker's placeholder is never a JWT. The command
+reads no other bearer and no broker variable, so it trades nothing,
+`AGENT_SECRETS_MACHINE_IDENTITY` included, and no line it prints quotes the token. With no value
+it sends nothing and exits 2, naming both. The body is `{commit, check, verdict, observed}` and
+nothing else, and the write sends that one `POST` and nothing else to Dispatch's host. A result
+keeps 2000
 characters of `observed` (`SPEC_CHECK_OBSERVED_MAX`), so the command sends at most that: a
 longer text goes as its first 500 characters (`SPEC_CHECK_OBSERVED_START`), a line that says the
 middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
@@ -81,19 +85,26 @@ write may have reached Dispatch, a connection to Dispatch that broke after the w
 GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
 write may be stored, so it is asked again under its key within the bound, and ends
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
-the run's token
-(`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
+the job's token turns away before anything is stored (`tokenNotChecked`) is asked again after the
+answer's `Retry-After`, or a second: for a broker's placeholder, `429 BROKER_TOKEN_RATE_LIMITED`
+or `503 BROKER_UNAVAILABLE`; for the job's own GitHub Actions token, `503
+ACTIONS_ISSUER_UNAVAILABLE`, which says that Dispatch could not read GitHub's discovery document
+or key set.
+Broker-proxied CI writes reach Dispatch from a broker pod's address, so concurrent jobs using
+that proxy share the check's address bucket; jobs presenting their own GitHub Actions token
+post directly. The whole call has one bound, 60 s from its start
 (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
 the signal every await of it runs under (`ResultBound`). The write
-client's deadline is that signal, its asks again under the key and the command's rounds start no
-later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
-the broker, and a call turned away until then prints which turned it away with the last answer,
-its code named, and exits 1, with no `write_outcome_unknown`: only an attempt that may have
-reached a handler prints that line. An attempt the deadline ends before it is sent reached
-nothing.
+client's deadline is that signal, and its asks again under the key and the command's rounds start
+no later than 22 s before its end. That reserve is greater than the slowest answer Dispatch gives
+before a handler runs: for the job's own token, 20 s, while its verifier reads GitHub's discovery
+document and then its key set, each for up to 10 s; for a broker's placeholder, 5 s, while its
+check waits on the broker. For the same reason the write client cuts an attempt of this write as
+silent, and counts it as one that may have reached a handler, only after 22 s with no answer
+begun, not after the 20 s of other writes. A call turned away until then prints which turned it
+away with the last answer, its code named, and exits 1, with no `write_outcome_unknown`: only an
+attempt that may have reached a handler prints that line. An attempt the deadline ends before it
+is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The
@@ -110,14 +121,14 @@ the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text st
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results and of the results Dispatch's own read of a CI-results run writes ("A run Dispatch reads",
-below) alike, one line each, newest first, or the stored results array as JSON with `--json`. With
-`--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
-the project at that commit, newest first: the run and its attempt, its workflow file and event,
-the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
-of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
-array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
-and with `--json` alike).
+results, one line each, newest first, or the stored results array as JSON with `--json`. With
+`--reads` (and no `--check`) it prints instead each read an earlier Dispatch recorded of a
+CI-results run of the project at that commit, newest first: the run and its attempt, its workflow
+file and event, the outcome, with a refusal's code and reason or a recorded read's count of
+results, and the time of the read, or one line that says no read is recorded; with `--json` it
+prints the `run_reads` array as JSON (or a one-line notice when an older Dispatch build answered no
+`run_reads`, in text and with `--json` alike). Dispatch reads no run itself now, so it records no
+new read.
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
@@ -127,31 +138,22 @@ or reads as a line of the command's own, such as another check's head line or an
 `It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
 print by the rule in JSON's escapes (`printableJson`).
 
-## A run Dispatch reads
+## A job's own GitHub Actions token
 
-`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
-file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
-itself, with its own GitHub App, once the run completes. It reads a push run of
-`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
-`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
-created in the last 7 days at each pass, and at a process's first pass and once a day after one
-created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
-an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
-the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
-outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
-calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
-whose test the report does not hold, holds as skipped, or holds twice gets no result. It writes
-every result of an attempt at once, or records why it refused the run and writes none, and a
-second read of that attempt writes nothing.
-`dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). [CI reconcile](../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
-describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
-gives each condition of the read and the code it refuses a run with, and the description of
-`GET /api/v1/projects/{key}/results` in the
-[HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
-what Dispatch answers of each read it recorded.
+`.github/actions/dispatch-results`, the last step of a job, asks GitHub for the job's own OIDC
+token, for the audience Dispatch's results route takes
+(Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
+`DISPATCH_FORMER_ORIGINS` entry), and gives it to each
+`dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
+presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
+`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
+`head_sha` the result's
+commit, and to the checks whose job that check run's name maps to.
+In this repository the legs of `ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64` run it
+as their last step, on the spec reports their evidence step writes
+(`.github/scripts/leg-evidence.sh`), one file for each Bazel label the leg's runs hold.
+A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
+The action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant
 
@@ -185,7 +187,7 @@ jobs:
   results:
     permissions:
       id-token: write
-    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+    uses: <owner>/<name>/.github/workflows/results.yaml@main
 ```
 
 A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.
@@ -321,11 +323,10 @@ bun "$DRIVER_CHECKOUT/packages/envoy-client/test/actions-result-proof.ts" \
 ```
 
 The command passes no `--audience`.
-The token's audience is then the candidate's canonical `DISPATCH_SERVER_URL`, its loopback `http://127.0.0.1:<port>`, and the helper sets no audience setting on the candidate.
-A candidate that takes GitHub Actions tokens takes one minted for its `DISPATCH_SERVER_URL`.
-An explicit `--audience`, which must not be empty, reaches the candidate as `DISPATCH_RESULTS_OIDC_AUDIENCE`, for a candidate that reads that setting.
-When it is an `http` or `https` origin as Dispatch writes one, with no path, user, query or fragment, a lowercase scheme and host and no default port, the helper also passes it as `DISPATCH_SERVED_ORIGINS`, so a candidate that takes a token minted for a served address takes it too.
-One trailing slash is trimmed from such an origin, in the token's audience and in both settings.
+The token's audience is then the candidate's canonical `DISPATCH_SERVER_URL`, its loopback `http://127.0.0.1:<port>`, and the helper sets no `DISPATCH_SERVED_ORIGINS` on the candidate.
+A candidate takes a GitHub Actions token minted for its `DISPATCH_SERVER_URL` or for one of its `DISPATCH_SERVED_ORIGINS`, and for no other audience.
+So an explicit `--audience` must be an `http` or `https` origin as Dispatch writes one, with no path, user, query or fragment, a lowercase scheme and host and no default port: the helper refuses any other audience before it builds or starts anything, and passes the origin to the candidate as `DISPATCH_SERVED_ORIGINS`.
+One trailing slash is trimmed from it, in the token's audience and in that setting.
 Its host must not be `127.0.0.1`, the host of `DISPATCH_SERVER_URL`, since Dispatch refuses to start with a served address on that host.
 
 For `nonancestor`, `offdefault` and `checkrun-mismatch`, also pass:

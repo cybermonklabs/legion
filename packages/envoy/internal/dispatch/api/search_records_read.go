@@ -146,7 +146,7 @@ type searchRecordsQuery struct {
 	After  *string `query:"after"`
 	Before *string `query:"before"`
 	// CallerKind keeps one kind of caller, as the request's access-log line names it.
-	CallerKind string `query:"caller_kind" enum:"user,session,token,service,broker-token,shared-token,anonymous"`
+	CallerKind string `query:"caller_kind" enum:"user,session,token,service,broker-token,actions-token,shared-token,anonymous"`
 	// ClientPrefix keeps the records whose client starts with it, compared as written.
 	ClientPrefix string `query:"client_prefix"`
 	// Source keeps one source: one of the three search routes, or the answerer.

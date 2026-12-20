@@ -1,0 +1,89 @@
+kind: Added
+body: |-
+  Dispatch's results route, `POST /api/v1/projects/{key}/results`, takes a CI job's own GitHub
+  Actions OIDC token as its credential, for Dispatch's resolved canonical URL
+  (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or any `DISPATCH_SERVED_ORIGINS`
+  entry, never a `DISPATCH_FORMER_ORIGINS` entry. With no canonical URL or served origin,
+  no such token is taken. Dispatch checks GitHub's issuer and keys, one of these audiences and
+  the token's expiry, and holds the result to a run of the project's default repository, by its
+  name and by the GitHub ids of the repository and its owner (the token's `repository_id` and
+  `repository_owner_id`), which Dispatch records when the default repository is set and, for a
+  project with none, as every project has after this release's migration, reads through its own
+  GitHub App at boot and every 10 minutes after, never at a write, checked against the ids
+  Dispatch recorded for that name before (every one its pull requests' stored texts hold, and the
+  latest one its visibility record holds), so once they are recorded a repository another account
+  registers under the same name writes no result, and a name Dispatch never recorded an id for is
+  taken as GitHub names it at that read: a
+  `pull_request`, `merge_group` or `schedule` run of `.github/workflows/ci.yaml`; a pull
+  request's run only where the token's `base_ref` is the repository's default branch; its commit
+  the `head_sha` of the job's check run (for a pull request, the pull request's head), and its
+  check to the job `checkrunjob.JobOf` reads from the check run's name, so a job of a called
+  workflow, a leg of a matrix job among them, writes too. A name maps to a job only where exactly
+  one job of the file can make it and no other job of the file has that job's job name. Its
+  refusals are
+  `ACTIONS_TOKEN_AUDIENCE`, `ACTIONS_TOKEN_EXPIRED`, `ACTIONS_TOKEN_INVALID`,
+  `ACTIONS_ISSUER_UNAVAILABLE`, `RUN_EVENT_REFUSED` (a run of any other event, a
+  `pull_request_review` run among them), `WORKFLOW_NOT_CI`, `REPOSITORY_ID_NOT_THE_PROJECTS`
+  (which names both ids), `DEFAULT_REPOSITORY_IDS_NOT_RECORDED` (Dispatch has no GitHub App,
+  which writes no such result, or its read of the ids found one that disagrees with an id
+  recorded for the name before; its message names the set of the same default repository that
+  records them by hand,
+  `dispatch api --method PUT --path /api/v1/projects/<KEY>/default-repository --body '{"repo":"<owner>/<name>"}'`),
+  `REPOSITORY_IDS_UNREADABLE` (Dispatch has not read the ids yet, as while GitHub does not answer
+  or refuses the App the repository; a later read passes once it answers, and the job writes
+  again),
+  `PULL_REQUEST_BASE_NOT_DEFAULT` (which names the base and the default branch, an empty
+  `base_ref` of a `pull_request` token among them, with `DEFAULT_BRANCH_NOT_SHOWN` and
+  `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default
+  branch), `COMMIT_NOT_THE_CHECK_RUNS`,
+  `CHECK_RUN_JOB_NAME_SHARED` (the job name the check run's name would map to is two jobs'),
+  `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name, or it reads two ways) and `CHECK_RUN_NO_JOB`, beside
+  the route's own. The secrets broker's results token still writes. Every other `/api/v1` route,
+  and `GET /ws/live`, refuses a GitHub Actions token with `RESULTS_ONLY_TOKEN`, whose message
+  names the results route and only the public caller-introspection routes, and a `/api/v2` route
+  reads it as any JWT-shaped bearer, which the service-account verifier refuses with
+  `OIDC_TOKEN_INVALID`. The access log names its caller `actions-token`
+  `ci-run:<repository>#<check run>`, and `GET /api/v1/search-records` and
+  `GET /api/v2/search-records` take `caller_kind=actions-token`.
+
+  `ci-report` takes `--commit <sha>`, the commit the results are for and whose spec files it plans
+  from, read through git, in place of the checkout's `HEAD`, `--report` once for each go test
+  -json file of the job, each read on its own and joined in the order given, and
+  `--outcomes-file <file>` in place of `--report`: one line `<check id>=<step outcome>` for each
+  check, classed by the one table of conclusions (`cievidence`'s `Conclusion.Class`): `success`
+  gives `pass`, `failure` and an outcome GitHub does not document give `fail`, and `cancelled` and
+  `skipped` give `could_not_run`; a check of the job the file does not list gets no result, and a listed id that
+  is no check of the job gets a line that says why. A test that two `--report` files hold gets no
+  result: its line has `exit` -1, `stored` false and a `why` that names both files, and
+  `ci-report` exits 1. Where `DISPATCH_RESULTS_TOKEN` holds a JWT, the job's own GitHub Actions token,
+  `ci-report` asks GitHub's token endpoint (`ACTIONS_ID_TOKEN_REQUEST_URL`, with
+  `ACTIONS_ID_TOKEN_REQUEST_TOKEN` as its bearer) for a new token of the audience
+  `DISPATCH_RESULTS_AUDIENCE` names before each call that the token it holds would not outlast by a
+  call's bound (75 s) and 30 s, writes `::add-mask::<token>` on standard error, and presents the new
+  token from then on; a result grant's placeholder is never renewed. Where that request fails, the
+  check gets no call, and its line has `exit` -1, `stored` false and a `why` that names the token
+  endpoint; a later check's call asks again. No dispatch command gets either request variable.
+  The composite action `.github/actions/dispatch-results` reports a job's results with the
+  job's own GitHub Actions token, at its check run's `head_sha`, and installs Bun and tries to join
+  the tailnet only for a job some check names. A failed Tailscale join prints a notice and still
+  runs the reporter against the configured URL; it no longer runs `agent-secrets result-grant`, and its
+  `job` input is gone: the job is the one its check run's name maps to. Its settings are one input,
+  `config`, a JSON object from the secret `DISPATCH_RESULTS` whose every string it masks.
+  It also masks the URL with every trailing slash removed, since a failed write can print that
+  form. Its `report` takes paths or glob patterns, one a line. It writes nothing, and asks GitHub for no
+  token, for a pull request into another branch than the repository's default branch, the base
+  the event's payload names, and builds nothing where the check run's commit holds no
+  `.dispatch/spec`; once it has read its token, it prints one notice that names the run the token
+  names. It makes
+  one error annotation for each check whose call did not store its result, naming the check and
+  why. The legs of `.github/workflows/ci.yaml`'s Bazel test jobs `test-arm64` and `test-x86_64`
+  run it as their last step with `id-token: write` and `checks: read`, on the spec
+  reports their evidence step writes, one go test -json file for each Bazel label the leg's runs
+  hold, executed or reused, with each go test report a target leaves in its outputs; on a run
+  that owes the daily pair, a reused pass the run from nothing disproved is reported as its
+  failure. `forced-order.sh` runs `go test -json` with no `-v`, so a line a test prints no longer
+  reads as Go's verdict, and under Bazel it keeps its events in its test outputs, named for its
+  target, `forced-order-<target>-<random>.jsonl`.
+time: 2026-12-07T08:00:29Z
+custom:
+    Issue: pr7710

@@ -95,17 +95,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
      LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
      for the family, which test-times measures as all of a leg's time outside its test step (the
-     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
-     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
-     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
-     before it, in a job container too, where the runner's signal at the limit reaches no process
-     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
-     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
-     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
-     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
-     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
-     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
-     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
+     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. A leg of a job that ends
+     with ci.yaml's results step (RESULTS_JOBS: test-arm64 and test-x86_64) takes that step's
+     RESULTS_STEP_MINUTES on top of its limit, still within MAX_MINUTES. The test step's own limit
+     is the leg's limit less its setup, LEG_TAIL_MINUTES and, on such a leg, RESULTS_STEP_MINUTES,
+     at least 2 minutes (a shorter one refuses the selection), so below MAX_MINUTES the results
+     step's minutes do not shorten the test step. The leg's entry carries that step limit as
+     step_minutes: ci-leg.sh interrupts Bazel 60 s before it, in a job container too, where the
+     runner's signal at the limit reaches no process of the step, and the step ends `failure`, so
+     the evidence, upload and verdict steps after it still run. On a run that owes the daily pair,
+     whose run from nothing follows the evidence step, that step gets a limit of its own: the
+     table's pair limit less the ordinary limit, and at least its run's own estimate
+     (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within MAX_MINUTES and at least 2 (a
+     shorter one refuses the selection); the leg's limit is the ordinary limit plus the daily
+     step's, and on such a leg RESULTS_STEP_MINUTES. GitHub cancels a leg that runs past its own
+     limit, which then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -218,6 +222,14 @@ LEG_BUILD_MINUTES = 15
 # other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
 # slowest legs, so its bound adds about a minute: 5.
 LEG_TAIL_MINUTES = 5
+
+# The jobs whose legs end with ci.yaml's step "Report the results of this leg's spec checks", and
+# that step's own timeout-minutes. It runs after the steps LEG_TAIL_MINUTES holds, so a leg's limit
+# takes it on top of the rest and its test step's limit does not: a job that reaches its own limit
+# fails whatever the step's continue-on-error says, and the step runs once a check names the job
+# (.github/actions/dispatch-results/README.md, "The step's time bound").
+RESULTS_JOBS = ("test-arm64", "test-x86_64")
+RESULTS_STEP_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
@@ -785,27 +797,31 @@ def select(args):
             # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
             # deadline and the builds.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
+            # A leg that ends with the results step takes that step's minutes on top
+            # (RESULTS_STEP_MINUTES): its test step's and its daily step's limits stay as without it.
+            results = RESULTS_STEP_MINUTES if job in RESULTS_JOBS else 0
             minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
                           + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
-                             for seconds in deadlines if seconds])
+                             for seconds in deadlines if seconds]) + results
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
-            step = minutes - setup - LEG_TAIL_MINUTES
+            step = minutes - setup - LEG_TAIL_MINUTES - results
             # ci-leg.sh's own deadline falls 60 s before the step's limit (its
             # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
             if step < 2:
                 raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
-                              f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
-                              f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
+                              f"setup of {setup}, the {LEG_TAIL_MINUTES} minutes after the step "
+                              f"(LEG_TAIL_MINUTES) and the results step's {results}, where it needs 2: raise the limit "
+                              f"{TIMES} names")
             # On a run that owes the daily pair, its run from nothing follows the evidence step
             # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
             # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
             # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
             # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
             if pair:
-                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
+                daily = max((pair_limit or 0) - (minutes - results), leg_minutes(None, 0, predicted[number - 1]))
                 if minutes + daily > MAX_MINUTES:
                     print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
                           f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)

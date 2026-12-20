@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -37,11 +38,16 @@ import (
 //     routes share and which is the only GitHub client a part of the server's API, the check
 //     states settler among them, can reach; and the CI reconcile pass's own, ciReconciler). Each
 //     mint answers a token of its own, and a token is the CI reconcile pass's once the stand-in
-//     has seen it list the runs of the CI-results workflows (contracts.CIResultsPath and
-//     CIResultsPushPath), which that pass alone lists, after its heads, in every pass
-//     (cireconcile's readCIResultsRuns). The rig waits for that listing before any case drives a
-//     head (awaitReconcileToken), so every read of a head the pass makes carries a token the
-//     stand-in already knows as the pass's. Every other minted token is the API client's.
+//     has seen it list the installation's repositories a hundred to a page
+//     (statesAppCheckListing). The pass's App check sends that listing in the pass's first pass,
+//     before it reads any head, wherever a project defaults to a repository, as the run's project
+//     does (cireconcile's checkApp, through githubapp's ListInstallationRepositoriesByID). The one
+//     other sender of that request, the delivery reconcile's merged-PR search, runs only with
+//     delivery settings, which the run sets none of; the API client's other listings of the
+//     installation's repositories ask for one or two to a page (the rate reading, a scoped token's
+//     check). The rig waits for that listing before any case drives a head
+//     (awaitReconcileToken), so every read of a head the pass makes carries a token the stand-in
+//     already knows as the pass's. Every other minted token is the API client's.
 //
 // A request of the API client's token that reads a commit's CI evidence -- its check runs, its
 // check suites or its commit statuses, or one check run -- is attributable to state settlement,
@@ -78,10 +84,16 @@ var statesInstallationGrant = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read",
 }
 
-// statesCIResultsListing is the listing of a CI-results workflow's runs, which only the CI reconcile
-// pass sends: `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci-results.yaml or
-// ci-results-push.yaml, escaped>/runs`.
-var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
+// statesAppCheckListing is the listing of the installation's repositories that only the CI
+// reconcile pass's App check sends in this run: `/installation/repositories` with a page size of
+// a hundred (githubapp's installationRepositoriesPerPage).
+const statesAppCheckListing = "/installation/repositories"
+
+// statesListsForTheAppCheck is whether a request of path with query is statesAppCheckListing.
+func statesListsForTheAppCheck(path, query string) bool {
+	values, err := url.ParseQuery(query)
+	return err == nil && path == statesAppCheckListing && values.Get("per_page") == "100"
+}
 
 // statesCIEvidence is every read of a commit's CI evidence: its check runs, its check suites, its
 // combined status or its statuses, and one check run or check suite by id.
@@ -163,7 +175,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	token := statesCredential(req.Header.Get("Authorization"))
 	path := req.URL.EscapedPath()
 	g.mu.Lock()
-	maker := g.makerLocked(token, path)
+	maker := g.makerLocked(token, path, req.URL.RawQuery)
 	g.mu.Unlock()
 	status, answer := g.answer(maker, req.Method, path, body)
 	g.mu.Lock()
@@ -192,9 +204,10 @@ func statesIsJWT(token string) bool {
 	return len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != ""
 }
 
-// makerLocked attributes a request of token to path (the stand-in's header comment), learning a
-// minted token as the CI reconcile pass's at its listing of the CI-results runs. g.mu is held.
-func (g *statesGitHub) makerLocked(token, path string) string {
+// makerLocked attributes a request of token to path with query (the stand-in's header comment),
+// learning a minted token as the CI reconcile pass's at its App check's listing of the
+// installation's repositories. g.mu is held.
+func (g *statesGitHub) makerLocked(token, path, query string) string {
 	_, reconciles := g.reconcile[token]
 	switch {
 	case token == "":
@@ -207,7 +220,7 @@ func (g *statesGitHub) makerLocked(token, path string) string {
 		return statesMakerReconcile
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
-	case statesCIResultsListing.MatchString(path):
+	case statesListsForTheAppCheck(path, query):
 		g.reconcile[token] = time.Now()
 		return statesMakerReconcile
 	case statesCIEvidence.MatchString(path):
@@ -234,22 +247,26 @@ func (g *statesGitHub) maker(request statesGitHubRequest) string {
 func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
 	g.t.Helper()
 	deadline := time.Now().Add(within)
-	for {
-		g.mu.Lock()
-		learned := false
-		for _, at := range g.reconcile {
-			learned = learned || !at.Before(since)
-		}
-		g.mu.Unlock()
-		if learned {
-			return
-		}
+	for !g.learnedReconcileToken(since) {
 		if time.Now().After(deadline) {
-			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs with a new token within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
+			g.t.Fatalf("the stand-in of GitHub saw no App check's listing of the installation's repositories with a new token within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
 				within, g.summary(since))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// learnedReconcileToken is whether the stand-in has learned a token of the CI reconcile pass at or
+// after since.
+func (g *statesGitHub) learnedReconcileToken(since time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, at := range g.reconcile {
+		if !at.Before(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // since is every request the stand-in was sent at or after from, each with its maker.
@@ -362,17 +379,14 @@ func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
 }
 
 // installationAnswer answers a read with an installation token: the installation's repositories,
-// a pull request, its commits and the pull requests of a commit, the listing of the CI-results runs
-// (none), and a head's check runs (what holds set), check suites (none) and statuses (none).
+// a pull request, its commits and the pull requests of a commit, and a head's check runs (what
+// holds set), check suites (none) and statuses (none).
 func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
 	if method != http.MethodGet {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	if path == "/installation/repositories" {
 		return http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{statesRepository(liveRepo)}}
-	}
-	if statesCIResultsListing.MatchString(path) {
-		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
 	}
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
 		head := match[2]

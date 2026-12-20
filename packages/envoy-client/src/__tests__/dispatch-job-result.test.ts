@@ -10,6 +10,7 @@ import {
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
+  SPEC_CHECK_RESULT_BOUND_MS,
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -21,8 +22,13 @@ import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
 import { runDispatchCli } from "../dispatch-cli";
-import { DISPATCH_TOKEN_CHECK_WAIT_MS, type ResultBound } from "../dispatch-commands/job-result";
-import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
+import {
+  DISPATCH_ACTIONS_DISCOVERY_WAIT_MS,
+  DISPATCH_ACTIONS_KEYS_WAIT_MS,
+  DISPATCH_TOKEN_CHECK_WAIT_MS,
+  JOB_WRITE_SILENCE_MS,
+  type ResultBound,
+} from "../dispatch-commands/job-result";
 
 const makeDirectory = temporaryDirectories("dispatch-job-result");
 
@@ -35,11 +41,12 @@ beforeEach(() => {
   stateDir = makeDirectory();
 });
 
-// `dispatch result --project` is a CI job's own write, and the job has no session: it runs under
-// `agent-secrets result-grant`, which gives it the proxy placeholder of its run as
-// DISPATCH_RESULTS_TOKEN, and the airlock proxy puts the run's results token in its place. The job
-// trades nothing. The stand-ins below are the runner's token endpoint and the broker's token
-// endpoint, which the job must ask nothing, and Dispatch's two project results routes.
+// `dispatch result --project` is a CI job's own write, and the job has no session: it holds its
+// credential in DISPATCH_RESULTS_TOKEN, its own GitHub Actions OIDC token, which it presents as a
+// bearer, or, under `agent-secrets result-grant`, the proxy placeholder of its run, which the
+// airlock proxy puts the run's results token in place of. The job trades nothing. The stand-ins
+// below are the runner's token endpoint and the broker's token endpoint, which the job must ask
+// nothing, and Dispatch's two project results routes.
 describe("dispatch result --project, as a CI job writes it", () => {
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
   /** The proxy placeholder of the job's run, the run's OIDC token, the bearer the runner's
@@ -247,7 +254,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     /** Moves the clock `ms` on, firing each timer due by then. */
     readonly advance: (ms: number) => void;
     /** The delay of the timer the code sets `index`th (from 0) since the clock started, once it
-     *  has set it: each wait the call takes (`sleep`, a write's pause, its 20 s silence cut). */
+     *  has set it: each wait the call takes (`sleep`, a write's pause, its silence cut). */
     readonly timerSet: (index: number) => Promise<number>;
     /** Settles once the call has ended. */
     readonly ended: Promise<void>;
@@ -330,12 +337,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
   }
 
   /** Moves the clock over each wait the call sets, as it sets it, until the call ends: a wait is
-   *  every timer but the write's 20 s silence cut, which no row here reaches. */
+   *  every timer but the write's silence cut (`JOB_WRITE_SILENCE_MS`), which no row here reaches. */
   async function eachWait(clock: FakeClock): Promise<void> {
     for (let index = 0; ; index++) {
       const delay = await Promise.race([clock.ended.then(() => undefined), clock.timerSet(index)]);
       if (delay === undefined) return;
-      if (delay !== DISPATCH_WRITE_RETRY.silenceMs) clock.advance(delay);
+      if (delay !== JOB_WRITE_SILENCE_MS) clock.advance(delay);
     }
   }
 
@@ -370,6 +377,80 @@ describe("dispatch result --project, as a CI job writes it", () => {
     namesNoToken(argv, stdout, stderr);
   }, 30_000);
 
+  /** The job's own GitHub Actions OIDC token, as GitHub mints it: a header and a payload of JSON,
+   *  the payload with an `iss`, and a signature, each in base64url. Dispatch, not the command,
+   *  verifies its issuer. */
+  const ACTIONS_TOKEN = [
+    { alg: "RS256", typ: "JWT", kid: "actions-key" },
+    {
+      iss: "https://token.actions.githubusercontent.com",
+      aud: "dispatch-results",
+      check_run_id: "146435644869",
+      jti: fixtureSecret("jti"),
+    },
+  ]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+    .concat(fixtureSecret("sig"))
+    .join(".");
+
+  // .github/actions/dispatch-results gives the command the job's own GitHub Actions OIDC token: a
+  // value that reads as a JWT goes out as a plain bearer, with no proof, and never through a
+  // trade, and no line the command prints quotes it, a refusal that echoes it among them.
+  test("a CI job's own GitHub Actions token goes out as its Bearer token, with no proof, and is printed nowhere", async () => {
+    const argv = [...record, "--observed=--- PASS: TestP (0.01s)"];
+    const env = { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: ACTIONS_TOKEN };
+    const storedRun = await spawnJob(argv, env);
+    expect({ code: storedRun.code, stderr: storedRun.stderr }, storedRun.stdout).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(storedRun.stdout)).toEqual(stored);
+    const echoed = `the token ${ACTIONS_TOKEN} was minted for another audience`;
+    dispatchAnswer = () =>
+      Response.json({ code: "ACTIONS_TOKEN_AUDIENCE", error: echoed }, { status: 401 });
+    const refusedRun = await spawnJob(argv, env);
+    expect(refusedRun.code, refusedRun.stdout).toBe(1);
+    expect(refusedRun.stdout).toStartWith("ACTIONS_TOKEN_AUDIENCE: the token ");
+    expect(written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop])).toEqual([
+      ["POST", "/api/v1/projects/ACME/results", `Bearer ${ACTIONS_TOKEN}`, null],
+      ["POST", "/api/v1/projects/ACME/results", `Bearer ${ACTIONS_TOKEN}`, null],
+    ]);
+    expect({ runner: runnerAsked.length, broker: trades.length }).toEqual({ runner: 0, broker: 0 });
+    for (const run of [storedRun, refusedRun]) {
+      for (const stream of [run.stdout, run.stderr]) {
+        expect(stream).not.toContain(ACTIONS_TOKEN);
+        expect(stream).not.toContain(ACTIONS_TOKEN.split(".")[2]);
+      }
+    }
+  }, 30_000);
+
+  // Only a value that reads as a JWT is a bearer: one that does not, the broker's placeholder
+  // among them, goes out as the placeholder does, `DPoP <value>`, through the airlock. Each of
+  // these is one way short of a JWT.
+  test("a value that does not read as a JWT goes out as the airlock's placeholder, DPoP", async () => {
+    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const signature = fixtureSecret("sig");
+    const header = part({ alg: "RS256" });
+    const shortOfAJwt = [
+      `${header}.${part({ iss: "https://token.actions.githubusercontent.com" })}`,
+      `${header}.${part({ aud: "dispatch-results" })}.${signature}`,
+      `${header}.${part(["iss"])}.${signature}`,
+      `${part("RS256")}.${part({ iss: "https://token.actions.githubusercontent.com" })}.${signature}`,
+      `${header}.${Buffer.from("iss").toString("base64url")}.${signature}`,
+      `${header}=.${part({ iss: "https://token.actions.githubusercontent.com" })}.${signature}`,
+    ];
+    for (const value of shortOfAJwt) {
+      const { code, stdout } = await runJob(record, {
+        ...jobEnvironment(),
+        DISPATCH_RESULTS_TOKEN: value,
+      });
+      expect(code, stdout).toBe(0);
+    }
+    expect(written.map((seen) => [seen.authorization, seen.dpop])).toEqual(
+      shortOfAJwt.map((value) => [`DPoP ${value}`, null])
+    );
+  });
+
   // The proxy block of the profile DISPATCH_RESULTS_TOKEN allows the results write to Dispatch's
   // host and nothing else, so the write asks Dispatch nothing first and nothing after: the
   // stand-in counts every request.
@@ -381,14 +462,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ]);
   });
 
-  test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming agent-secrets result-grant", async () => {
+  test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming both credentials", async () => {
     const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
     for (const env of [none, { ...none, DISPATCH_RESULTS_TOKEN: "" }]) {
       const { code, stdout } = await runJob(record, env);
       expect({ code, stdout }).toEqual({
         code: 2,
         stdout:
-          "dispatch: dispatch result --project runs under `agent-secrets result-grant -- …`, which gives it DISPATCH_RESULTS_TOKEN; this environment holds none, so nothing was sent\n",
+          "dispatch: dispatch result --project writes with DISPATCH_RESULTS_TOKEN: the job's own GitHub Actions token, which .github/actions/dispatch-results gives it, or the placeholder `agent-secrets result-grant -- …` gives it; this environment holds none, so nothing was sent\n",
       });
     }
     // A value that cannot be a header's is refused by its variable, and quoted nowhere.
@@ -396,7 +477,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     expect({ code: spaced.code, stdout: spaced.stdout }).toEqual({
       code: 2,
       stdout:
-        "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is no placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
+        "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is neither a GitHub Actions token nor a placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
     });
     sentNothing();
   });
@@ -1005,9 +1086,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   /** The results writes Dispatch got so far, the one it answers now included. */
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
-  /** Dispatch's two answers of its check of a broker token that judged nothing, before any
-   *  handler ran (`brokerTokenActor`): a spent bucket of checks, and a broker that answered
-   *  nothing. */
+  /** Dispatch's answers of its check of the job's token that judged nothing, before any handler
+   *  ran: of a broker's token (`brokerTokenActor`), a spent bucket of checks and a broker that
+   *  answered nothing; of the job's own GitHub Actions token (`actionsTokenActor`), an issuer whose
+   *  discovery document or keys could not be read. */
   const tokenNotChecked = {
     limited: () =>
       Response.json(
@@ -1025,22 +1107,47 @@ describe("dispatch result --project, as a CI job writes it", () => {
         },
         { status: 503 }
       ),
+    issuerUnavailable: () =>
+      Response.json(
+        {
+          code: "ACTIONS_ISSUER_UNAVAILABLE",
+          error:
+            "GitHub Actions' token issuer cannot be reached to check this GitHub Actions token; try again in a minute",
+        },
+        { status: 503 }
+      ),
   };
   /** The ways a call is turned away before anything is stored: Dispatch's check of the token, its
-   *  429 and its 503 for a broker that answered nothing. Each sets the stand-in up to turn away
-   *  `times` calls, then to answer as usual. */
-  const turnedAway: readonly (readonly [name: string, setUp: (times: number) => void])[] = [
+   *  429 and its 503 for a broker that answered nothing, which a broker's placeholder meets, and
+   *  its 503 for an issuer it could not read, which the job's own GitHub Actions token meets. Each
+   *  names the credential the job holds, and sets the stand-in up to turn away `times` calls, then
+   *  to answer as usual. */
+  const turnedAway: readonly (readonly [
+    name: string,
+    setUp: (times: number) => void,
+    token: string,
+  ])[] = [
     [
       "Dispatch's 429 of its token check",
       (times) => {
         dispatchAnswer = () => (posts() <= times ? tokenNotChecked.limited() : storedAnswer());
       },
+      PLACEHOLDER,
     ],
     [
       "Dispatch's 503 for a broker that answered nothing",
       (times) => {
         dispatchAnswer = () => (posts() <= times ? tokenNotChecked.unavailable() : storedAnswer());
       },
+      PLACEHOLDER,
+    ],
+    [
+      "Dispatch's 503 for a GitHub Actions issuer it could not read",
+      (times) => {
+        dispatchAnswer = () =>
+          posts() <= times ? tokenNotChecked.issuerUnavailable() : storedAnswer();
+      },
+      ACTIONS_TOKEN,
     ],
   ];
 
@@ -1049,13 +1156,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // stored.
   test("a call Dispatch's token check turns away is asked again, and the result is stored", async () => {
     const defaults = { dispatchAnswer };
-    for (const [name, setUp] of turnedAway) {
+    for (const [name, setUp, token] of turnedAway) {
       ({ dispatchAnswer } = defaults);
       written.length = 0;
       setUp(2);
       const { code, stdout, stderr, ms } = await onFakeClock(
         record,
-        jobEnvironment(),
+        { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: token },
         shortBound(5_000, 1_000),
         eachWait
       );
@@ -1077,6 +1184,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   const turnedAwayLines = (seconds: number): Record<string, string> => ({
     "Dispatch's 429 of its token check": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_TOKEN_RATE_LIMITED: too many access tokens checked from this address; try again in 200ms`,
     "Dispatch's 503 for a broker that answered nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute`,
+    "Dispatch's 503 for a GitHub Actions issuer it could not read": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: ACTIONS_ISSUER_UNAVAILABLE: GitHub Actions' token issuer cannot be reached to check this GitHub Actions token; try again in a minute`,
   });
 
   // Turned away for ever, the call ends at its one bound with one line that says which turned it
@@ -1084,13 +1192,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("a call Dispatch's token check turns away for ever ends at the one bound with one line", async () => {
     const defaults = { dispatchAnswer };
     const lines = turnedAwayLines(3);
-    for (const [name, setUp] of turnedAway) {
+    for (const [name, setUp, token] of turnedAway) {
       ({ dispatchAnswer } = defaults);
       written.length = 0;
       setUp(Number.POSITIVE_INFINITY);
       const { code, stdout, stderr, ms } = await onFakeClock(
         record,
-        jobEnvironment(),
+        { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: token },
         shortBound(3_000, 500),
         eachWait
       );
@@ -1119,13 +1227,29 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // ran. Before the one bound the client's own 60 s deadline, counted apart from the command's
   // waits, ended the call first, and an attempt it ended before it was sent read as one that may
   // have stored.
-  for (const [name, answer, code] of [
-    ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
-    ["429 BROKER_TOKEN_RATE_LIMITED", tokenNotChecked.limited, "BROKER_TOKEN_RATE_LIMITED"],
+  for (const [name, answer, code, token] of [
+    ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE", PLACEHOLDER],
+    [
+      "429 BROKER_TOKEN_RATE_LIMITED",
+      tokenNotChecked.limited,
+      "BROKER_TOKEN_RATE_LIMITED",
+      PLACEHOLDER,
+    ],
+    [
+      "503 ACTIONS_ISSUER_UNAVAILABLE",
+      tokenNotChecked.issuerUnavailable,
+      "ACTIONS_ISSUER_UNAVAILABLE",
+      ACTIONS_TOKEN,
+    ],
   ] as const) {
     test(`Dispatch's token check turning every write away with ${name}, against the keyed layer, ends at the one bound naming ${code}`, async () => {
       dispatchAnswer = answer;
-      const ran = await onFakeClock(record, jobEnvironment(), shortBound(8_000, 1_000), eachWait);
+      const ran = await onFakeClock(
+        record,
+        { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: token },
+        shortBound(8_000, 1_000),
+        eachWait
+      );
       expect(
         {
           code: ran.code,
@@ -1152,6 +1276,91 @@ describe("dispatch result --project, as a CI job writes it", () => {
       });
     }, 90_000);
   }
+
+  // Under the command's own bound, the last ask leaves Dispatch time for its slowest answer before
+  // a handler runs, so that answer comes inside the bound and says that nothing was stored. For the
+  // job's own GitHub Actions token it can come the verifier's two reads after the ask: GitHub's
+  // discovery document, then its key set, each bounded in Go and copied here, before Dispatch
+  // answers 503 ACTIONS_ISSUER_UNAVAILABLE. Dispatch turns every write away so, and no ask goes
+  // out later than the bound less those two reads.
+  test("under the command's own bound, no ask goes out in the time Dispatch's verifier may take to read GitHub", async () => {
+    const latest =
+      SPEC_CHECK_RESULT_BOUND_MS -
+      (DISPATCH_ACTIONS_DISCOVERY_WAIT_MS + DISPATCH_ACTIONS_KEYS_WAIT_MS);
+    const askedAt: number[] = [];
+    let elapsed = (): number => Number.NaN;
+    dispatchAnswer = () => {
+      askedAt.push(elapsed());
+      return tokenNotChecked.issuerUnavailable();
+    };
+    const ran = await onFakeClock(
+      record,
+      { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: ACTIONS_TOKEN },
+      undefined,
+      (clock) => {
+        elapsed = clock.elapsed;
+        return eachWait(clock);
+      }
+    );
+    expect(
+      {
+        code: ran.code,
+        stderr: ran.stderr,
+        outcomeUnknown: ran.stdout.includes("write_outcome_unknown"),
+        namesTheCode: ran.stdout.includes(": ACTIONS_ISSUER_UNAVAILABLE: "),
+        askedAgain: askedAt.length > 1,
+        askedTooLate: askedAt.filter((at) => at > latest),
+        withinTheBound: ran.ms !== undefined && ran.ms < SPEC_CHECK_RESULT_BOUND_MS,
+      },
+      ran.stdout
+    ).toEqual({
+      code: 1,
+      stderr: "",
+      outcomeUnknown: false,
+      namesTheCode: true,
+      askedAgain: true,
+      askedTooLate: [],
+      withinTheBound: true,
+    });
+  }, 90_000);
+
+  // The write client cuts an attempt that goes its silence with no answer begun, and counts it as
+  // one that may have reached a handler. Dispatch's 503 ACTIONS_ISSUER_UNAVAILABLE can come just
+  // over 20 s after the ask, once its verifier has waited out both of its reads of GitHub, so the
+  // job's write waits past that before it calls an attempt silent: the answer is read as the "not
+  // checked" it is, and the call ends with the line that names it.
+  test("Dispatch's token check answering after both of its reads of GitHub is read as not checked", async () => {
+    const held = DISPATCH_ACTIONS_DISCOVERY_WAIT_MS + DISPATCH_ACTIONS_KEYS_WAIT_MS + 500;
+    // The stand-in holds its answer on the row's fake clock (`onFakeClock`), which `eachWait`
+    // moves over the hold as it moves over each wait of the call.
+    dispatchAnswer = () => {
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      setTimeout(() => resolve(tokenNotChecked.issuerUnavailable()), held);
+      return promise;
+    };
+    const ran = await onFakeClock(
+      record,
+      { ...jobEnvironment(), DISPATCH_RESULTS_TOKEN: ACTIONS_TOKEN },
+      undefined,
+      eachWait
+    );
+    expect(
+      {
+        code: ran.code,
+        stderr: ran.stderr,
+        outcomeUnknown: ran.stdout.includes("write_outcome_unknown"),
+        namesTheCode: ran.stdout.includes(": ACTIONS_ISSUER_UNAVAILABLE: "),
+        withinTheBound: ran.ms !== undefined && ran.ms < SPEC_CHECK_RESULT_BOUND_MS,
+      },
+      ran.stdout
+    ).toEqual({
+      code: 1,
+      stderr: "",
+      outcomeUnknown: false,
+      namesTheCode: true,
+      withinTheBound: true,
+    });
+  }, 90_000);
 
   // The client's deadline is the command's bound: a Dispatch that never answers ends the call at
   // the bound, as a write whose outcome is unknown, since the attempt the bound cut was sent.
@@ -1544,18 +1753,35 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  // The reserve of the one bound is set from the wait of Dispatch's check of a token on the broker,
-  // which the command copies: the copy is held to Go's own constant, so a change of that wait
-  // changes the reserve with it.
-  test("the reserve's copy of Dispatch's token-check wait is Go's introspectTimeout", () => {
-    const go = readFileSync(
-      join(import.meta.dir, "..", "..", "..", "envoy", "internal", "ciphertoken", "introspect.go"),
-      "utf8"
-    );
-    const seconds = /^const introspectTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
-    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
-      DISPATCH_TOKEN_CHECK_WAIT_MS
-    );
+  // The reserve of the one bound is set from the slowest answers Dispatch gives before a handler
+  // runs: its check of a broker's token waiting on the broker, and its verifier reading GitHub's
+  // discovery document and then its key set for the job's own GitHub Actions token. The command
+  // copies each wait, and each copy is held to Go's own constant, so a change of a wait changes the
+  // reserve with it.
+  test("each wait the reserve copies is Go's own constant", () => {
+    const envoy = join(import.meta.dir, "..", "..", "..", "envoy", "internal");
+    const seconds = (file: string, constant: RegExp): number | undefined => {
+      const value = constant.exec(readFileSync(join(envoy, file), "utf8"))?.[1];
+      return value === undefined ? undefined : Number(value) * 1_000;
+    };
+    expect({
+      introspectTimeout: seconds(
+        join("ciphertoken", "introspect.go"),
+        /^const introspectTimeout = (\d+) \* time\.Second$/m
+      ),
+      discoveryAttemptTimeout: seconds(
+        join("oidc", "discovery.go"),
+        /^\tdiscoveryAttemptTimeout[ \t]+=[ \t]+(\d+) \* time\.Second$/m
+      ),
+      DefaultKeysFetchTimeout: seconds(
+        join("oidc", "keys.go"),
+        /^\tDefaultKeysFetchTimeout[ \t]+=[ \t]+(\d+) \* time\.Second$/m
+      ),
+    }).toEqual({
+      introspectTimeout: DISPATCH_TOKEN_CHECK_WAIT_MS,
+      discoveryAttemptTimeout: DISPATCH_ACTIONS_DISCOVERY_WAIT_MS,
+      DefaultKeysFetchTimeout: DISPATCH_ACTIONS_KEYS_WAIT_MS,
+    });
   });
 
   // A job's log is read by its runner, which ends a line at \n and at \r, and reads a workflow

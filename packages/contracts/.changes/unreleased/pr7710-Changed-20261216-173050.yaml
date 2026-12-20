@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The OpenAPI entry of `POST /api/v1/projects/{key}/results` declares its `200` answer, the stored
+  result, for a write of a check whose run, attempt and check run already hold a result of that
+  verdict, beside its `201`.
+time: 2026-12-16T17:30:50Z
+custom:
+  Issue: pr7710

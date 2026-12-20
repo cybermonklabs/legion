@@ -73,7 +73,7 @@ func writeJob(cmd *cobra.Command, dir string, stdout io.Writer, id string, opts 
 	}
 	model := selection.Model{Model: models[i], Stages: []string{stage}}
 	if model.RunsFamilies(opts.Depth) {
-		return refuse("families run in " + selection.FamilyCIRoute)
+		return refuse("families run in no build Job, only in models run at the depth deep with MODELS_JAVA=1")
 	}
 	if model.Depths[opts.Depth].Exhaustive == nil {
 		return refuse("select a Quint model with an exhaustive check at this depth")

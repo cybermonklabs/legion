@@ -41,9 +41,11 @@ import {
 // packages/envoy/scripts/dev-airlock.sh runs two: each behind one `dev-proxy-stands front` for the
 // API ports and another for the proxy ports, a byte relay that hands each new connection to the
 // next broker in turn and carries a CONNECT tunnel as it carries anything else. A job reaches
-// Dispatch the way a job in production does: it holds the proxy placeholder of its run's result
-// grant, which `agent-secrets result-grant` gives the command it runs, and writes to Dispatch's
-// public URL, https://dispatch.ci-results.test, through the proxy front. Whichever broker takes
+// Dispatch the way a job on the broker's path does: it holds the proxy placeholder of its run's
+// result grant, which `agent-secrets result-grant` gives the command it runs, and writes to
+// Dispatch's public URL, https://dispatch.ci-results.test, through the proxy front.
+// .github/actions/dispatch-results takes no such path: it writes with the job's own GitHub Actions
+// token. Whichever broker takes
 // the tunnel reads the grant from the database, mints the run's results token bound to its own
 // key, signs a DPoP proof for that public URL and sends the write to Dispatch's own loopback port,
 // the one private destination of its settings (BROKER_PROXY_PRIVATE_UPSTREAM). No resolver
@@ -63,9 +65,10 @@ const { PATH: SHELL_PATH = "" } = process.env;
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
- *  Dispatch reads at a run's commit to know which job makes a check run. */
-export const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists: a results workflow of its own, the shape a deployment
+ *  whose jobs write their results with a results token lists, and the file Dispatch reads at a
+ *  run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/results.yaml";
 /** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
  *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
  *  that copy (its token's `job_workflow_ref`). */
@@ -273,7 +276,8 @@ export interface CIResultsStack {
    *  broker, and its runner's token endpoint. Its check run is added at the stand-in, so Dispatch
    *  reads the job's name there. */
   jobEnv(run: JobRun): Record<string, string>;
-  /** The argv that runs `argv` under `agent-secrets result-grant`, as a job's step runs it. */
+  /** The argv that runs `argv` under `agent-secrets result-grant`, as a job's step on the broker's
+   *  path runs it. */
   jobCommand(argv: readonly string[]): string[];
   /** The spec files of the commit `sha`: every `.yaml` file directly in `dir`; and the workflow
    *  file of the result entry at `sha`, whose jobs are the probe checks' go-checks and lint. */
@@ -382,8 +386,9 @@ function spawnLogged(
   }
 }
 
-/** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step runs it by:
- *  the one in the directory LEGION_ENVOY_STACK_BIN names, else one built into `bin` here. */
+/** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step on the
+ *  broker's path runs it by: the one in the directory LEGION_ENVOY_STACK_BIN names, else one built
+ *  into `bin` here. */
 async function buildAgentSecrets(bin: string): Promise<string> {
   const prebuilt = prebuiltStackBin(["agent-secrets"]);
   if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");
@@ -820,7 +825,7 @@ function untilInterrupted(): Promise<void> {
 }
 
 /** `--forge-only`: the stand-in's token endpoint, minting a forged token of a push run of this
- *  repository's ci-results.yaml on refs/heads/probe/forge, until Ctrl-C. */
+ *  repository's results.yaml on refs/heads/probe/forge, until Ctrl-C. */
 async function forgeOnly(): Promise<void> {
   const github = startFakeGitHubActions({ issuer: GITHUB_ACTIONS_ISSUER });
   const request = github.addRun({

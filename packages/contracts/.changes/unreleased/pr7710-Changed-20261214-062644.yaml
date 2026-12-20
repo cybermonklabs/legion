@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `dispatch_result` tool's description says what `dispatch result --project` takes as its
+  credential: the value of `DISPATCH_RESULTS_TOKEN` alone, which is the CI job's own GitHub
+  Actions OIDC token that `.github/actions/dispatch-results` asks GitHub for, sent as a Bearer
+  token, or the secrets broker's proxy placeholder that `agent-secrets result-grant` gives, sent as
+  `DPoP <placeholder>` while the airlock proxy puts the run's results token in its place.
+time: 2026-12-14T06:26:44Z
+custom:
+  Issue: pr7710
