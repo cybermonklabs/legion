@@ -85,6 +85,7 @@
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "Cores.Workflow.Faults.PassLosesWitness",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
@@ -9222,6 +9223,16 @@
       "test": "TestLean_Faults_ReleaseForgotten_refutes",
       "valid": "Workflow.Faults.ReleaseForgotten.control",
       "valid_test": "TestLean_Faults_ReleaseForgotten_control"
+    },
+    {
+      "id": "pass-loses-witness",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassLosesWitness",
+      "refutes": "Workflow.settle_soFar",
+      "witness": "Workflow.Faults.PassLosesWitness.refutes",
+      "test": "TestLean_Faults_PassLosesWitness_refutes",
+      "valid": "Workflow.Faults.PassLosesWitness.control",
+      "valid_test": "TestLean_Faults_PassLosesWitness_control"
     },
     {
       "id": "finish-done-unpassed",

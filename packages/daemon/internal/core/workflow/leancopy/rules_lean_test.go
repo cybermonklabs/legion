@@ -763,6 +763,18 @@ func TestLean_Faults_FinishDoneUnpassed_refutes(t *testing.T) {
 	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.refutes")
 }
 
+var faultsPassLosesWitness = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PassLosesWitness",
+	"Workflow.Faults.PassLosesWitness.control",
+	"Workflow.Faults.PassLosesWitness.refutes")
+
+func TestLean_Faults_PassLosesWitness_control(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.control")
+}
+
+func TestLean_Faults_PassLosesWitness_refutes(t *testing.T) {
+	faultsPassLosesWitness.Check(t, "Workflow.Faults.PassLosesWitness.refutes")
+}
+
 var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",
 	"Workflow.Faults.OnMainHolds.control",
 	"Workflow.Faults.OnMainHolds.refutes")

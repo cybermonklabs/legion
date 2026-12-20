@@ -966,6 +966,9 @@ MODULES = {
     "Cores.Workflow.Faults.OweLeavesPlace": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.PassLosesWitness": [
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Faults.PassedHoldEnd": [
         "Cores.Workflow.HeldCompletion",
     ],
@@ -1783,6 +1786,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.OnMainWaitingPasses",
             "Cores.Workflow.Faults.OweLeavesPlace",
+            "Cores.Workflow.Faults.PassLosesWitness",
             "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
             "Cores.Workflow.Faults.ProgressGateUnreadWaits",
             "Cores.Workflow.Faults.ProgressLackingWaits",
