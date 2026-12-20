@@ -1022,6 +1022,43 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
+### Page weight
+
+`bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
+It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
+
+```sh
+bun run build:web -- --manifest --outDir dist-base   # and dist-head, from the other commit
+DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket "$(mktemp -d)/s" -- \
+  bun run measure:page-weight browse dist-base --login <your login> --issue <key> --project <key> \
+    --out "$(mktemp -d)"
+bun run measure:page-weight compare <base run's --out> <head run's --out> --expect expectations.json
+```
+
+`browse` loads each target of `web/scripts/page-weight-targets.json` in a new Chromium context, at 1440 × 900 unless `--width` and `--height` say otherwise.
+A target's path names its data by placeholder (`{issue}`, `{project}`, `{login}`, `{session}`, `{broadcast}`, `{machine}`, `{priority}`, `{document}`), filled from the option of that name; a target whose placeholder has no value is skipped and prints `UNKNOWN <id>: no --<name>`.
+It writes `readings.json`, `js.tsv` and `json.tsv` to `--out`, a new directory under `$TMPDIR` for each run (a new one when `--out` is not given), since the readings hold production's read paths and a run that failed must leave no earlier run's readings for `compare` to judge.
+It exits 2 on a missing `--login`, an `--out` elsewhere or one that already holds files, and an option it does not take.
+Its server on 127.0.0.1 answers only the browser it started: a request for another host gets 403, and so does an `/api/` read without the run's key, which each browser context holds as a cookie; neither is sent to Dispatch.
+A load records the headings of the error boundary its page shows and the errors the page throws.
+`static <outDir>` prints the build's entry, each route's own files and the rest, and `chains <outDir> <module>` the import chain from the entry to each module whose path holds that text (build with `--config web/scripts/page-weight.vite.config.ts`); a text no module of the build holds exits 2.
+
+`compare` prints one line for each target, `page-weight target=<id> js=<base>-><head> (<change>) json=<base>-><head> (<change>) verdict=<PASS|FAIL|UNKNOWN>`, and under it the files and reads only one run has, and each file one run fetched more times than the other, as a reload does: such a target is `UNKNOWN` until both sides are browsed again, each time to a new `--out`, to a pair that fetched each file alike.
+`--expect` names a JSON array of one or more expectations, each an object with `targets` and one or more checks, every one of which must hold: `js_delta` and `json_delta` (`{"min":n,"max":n}`, at least one bound), `absent_files` (a regular expression over each fetched file's name with its hash), `absent_modules`, `absent_reads` (over each read's path with its query) and `read_bytes_max` (`{"path":"<regex>","max":n}`).
+It exits 0 when every expectation holds and 1 when one fails, naming it.
+It exits 2 when it cannot judge: an expectation names a target that is missing from a run, fetched no JavaScript, received no 2xx `/api/` answer, failed to load, showed the error boundary or threw, or was refused a read on a path the base run read with a 2xx answer (the query left out, since a change may add one); a target reloaded in one run; the file holds an unknown key, a check of the wrong shape, an expectation with no check or no expectation; an option it does not take; or any error it did not expect, such as a run directory with no `readings.json`.
+
+`e2e/acceptance/page-weight-rum.sh` reads production RUM for the pages on which people's browsers fetched a named JavaScript file:
+
+```sh
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  FROM=1d e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
+It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
+It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
+`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
+
 ### Check browser timings before rollout
 
 Set all four RUM settings with a supported site.
