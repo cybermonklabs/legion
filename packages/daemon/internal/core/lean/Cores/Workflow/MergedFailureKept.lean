@@ -687,7 +687,7 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
   rw [RoundRules.ite_f (show ¬ ((!ready) = true) by simpa using hRd)]
   rw [RoundRules.ite_f hRd] at hcode
   have hS : (r.read.head != "" && (r.read.task != t.id || r.read.position != t.«at» || r.read.entry != entry.entry ||
-      r.read.entry != r.entry || r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
+      r.read.attempt != t.joinAttempt || r.read.head != r.commit ||
       r.read.inputs != expected)) = true ↔ AttestRules.StaleRead t entry r expected := by
     unfold AttestRules.StaleRead
     simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, or_assoc]
