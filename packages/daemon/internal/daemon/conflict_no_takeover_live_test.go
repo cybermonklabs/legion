@@ -126,8 +126,8 @@ func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 // seed records the issue as seedImplementing does, on an open pull request at the head the tester
 // tests, onto a base that requires ci and a current head, with no CI run recorded for that head.
 // The implementer's phases row is left unwritten, as a daemon that minted no assignment for that
-// phase would leave it, which is why its completion is not held to one (intake.EntryFence,
-// record.EntriesDiffer: either side empty is nothing to compare); the tester's assignment is
+// phase would leave it, which is why its completion is not held to one (rule 8 of the workflow
+// core's report compares entries only where both are above 0); the tester's assignment is
 // minted live, by the start that completion makes. A session holds the issue's architect role on
 // the Envoy stand-in, with no architect claim this daemon supervises, so the stand-in, which
 // refuses a publish to a role no session holds (conflictLive's bootLogged), takes the architect's
@@ -153,11 +153,11 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
-	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s, naming its implement record, then its agent_end: 200", conflictTestedHead)
+	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s, with its implement report, then its agent_end: 200", conflictTestedHead)
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
@@ -283,11 +283,11 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.report("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %s %s, want 200: a conflict refuses no tester's verdict", conflictTestedHead, status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()
-	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, naming its test record, then its agent_end: 200", conflictTestedHead)
+	r.note("drove POST /legion/v1/handoff/complete for the tester at %s from its step 1 turn, with its test report, then its agent_end: 200", conflictTestedHead)
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
 	r.note("read back: %s is in %s, status %s", r.key, moved.Phase, moved.Status)
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))

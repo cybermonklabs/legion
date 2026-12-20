@@ -29,20 +29,22 @@ import (
 
 // upgradeFile is what one boot of the automatic-upgrade proof configures: the project, the
 // addresses the run's own services answer on, the cluster and the worker image of the boot, the
-// ConfigMap holding the pods' model route, and the run's own git server with the CA bundle git
-// trusts for it alone. Every path is absolute.
+// ConfigMap holding the pods' model route, the run's own git server with the CA bundle git
+// trusts for it alone, and the run's secrets broker (kindBroker). Every path is absolute.
 type upgradeFile struct {
-	Dir                                             string
-	Project                                         string
-	StateDir, DSN                                   string
-	Bind, AdvertiseHost                             string
-	Port, WorkerStreamPort                          int
-	DaemonURL, EnvoyURL, DispatchURL                string
-	NatsURLs                                        []string
-	EnvoyTokenFile, OperatorTokenFile, DispatchFile string
-	Instructions                                    string
-	Image, Kubeconfig, Context, RouteConfigMap      string
-	GitBaseURL, GitCAFile                           string
+	Dir                               string
+	Project                           string
+	StateDir, DSN                     string
+	Bind, AdvertiseHost               string
+	Port, WorkerStreamPort            int
+	DaemonURL, EnvoyURL, DispatchURL  string
+	NatsURLs                          []string
+	EnvoyTokenFile, OperatorTokenFile string
+	Instructions                      string
+	Image, Kubeconfig, Context        string
+	RouteConfigMap                    string
+	GitBaseURL, GitCAFile             string
+	Broker                            kindBroker
 }
 
 // The proof's clocks: a pod quiet for a minute is released, a released worker whose phase is open
@@ -60,7 +62,7 @@ const (
 // runs at any point of the run.
 func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 	t.Helper()
-	pod := kindRoutePod("upgrade-route", f.RouteConfigMap)
+	pod := f.Broker.trustedBy(kindRoutePod("upgrade-route", f.RouteConfigMap))
 	file := map[string]any{
 		"project":                     f.Project,
 		"port":                        f.Port,
@@ -74,7 +76,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"envoy_url":                   f.EnvoyURL,
 		"envoy_token_file":            f.EnvoyTokenFile,
 		"dispatch_url":                f.DispatchURL,
-		"dispatch_token_file":         f.DispatchFile,
+		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
 		"controller":                  string(config.ControllerLaunchOperator),
 		"instructions":                f.Instructions,
@@ -103,9 +105,10 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
 			// controller: operator launches no controller pod, so the file sizes the issue pods alone.
-			"resources":    map[string]any{"issue": kindSmallResources},
-			"pod":          pod,
-			"idle_release": map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
+			"resources":     map[string]any{"issue": kindSmallResources},
+			"pod":           pod,
+			"agent_secrets": f.Broker.agentSecrets(),
+			"idle_release":  map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
 		}},
 	}
 	body, err := yaml.Marshal(file)
@@ -135,7 +138,7 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 	caPEM, _ := upgradeCertificates(t, net.IPv4(172, 18, 0, 9))
 	ca := write("origin-ca.pem", string(caPEM))
 	envoyToken, operatorToken := write("envoy-token", "envoy\n"), write("operator-token", "operator\n")
-	dispatchToken, instructions := write("dispatch-token", "dispatch\n"), write("instructions.md", "The proof's instructions.\n")
+	brokerToken, instructions := write("broker-token", "broker\n"), write("instructions.md", "The proof's instructions.\n")
 	kubeconfig := write("kubeconfig", "apiVersion: v1\nkind: Config\n")
 	for _, image := range []string{
 		"ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
@@ -146,15 +149,18 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 			Dir: boot, Project: "UPGRADE", StateDir: filepath.Join(boot, "state"), DSN: "postgres://legion@127.0.0.1:5432/legion",
 			Bind: "0.0.0.0", AdvertiseHost: "172.18.0.9", Port: 18080, WorkerStreamPort: 18081, DaemonURL: "http://172.18.0.9:18080",
 			EnvoyURL: "http://172.18.0.9:18082", DispatchURL: "http://172.18.0.9:18083", NatsURLs: []string{"nats://172.18.0.9:4222"},
-			EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken, DispatchFile: dispatchToken, Instructions: instructions,
+			EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken, Instructions: instructions,
 			Image: image, Kubeconfig: kubeconfig, Context: "kind-upgrade",
 			RouteConfigMap: "automatic-upgrade-route", GitBaseURL: "https://172.18.0.9:18443/git", GitCAFile: ca,
+			Broker: kindBroker{URL: "https://172.18.0.2:30443", TokenFile: brokerToken},
 		}
 		cfg := loadRoleProfileConfig(t, writeUpgradeConfig(t, f))
 		k := cfg.Runtime.Kubernetes
 		switch {
 		case k == nil:
 			t.Fatalf("the file of image %s loads no Kubernetes runtime", image)
+		case !cfg.DispatchTokenBroker || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience != kindBrokerExchangeAudience:
+			t.Errorf("the file of image %s is not on the broker: dispatch_token_broker %t, agent_secrets %+v", image, cfg.DispatchTokenBroker, k.AgentSecrets)
 		case k.Image != image:
 			t.Errorf("the file of image %s loads the image %s", image, k.Image)
 		case k.IdleRelease.IdleMinutes != upgradeIdleMinutes || k.IdleRelease.BackstopMinutes != upgradeBackstopMinutes:
