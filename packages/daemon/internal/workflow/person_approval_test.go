@@ -893,3 +893,122 @@ func TestARepeatedCompletionTellsAnUntoldStoredRoundOnce(t *testing.T) {
 		}
 	}
 }
+
+// storedHeadlessRound is a completed review round that a person's approval stored with no head
+// holds open untold, on the reviewer's row or on a linked pull request, as an earlier release left
+// it: the reviewer completed at the engine's clock, which the returned time holds, and no notice
+// was told.
+func storedHeadlessRound(t *testing.T, linked bool) (*pgxpool.Pool, *Engine, time.Time) {
+	t.Helper()
+	var pool *pgxpool.Pool
+	var engine *Engine
+	if linked {
+		var apply func(string, intake.Fact) intake.Result
+		pool, engine, apply, _ = reviewingWithLink(t)
+		mustTake(t, "a person's approval of the own head", apply("own", personApprovalAt(headOne, time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC))))
+	} else {
+		pool, engine = migratedPool(t), testEngine(config.DesignGateRootIssues, nil)
+		seedReviewOf(t, pool, headOne, "green")
+	}
+	at := engine.now()
+	engine.cfg.Clock = func() time.Time { return at }
+	mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+	dropReviewStuckNotices(t, pool)
+	stored := `update phases set decision = $1::jsonb where issue = 'LEGION-208' and role = 'reviewer'`
+	args := []any{legacyHeadlessApproval}
+	if linked {
+		stored = `update pull_requests set review_decision = $1::jsonb where lower(repo) = lower($2) and number = $3`
+		args = append(args, deployLink.Repo, deployLink.Number)
+	}
+	if tag, err := pool.Exec(t.Context(), stored, args...); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the decision: %v, %d rows", err, tag.RowsAffected())
+	}
+	return pool, engine, at
+}
+
+// A reviewer's completion is judged by the report the step accepted, not by its completion time,
+// which two reports can share (the workflow core's time is milliseconds). Two more completions of a
+// round a person's approval stored with no head holds open untold, the first at the same core time
+// as the stored completion, tell the round once, and a freshly started engine's sweeps tell nothing
+// more. The controls advance the first completion's clock, and store the approval on a linked pull
+// request.
+func TestACompletionAtTheSameCoreTimeTellsAnUntoldStoredRoundOnce(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{false, true} {
+		for _, advance := range []bool{false, true} {
+			name := "on the reviewer's row"
+			if linked {
+				name = "on a linked pull request"
+			}
+			if advance {
+				name += ", the clock advanced"
+			} else {
+				name += ", at the same core time"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				pool, engine, at := storedHeadlessRound(t, linked)
+				firstAt := at
+				if advance {
+					firstAt = at.Add(time.Hour)
+				}
+				engine.cfg.Clock = func() time.Time { return firstAt }
+				first := reviewerCompletesAt(headOne)
+				first.HandoffRecord, first.Summary = "review-second", "second accepted report"
+				mustTake(t, "the second completion", complete(t, pool, engine, "completion-second", first))
+				secondAt := firstAt.Add(time.Minute)
+				engine.cfg.Clock = func() time.Time { return secondAt }
+				second := reviewerCompletesAt(headOne)
+				second.HandoffRecord, second.Summary = "review-third", "third accepted report"
+				mustTake(t, "the third completion", complete(t, pool, engine, "completion-third", second))
+				restarted := testEngine(config.DesignGateRootIssues, nil)
+				restarted.cfg.Clock = func() time.Time { return secondAt.Add(time.Hour) }
+				for _, id := range []string{"sweep-after-1", "sweep-after-2"} {
+					mustTake(t, "a sweep after the completions", applyFacts(t, pool, restarted)(id, intake.EntrySweep{}))
+				}
+				if told := reviewStuckNotices(t, pool); len(told) != 1 || !strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") {
+					t.Errorf("review-stuck notices %+v, want one naming the approval set aside", told)
+				}
+				if at := issuePhase(t, pool); at != phase.Reviewing {
+					t.Errorf("the issue is in %s, want reviewing", at)
+				}
+			})
+		}
+	}
+}
+
+// The engine's settlement of a round the workflow core completed untold, run twice and then the
+// entry sweep in one transaction, tells the round once: the first settlement writes the stored
+// approval back, so the later reads find nothing set aside. A freshly started engine's sweep tells
+// nothing more.
+func TestSettlingASetAsideRoundTwiceAndSweepingTellsOnce(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{false, true} {
+		name := "on the reviewer's row"
+		if linked {
+			name = "on a linked pull request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, at := storedHeadlessRound(t, linked)
+			engine.cfg.Clock = func() time.Time { return at.Add(time.Hour) }
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				for range 2 {
+					if err := engine.SettleSetAsideRound(t.Context(), tx, "LEGION-208", "", false); err != nil {
+						return err
+					}
+				}
+				return engine.expireDeferredReviews(t.Context(), tx)
+			})
+			if told := reviewStuckNotices(t, pool); len(told) != 1 {
+				t.Fatalf("review-stuck notices %+v after the transaction, want one", told)
+			}
+			restarted := testEngine(config.DesignGateRootIssues, nil)
+			restarted.cfg.Clock = func() time.Time { return at.Add(2 * time.Hour) }
+			mustTake(t, "a sweep after a restart", applyFacts(t, pool, restarted)("restart-sweep", intake.EntrySweep{}))
+			if told := reviewStuckNotices(t, pool); len(told) != 1 {
+				t.Errorf("review-stuck notices %+v after a restart's sweep, want still one", told)
+			}
+		})
+	}
+}
