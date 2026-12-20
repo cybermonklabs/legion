@@ -131,6 +131,17 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+// withTopic is frame, an envelope, with its topic replaced by topic.
+func withTopic(t *testing.T, frame []byte, topic string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Topic = topic
+	return []byte(payloadJSON(t, item))
+}
+
 // TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
 // project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
 // Dispatch sends an issue's event to a session by the session's name - the owner route, the
@@ -389,9 +400,11 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // are the session's, its delivery line names the comment and the session, and each of its keys is
 // one such a frame carries. A frame that differs from one of them in any one of those is withheld
 // as a frame the edge cannot place in a project, and one whose event names a project or an issue
-// the token does not list is withheld as of that project; a carried post's attempt to a role, on
-// the role's subject, is withheld as before. Today's direct message and a comment of a listed
-// project's issue still pass.
+// the token does not list is withheld as of that project. On any subject but the session's own -
+// another session's, or a topic of the edge's project, whether its envelope names the session's
+// subject or that topic - such a post is withheld as a frame the edge cannot place in a project;
+// a carried post's attempt to a role, on the role's subject, is withheld as before. Today's direct
+// message and a comment of a listed project's issue still pass.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -477,6 +490,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 
 		{"the post on another session's subject", contracts.LegacyAgentSubject(other), post(nil), unread},
 		{"the post on a topic of the edge project the session follows", "notifications.dispatch.document.PRIV.spec.comment.created", post(nil), unread},
+		{"the post on a topic of the edge project, its envelope naming that topic", "notifications.dispatch.document.PRIV.spec.comment.created",
+			withTopic(t, post(nil), "notifications.dispatch.document.PRIV.spec.comment.created"), unread},
 		{"a post to another session", own, post(payloadSet("direct_session_id", other)), unread},
 		{"a post whose one mention is of another session", own, post(payloadSet("mentions", []model.Mention{{Target: "session:" + other, Delivery: "steer"}})), unread},
 		{"a post with a second mention", own, post(payloadSet("mentions", []model.Mention{
