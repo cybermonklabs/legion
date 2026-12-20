@@ -423,7 +423,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// The token in the URL admitted: its connect, a slow consumer's asynchronous error with the
 		// subscription's subject, the disconnect while the server is stopped, and the reconnect once
 		// it starts again. testnats holds the stopped server's port and refuses each connection
-		// there after accepting it, which nats.go reports to no callback.
+		// there after accepting it, which nats.go since v1.56.0 reports to ReconnectErrCB as a
+		// failed reconnect attempt (doReconnect, nats-io/nats.go#2229).
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
 		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)

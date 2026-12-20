@@ -42,4 +42,4 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database.
   Their `Store.Migrate` implementations are in `internal/dispatch/store/store.go` and `internal/cipher/store/store.go`.
-  A migration that drops, renames or narrows waits a release.
+  A migration that drops, renames or narrows waits a release (`internal/dispatch/store/README.md`, "Rolling releases").
