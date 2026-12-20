@@ -165,6 +165,8 @@ func main() {
 		err = runContinuationCost(os.Args[2:])
 	case "continuation-judge":
 		err = runContinuationJudge(os.Args[2:])
+	case "continuation-filters":
+		err = runContinuationFilters(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
