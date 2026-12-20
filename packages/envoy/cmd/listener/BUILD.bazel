@@ -749,6 +749,9 @@ go_test(
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
+    # The broker rig of delegation_test.go (ciphertest.NewRig) opens the broker's store on
+    # BROKER_TEST_DATABASE_URL, which only this service sets; the listener opens no Dispatch store.
+    services = ["postgres"],  # keep
     # Its inner keeps no args, so the groups (go_test_part's shared) run this one race binary with
     # their own args, compiled and linked once.
     shared_inner = True,  # keep
