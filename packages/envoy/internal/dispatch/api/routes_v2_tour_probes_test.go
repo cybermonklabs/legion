@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,7 +114,9 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 // nothing where it did not; it loses nothing. The same layer ties a broker token's session to the
 // person it names wherever the process holds no memory of that tie (recordSessionToken), so
 // session_owners gains at most wantTie, the request's own session's tie ("<session> <person>",
-// expectedTie), and nothing where wantTie is empty; it loses none.
+// expectedTie), and nothing where wantTie is empty; it loses none. session_owners has no unique
+// key, so the ties are also counted: its row count (the fingerprint's "<count>:<digest>") grows by
+// exactly the ties added, and a second copy of a tie it held already is a fault.
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {
@@ -149,6 +152,14 @@ func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsA
 	case len(tied) > 1 || (len(tied) == 1 && tied[0] != wantTie):
 		problems = append(problems, fmt.Sprintf("added %v to session_owners, want at most this request's session's tie %q", tied, wantTie))
 	}
+	rowsBefore, beforeRead := fingerprintRows(before["session_owners"])
+	rowsAfter, afterRead := fingerprintRows(after["session_owners"])
+	switch {
+	case !beforeRead || !afterRead:
+		problems = append(problems, fmt.Sprintf("could not read session_owners' row count from the fingerprints %q and %q", before["session_owners"], after["session_owners"]))
+	case rowsAfter-rowsBefore != len(tied):
+		problems = append(problems, fmt.Sprintf("session_owners went from %d to %d rows for %d new ties %v: a row repeats a tie it held already", rowsBefore, rowsAfter, len(tied), tied))
+	}
 	switch {
 	case carried && (len(added) != 1 || added[0] != proof):
 		problems = append(problems, fmt.Sprintf("added %v to dpop_proofs, want exactly this request's proof %+v", added, proof))
@@ -156,6 +167,17 @@ func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsA
 		problems = append(problems, fmt.Sprintf("added %v to dpop_proofs for a request that carried no proof", added))
 	}
 	return problems
+}
+
+// fingerprintRows is the row count of one table's fingerprint ("<count>:<digest>",
+// databaseFingerprint), and false when it holds none.
+func fingerprintRows(fingerprint string) (int, bool) {
+	count, _, found := strings.Cut(fingerprint, ":")
+	if !found {
+		return 0, false
+	}
+	rows, err := strconv.Atoi(count)
+	return rows, err == nil
 }
 
 func refusalRecorder(status int, code, text string) *httptest.ResponseRecorder {
@@ -190,10 +212,10 @@ func TestProjectScopedMissingProbeCatchesAnAnswerThatTellsKeysApart(t *testing.T
 // The undeclared-key probe of a refused write passes only where nothing but this request's proof,
 // and its own session's tie, was written. The planted faults are a handler write on the refused
 // path, a second proof, a proof for a request that carried none, this request's proof missing, two
-// ties, another session's tie, a tie for a request whose token ties no session, and a removed tie.
+// ties, another session's tie, a tie for a request whose token ties no session, a removed tie, and
+// a second copy of a tie session_owners held already.
 func TestRefusedWriteProbeAllowsOnlyThisRequestsProof(t *testing.T) {
 	t.Parallel()
-	before := map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "0:"}
 	proof := dpopProof{JTI: "j-1", HTU: "https://example.com/api/v2/projects/A/legion-outages"}
 	none := map[dpopProof]bool{}
 	only := map[dpopProof]bool{proof: true}
@@ -201,27 +223,35 @@ func TestRefusedWriteProbeAllowsOnlyThisRequestsProof(t *testing.T) {
 	noTie := map[string]bool{}
 	oneTie := map[string]bool{wantTie: true}
 	for _, tc := range []struct {
-		name         string
-		after        map[string]string
-		proofs       map[dpopProof]bool
-		ownersBefore map[string]bool
-		ownersAfter  map[string]bool
-		carried      bool
-		wantTie      string
-		want         bool
+		name string
+		// ownersRowsBefore is session_owners' fingerprint before the request, "0:" where empty.
+		ownersRowsBefore string
+		after            map[string]string
+		proofs           map[dpopProof]bool
+		ownersBefore     map[string]bool
+		ownersAfter      map[string]bool
+		carried          bool
+		wantTie          string
+		want             bool
 	}{
-		{"this request's proof alone", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, true},
-		{"this request's proof and its session's tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, wantTie, true},
-		{"no proof for a request that carried none", before, none, noTie, noTie, false, "", true},
-		{"a handler write on the refused path", map[string]string{"issues": "1:x", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, false},
-		{"a second proof", map[string]string{"issues": "0:", "dpop_proofs": "2:x", "session_owners": "0:"}, map[dpopProof]bool{proof: true, {JTI: "j-2", HTU: proof.HTU}: true}, noTie, noTie, true, wantTie, false},
-		{"a proof for a request that carried none", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, false, "", false},
-		{"this request's proof missing", before, none, noTie, noTie, true, wantTie, false},
-		{"two ties", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "2:x"}, only, noTie, map[string]bool{wantTie: true, "ses-2 bob": true}, true, wantTie, false},
-		{"another session's tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, map[string]bool{"ses-2 bob": true}, true, wantTie, false},
-		{"a tie for a request whose token ties no session", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, "", false},
-		{"a removed tie", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, oneTie, noTie, true, wantTie, false},
+		{"this request's proof alone", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, true},
+		{"this request's proof and its session's tie", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, wantTie, true},
+		{"its session's tie held already, and no row added", "1:x", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, oneTie, oneTie, true, wantTie, true},
+		{"no proof for a request that carried none", "", map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "0:"}, none, noTie, noTie, false, "", true},
+		{"a handler write on the refused path", "", map[string]string{"issues": "1:x", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, true, wantTie, false},
+		{"a second proof", "", map[string]string{"issues": "0:", "dpop_proofs": "2:x", "session_owners": "0:"}, map[dpopProof]bool{proof: true, {JTI: "j-2", HTU: proof.HTU}: true}, noTie, noTie, true, wantTie, false},
+		{"a proof for a request that carried none", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, noTie, noTie, false, "", false},
+		{"this request's proof missing", "", map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "0:"}, none, noTie, noTie, true, wantTie, false},
+		{"two ties", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "2:x"}, only, noTie, map[string]bool{wantTie: true, "ses-2 bob": true}, true, wantTie, false},
+		{"another session's tie", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, map[string]bool{"ses-2 bob": true}, true, wantTie, false},
+		{"a tie for a request whose token ties no session", "", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "1:x"}, only, noTie, oneTie, true, "", false},
+		{"a removed tie", "1:x", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "0:"}, only, oneTie, noTie, true, wantTie, false},
+		{"a second copy of a tie held already", "1:x", map[string]string{"issues": "0:", "dpop_proofs": "1:x", "session_owners": "2:y"}, only, oneTie, oneTie, true, wantTie, false},
 	} {
+		before := map[string]string{"issues": "0:", "dpop_proofs": "0:", "session_owners": "0:"}
+		if tc.ownersRowsBefore != "" {
+			before["session_owners"] = tc.ownersRowsBefore
+		}
 		problems := refusedWriteProblems(before, tc.after, none, tc.proofs, tc.ownersBefore, tc.ownersAfter, proof, tc.carried, tc.wantTie)
 		if (len(problems) == 0) != tc.want {
 			t.Errorf("%s: problems %v, want passing=%t", tc.name, problems, tc.want)
