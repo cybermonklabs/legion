@@ -248,7 +248,7 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 
 func TestTheDocumentBlockFirstVersionIndexIsBuiltConcurrently(t *testing.T) {
 	t.Parallel()
-	const version = 20261203152123
+	const version = 20261220085823
 	var found bool
 	for _, migration := range shippedMigrations(t) {
 		if migration.Version != version {
