@@ -111,8 +111,8 @@ type Profile struct {
 	block     *ProxyBlock
 }
 
-// GitHubBlock is a GitHub App profile's scope: its installations, repositories and permissions,
-// or the operations the proxy admits for the App's own token.
+// GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
+// repositories it is cut to, and the permissions it asks GitHub for.
 type GitHubBlock struct {
 	// Accounts are GitHub logins, lowercased, as GitHub compares them, and sorted.
 	Accounts []string `json:"accounts"`
@@ -124,9 +124,6 @@ type GitHubBlock struct {
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
-	// Operations selects githubname.OperationsWebhookDeliveries for an app value in place of
-	// the default GET and HEAD scope under /app. Empty keeps that default.
-	Operations string `json:"operations,omitempty"`
 	// project is github.repositories written as RepositoriesProject (ProjectRepositories).
 	project bool
 }
@@ -443,7 +440,7 @@ func (b *GitHubBlock) read() *GitHubBlock {
 	if b == nil {
 		return nil
 	}
-	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), Operations: b.Operations, project: b.project}
+	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), project: b.project}
 	for _, account := range b.Accounts {
 		read.Accounts = append(read.Accounts, loginOrAsWritten(account))
 	}
@@ -749,14 +746,6 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 		}
 	default:
 		return refuse("github.value", fmt.Sprintf("%q is none of %s, %s and %s", b.Value, githubname.ValueInstallations, githubname.ValueToken, githubname.ValueApp))
-	}
-	if b.Operations != "" {
-		if b.Operations != githubname.OperationsWebhookDeliveries {
-			return refuse("github.operations", fmt.Sprintf("%q is unknown: the only selector is %s", b.Operations, githubname.OperationsWebhookDeliveries))
-		}
-		if b.Value != githubname.ValueApp {
-			return refuse("github.operations", "requires github.value app")
-		}
 	}
 	return nil
 }
