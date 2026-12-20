@@ -1,0 +1,15 @@
+# proxy-keyed-bodyless-done-resent: a done attempt whose answer had no body (a dispatch's 204) is taken
+# as closed, so the same write run again after a copy of that answer failed is sent a second time.
+# must fail: TestBodylessAnswerIsReplayedNotResent
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -221,7 +221,7 @@
+ 		}
+ 		switch open.State {
+ 		case store.GitHubWriteDone, store.GitHubWriteRefused:
+-			if open.AnswerStatus == 0 {
++			if open.AnswerStatus == 0 || len(open.AnswerBody) == 0 { // MUTANT: a done attempt of no body is taken as closed, and the write sent again.
+ 				// Closed with no answer: its send never left the proxy, so it made nothing,
+ 				// and this write is a new attempt.
+ 				continue
