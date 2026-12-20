@@ -599,9 +599,7 @@ const MigrationLockTimeout = 500 * time.Millisecond
 // migrationLocking is the lock discipline a migration run applies under: locking, with
 // MigrationLockTimeout as its Timeout where locking's is zero, as in every Store Open returns.
 func (s *Store) migrationLocking() pgmigrate.Locking {
-	locking := s.locking
-	locking.Timeout = cmp.Or(locking.Timeout, MigrationLockTimeout)
-	return locking
+	return s.locking
 }
 
 // migrationSchema is the schema Dispatch's migrations are written for. The owner-lock migration
