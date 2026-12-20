@@ -62,7 +62,6 @@ instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instanc
 instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
 
 instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; infer_instance
-instance (s : State) : Decidable (Kept s) := decidable_of_iff (PassReadHead s) ⟨fun h => ⟨h⟩, fun h => h.1⟩
 
 /-! ## Deciding the stall's configurations (`ProgressClose.lean`) -/
 
@@ -763,7 +762,8 @@ theorem readmit_start_stalls :
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
   refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
-    kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
+    kept_empty rfl (by decide +kernel), ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR,
+    fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 
 /-! ## A re-admission that ends a wait for an agent (row: p-guarantee-reach PR-9) -/

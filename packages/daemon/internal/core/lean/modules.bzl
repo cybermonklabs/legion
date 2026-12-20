@@ -602,6 +602,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
+        "Cores.Workflow.LoadedKept",
         "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
@@ -753,6 +754,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
@@ -1199,6 +1201,11 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.LoadedKept": [
+        "Cores.Workflow.DoneKept",
+        "Cores.Workflow.LoadedPlan",
+        "Cores.Workflow.ProgressPassHead",
+    ],
     "Cores.Workflow.LoadedPlan": [
         "Cores.Workflow.Types",
     ],
@@ -1375,6 +1382,7 @@ MODULES = {
         "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressKept": [
+        "Cores.Workflow.LoadedKept",
         "Cores.Workflow.ProgressPassHead",
     ],
     "Cores.Workflow.ProgressPassHead": [

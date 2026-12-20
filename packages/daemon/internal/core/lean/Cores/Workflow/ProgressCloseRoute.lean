@@ -147,7 +147,7 @@ theorem two_tasks {s : State} {P : Task → Prop} (hl : s.tasks = [s.tasks.getD 
 
 theorem r0_inv : Inv r0 := by inv_dec rank
 
-theorem r0_kept : Kept r0 := kept_empty rfl
+theorem r0_kept : Kept r0 := kept_empty rfl (by decide +kernel)
 
 /-- `c`'s reviewer's report is owed (M3). -/
 theorem r0_report (reaches : Notice → Prop) : NextMove reaches r0 (r0.tasks.getD 1 default) :=

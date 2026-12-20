@@ -1086,6 +1086,23 @@ func TestLean_Progress_kept_empty(t *testing.T) {
 	progressModProgressKept.Check(t, "Workflow.Progress.kept_empty")
 }
 
+var progressModLoadedKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.LoadedKept",
+	"Workflow.Completions.step_completionsCompleted",
+	"Workflow.Progress.step_distinctTasks",
+	"Workflow.Progress.step_implementerSteps")
+
+func TestLean_Completions_step_completionsCompleted(t *testing.T) {
+	progressModLoadedKept.Check(t, "Workflow.Completions.step_completionsCompleted")
+}
+
+func TestLean_Progress_step_distinctTasks(t *testing.T) {
+	progressModLoadedKept.Check(t, "Workflow.Progress.step_distinctTasks")
+}
+
+func TestLean_Progress_step_implementerSteps(t *testing.T) {
+	progressModLoadedKept.Check(t, "Workflow.Progress.step_implementerSteps")
+}
+
 var progressModProgressPassHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPassHead",
 	"Workflow.PassHead.step_passReadHead",
 	"Workflow.Progress.not_noReadHead",

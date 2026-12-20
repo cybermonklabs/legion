@@ -490,8 +490,8 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
 
 theorem b1_inv : Inv b1 := by inv_dec rank
 
-/-- `b1` has no evidence, so it keeps `Kept`. -/
-theorem b1_kept : Progress.Kept b1 := Progress.kept_empty rfl
+/-- `b1` has no evidence, and its tasks and rows meet the loader's contracts, so it keeps `Kept`. -/
+theorem b1_kept : Progress.Kept b1 := Progress.kept_empty rfl (by decide +kernel)
 
 /-- Before the first fact `c` has a next move: its reviewer's report is owed (M3). -/
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=
