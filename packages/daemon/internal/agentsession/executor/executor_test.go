@@ -41,6 +41,9 @@ type rig struct {
 	epoch int64
 	user  *toolwrap.Identity
 	e     *Executor
+	// logs, when set, receives the lines the executor logs, beside the test's own log, while its
+	// buffer has room.
+	logs chan string
 }
 
 func newRig(t *testing.T) *rig {
@@ -61,10 +64,17 @@ func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 // under the legion-toolwrap binary TestMain resolved.
 func (r *rig) open() *Executor {
 	r.t.Helper()
+	logf := func(format string, args ...any) {
+		r.t.Logf(format, args...)
+		select {
+		case r.logs <- fmt.Sprintf(format, args...):
+		default:
+		}
+	}
 	e, err := New(Config{
 		ID: "executor-test", Dir: r.dir, Workdir: r.work, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
-		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: r.t.Logf,
+		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: logf,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -270,19 +280,69 @@ func TestToolsRunUnderTheLegionToolwrapBinary(t *testing.T) {
 	}
 }
 
-// With no Toolwrap set, the executor takes legion-toolwrap from beside its own executable, and
-// refuses to open where that file is missing, naming the path it looked for.
+// With no Toolwrap set, the executor takes legion-toolwrap from beside its own executable: found
+// there, it is the supervisor; missing, New refuses to open and names the path it looked for.
 func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 	t.Parallel()
+	bin := t.TempDir()
+	beside := toolwrapBeside(filepath.Join(bin, "legion"))
+	if beside != filepath.Join(bin, ToolwrapName) {
+		t.Fatalf("beside %s/legion is %s, want %s", bin, beside, filepath.Join(bin, ToolwrapName))
+	}
+	if err := supervisorPresent(beside); err == nil || !strings.Contains(err.Error(), beside) {
+		t.Fatalf("with no %s in %s: %v, want a refusal naming it", ToolwrapName, bin, err)
+	}
+	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisorPresent(beside); err != nil {
+		t.Fatalf("with %s in %s: %v, want it taken", ToolwrapName, bin, err)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(filepath.Dir(self), ToolwrapName)
+	want := toolwrapBeside(self)
 	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
 	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("New with no Toolwrap answered %v, want a refusal naming %s", err, want)
+		t.Fatalf("New with no Toolwrap, beside a test binary with no %s, answered %v; want a refusal naming %s", ToolwrapName, err, want)
 	}
+}
+
+// What toolwrap writes to its stderr log, its own failures, reaches the executor's log before the
+// call's files go.
+func TestToolwrapsStderrReachesTheExecutorsLog(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	_ = r.e.Close()
+	r.logs = make(chan string, 64)
+	r.e = r.open()
+	r.run("noisy", waitForGo)
+	if err := os.WriteFile(logPath(r.dir, r.sid, "noisy"), []byte("toolwrap: wait: injected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.result("noisy")
+	want := fmt.Sprintf("executor: toolwrap of %s/noisy wrote: toolwrap: wait: injected", r.sid)
+	var seen []string
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		for {
+			select {
+			case line := <-r.logs:
+				seen = append(seen, line)
+				if line == want {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	}) {
+		t.Fatalf("the executor logged %q, want a line %q", seen, want)
+	}
+	testwait.Eventually(t, "the call's files to go", func() bool { return !fileExists(logPath(r.dir, r.sid, "noisy")) })
 }
 
 // A record goes once the log holds its call's result, so the executor's directory, which New reads

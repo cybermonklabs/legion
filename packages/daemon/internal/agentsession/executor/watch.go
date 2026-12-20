@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -253,6 +254,10 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	}
 	s := o.e.session(o.sid)
 	defer s.mu.Unlock()
+	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
+	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
+		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
+	}
 	o.e.removeCall(o.sid, o.call)
 	return nil
 }
