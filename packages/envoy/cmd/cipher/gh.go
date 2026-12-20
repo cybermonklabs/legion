@@ -31,6 +31,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 const (
@@ -1019,13 +1021,20 @@ func runGhChild(path, realGh string, words, env []string, retry bool, stdout, st
 
 // runGhOnce runs gh once with this process's stdin, out and errs, handing it each signal of
 // signals until it ends, and answers how it ended. It waits for gh's output no more than
-// childWaitDelay once gh has ended, for a process gh left that holds it open.
+// childWaitDelay once gh has ended, for a process gh left that holds it open. On Linux gh gets
+// the parent-death signal (procgroup.EndWithParent), so a step killed outright, which forwards
+// nothing, leaves no gh holding the grant's placeholder. The kernel sends that signal when the
+// thread that started gh ends, not this process, so this runs on one OS thread from before gh
+// starts until gh has been reaped, as runChild does: the Go runtime ends a thread only when a
+// goroutine locked to it returns locked.
 func runGhOnce(path, realGh string, words, env []string, signals <-chan os.Signal, out, errs io.Writer) (*os.ProcessState, error) {
 	cmd := exec.Command(path, words...)
 	cmd.Args[0] = realGh
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, os.Stdin, out, errs
 	cmd.WaitDelay = childWaitDelay
-	ghChildDies(cmd)
+	procgroup.EndWithParent(cmd)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

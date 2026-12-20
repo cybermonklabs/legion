@@ -54,8 +54,6 @@ go_library(
         "enroll.go",
         "files.go",
         "gh.go",
-        "gh_child_linux.go",
-        "gh_child_other.go",
         "gh_jj.go",
         "gh_lock_other.go",
         "gh_lock_unix.go",
