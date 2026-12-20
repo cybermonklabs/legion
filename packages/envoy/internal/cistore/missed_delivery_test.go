@@ -3,6 +3,7 @@ package cistore
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,7 +307,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 	})
 
-	t.Run("j attempt 1's completion stands while attempt 2's is missing, then need 2's answer", func(t *testing.T) {
+	t.Run("j attempt 1's completion stands while attempt 2's is missing, then the suite's repair answer", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(10)
 		const suite = "10001"
 		r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
@@ -325,7 +326,7 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		r.wantHeld(h, heldSuiteRunning)
 		r.answer(completedSuite(h, suite, 45, "2026-11-19T16:11:00Z"))
 		if got := r.settle(h); got != 1 {
-			t.Fatalf("need 2's answer completed attempt 2 with its 45 runs placed: %d settlements, want 1", got)
+			t.Fatalf("the suite's repair answer completed attempt 2 with its 45 runs placed: %d settlements, want 1", got)
 		}
 	})
 
@@ -355,8 +356,8 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 		r.job(h, 200, 2)
 		r.job(h, 201, 2)
-		if keys := bucketKeys(t, r.store); len(keys) != 0 {
-			t.Fatalf("a job's delivery made records %v, want none", keys)
+		if keys := bucketKeys(t, r.store); !slices.Equal(keys, []string{pendingJobsKey(h.owner, h.repo, h.sha)}) {
+			t.Fatalf("a job's delivery made keys %v, want the commit's pending entry alone and no record", keys)
 		}
 		rerun(r, h, "11001")
 		r.record(secondA(h, "11001"), secondB(h, "11001"))
@@ -368,23 +369,21 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 	})
 
-	t.Run("l a re-run job all of whose deliveries came before the record, then the listing", func(t *testing.T) {
+	t.Run("l a re-run job all of whose deliveries came before the record is placed by its pending note", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(12)
 		if err := r.store.WaitForCacheReady(t.Context()); err != nil {
 			t.Fatalf("cache: %v", err)
 		}
 		r.job(h, 201, 2)
+		if keys := bucketKeys(t, r.store); !slices.Equal(keys, []string{pendingJobsKey(h.owner, h.repo, h.sha)}) {
+			t.Fatalf("a job's delivery before the record left keys %v, want the commit's pending entry alone", keys)
+		}
 		rerun(r, h, "12001")
 		r.record(secondA(h, "12001"), secondB(h, "12001"))
 		r.job(h, 200, 2)
 		r.record(completedSuite(h, "12001", 2, "2026-11-19T16:07:00Z"))
-		if got := r.settle(h); got != 0 {
-			t.Fatalf("run 201 is placed by no delivery the record took: %d settlements, want none", got)
-		}
-		r.wantHeld(h, heldSuiteShort)
-		r.listing(2, secondA(h, "12001"), secondB(h, "12001"))
 		if got := r.settle(h); got != 1 {
-			t.Fatalf("the listing placed run 201: %d settlements, want 1", got)
+			t.Fatalf("run 201 placed by the pending note its record took in: %d settlements, want 1", got)
 		}
 	})
 
@@ -461,7 +460,7 @@ func rerunNote(r *missedRig, h head) {
 // A head whose GitHub Actions suite GitHub never completes stays held: its run names a suite the
 // record never holds, since GitHub sends a suite's completion alone to every App. The hold lasts
 // until the bucket's MaxAge expires the record, and then ends: the copy drops the row, so no pass
-// holds, logs or settles the head (D21's liveness bound). The store's MaxAge is set to a
+// holds, logs or settles the head (the bound the record's lifetime sets). The store's MaxAge is set to a
 // millisecond once the head is held, as the expiry sweep sets it from the bucket's status.
 func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(30)

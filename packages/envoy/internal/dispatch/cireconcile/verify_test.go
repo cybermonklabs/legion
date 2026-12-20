@@ -565,13 +565,11 @@ func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(
 	}
 }
 
-// Another App's check suite that has not completed holds the verify answer. The rows of a GitHub
-// Actions suite GitHub leaves in_progress after its runs complete are gone with INFRA-3663's W2-EL:
-// its listener holds such a head as "run's suite missing" (cistore's suitesWhole), is never ready to
-// settle, and writes no verify request for it, so this harness, which drives the listener, cannot
-// reach the verify loop's answer past such a suite. That code is unchanged and goes with the verify
-// loop.
-func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet(t *testing.T) {
+// A verify read held by another App's open suite names that suite and the reason on its held line,
+// and answers past no suite. The listener writes no verify request for a head whose GitHub Actions
+// run names a suite its record lacks, so no row here leaves an Actions suite open: the verify loop's
+// answer past such a suite is reached only from a listener of an earlier release.
+func TestAVerifyReadHeldByAnotherAppsSuiteNamesIt(t *testing.T) {
 	t.Parallel()
 	const answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
 	readAt := harnessStart

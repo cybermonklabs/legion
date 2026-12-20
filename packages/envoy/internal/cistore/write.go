@@ -148,6 +148,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
+		if rev == 0 {
+			// A record made now takes the attempts of re-run jobs whose deliveries came before it
+			// (notePending).
+			s.takePendingJobs(ctx, kv, &st)
+		}
 		checks = len(st.Checks)
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		// bounded is what a write past a bound writes in the batch's place, and the zero

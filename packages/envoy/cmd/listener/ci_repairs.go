@@ -15,12 +15,14 @@ import (
 )
 
 // ciRepairsPull is how many answers one pull of the repairs durable takes at most, ciRepairsWait
-// how long the pull waits for them, and ciRepairsRetry the pause after a bind or a pull that failed
-// and the delay after which an answer handed back is delivered again.
+// how long the pull waits for them, ciRepairsRetry the pause after a bind or a pull that failed and
+// the delay after which an answer handed back is delivered again, and ciRepairsDeniedRetry the
+// pause after a bind NATS denied.
 const (
-	ciRepairsPull  = 100
-	ciRepairsWait  = 5 * time.Second
-	ciRepairsRetry = 10 * time.Second
+	ciRepairsPull        = 100
+	ciRepairsWait        = 5 * time.Second
+	ciRepairsRetry       = 10 * time.Second
+	ciRepairsDeniedRetry = time.Minute
 )
 
 // ciRepairsClient is what the fold binds and pulls the repairs durable through: the listener's main
@@ -36,6 +38,7 @@ type ciRepairsClient interface {
 type ciRepairsStore interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
+	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) (int, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) error
 	NoteJobAttempt(context.Context, contracts.JobAttempt) error
 }
@@ -47,7 +50,8 @@ type ciRepairsStore interface {
 // request folds (cistore.Store.RecordHeld), by the webhook route's own rules: a check run whatever
 // its state, placed in the attempt the answer names (contracts.CIObservation.RunAttempt), one the
 // verdict rule leaves out kept as a dropped run of its suite, a check suite only once it completed
-// and only of an App that can hold a head, and a commit status answer's newest status
+// and only of an App that can hold a head, a workflow run what it says of its check suite
+// (cistore.Store.RecordSuiteEventHeld), and a commit status answer's newest status
 // (contracts.DecodeStatusListAnswer) only in a state the record keeps (foldStatuses). It makes no
 // record and rebuilds none: a commit the store holds no record of takes no answer.
 //
@@ -81,15 +85,17 @@ func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairs
 // run binds the durable and pulls from it until ctx ends. A bind or a pull that fails is tried
 // again after the fold's retry pause, the durable bound afresh, since a failed pull can be one of a
 // durable deleted under it, which the bind creates again. A bind NATS denies (bus.ErrPublishDenied)
-// ends the fold with one ERROR line: the listener's user holds no grant of the durable, and no try
-// changes that until a release of the grant does.
+// logs ERROR and is tried again after ciRepairsDeniedRetry: the listener's user holds no grant of
+// the durable, and a hub that gains the grant gives it to the connected user without a restart.
 func (r *ciRepairs) run(ctx context.Context) {
 	for ctx.Err() == nil {
+		pause := r.retry
 		err := r.bind(ctx)
 		switch {
 		case errors.Is(err, bus.ErrPublishDenied):
-			r.logger.Error("listener ci repairs: NATS denies the durable's calls to the listener's user; Dispatch's repair answers are not folded", "durable", bus.ListenerCIRepairsDurable, "error", err)
-			return
+			pause = ciRepairsDeniedRetry
+			r.logger.Error("listener ci repairs: NATS denies the durable's calls to the listener's user; Dispatch's repair answers are not folded",
+				"durable", bus.ListenerCIRepairsDurable, "retry_in", pause, "error", err)
 		case err != nil:
 			if ctx.Err() == nil {
 				r.logger.Warn("listener ci repairs: the durable was not bound; it is tried again", "durable", bus.ListenerCIRepairsDurable, "retry_in", r.retry, "error", err)
@@ -99,7 +105,7 @@ func (r *ciRepairs) run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(r.retry):
+		case <-time.After(pause):
 		}
 	}
 }
@@ -218,13 +224,26 @@ func (r *ciRepairs) fold(ctx context.Context, data []byte) bool {
 			return true
 		}
 		return r.foldStatuses(ctx, &answer, owner, repo, list.Statuses)
+	case contracts.GithubWorkflowRun:
+		var run map[string]any
+		if err := json.Unmarshal(answer.Body, &run); err != nil {
+			r.unread("the body does not decode", &answer, err)
+			return true
+		}
+		observation, ok := contracts.GithubWorkflowRunObservation(owner, repo, run)
+		if !ok {
+			r.unread("the body names nothing the record keeps", &answer, nil)
+			return true
+		}
+		records, err := r.store.RecordSuiteEventHeld(ctx, observation)
+		return r.written(&answer, records, err)
 	}
 	r.unread("the listener folds no answer of this kind", &answer, nil)
 	return true
 }
 
 // foldStatuses folds the newest status of a status answer of the commit answer names, the first of
-// statuses, which the answer lists newest first (plan v12.6, D7 need 5): written by recordStatus's
+// statuses, which the answer lists newest first: written by recordStatus's
 // rules where its state is one the record keeps, and not written where it is pending, as the
 // record keeps terminal statuses alone. An older status of the list is never folded, so a context
 // whose newest status is pending keeps what the record held.

@@ -451,11 +451,11 @@ type heads struct {
 // the head commit and suite id of the current head, a new one every `every` check runs, as a busy
 // repository's pushes give, with each pull request the body names on that head too. Without it
 // every check run the replay sends would be one run on one head, which no repository sends. With
-// jobs set, a workflow_job body takes the current head and the id 95,000,000,000 + the jobs
-// completed before it, so a job's queued and in-progress bodies share the id of the completed body
-// that ends it, and the listener holds a record of the head each job names (W2-EL's Step 4b
-// measures the job attempts it writes onto those records). Any other delivery, or every 0, is
-// returned as it is.
+// jobs set, a workflow_job body takes the head of the last check run sent, the id 95,000,000,000 +
+// the jobs completed before it, so a job's queued and in-progress bodies share the id of the
+// completed body that ends it, and the attempt 2: the listener holds a record of the head each job
+// names, and notes the attempt of a re-run's job alone, so every job is sent as a re-run's, the most
+// notes a delivery rate can give. Any other delivery, or every 0, is returned as it is.
 func (h *heads) vary(d delivery) (delivery, error) {
 	if h.every <= 0 {
 		return d, nil
@@ -506,16 +506,17 @@ func headSHA(head int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// varyJob gives a workflow_job body the head of the check runs sent so far and the id of its job
-// (vary).
+// varyJob gives a workflow_job body the head of the last check run sent, the id of its job, and the
+// attempt 2 (vary).
 func (h *heads) varyJob(d delivery) (delivery, error) {
 	return rewriteObject(d, func(body, object map[string]any) {
 		job := h.completedJobs.Load()
 		if body["action"] == "completed" {
 			job = h.completedJobs.Add(1) - 1
 		}
-		object["head_sha"] = headSHA(h.checkRuns.Load() / h.every)
+		object["head_sha"] = headSHA(max(h.checkRuns.Load()-1, 0) / h.every)
 		object["id"] = json.Number(strconv.FormatInt(95_000_000_000+job, 10))
+		object["run_attempt"] = json.Number("2")
 	})
 }
 

@@ -83,6 +83,7 @@ func (r *statesProof) missedDeliveryRow() {
 		if settled := r.bus.settlementsOf(pull.number, from); len(settled) > 0 {
 			r.fail("short-held", "the listener published %d settlements of #%d while its suite held 2 of its 3 runs, the first at %s",
 				len(settled), pull.number, settled[0].at.UTC().Format(time.RFC3339Nano))
+			return
 		}
 		time.Sleep(time.Second)
 	}

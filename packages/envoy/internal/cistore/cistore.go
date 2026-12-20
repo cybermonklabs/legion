@@ -1546,16 +1546,17 @@ func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
-// (decodeRecord), and whether it leaves one. A retired head record, and a state stored under a key
-// other than the one its identity builds, are not kept: the summary loop addresses a record by the
-// key its identity builds, so a record stored under any other key could never be claimed, and it
-// waits out its TTL uncached. It is exported for a reader of the bucket's watch in another
-// package, which reads each put as the listener's own copy reads it.
+// (decodeRecord), and whether it leaves one. A retired head record, a commit's pending job attempts
+// (pendingJobsKind), and a state stored under a key other than the one its identity builds, are
+// not kept: the summary loop addresses a record by the key its identity builds, so a record stored
+// under any other key could never be claimed, and it waits out its TTL uncached. It is exported
+// for a reader of the bucket's watch in another package, which reads each put as the listener's
+// own copy reads it.
 func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	var marker struct {
 		Kind string `json:"kind"`
 	}
-	if err := json.Unmarshal(entry.Value, &marker); err == nil && marker.Kind == retiredHeadKind {
+	if err := json.Unmarshal(entry.Value, &marker); err == nil && (marker.Kind == retiredHeadKind || marker.Kind == pendingJobsKind) {
 		return State{}, false, nil
 	}
 	var st State

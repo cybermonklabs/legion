@@ -388,7 +388,7 @@ if [ "$SMOKE" = 1 ]; then
   exit 0
 fi
 
-# W2-EL's Step 4b (--kv-writes): the rates file's 1x and 10x phases at the durations it gives, the CI
+# The KV-write run (--kv-writes): the rates file's 1x and 10x phases at the durations it gives, the CI
 # state bucket's writes sampled every 5 seconds beside the rest, then the report (README.md, "The
 # KV-write run") and no rebind.
 if [ "$KV" = 1 ]; then

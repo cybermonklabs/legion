@@ -301,10 +301,12 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	}
 }
 
-// With jobs_on_heads, a workflow_job body takes the head of the check runs sent so far and the id
-// of its job, 95,000,000,000 + the jobs completed before it: a queued or in-progress body takes the
-// id of the job its next completed body ends, and a completed body ends that job. Its other numbers
-// keep their digits. Without jobs_on_heads it is sent as it was (TestVaryGivesCheckRunsPairsAndHeads).
+// With jobs_on_heads, a workflow_job body takes the head of the last check run sent, the id of its
+// job, 95,000,000,000 + the jobs completed before it, and the attempt 2: a queued or in-progress
+// body takes the id of the job its next completed body ends, and a completed body ends that job. At
+// a head's boundary, every check run sent so far a multiple of heads_every, the job stays on the
+// head of those runs, not the next one, which no run has named yet. Its run id keeps its digits.
+// Without jobs_on_heads it is sent as it was (TestVaryGivesCheckRunsPairsAndHeads).
 func TestVaryPutsWorkflowJobsOnTheCurrentHead(t *testing.T) {
 	h := &heads{every: 2, jobs: true}
 	run := delivery{Event: "check_run", Body: []byte(`{"action":"created","check_run":{"id":1,"head_sha":"old"}}`)}
@@ -313,13 +315,16 @@ func TestVaryPutsWorkflowJobsOnTheCurrentHead(t *testing.T) {
 			Body: []byte(`{"action":"` + action + `","workflow_job":{"id":1,"run_id":12345678901234567,"run_attempt":1,"head_sha":"old"}}`)}
 	}
 	var heads []string
-	for range 3 {
-		d, err := h.vary(run)
-		if err != nil {
-			t.Fatal(err)
+	send := func(runs int) {
+		for range runs {
+			d, err := h.vary(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			heads = append(heads, jsonField(t, d.Body, "check_run", "head_sha"))
 		}
-		heads = append(heads, jsonField(t, d.Body, "check_run", "head_sha"))
 	}
+	send(3)
 	for n, want := range []struct{ action, id string }{
 		{"queued", "95000000000"}, {"in_progress", "95000000000"}, {"completed", "95000000000"},
 		{"queued", "95000000001"}, {"completed", "95000000001"}, {"completed", "95000000002"},
@@ -330,10 +335,18 @@ func TestVaryPutsWorkflowJobsOnTheCurrentHead(t *testing.T) {
 		}
 		got := []string{jsonField(t, d.Body, "workflow_job", "id"), jsonField(t, d.Body, "workflow_job", "head_sha"),
 			jsonField(t, d.Body, "workflow_job", "run_id"), jsonField(t, d.Body, "workflow_job", "run_attempt")}
-		wanted := []string{want.id, heads[2], "12345678901234567", "1"}
+		wanted := []string{want.id, heads[2], "12345678901234567", "2"}
 		if strings.Join(got, " ") != strings.Join(wanted, " ") {
 			t.Errorf("workflow_job %d (%s) varied to %v, want %v", n, want.action, got, wanted)
 		}
+	}
+	send(1)
+	d, err := h.vary(job("queued"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := jsonField(t, d.Body, "workflow_job", "head_sha"); got != heads[3] {
+		t.Errorf("at a head's boundary the job went to head %s, want %s, the head of the 4 runs sent", got, heads[3])
 	}
 }
 
@@ -365,7 +378,7 @@ func jsonField(t *testing.T, b []byte, path ...any) string {
 
 // Every class of every phase of each rates file beside load.sh reads its recorded bodies, from the
 // directory a run starts in (packages/envoy), and has a body for each action it weights, so a
-// run's phases can start; and each file sets a head every few check runs. W2-EL's Step 4b file
+// run's phases can start; and each file sets a head every few check runs. The KV-write run's file
 // also puts the jobs on those heads, with a 1x and a 10x phase of 30 minutes each.
 func TestEveryClassOfTheIntakeRatesFileReadsItsBodies(t *testing.T) {
 	envoy := filepath.Join("..", "..", "..")

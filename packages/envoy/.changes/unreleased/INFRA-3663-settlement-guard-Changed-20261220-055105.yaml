@@ -8,9 +8,15 @@ body: |-
   `checks held a head` line names each such suite and why (`held`). The listener folds Dispatch's
   CI repair and backfill answers onto the records it already holds, through its new durable
   `listener-ci-repairs` on `notifications.github.*.*.ci.repair`, which it creates at its start;
-  it makes no record for an answer. A job's attempt or a dropped run that would take a record past
-  its bound gives way as a commit status does. Release this listener only after Dispatch's CI
-  repair (W2-E4) is in production: a head held this way settles only once those answers arrive.
+  it makes no record for an answer. The verdict App's runs need no suite, since the route never
+  records that App's suites. A re-run job's attempt that arrives before any record of its commit
+  is kept in the commit's pending entry of the CI bucket, which the record takes in when it is made.
+  A job's attempt or a dropped run that would take a record past its bound gives way as a commit
+  status does. Release order: Dispatch's CI repair first, and Dispatch's build of this CI store no
+  later than this listener, since an older writer drops the new fields; the webhook listener's hub
+  user gains the durable's calls in the same release, which replaces such a hub's VM once. A head
+  held this way settles only once those answers arrive. To roll back, move the listener's pin back
+  and run `nats consumer rm ENVOY_NOTIFICATIONS listener-ci-repairs`.
 time: 2026-12-20T05:51:05Z
 custom:
   Issue: INFRA-3663

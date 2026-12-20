@@ -569,21 +569,11 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		return nil
 	}
 	run := mapValue(body["workflow_run"])
-	observation := SuiteEventObservation{
-		SHA:          stringValue(run["head_sha"]),
-		SuiteID:      nestedNumberString(run, "check_suite_id"),
-		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
-		Path:         stringValue(run["path"]),
-		RunID:        nestedNumberString(run, "id"),
-		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
-	}
-	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
+	owner, repo := githubRepo(body)
+	observation, ok := GithubWorkflowRunObservation(owner, repo, run)
+	if !ok {
 		return nil
 	}
-	if attempt, err := strconv.Atoi(nestedNumberString(run, "run_attempt")); err == nil && attempt > 0 {
-		observation.Attempt = attempt
-	}
-	observation.Owner, observation.Repo = githubRepo(body)
 	var out []SuiteEventObservation
 	for _, pullRequest := range sliceValue(run["pull_requests"]) {
 		if number := nestedNumberString(mapValue(pullRequest), "number"); number != "" {

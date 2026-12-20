@@ -115,7 +115,7 @@ sample, metric or snapshot gives UNKNOWN, never a zero.
 
 ## The KV-write run
 
-`--kv-writes` with `rates-w2el-kv-writes.json` is W2-EL's Step 4b: how many writes the listener's
+`--kv-writes` with `rates-w2el-kv-writes.json` measures how many writes the listener's
 CI state bucket takes once the listener notes each `workflow_job` delivery's attempt on the
 records of its head. After the one-minute run and its control it runs the file's phases, 30
 minutes at 1x and 30 minutes at 10x of the busiest hour (`workflow_job` at 134,395 an hour), and

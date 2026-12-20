@@ -22,6 +22,7 @@ go_library(
         "step_answers.go",
         "step_place.go",
         "subject_project.go",
+        "workflow_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],

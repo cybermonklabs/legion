@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -434,6 +435,7 @@ func githubCheckSuiteObservation(suite *github.CheckSuite, owner, repo, number s
 		Owner: owner, Repo: repo, Number: number, SHA: suite.GetHeadSHA(), AppID: restGitHubID(suite.App.GetID()),
 		Status: suite.GetStatus(), Conclusion: suite.GetConclusion(), SuiteID: restGitHubID(suite.GetID()),
 		SuiteListsNoPullRequest: suite.PullRequests != nil && len(suite.PullRequests) == 0,
+		SuiteLatestRuns:         int(min(suite.GetLatestCheckRunsCount(), math.MaxInt32)),
 		ObservedAt:              restGitHubTime(suite.UpdatedAt),
 	}, false)
 }

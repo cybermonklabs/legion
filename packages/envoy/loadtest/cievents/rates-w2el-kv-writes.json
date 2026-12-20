@@ -1,6 +1,6 @@
 {
   "name": "w2el-kv-writes",
-  "about": "W2-EL Step 4b: the listener's KV writes at the busiest hour of 2026-12-18T20Z, 30 minutes at 1x and 30 minutes at 10x, workflow_job at 134,395 deliveries an hour. The classes, weights, corpus and heads_every are rates-e1-intake.json's; jobs_on_heads puts each workflow_job body on the check runs' current head with an id per job (95,000,000,000 + the jobs completed before it), so the listener holds a record of the head each job names and writes its attempt (cistore.Store.NoteJobAttempt).",
+  "about": "The listener's KV writes at the busiest hour of 2026-12-18T20Z, 30 minutes at 1x and 30 minutes at 10x, workflow_job at 134,395 deliveries an hour. The classes, weights, corpus and heads_every are rates-e1-intake.json's; jobs_on_heads puts each workflow_job body on the head of the last check run sent, with an id per job (95,000,000,000 + the jobs completed before it) and the attempt 2, so the listener holds a record of the head each job names and writes its attempt (cistore.Store.NoteJobAttempt), which it writes for a re-run's job alone: every job sent as a re-run's is the most notes this rate can give.",
   "concurrency": 512,
   "heads_every": 112,
   "jobs_on_heads": true,

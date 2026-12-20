@@ -30,6 +30,10 @@ func (s *failingStore) RecordStatusHeld(context.Context, contracts.StatusObserva
 	return 0, s.err
 }
 
+func (s *failingStore) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) (int, error) {
+	s.writes++
+	return 0, s.err
+}
 func (s *failingStore) NoteDroppedRun(context.Context, contracts.CIObservation) error {
 	s.writes++
 	return s.err

@@ -131,6 +131,15 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		}, true)})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
 		Status: 200, Phase: contracts.RepairPhaseObject})
+	publish(contracts.RepairInput{Kind: contracts.GithubWorkflowRun, ObjectID: 777, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
+		Need: "10", Status: 200, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(fmt.Sprintf(`{"id":777,"run_attempt":2,"check_suite_id":900,`+
+			`"head_sha":%q,"event":"pull_request","path":".github/workflows/ci.yaml","run_started_at":"2026-12-20T01:20:00Z","status":"in_progress"}`, repairHeldCommit))})
+	publish(contracts.RepairInput{Kind: contracts.GithubCheckSuite, ObjectID: 902, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(fmt.Sprintf(`{"id":902,"head_sha":%q,"status":"in_progress",`+
+			`"updated_at":"2026-12-20T01:06:00Z","app":{"id":15368}}`, repairHeldCommit))})
+	publish(contracts.RepairInput{Kind: contracts.GithubCheckSuite, ObjectID: 903, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(fmt.Sprintf(`{"id":903,"head_sha":%q,"status":"completed",`+
+			`"conclusion":"success","updated_at":"2026-12-20T01:06:00Z","latest_check_runs_count":5,"app":{"id":57789}}`, repairHeldCommit))})
 	last := publish(contracts.RepairInput{Kind: contracts.GithubCheckSuite, ObjectID: 900, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
 		Need: "2", Status: 200, Phase: contracts.RepairPhaseObject, Body: suite(900, repairHeldCommit)})
 
@@ -176,10 +185,20 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	if got, recorded := st.Statuses["preview"]; recorded {
 		t.Errorf("an answer whose newest status is pending recorded %+v, want nothing: an older status of the list is never folded", got)
 	}
+	if facts := st.SuiteFacts["900"]; !slices.ContainsFunc(facts.Attempts, func(a cistore.Attempt) bool { return a.Number == 2 }) {
+		t.Errorf("the workflow run's answer left suite 900's facts %+v, want attempt 2 among them", facts)
+	}
+	if _, recorded := st.Suites["902"]; recorded {
+		t.Errorf("an in-progress suite's answer was recorded: %+v", st.Suites)
+	}
+	if _, recorded := st.Suites["903"]; recorded {
+		t.Errorf("another App's suite answer was recorded: %+v", st.Suites)
+	}
 	unread := logs.String()
-	for _, why := range []string{"a replay is no read", "the answer carries no body", "the answer's newest status is in no state the record keeps"} {
-		if !strings.Contains(unread, why) {
-			t.Errorf("no line acknowledged an answer unread because %q:\n%s", why, unread)
+	for why, times := range map[string]int{"a replay is no read": 1, "the answer carries no body": 2,
+		"the answer's newest status is in no state the record keeps": 1, "the record takes no such suite": 2} {
+		if got := strings.Count(unread, why); got != times {
+			t.Errorf("%d lines acknowledged an answer unread because %q, want %d:\n%s", got, why, times, unread)
 		}
 	}
 }

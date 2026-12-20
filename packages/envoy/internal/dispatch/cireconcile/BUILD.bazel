@@ -45,6 +45,7 @@ go_test(
         "ciresults_test.go",
         "github_test.go",
         "harness_test.go",
+        "heads_suite_count_test.go",
         "heads_test.go",
         "listener_rollback_test.go",
         "main_test.go",
