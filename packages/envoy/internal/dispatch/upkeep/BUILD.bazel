@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "upkeep_test",
+    timeout = "long",  # keep
     srcs = [
         "activate_plan_test.go",
         "batch_test.go",
@@ -41,6 +42,7 @@ go_test(
         "gate_test.go",
         "inventory_test.go",
         "issue_queue_test.go",
+        "legion_outage_test.go",
         "mixed_test.go",
         "reconcile_test.go",
         "replay_test.go",
@@ -59,7 +61,10 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -77,6 +82,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",

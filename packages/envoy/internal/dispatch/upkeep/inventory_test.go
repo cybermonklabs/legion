@@ -367,6 +367,22 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 			})
 		}
 	}
+	recordingHandler := f.handler
+	outage := outageWriter(t, f)
+	router = f.handler
+	f.handler = recordingHandler
+	check("v2 outage creates issue, spec and comment", []string{"issue_text", "document_version"}, func() {
+		outage(t, map[string]any{
+			"action": "join", "item": 1, "effect": 1, "kind": "step",
+			"subject": "UP-1/upkeep", "episode": 1, "last_error": "launch refused",
+		})
+	})
+	check("v2 outage adds another comment", nil, func() {
+		outage(t, map[string]any{
+			"action": "join", "item": 1, "effect": 2, "kind": "step",
+			"subject": "UP-2/upkeep", "episode": 2, "last_error": "another launch refused",
+		})
+	})
 	for pattern := range sources {
 		if !checked[pattern] {
 			t.Errorf("no transaction witness for %s", pattern)
@@ -511,6 +527,7 @@ POST /asks/{id}/answer # document_version, issue_text if it settles a primary do
 POST /asks/{id}/decline # document_version, issue_text if it settles a primary document
 POST /asks/{id}/resolve # document_version, issue_text if it settles a primary document`,
 	2: `POST /issues # issue_text, document_version
+POST /projects/{key}/legion-outages # issue_text, document_version
 PATCH /issues/{key} # issue_text
 POST /issues/{key}/artifacts # document_version, issue_text for the primary document
 POST /projects/{key}/artifacts # document_version

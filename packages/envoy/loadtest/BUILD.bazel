@@ -18,9 +18,8 @@ POSTGRES = [
 ]
 
 # Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
-# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
-# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
-# and ci-excluded, so no CI run reports their skip as a pass.
+# loopTestDBAt or loopWriteTestSeed, runs only in the manual loadtest_seed_db_test.
+# loadtest_test starts no server and skips them; loadtest_postgres_test selects POSTGRES alone.
 # keep
 LOOPSEED_DB = [
     "TestLoopSeedCheckLive",
