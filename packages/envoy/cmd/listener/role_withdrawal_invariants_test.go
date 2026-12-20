@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func runWithdrawalRecoveryInvariants(t *testing.T) {
@@ -99,17 +100,22 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		rig.gone(holder)
 		rig.claim(rig.away, holder, role)
 		useDispatchPrincipal(rig.deps, testDispatchPrincipal)
-		var events []string
-		for range 2 {
-			body := messageJSON(t, map[string]any{"target_session": holder, "role": role, "source": "agent", "message": "unnamed shared key", "idempotency_key": "an-arbitrary-sender-key"}, nil)
+		subject := contracts.LegacyAgentSubject(holder)
+		send := func(fields map[string]any) (listenerwire.SendResponse, bus.StoredMessage, contracts.Envelope) {
+			t.Helper()
+			body := messageJSON(t, map[string]any{"target_session": holder, "role": role, "source": "agent"}, fields)
 			request := postJSON("/v1/messages/send", body)
-			request = request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal))
+			request = readingKeyTaken(request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
 			response := httptest.NewRecorder()
 			rig.mux.ServeHTTP(response, request)
 			if response.Code != http.StatusOK {
-				t.Fatalf("unnamed original: %d %s", response.Code, response.Body.String())
+				t.Fatalf("unnamed direct send %v: %d %s", fields, response.Code, response.Body.String())
 			}
-			original, err := rig.cfg().client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(holder))
+			var answer listenerwire.SendResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			original, err := rig.cfg().client.LastStoredMessage(testwait.Context(t), subject)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,15 +123,58 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 			if err := json.Unmarshal(original.Data, &item); err != nil {
 				t.Fatal(err)
 			}
-			if want := bus.ForwardMsgID(item.EventID, original.Subject); original.MsgID != want {
-				t.Fatalf("unnamed direct original is stored under message id %q, want %q, the name of its own event id and not of its shared key", original.MsgID, want)
+			return answer, original, item
+		}
+		// A send that names no key is given a key minted for it alone (contracts.AgentSendEnvelope),
+		// so two sends of one text are two messages, each its own event.
+		var events []string
+		var keyless []bus.StoredMessage
+		for range 2 {
+			answer, original, item := send(map[string]any{"message": "unnamed keyless envelope"})
+			if answer.Duplicate || item.EventID != answer.EventID {
+				t.Fatalf("keyless direct original at %d is event %s, want the send's own event %s, not a duplicate (duplicate=%t)", original.Sequence, item.EventID, answer.EventID, answer.Duplicate)
 			}
+			for _, other := range keyless {
+				if other.MsgID == original.MsgID {
+					t.Fatalf("keyless direct original of event %s is stored under message id %q, which the other keyless original has; want each under its own", item.EventID, original.MsgID)
+				}
+			}
+			keyless = append(keyless, original)
 			events = append(events, item.EventID)
 			indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
 		}
+		// A repeat under a key of the caller's own form is the message the first send stored
+		// (bus.Client.PublishAckByKeyWithinKeptFor), so it meets that message's withdrawal fact.
+		const key = "an-arbitrary-sender-key"
+		first, original, item := send(map[string]any{"message": "unnamed shared key", "idempotency_key": key})
+		if first.Duplicate || item.EventID != first.EventID {
+			t.Fatalf("keyed direct original at %d is event %s, want the first send's own event %s, not a duplicate (duplicate=%t)", original.Sequence, item.EventID, first.EventID, first.Duplicate)
+		}
+		indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
+		if repeat, _, _ := send(map[string]any{"message": "the repeat's own body", "idempotency_key": key}); !repeat.Duplicate || repeat.EventID != item.EventID {
+			t.Fatalf("the repeat under %q answered event %s (duplicate=%t), want the stored original's event %s as a duplicate", key, repeat.EventID, repeat.Duplicate, item.EventID)
+		}
+		after, err := readStoredFrom(testwait.Context(t), rig.cfg().client, subject, original.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacement := withdrawnForwardMsgID(original.MsgID, original.Sequence)
+		ids := make([]string, len(after))
+		for i, stored := range after {
+			ids[i] = stored.MsgID
+		}
+		if len(after) != 2 || after[0].MsgID != original.MsgID || after[1].MsgID != replacement {
+			t.Fatalf("from the keyed original on, %s holds message ids %q, want the original %q and the one replacement its fact's recovery stored, %q", subject, ids, original.MsgID, replacement)
+		}
+		var recovered contracts.Envelope
+		if err := json.Unmarshal(after[1].Data, &recovered); err != nil {
+			t.Fatal(err)
+		}
+		if recovered.EventID != item.EventID || recovered.PayloadSummary != item.PayloadSummary {
+			t.Fatalf("the keyed original's replacement is event %s %q, want the original's event %s %q", recovered.EventID, recovered.PayloadSummary, item.EventID, item.PayloadSummary)
+		}
 		stand := rig.relayed(holder, answerDone)
-		got := framesOf(rig.throughHandover(stand, holder, role), "unnamed shared key")
-		crashRequireOneEach(t, "two independent unnamed envelopes", relayedEventIDs(got), events)
+		crashRequireOneEach(t, "the holder of two keyless envelopes and one keyed message sent twice", relayedEventIDs(rig.throughHandover(stand, holder, role)), append(events, item.EventID))
 	})
 	t.Run("recovery hold bound", func(t *testing.T) {
 		for _, after := range []time.Duration{0, time.Nanosecond} {
