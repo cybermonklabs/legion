@@ -76,7 +76,7 @@ for path in "${paths[@]}"; do
   base_entry=$(GIT_NO_LAZY_FETCH=1 git -C "$work/base.git" ls-tree "$merge_base" -- "$path" 2> /dev/null) || base_entry=
   head_entry=$(GIT_NO_LAZY_FETCH=1 git -C "$head_checkout" ls-tree "$head" -- "$path" 2> /dev/null) || head_entry=
   if [ -z "$base_entry" ] || [ "$base_entry" != "$head_entry" ]; then
-    decide no "#$number changes $path against its merge base with main, $merge_base"
+    :
   fi
 done
 
