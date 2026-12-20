@@ -1,18 +1,19 @@
 // Stand-ins for the release's session storage (`HostSessionStorage`): one over files on disk, as
 // file storage keeps a session, and one over rows held in memory, as SQL storage keeps it, with no
 // file anywhere.
-import { open, readFile, stat } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 
-/** Sessions kept as files at their keys. */
+/** Sessions kept as files at their keys, with the methods the release's file storage has
+ *  (`readText`, `readTextFrom`; `session/session-storage.ts:2185-2217`). */
 export const fileSessionStorage: HostSessionStorage = {
-  readStoredSize: async (key) => (await stat(key)).size,
   readText: (key) => readFile(key, "utf8"),
   readTextFrom: async (key, offset) => {
     const handle = await open(key, "r");
     try {
       const { size } = await handle.stat();
-      const bytes = Buffer.alloc(Math.max(size - offset, 0));
+      if (offset >= size) return { size, text: "" };
+      const bytes = Buffer.alloc(size - offset);
       const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset);
       return { size, text: bytes.subarray(0, bytesRead).toString("utf8") };
     } finally {

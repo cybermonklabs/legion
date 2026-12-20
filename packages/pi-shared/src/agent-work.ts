@@ -313,14 +313,16 @@ export class AgentWork<T> {
    * is the child whose own call started it: that child's end ends it too. One whose owner has
    * already ended, at or after its start, ends at once as the owner's end ends it, and so does one
    * started at or before the newest dated end of the process, as that end ended its work.
-   * `start.scope` is as `child`'s. A job id names a job only within one process: a runtime numbers
-   * each process's jobs anew (Oh My Pi's `bg_<n>`, `async/job-manager.ts:1146`). So where the
-   * module knows the id for a job another call started, a job started after that one ended takes
-   * the id, the ended one let go of by id, its counts staying with its call, and every later
-   * record naming the id reads the new one; and a job started before the known one, an earlier
-   * process's read late, is kept apart under its call, which only a record dated before the new
-   * one's start reaches (`ended`).
-   * Whether it is new: false for an id the module knows otherwise.
+   * `start.scope` is as `child`'s. A job id names a job only within one job manager, one root
+   * session's (`sdk.ts:2854-2862`), which numbers its jobs anew in each process (Oh My Pi's
+   * `bg_<n>`, `async/job-manager.ts:1146`) and never gives an id a live job holds to another
+   * (`:1140-1160`). So where the module knows the id for a job another call started, a job
+   * started after that one takes the id, and every later record naming the id reads the new one:
+   * the known one, ended or not, ended first, so one with no end ends `incomplete` with no record
+   * of how, at its newest record, and it is let go of by id, its counts staying with its call.
+   * A job started before the known one, an earlier process's read late, is kept apart under its
+   * call, which only a record dated before the new one's start reaches (`ended`). Whether it is
+   * new: false for an id the module knows otherwise.
    */
   jobStarted(
     id: string,
@@ -337,10 +339,11 @@ export class AgentWork<T> {
       if (known.child || known.toolCallId === toolCallId) return false;
       if (start.at !== undefined && known.startedAt !== undefined && start.at < known.startedAt) {
         key = `${id}\u0000${toolCallId}`;
-      } else if (agentStreamSubagentEnded(known.state)) {
-        this.#letGo(known);
       } else {
-        return false;
+        if (!agentStreamSubagentEnded(known.state)) {
+          this.#end(known, "incomplete", known.stateAt, undefined, false);
+        }
+        this.#letGo(known);
       }
     }
     const { at, owner } = start;
@@ -536,12 +539,13 @@ export class AgentWork<T> {
    * Each child or job with no end that the list leaves out and that is no work of the process
    * serving the session (`owned`, asked of its scope and own id and of the session's call its
    * work hangs under) ran in a process that has ended, so it ends `incomplete` with no record of
-   * how, at its newest record the module holds, else at `lastAt`, the newest record of that
-   * process the adapter gives, and so does all the work its child's own file and those below it
-   * record. Work of that kind a later read of a file adds ends at once, at the record that names
-   * it, where that record is dated at or before `at`, the take-up's time bounding what that
-   * process wrote; nothing the serving process saw start is ended by the take-up, whatever its
-   * list leaves out.
+   * how: a child at its newest record the module holds, which a later record of its own moves
+   * (`dated`), and a job, which has no records of its own after its start, at `lastAt`, the
+   * newest record of that process the adapter gives, where that is later; and so does all the
+   * work its child's own file and those below it record. Work of that kind a later read of a file
+   * adds ends at once, at the record that names it, where that record is dated at or before `at`,
+   * the take-up's time bounding what that process wrote; nothing the serving process saw start is
+   * ended by the take-up, whatever its list leaves out.
    */
   takeUp(present: readonly string[], at: number, owned: AgentWorkOwned, lastAt?: number): void {
     const takenUp = { at, owned, present: new Set(present) };
@@ -555,7 +559,10 @@ export class AgentWork<T> {
       at,
       (path, id) => (id !== undefined && ids.has(id)) || path.some((scope) => children.has(scope)),
       [...children],
-      (work) => work.stateAt ?? lastAt
+      (work) =>
+        work.child || lastAt === undefined
+          ? (work.stateAt ?? lastAt)
+          : Math.max(work.stateAt ?? lastAt, lastAt)
     );
     this.#report();
   }

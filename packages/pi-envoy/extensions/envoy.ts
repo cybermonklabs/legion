@@ -4351,6 +4351,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           forgotten: (id) => liveRuns.forget(session, id),
           owned: (ids, rootCall) => liveRuns.owned(session, ids, rootCall),
           progress: (agent) => liveRuns.progress(session, agent),
+          reported: (id) => liveRuns.reported(session, id),
           runs: (id) => liveRuns.runs(session, id),
         },
         mint: (body) => created.mintCursor(body),

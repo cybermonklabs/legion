@@ -106,6 +106,7 @@ function session(
       forgotten: () => undefined,
       owned,
       progress: () => [],
+      reported: () => false,
       runs: () => undefined,
     },
     mint: (body) => publisher.mintCursor(body),
@@ -1973,5 +1974,35 @@ describe("Oh My Pi's tool calls in the live view", () => {
         question: { choices: ["SQLite", "Postgres"], question: "Which database?" },
       },
     });
+  });
+
+  test("a poll of a session under file storage, which has no stored size, sizes it by a read from past its end and never reads it whole", async () => {
+    const file = path.join(scratch(), "Polled.jsonl");
+    writeFileSync(file, "{}\n");
+    let wholeReads = 0;
+    // The methods the release's file storage has (`session/session-storage.ts:2185-2217`).
+    const storage = {
+      readText: (key: string) => {
+        wholeReads += 1;
+        return fileSessionStorage.readText(key);
+      },
+      readTextFrom: fileSessionStorage.readTextFrom,
+    };
+    let grew = 0;
+    const stop = watchChildSession(
+      () => storage,
+      file,
+      () => {
+        grew += 1;
+      }
+    );
+    try {
+      await until("the first poll", () => grew > 0);
+      appendFileSync(file, "{}\n");
+      await until("the growth seen", () => grew > 1);
+    } finally {
+      stop();
+    }
+    expect(wholeReads).toBe(0);
   });
 });

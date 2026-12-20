@@ -23,6 +23,9 @@ export const TOOL_EXECUTION_START = "tool_execution_start";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
+/** The message Oh My Pi hands a session an IRC message in (`session/irc-bridge.ts:299-301`). */
+const IRC_INCOMING = "irc:incoming";
+
 /** A background job's state, as Oh My Pi's job statuses give it. */
 type JobState = "running" | "completed" | "failed";
 
@@ -544,14 +547,15 @@ export class BranchCalls<T extends ChildTimes> {
     }
   }
 
-  /** Gives a child's own session's dated record to the work as that child's (`seen`), a message
-   *  handed to the child, a prompt or a delivery, as one that runs it (`prompted`). */
+  /** Gives a child's own session's dated record to the work as that child's (`seen`), and a
+   *  message that runs it as such (`prompted`): a prompt, or an incoming IRC message, for which
+   *  the release wakes an idle session (`wakeForIrc`, `session/irc-bridge.ts:299-351`). */
   #dated(raw: unknown): void {
     const at = entryTime(raw);
     if (at === undefined || this.#scope === undefined) return;
     const entry = fields(raw);
     const handed =
-      entry?.type === "custom_message" ||
+      (entry?.type === "custom_message" && entry.customType === IRC_INCOMING) ||
       (entry?.type === "message" && fields(entry.message)?.role === "user");
     noteWork(this.#work, { at, kind: handed ? "prompted" : "seen" }, this.#keeper, this.#scope);
   }

@@ -188,6 +188,8 @@ interface Child extends ChildTimes {
   file?: SessionFileCalls<Child>;
   /** Keeps the children its own session's records name. */
   keeper?: ChildKeeper<Child>;
+  /** Whether its watch polls the storage, as for a child no binding of this process reports. */
+  polled?: boolean;
   reading?: boolean;
   readAgain?: boolean;
   /** How many of the runs this process's events gave it the work holds, and whether the last of
@@ -203,6 +205,9 @@ export interface OmpLiveSource {
   /** The active branch of the child `id`'s own session, read off its binding in this process;
    *  undefined where none reports it. */
   readonly entries: (id: string) => readonly unknown[] | undefined;
+  /** Whether a binding of this process reports the child `id`'s own session (`entries`), asked
+   *  without reading its branch. */
+  readonly reported: (id: string) => boolean;
   /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
    *  serving process saw start. */
   readonly owned: AgentWorkOwned;
@@ -247,9 +252,10 @@ export interface OmpCursorSource {
 /** Follows a child's own session that no binding of this process reports, another process's run
  *  or a worker thread's, for `OmpAgentStreamHost.watch`. The release's storage has no change event
  *  (`session/session-storage.ts:474-960`), so a poll every 250 ms of the size it holds at the key
- *  (`readStoredSize`, a fresh read that sees every process's appends under SQL storage,
- *  `session/indexed-session-storage.ts:1529-1542`) puts a record the session gains in the bar
- *  within a second, also one made after the watch began. */
+ *  puts a record the session gains in the bar within a second, also one made after the watch
+ *  began: `readStoredSize` under SQL storage, a fresh read that sees every process's appends
+ *  (`session/indexed-session-storage.ts:1529-1542`), else the size a read from past the end
+ *  gives, one stat under file storage (`session/session-storage.ts:2212-2217`). */
 export function watchChildSession(
   storage: () => HostSessionStorage | undefined,
   path: string,
@@ -278,9 +284,11 @@ export function watchChildSession(
 /** The size `storage` holds at `path`, undefined where it holds none there yet. */
 async function storedSize(storage: HostSessionStorage, path: string): Promise<number | undefined> {
   try {
-    return (
-      (await storage.readStoredSize?.(path)) ?? Buffer.byteLength(await storage.readText(path))
-    );
+    if (storage.readStoredSize !== undefined) return await storage.readStoredSize(path);
+    if (storage.readTextFrom !== undefined) {
+      return (await storage.readTextFrom(path, Number.MAX_SAFE_INTEGER)).size;
+    }
+    return Buffer.byteLength(await storage.readText(path));
   } catch {
     return undefined;
   }
@@ -734,7 +742,9 @@ export class OmpAgentStreamTools {
     const last = runs.at(-1);
     if (last === undefined || last.end !== undefined) return "held";
     if (!last.current) return undefined;
-    return last.source === "frame" ? "framed" : "held";
+    // A run its start frame opened is the binding's once one reports the child, before the
+    // binding's `agent_start` comes.
+    return last.source === "frame" && !this.#host.live.reported(id) ? "framed" : "held";
   }
 
   /**
@@ -957,13 +967,17 @@ export class OmpAgentStreamTools {
       if (agentStreamSubagentEnded(state) && !open.has(id)) {
         this.#unwatch(child);
         this.#readCalls(id, child);
-      } else if (!this.#stopped && child.path !== undefined && !this.#watchers.has(child)) {
+      } else if (!this.#stopped && child.path !== undefined) {
+        // A child is polled only while no binding of this process reports it, which can start
+        // after its card does, as a `task` call's progress lists it before it binds.
+        const polled = !this.#host.live.reported(id);
+        if (this.#watchers.has(child) && child.polled === polled) continue;
+        this.#unwatch(child);
         const path = child.path;
+        child.polled = polled;
         this.#watchers.set(
           child,
-          this.#host.live.entries(id) === undefined
-            ? this.#host.watch(path, () => this.#readCalls(id, child, true))
-            : () => undefined
+          polled ? this.#host.watch(path, () => this.#readCalls(id, child, true)) : () => undefined
         );
         this.#readCalls(id, child, true);
       }
