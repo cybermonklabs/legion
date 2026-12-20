@@ -11,6 +11,7 @@ import { rememberBoundedEntry } from "./bounded-set"
 import { claudeRenderedText } from "./claude-rows"
 import { taskNotificationEvent, transcriptTaskNotification } from "./claude-task-notifications"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
+import type { LineAt } from "./file-lines"
 import { waitForTranscript } from "./legion-claim"
 import { timeOf } from "./record-times"
 
@@ -793,10 +794,7 @@ export interface ClaudeTranscriptFollowing {
   /** Takes each row of the transcript, in file order, with where its line is in the file and the
    *  line's bytes, which hold only for this call, before the follower places it: what a row's
    *  records say is known when a row waiting for its place goes out. */
-  readonly observe?: (
-    row: Record<string, unknown>,
-    at: { readonly start: number; readonly body: Uint8Array },
-  ) => void
+  readonly observe?: (row: Record<string, unknown>, at: LineAt) => void
   /** Called after the follower places a row of the timeline that ends a turn (`claudeTurnEnds`). */
   readonly turnEnded?: () => void
   readonly warn: (message: string) => void

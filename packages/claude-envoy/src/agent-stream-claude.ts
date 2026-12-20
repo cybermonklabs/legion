@@ -766,7 +766,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       role: "assistant" | "user",
       content: readonly ClaudeStreamPart[],
     ): ClaudeStreamMessage => {
-      const images = role === "user" ? claudeImages(uuid, undefined, message.content) : undefined
+      const images =
+        role === "user" ? claudeImages({ uuid }, undefined, message.content) : undefined
       return {
         content,
         role,
@@ -831,7 +832,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // A tool result's slot is its call's id; a block naming none joins no call, and the
         // publisher would drop it.
         if (typeof toolCallId !== "string") continue
-        const images = claudeImages(uuid, toolCallId, block["content"])
+        const images = claudeImages({ uuid }, toolCallId, block["content"])
         yield {
           content: mode === "metadata" ? "" : claudeRowText(block["content"]),
           isError: block["is_error"] === true,

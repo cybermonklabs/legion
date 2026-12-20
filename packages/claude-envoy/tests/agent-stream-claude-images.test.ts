@@ -6,7 +6,7 @@
  * sessions.
  */
 import { expect, spyOn, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, open, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -15,6 +15,7 @@ import {
   type AgentStreamReplay,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { ClaudeSessionRecords } from "../src/claude-session-records"
 import * as fileLines from "../src/file-lines"
 import {
   BACKGROUND_AGENT,
@@ -281,10 +282,10 @@ test("a subagent's picture whose row was written over since its page read it ans
 /** The picture of the `index`th `Read` call of `manyPictureRows`. */
 const pictureOf = (index: number): string => Buffer.from(`picture ${index}`).toString("base64")
 
-/** A subagent's 600 `Read` calls, each answered with a picture of its own (`pictureOf`): more rows
- *  that hold a picture than the session keeps the place of for one subagent. */
-function manyPictureRows(): Record<string, unknown>[] {
-  return Array.from({ length: 600 }, (_, index) => [
+/** A subagent's `count` `Read` calls, each answered with a picture of its own (`pictureOf`) and
+ *  `text`, where given. The default has more pictures than the session keeps the place of. */
+function manyPictureRows(count = 600, text?: string): Record<string, unknown>[] {
+  return Array.from({ length: count }, (_, index) => [
     backgroundChildRow(20 + 2 * index, `child-read-call-${index}`, {
       message: {
         content: [
@@ -305,7 +306,10 @@ function manyPictureRows(): Record<string, unknown>[] {
       message: {
         content: [
           {
-            content: [image(pictureOf(index))],
+            content: [
+              ...(text === undefined ? [] : [{ text, type: "text" }]),
+              image(pictureOf(index)),
+            ],
             tool_use_id: `toolu_png_${index}`,
             type: "tool_result",
           },
@@ -366,6 +370,25 @@ test("the newest page of a subagent with 600 picture rows keeps the place of its
   }
 })
 
+test("a byte-limited subagent page hashes only the picture lines of the rows it returns", async () => {
+  const { answer, cursor, live } = await childPictures(manyPictureRows(70, "x".repeat(8_000)), 70)
+  const hashed = spyOn(fileLines, "lineDigest")
+  try {
+    const page = await answer<AgentStreamHistoryPage>(cursor)
+    const pictures = [...toolResults(page.frames).values()].filter(
+      (result) => result.images !== undefined,
+    )
+    expect(pictures.length).toBeGreaterThan(0)
+    expect(pictures.length).toBeLessThan(70)
+    expect(page.frames.length).toBeLessThan(140)
+    expect(hashed).toHaveBeenCalledTimes(pictures.length)
+  } finally {
+    hashed.mockRestore()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 // A session's picture is read again from its row only while the transcript still holds the bytes
 // the records read there: a row written over since, in the same bytes' room, answers nothing.
 test("a session's picture whose row was written over since the records read it answers nothing", async () => {
@@ -403,7 +426,13 @@ test("a session's picture whose row was written over since the records read it a
         cursors.get("u:second-picture") !== undefined
       )
     }, "the two pictures")
-    await writeFile(transcript, jsonl(rows("AAAAAAAAAAA=")))
+    const changed = new TextEncoder().encode(`${JSON.stringify(rows("AAAAAAAAAAA=")[0])}\n`)
+    const file = await open(transcript, "r+")
+    try {
+      await file.write(changed, 0, changed.length, 0)
+    } finally {
+      await file.close()
+    }
     await live.control(SESSION, historyRequest(cursors.get("u:first-picture") ?? ""), "_INBOX.over")
     const intact = "_INBOX.intact"
     await live.control(SESSION, historyRequest(cursors.get("u:second-picture") ?? ""), intact)
@@ -413,5 +442,50 @@ test("a session's picture whose row was written over since the records read it a
   } finally {
     live.runner.stop()
     live.mod.close()
+  }
+})
+
+test("a picture locator with a wrong prefix, an extra part or an index claudeImages never writes answers nothing", async () => {
+  const configDir = temp()
+  const transcript = join(configDir, `${SESSION}.jsonl`)
+  const row = chainRow("picture", null, 0, {
+    message: { content: [image("iVBORw0KGgo=")], role: "user" },
+    type: "user",
+  })
+  const body = new TextEncoder().encode(JSON.stringify(row))
+  await writeFile(transcript, body)
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: () => {},
+      setPlan: () => {},
+      setSubagents: () => [],
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  try {
+    records.transcript(transcript)
+    records.row(row, { body, start: 0 })
+    expect(await records.imageData("picture::0")).toBe("iVBORw0KGgo=")
+    for (const locator of [
+      `x:${BACKGROUND_AGENT}:picture::0`,
+      "picture::0:extra",
+      "picture::",
+      "picture::-0",
+      "picture::0e0",
+      "s::picture::0",
+    ]) {
+      expect(await records.imageData(locator)).toBeUndefined()
+    }
+  } finally {
+    records.stop()
   }
 })

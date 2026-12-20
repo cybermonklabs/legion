@@ -6,7 +6,6 @@ import { statSync } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
-  AGENT_STREAM_LIMITS,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
@@ -41,11 +40,12 @@ import {
   firstLine,
   holdsImage,
   isClaudeSubagentTool,
+  readClaudeImageLocator,
   stringOf,
 } from "./claude-tool-kinds"
 import { claudeResponseRow, claudeTurnEnds } from "./claude-transcript-events"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
-import { type FileLine, fileLineAt, fileLines, PictureRows } from "./file-lines"
+import { type FileLine, fileLineAt, fileLines, type LineAt, PictureRows } from "./file-lines"
 import { timeOf, when } from "./record-times"
 
 /** How many calls, result views, image rows and subagent calls the records keep, the newest. */
@@ -285,12 +285,13 @@ function childMessages(
       (block) => block.type === "tool_result" && typeof block["tool_use_id"] === "string",
     )
     const uuid = stringOf(row["uuid"])
-    const imageRow = `s:${agentId}:${uuid}`
     for (const block of results) {
       const toolCallId = block["tool_use_id"] as string
       const toolName = names.get(toolCallId)
       const images =
-        uuid === undefined ? undefined : claudeImages(imageRow, toolCallId, block["content"])
+        uuid === undefined
+          ? undefined
+          : claudeImages({ agentId, uuid }, toolCallId, block["content"])
       const child = linked(toolCallId)
       messages.push({
         content: claudeRowText(block["content"]),
@@ -306,7 +307,7 @@ function childMessages(
     if (results.length > 0 || uuid === undefined) continue
     const parts = blocks.map(partOf).filter((part) => part.type !== "text" || part.text !== "")
     if (parts.length === 0) continue
-    const images = claudeImages(imageRow, undefined, content)
+    const images = claudeImages({ agentId, uuid }, undefined, content)
     messages.push({
       content: parts,
       role: "user",
@@ -602,25 +603,24 @@ export class ClaudeSubagents {
       return id !== undefined && work.linked(id) ? id : undefined
     })
     const handed = messages.slice(0, end ?? messages.length)
-    // A page holds at most the newest `historyMessages` of the messages it is handed, and each
-    // picture names its row: `s:<agentId>:<uuid>:` opens its locator (`claudeImages`).
+    const state = work.state(child.id)?.state
+    const { page, start } = publisher.adapterPage(
+      sessionID,
+      handed,
+      (start) => publisher.mintCursor(`s:${child.id}:${start}`),
+      state !== undefined && agentStreamSubagentEnded(state),
+    )
     const kept = new Set<string>()
-    for (const { images } of handed.slice(-AGENT_STREAM_LIMITS.historyMessages)) {
+    for (const { images } of handed.slice(start)) {
       for (const { locator } of images ?? []) {
-        const uuid = locator.split(":")[2]
+        const uuid = readClaudeImageLocator(locator)?.row.uuid
         const at = uuid === undefined ? undefined : read.pictures.get(uuid)
         if (uuid === undefined || at === undefined || kept.has(uuid)) continue
         kept.add(uuid)
         child.imageRows.keep(uuid, fileLineAt(at.body, at.start))
       }
     }
-    const state = work.state(child.id)?.state
-    return publisher.adapterPage(
-      sessionID,
-      handed,
-      (start) => publisher.mintCursor(`s:${child.id}:${start}`),
-      state !== undefined && agentStreamSubagentEnded(state),
-    )
+    return page
   }
 
   /** The file of the subagent `agentId` and where in it the row `uuid` that holds a picture is: as
@@ -647,7 +647,7 @@ export class ClaudeSubagents {
   async #childFile(child: ClaudeChild): Promise<
     | {
         readonly rows: Record<string, unknown>[]
-        readonly pictures: Map<string, { readonly start: number; readonly body: Uint8Array }>
+        readonly pictures: Map<string, LineAt>
       }
     | undefined
   > {
@@ -657,7 +657,7 @@ export class ClaudeSubagents {
     )
     if (body === undefined) return undefined
     const rows: Record<string, unknown>[] = []
-    const pictures = new Map<string, { readonly start: number; readonly body: Uint8Array }>()
+    const pictures = new Map<string, LineAt>()
     for (const line of fileLines(body)) {
       let row: Record<string, unknown> | undefined
       try {

@@ -82,11 +82,9 @@ async function recordsWithChild(
     configDir,
     framesSubject: () => "frames",
     publisher: {
-      adapterPage: (sessionID) => ({
-        frames: [],
-        kind: "history",
-        session_id: sessionID,
-        v: AGENT_STREAM_PROTOCOL,
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
       }),
       mintCursor: () => undefined,
       redrawCall: () => {},

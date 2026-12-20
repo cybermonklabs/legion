@@ -99,11 +99,9 @@ async function watched(session: string) {
     framesSubject: () => "frames",
     pollMs: 20,
     publisher: {
-      adapterPage: (sessionID) => ({
-        frames: [],
-        kind: "history",
-        session_id: sessionID,
-        v: AGENT_STREAM_PROTOCOL,
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
       }),
       mintCursor: () => undefined,
       redrawCall: () => {},

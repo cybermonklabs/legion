@@ -1038,7 +1038,9 @@ A subagent the session stops with `TaskStop` reads incomplete from that call's r
 Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 Work with no end reads running while the session runs, and incomplete once the session's events end or the Claude Code process that wrote its records is gone; a restart of the plugin inside one Claude Code process ends nothing.
 A subagent's entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
-An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read again from the line of the row that holds it, the transcript's or a subagent's own file's, while that file still holds that line's bytes, one piece of a page's budget at a time.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the row that holds it, the transcript's or a subagent's own file's, one piece of a page's budget at a time.
+Each read checks the line's bytes against the digest kept for that line and answers nothing if they changed.
+For a subagent picture whose line is no longer kept, the plugin finds the row again by its id in the file as it is now and keeps that line, so the picture then uses that row's current bytes.
 
 The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's view from the record Codex completes for it (`item_completed`); its result's status and end come from that record where the call started no work, and from the work where it started some.
 A code-mode script's nested call is a call and a result of its own at its record's place.

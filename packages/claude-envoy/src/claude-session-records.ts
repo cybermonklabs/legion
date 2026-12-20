@@ -32,18 +32,12 @@ import {
   holdsImage,
   imageSource,
   isClaudeSubagentTool,
+  readClaudeImageLocator,
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
-import { type FileLine, fileLineAt, readFileLine } from "./file-lines"
+import { type FileLine, fileLineAt, type LineAt, readFileLine } from "./file-lines"
 import { timeOf, when } from "./record-times"
-
-/** Where a row of the session's transcript is: the byte its line starts at, and the line's bytes,
- *  which hold only for the call they are handed to. */
-export interface ClaudeRowAt {
-  readonly start: number
-  readonly body: Uint8Array
-}
 
 /**
  * Background work that is no child, which a call started: a command's background task, a
@@ -197,7 +191,7 @@ export class ClaudeSessionRecords {
   }
 
   /** One row of the session's transcript, in file order, and where it is in the file. */
-  row(row: Record<string, unknown>, at: ClaudeRowAt): void {
+  row(row: Record<string, unknown>, at: LineAt): void {
     if (
       this.#stopped ||
       row["sessionId"] !== this.#options.sessionId ||
@@ -321,39 +315,31 @@ export class ClaudeSessionRecords {
     return body.startsWith("s:") ? this.#subagents.page(sessionID, body.slice(2)) : undefined
   }
 
-  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the line of
-   *  the row that holds it while its file still holds that line's bytes there (`readFileLine`):
-   *  among the session's transcript rows the records hold, or, for a locator under `s:<agentId>:`,
-   *  in that subagent's file (`ClaudeSubagents`' `imageRow`); undefined for any other. */
+  /** The base64 bytes of the image `claudeImages` listed as `locator` (`readClaudeImageLocator`),
+   *  read again from the line of the row that holds it (`readFileLine`), which answers nothing
+   *  where the file no longer holds the bytes that line was kept with: for a row of the session's
+   *  transcript, the line the records kept as they read the row; for a row of a subagent's own
+   *  file, the line a page of the subagent kept, else the line of the row of that uuid the file
+   *  holds now (`ClaudeSubagents`' `imageRow`). Undefined for any other locator. */
   async imageData(locator: string): Promise<string | undefined> {
-    const parts = locator.split(":")
-    const child = parts[0] === "s" ? parts[1] : undefined
-    const [uuid, toolCallId, indexText, ...extra] = child === undefined ? parts : parts.slice(2)
-    const index = Number(indexText)
-    if (
-      uuid === undefined ||
-      toolCallId === undefined ||
-      extra.length > 0 ||
-      !Number.isSafeInteger(index) ||
-      index < 0
-    ) {
-      return undefined
-    }
+    const named = readClaudeImageLocator(locator)
+    if (named === undefined) return undefined
+    const { index, row: at, toolCallId } = named
     let bytes: Uint8Array | undefined
-    if (child === undefined) {
-      const line = this.#imageRows.get(uuid)
+    if (at.agentId === undefined) {
+      const line = this.#imageRows.get(at.uuid)
       if (line !== undefined && this.#transcript !== undefined) {
         bytes = await readFileLine(this.#transcript, line)
       }
     } else {
-      const found = await this.#subagents.imageRow(child, uuid)
+      const found = await this.#subagents.imageRow(at.agentId, at.uuid)
       if (found !== undefined) bytes = await readFileLine(found.path, found.line)
     }
     const row = rowOf(bytes)
-    if (row?.["uuid"] !== uuid) return undefined
+    if (row?.["uuid"] !== at.uuid) return undefined
     const content = fieldsOf(row["message"])?.["content"]
     const holder =
-      toolCallId === ""
+      toolCallId === undefined
         ? content
         : Array.isArray(content)
           ? content

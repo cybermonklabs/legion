@@ -351,18 +351,26 @@ export function claudeResultView(
   }
 }
 
+/** The row a picture is in: a row of the session's transcript by its uuid, or of the subagent
+ *  `agentId`'s own file. */
+export interface ClaudeImageRow {
+  readonly agentId?: string
+  readonly uuid: string
+}
+
 /** Each base64 image block of `content`, a row's content or a result block's, in its order: its
  *  type, decoded size and where its bytes are, never the bytes. The locator is
  *  `<row>:<tool call id, or empty>:<index among the content's images>`: the row that holds it (the
  *  uuid of the session's transcript row, or `s:<agentId>:<uuid>` for a row of a subagent's own
  *  file), the result block of that row by its call where a tool result holds it, and which image
- *  of that content it is (`ClaudeSessionRecords`' `imageData`). */
+ *  of that content it is (`readClaudeImageLocator`, `ClaudeSessionRecords`' `imageData`). */
 export function claudeImages(
-  row: string,
+  row: ClaudeImageRow,
   toolCallId: string | undefined,
   content: unknown,
 ): AgentStreamHostImage[] | undefined {
   if (!Array.isArray(content)) return undefined
+  const at = row.agentId === undefined ? row.uuid : `s:${row.agentId}:${row.uuid}`
   const images: AgentStreamHostImage[] = []
   for (const value of content) {
     const source = imageSource(value)
@@ -371,11 +379,44 @@ export function claudeImages(
     const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
     images.push({
       bytes: Math.max(0, Math.floor((data.length * 3) / 4) - padding),
-      locator: `${row}:${toolCallId ?? ""}:${images.length}`,
+      locator: `${at}:${toolCallId ?? ""}:${images.length}`,
       mimeType,
     })
   }
   return images.length === 0 ? undefined : images
+}
+
+/** The picture a locator `claudeImages` builds names: its row, the call whose result block holds
+ *  it, where a result does, and its index among that content's images. Undefined for any other
+ *  words. */
+export function readClaudeImageLocator(locator: string):
+  | {
+      readonly row: ClaudeImageRow
+      readonly toolCallId: string | undefined
+      readonly index: number
+    }
+  | undefined {
+  const parts = locator.split(":")
+  const agentId = parts[0] === "s" ? parts[1] : undefined
+  const [uuid, toolCallId, indexText, ...extra] = agentId === undefined ? parts : parts.slice(2)
+  const index = Number(indexText)
+  if (
+    agentId === "" ||
+    uuid === undefined ||
+    uuid === "" ||
+    toolCallId === undefined ||
+    extra.length > 0 ||
+    !Number.isSafeInteger(index) ||
+    index < 0 ||
+    String(index) !== indexText
+  ) {
+    return undefined
+  }
+  return {
+    index,
+    row: agentId === undefined ? { uuid } : { agentId, uuid },
+    toolCallId: toolCallId === "" ? undefined : toolCallId,
+  }
 }
 
 /** A Messages API image block's base64 bytes and type, or undefined for any other block. */

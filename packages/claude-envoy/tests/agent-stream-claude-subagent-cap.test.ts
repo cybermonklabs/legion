@@ -38,11 +38,9 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
     framesSubject: () => "frames",
     pollMs: 20,
     publisher: {
-      adapterPage: (sessionID) => ({
-        frames: [],
-        kind: "history",
-        session_id: sessionID,
-        v: AGENT_STREAM_PROTOCOL,
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
       }),
       mintCursor: () => undefined,
       redrawCall: () => {},
@@ -135,11 +133,9 @@ async function pastTheCap(background: boolean) {
     framesSubject: () => "frames",
     pollMs: 20,
     publisher: {
-      adapterPage: (sessionID) => ({
-        frames: [],
-        kind: "history",
-        session_id: sessionID,
-        v: AGENT_STREAM_PROTOCOL,
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
       }),
       mintCursor: () => undefined,
       redrawCall: () => {},
