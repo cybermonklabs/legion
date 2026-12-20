@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1120,6 +1121,192 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 			}
 		}
 	})
+
+	// T50 to T73: each refusal of a step, plan or attestation write that prints a value the request
+	// names, as the store or the route refuses it. writeRow sends sideA+sep+sideB in the row's slot
+	// on an issue of project LEG, whose daemon is legion-daemon:LEG, once for each form.
+	writeRow := func(t *testing.T, label string, forms []slotForm, status int, code string,
+		send func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder) {
+		t.Helper()
+		for _, form := range forms {
+			t.Run(form.name, func(t *testing.T) {
+				t.Parallel()
+				handler, _ := newTestHandlerWithStore(t)
+				issue := createTestIssue(t, handler, "LEG", label+" issue")
+				value := sideA + form.sep + sideB
+				assertFreshSlotBehavior(t, label, form, send(t, handler, issue, value), status, code, sideA, sideB, value, true)
+			})
+		}
+	}
+	daemon := daemonSessionOf("LEG")
+	stepBody := func(slot map[string]any) map[string]any {
+		return withFields(map[string]any{
+			"actor": daemon, "agent": "legion-implementer", "generation": 1, "kind": "step", "role": "implementer",
+			"started_at": time.Now().UTC().Format(time.RFC3339), "step": 1, "task": "default", "type": "implementation",
+		}, slot)
+	}
+	stepSlot := func(slot string) func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+		return func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(), stepBody(map[string]any{slot: value}))
+		}
+	}
+	stepInput := apicode.StepInput.Name()
+	// An agent's text takes a backslash-r and a hyphen, so its forms put a space beside each.
+	agentTextForms := []slotForm{
+		{name: "lone-cr", sep: "\r", loneCR: true},
+		{name: "crlf", sep: "\r\n"},
+		{name: "backslash-r", sep: `\r `},
+		{name: "ordinary", sep: " "},
+	}
+
+	// T50: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id} (path id).
+	t.Run("T50-step-id", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T50", fourSlotForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+url.PathEscape(value), stepBody(nil))
+		})
+	})
+	// T51 to T55 and T59: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id} (body task, role,
+	// type, answers[].model, report and repo, which the repository's own rule prints again).
+	t.Run("T51-step-task", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T51", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("task"))
+	})
+	t.Run("T52-step-role", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T52", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("role"))
+	})
+	t.Run("T53-step-type", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T53", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("type"))
+	})
+	t.Run("T54-step-answers-model", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T54", agentTextForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(),
+				stepBody(map[string]any{"answers": []map[string]any{{"model": value, "calls": 1}}}))
+		})
+	})
+	t.Run("T55-step-report", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T55", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("report"))
+	})
+	// T56: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id}/commit-set (start_commit, end_commit).
+	t.Run("T56-step-commits", func(t *testing.T) {
+		t.Parallel()
+		for _, field := range []string{"start_commit", "end_commit"} {
+			t.Run(field, func(t *testing.T) {
+				t.Parallel()
+				writeRow(t, "T56-"+field, fourSlotForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+					return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString()+"/commit-set",
+						withFields(stepIdentity(daemon), map[string]any{field: value}))
+				})
+			})
+		}
+	})
+	// T57 and T58: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id}/experiment.
+	for _, row := range []struct{ label, slot, other, held string }{
+		{"T57-step-experiment", "experiment", "variant", "control"},
+		{"T58-step-variant", "variant", "experiment", "trial"},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			t.Parallel()
+			writeRow(t, row.label[:3], fourSlotForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+				return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString()+"/experiment",
+					withFields(stepIdentity(daemon), map[string]any{row.slot: value, row.other: row.held}))
+			})
+		})
+	}
+	t.Run("T59-step-repo", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T59", fourSlotForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(),
+				stepBody(map[string]any{"repo": value, "pull_request": 7}))
+		})
+	})
+	// T60: STEP_WRITER on PUT /api/v2/issues/{key}/steps/{id}, the assignee's acceptance (role).
+	t.Run("T60-acceptance-role", func(t *testing.T) {
+		t.Parallel()
+		writeRow(t, "T60", fourSlotForms, http.StatusForbidden, apicode.StepWriter.Name(), func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(),
+				withFields(acceptanceBody(), map[string]any{"role": value}), "alice")
+		})
+	})
+	// T61 to T66: STEP_INPUT on PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+	// (path generation, place, task and attester; body step, source_head, read_head and report).
+	// attestationSlot writes the value at the path path gives, and as the body's member field where
+	// field is not "".
+	attestationSlot := func(path func(value string) string, field string) func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+		return func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			body := attestationBody(daemon, uuid.NewString(), "pass")
+			if field != "" {
+				body[field] = value
+			}
+			return putAttestationAt(t, handler, "/api/v2", issue, path(value), body)
+		}
+	}
+	attestationKey := func(string) string { return "1/a/c/1" }
+	for _, row := range []struct {
+		label string
+		path  func(value string) string
+		slot  string
+	}{
+		{"T61-attestation-generation", func(value string) string { return url.PathEscape(value) + "/a/c/1" }, ""},
+		{"T62-attestation-place", func(value string) string { return "1/a/c/" + url.PathEscape(value) }, ""},
+		{"T63-attestation-task", func(value string) string { return "1/" + url.PathEscape(value) + "/c/1" }, ""},
+		{"T63-attestation-attester", func(value string) string { return "1/a/" + url.PathEscape(value) + "/1" }, ""},
+		{"T64-attestation-step", attestationKey, "step"},
+		{"T65-attestation-source-head", attestationKey, "source_head"},
+		{"T65-attestation-read-head", attestationKey, "read_head"},
+		{"T66-attestation-report", attestationKey, "report"},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			t.Parallel()
+			writeRow(t, row.label[:3], fourSlotForms, http.StatusBadRequest, stepInput, attestationSlot(row.path, row.slot))
+		})
+	}
+	// T67 to T73: PLAN_INPUT on PUT /api/v2/issues/{key}/plans/{id} (path id; body artifact_id,
+	// task id, a step's role and key, needs and attesters).
+	planBody := func(task map[string]any, more map[string]any) map[string]any {
+		return withFields(map[string]any{
+			"actor": daemon, "generation": 1, "source": "default",
+			"tasks": []map[string]any{withFields(map[string]any{"id": "default", "steps": []string{"implementer"}}, task)},
+		}, more)
+	}
+	planSlot := func(id func(value string) string, body func(value string) map[string]any) func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+		return func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
+			return sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id(value), body(value))
+		}
+	}
+	planID := func(string) string { return uuid.NewString() }
+	for _, row := range []struct {
+		label string
+		id    func(value string) string
+		body  func(value string) map[string]any
+	}{
+		{"T67-plan-id", url.PathEscape, func(string) map[string]any { return planBody(nil, nil) }},
+		{"T68-plan-artifact-id", planID, func(value string) map[string]any {
+			return planBody(nil, map[string]any{"source": "owner", "artifact_id": value, "version": 1})
+		}},
+		{"T69-plan-task", planID, func(value string) map[string]any { return planBody(map[string]any{"id": value}, nil) }},
+		{"T70-plan-step-role", planID, func(value string) map[string]any {
+			return planBody(map[string]any{"steps": []string{value}}, nil)
+		}},
+		{"T71-plan-step-key", planID, func(value string) map[string]any {
+			return planBody(map[string]any{"steps": []string{"tester:" + value}}, nil)
+		}},
+		{"T72-plan-needs", planID, func(value string) map[string]any {
+			return planBody(map[string]any{"needs": []string{value}}, nil)
+		}},
+		{"T73-plan-attesters", planID, func(value string) map[string]any {
+			return planBody(map[string]any{"attesters": []map[string]any{{"task": value, "place": 1}}}, nil)
+		}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			t.Parallel()
+			writeRow(t, row.label[:3], fourSlotForms, http.StatusBadRequest, apicode.PlanInput.Name(), planSlot(row.id, row.body))
+		})
+	}
 }
 
 type capturedRefusalMeta struct {
@@ -1877,5 +2064,176 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 					digestSHA256(rec.Body.Bytes()), digestSHA256(stored))
 			}
 		})
+	})
+
+	// The refusals of the step, plan and attestation writes (T50 to T73), each stored under a key
+	// as B wrote it, with the value printed by %q. The head's repeat, under either Prefer, shows a
+	// value that holds a lone CR as the words and keeps every other byte, its status, its code and
+	// its headers; a stored value with no lone CR replays byte for byte. The stored row stays.
+	t.Run("write-templates", func(t *testing.T) {
+		const (
+			loneCR  = "TWRTAA\rTWRTBB"
+			control = "TWRTAA\r\nTWRTBB"
+			steps   = "/api/v2/issues/SEED-1/steps/"
+			attests = "/api/v2/issues/SEED-1/attestations/"
+			plans   = "/api/v2/issues/SEED-1/plans/"
+			roleRul = "a lowercase letter, then lowercase letters, digits and hyphens, at most 32"
+		)
+		stepPattern := "/api/v2/issues/{key}/steps/{id}"
+		attestPattern := "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"
+		planPattern := "/api/v2/issues/{key}/plans/{id}"
+		run := uuid.NewString()
+		esc := url.PathEscape
+		at := func(v string) string { return v }
+		fixed := func(path string) func(string) string { return func(string) string { return path } }
+		// one is a template that prints the value once, with %q.
+		one := func(format string) func(v string, shown func(string) string) string {
+			return func(v string, shown func(string) string) string { return fmt.Sprintf(format, shown(v)) }
+		}
+		for _, row := range []struct {
+			label, pattern string
+			path           func(v string) string
+			status         int
+			code           string
+			// text is the error the row's refusal writes for v, each printed value of it as shown
+			// gives it.
+			text func(v string, shown func(string) string) string
+		}{
+			{"T50-step-id", stepPattern, func(v string) string { return steps + esc(v) }, 400, contracts.StepInputCode,
+				one("step input: id %q is not a uuid: a step record's id is the uuid the daemon derives for the run")},
+			{"T51-step-task", stepPattern, fixed(steps + run), 400, contracts.StepInputCode,
+				one("step input: task %q is not a task id: " + contracts.StepTaskRule)},
+			{"T52-step-role", stepPattern, fixed(steps + run), 400, contracts.StepInputCode,
+				one("step input: role %q is not a role: " + roleRul)},
+			{"T53-step-type", stepPattern, fixed(steps + run), 400, contracts.StepInputCode,
+				one("step input: type %q is not a type of work: " + roleRul + ", or empty")},
+			{"T54-step-answers-model", stepPattern, fixed(steps + run), 400, contracts.StepInputCode,
+				one("step input: answers entry 1 names %q, which is not an agent's text: " + contracts.StepAgentTextRule)},
+			{"T55-step-report", stepPattern, fixed(steps + run), 400, contracts.StepInputCode,
+				one("step input: report %q is not a uuid: it is the id of the handoff the ending role's completion named")},
+			{"T56-step-commits", stepPattern + "/commit-set", fixed(steps + run + "/commit-set"), 400, contracts.StepInputCode,
+				one("step input: start_commit %q is not a commit: 40 lowercase hexadecimal digits")},
+			{"T57-step-experiment", stepPattern + "/experiment", fixed(steps + run + "/experiment"), 400, contracts.StepInputCode,
+				one("step input: experiment %q must match ^[a-z0-9-]{1,32}$")},
+			{"T58-step-variant", stepPattern + "/experiment", fixed(steps + run + "/experiment"), 400, contracts.StepInputCode,
+				one("step input: variant %q must match ^[a-z0-9-]{1,32}$")},
+			{"T59-step-repo", stepPattern, fixed(steps + run), 400, contracts.StepInputCode, func(v string, shown func(string) string) string {
+				_, _, err := refs.SplitGitHubRepo(shown(v))
+				return fmt.Sprintf("step input: repo %q is no repository of the pull request: %v", shown(v), err)
+			}},
+			{"T60-acceptance-role", stepPattern, fixed(steps + run), 403, contracts.StepWriterCode,
+				one("the step is a record another writer made: role %q is not acceptance: this writer records an acceptance alone, and a run of any other role is the daemon's record; otherwise " +
+					issueDaemonText("a step record", "SEED-1"))},
+			{"T61-attestation-generation", attestPattern, func(v string) string { return attests + esc(v) + "/a/c/1" }, 400, contracts.StepInputCode,
+				one("generation %q is not a whole number: it is the plan's generation, from 1")},
+			{"T62-attestation-place", attestPattern, func(v string) string { return attests + "1/a/c/" + esc(v) }, 400, contracts.StepInputCode,
+				one("place %q is not a whole number: it is the place of the attesting step in its task, from 1")},
+			{"T63-attestation-task", attestPattern, func(v string) string { return attests + "1/" + esc(v) + "/c/1" }, 400, contracts.StepInputCode,
+				one("attestation input: task %q is not a task id: " + contracts.StepTaskRule)},
+			{"T63-attestation-attester", attestPattern, func(v string) string { return attests + "1/a/" + esc(v) + "/1" }, 400, contracts.StepInputCode,
+				one("attestation input: attester %q is not a task id: " + contracts.StepTaskRule)},
+			{"T64-attestation-step", attestPattern, fixed(attests + "1/a/c/1"), 400, contracts.StepInputCode,
+				one("attestation input: step %q is not a uuid: it is the id of the attesting run's step record")},
+			{"T65-attestation-heads", attestPattern, fixed(attests + "1/a/c/1"), 400, contracts.StepInputCode,
+				one("attestation input: read_head %q is not a commit: 40 lowercase hexadecimal digits")},
+			{"T66-attestation-report", attestPattern, fixed(attests + "1/a/c/1"), 400, contracts.StepInputCode,
+				one("attestation input: report %q is not a uuid: it is the id of the handoff the attesting completion named")},
+			{"T67-plan-id", planPattern, func(v string) string { return plans + esc(v) }, 400, contracts.PlanInputCode,
+				one("plan input: id %q is not a uuid: a plan's id is the uuid the daemon derives for the issue's run")},
+			{"T68-plan-artifact-id", planPattern, fixed(plans + run), 400, contracts.PlanInputCode,
+				one("plan input: artifact_id %q is not a uuid: it is the id of the document the owner gave")},
+			{"T69-plan-task", planPattern, fixed(plans + run), 400, contracts.PlanInputCode,
+				one("plan input: task %q is not a task id: " + contracts.StepTaskRule)},
+			{"T70-plan-step-role", planPattern, fixed(plans + run), 400, contracts.PlanInputCode, func(v string, shown func(string) string) string {
+				return fmt.Sprintf("plan input: steps of task default hold %q, whose role %q is not a role: %s, as a step record's role", shown(v), shown(v), roleRul)
+			}},
+			{"T71-plan-step-key", planPattern, fixed(plans + run), 400, contracts.PlanInputCode, func(v string, shown func(string) string) string {
+				return fmt.Sprintf("plan input: steps of task default hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", shown("tester:"+v), shown(v))
+			}},
+			{"T72-plan-needs", planPattern, fixed(plans + run), 400, contracts.PlanInputCode,
+				one("plan input: needs of task default hold %q, which names no task of this plan: each need is the id of a task the plan holds")},
+			{"T73-plan-attesters", planPattern, fixed(plans + run), 400, contracts.PlanInputCode,
+				one("plan input: attesters of task default hold task %q, which names no task of this plan: each attester is a step of a task the plan holds")},
+		} {
+			for _, form := range []struct {
+				name, value string
+				loneCR      bool
+			}{{"lone-cr", loneCR, true}, {"crlf", control, false}} {
+				t.Run(row.label+"/"+form.name, func(t *testing.T) {
+					path := row.path(form.value)
+					reqBody := []byte(`{"slot":` + strconv.Quote(form.value) + `}`)
+					digestReq := storedFixtureRequest(t, http.MethodPut, path, "application/json", "person", "", reqBody, nil)
+					populatePathValues(t, digestReq, row.pattern, path)
+					digest := requestDigestOf(t, digestReq, row.pattern)
+					var stored bytes.Buffer
+					if err := json.NewEncoder(&stored).Encode(errorBody{Code: row.code, Error: row.text(form.value, at)}); err != nil {
+						t.Fatal(err)
+					}
+					decodedPath, err := url.PathUnescape(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					key := "write-template-" + uuid.NewString()[:8]
+					seedExec(t, database, "stored write refusal", `
+						insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, headers, response)
+						values ('alice', $1, $2, $3, $4, null, $5, '{"Content-Type":["application/json"]}'::jsonb, $6)
+					`, key, digest, http.MethodPut, decodedPath, row.status, stored.Bytes())
+					beforeRow := requestKeyRowDigest(t, database, "alice", key)
+					want := row.text(form.value, func(printed string) string {
+						if stringHoldsLoneCR(printed) {
+							return heldLoneCRPlaceholder
+						}
+						return printed
+					})
+					for _, prefer := range []string{"", recipientPreference} {
+						httpReq, err := http.NewRequestWithContext(t.Context(), http.MethodPut, liveHTTP.URL+path, bytes.NewReader(reqBody))
+						if err != nil {
+							t.Fatal(err)
+						}
+						httpReq.Header.Set("Content-Type", "application/json")
+						httpReq.Header.Set("X-Dispatch-User", "alice")
+						httpReq.Header.Set(contracts.IdempotencyKeyHeader, key)
+						if prefer != "" {
+							httpReq.Header.Set("Prefer", prefer)
+						}
+						httpResp, err := liveHTTP.Client().Do(httpReq)
+						if err != nil {
+							t.Fatalf("send replay: %v", err)
+						}
+						respBody, err := io.ReadAll(httpResp.Body)
+						_ = httpResp.Body.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+						label := fmt.Sprintf("%s/%s prefer=%q", row.label, form.name, prefer)
+						if httpResp.StatusCode != row.status || httpResp.Header.Get(contracts.IdempotencyKeyHeader) != key ||
+							httpResp.Header.Get(contracts.IdempotencyReplayedHeader) != "?1" || httpResp.Header.Get("Content-Type") != "application/json" {
+							t.Errorf("%s: status=%d key=%q replayed=%q content-type=%q, want %d, the key, ?1 and application/json", label, httpResp.StatusCode,
+								httpResp.Header.Get(contracts.IdempotencyKeyHeader), httpResp.Header.Get(contracts.IdempotencyReplayedHeader), httpResp.Header.Get("Content-Type"), row.status)
+						}
+						if cl := httpResp.Header.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(respBody)) {
+							t.Errorf("%s: Content-Length=%q, want %d", label, cl, len(respBody))
+						}
+						if !form.loneCR {
+							if !bytes.Equal(respBody, stored.Bytes()) {
+								t.Errorf("%s: a stored value with no lone CR was altered (got sha256=%s, want sha256=%s)", label, digestSHA256(respBody), digestSHA256(stored.Bytes()))
+							}
+							continue
+						}
+						var got errorBody
+						if err := json.Unmarshal(respBody, &got); err != nil {
+							t.Fatalf("%s: decode the replay: %v", label, err)
+						}
+						if got.Code != row.code || got.Error != want {
+							t.Errorf("%s: code=%q error sha256=%s, want %q and sha256=%s", label, got.Code, digestSHA256([]byte(got.Error)), row.code, digestSHA256([]byte(want)))
+						}
+						assertNoLoneCRInResponse(t, label, httpResp.Header, respBody, "TWRTAA", "TWRTBB")
+					}
+					if afterRow := requestKeyRowDigest(t, database, "alice", key); afterRow != beforeRow {
+						t.Errorf("%s/%s: the replays changed the stored request_keys row", row.label, form.name)
+					}
+				})
+			}
+		}
 	})
 }

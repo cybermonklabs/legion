@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -406,5 +407,52 @@ func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 	}())
 	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.PlanInput.V1Name() || !strings.Contains(text, "attesters") {
 		t.Fatalf("an attester naming no task of the plan: status=%d body=%s, want 400 PLAN_INPUT naming the attesters", refused.Code, refused.Body.String())
+	}
+}
+
+// The write refuses a generation and a place of the path that is no whole number, printing each,
+// and one that holds a lone carriage return as the words that name such a value: a lone CR leading,
+// inside, trailing or alone. An LF, a CRLF, a literal backslash-r and an ordinary value print as
+// they are.
+func TestAnAttestationPathRefusalShowsALoneCRValueAsWords(t *testing.T) {
+	t.Parallel()
+	input := attestationInput{
+		Step: new(uuid.NewString()), Entry: new(int64(1)), Attempt: new(int64(1)),
+		SourceHead: new(hexOf("a")), ReadHead: new(hexOf("c")), Verdict: new("pass"),
+	}
+	for _, slot := range []struct{ name, rule string }{
+		{"generation", "is not a whole number: it is the plan's generation, from 1"},
+		{"place", "is not a whole number: it is the place of the attesting step in its task, from 1"},
+	} {
+		for _, form := range []struct {
+			name, value string
+			lone        bool
+		}{
+			{"leading", "\rSLOTAA", true},
+			{"interior", "SLOTAA\rSLOTBB", true},
+			{"trailing", "SLOTAA\r", true},
+			{"alone", "\r", true},
+			{"lf", "SLOTAA\nSLOTBB", false},
+			{"crlf", "SLOTAA\r\nSLOTBB", false},
+			{"backslash-r", `SLOTAA\rSLOTBB`, false},
+			{"ordinary", "SLOTAA-SLOTBB", false},
+		} {
+			t.Run(slot.name+"/"+form.name, func(t *testing.T) {
+				t.Parallel()
+				r := httptest.NewRequest(http.MethodPut, "/", nil)
+				for name, value := range map[string]string{"key": "LEG-1", "generation": "1", "task": "a", "attester": "c", "place": "1"} {
+					r.SetPathValue(name, value)
+				}
+				r.SetPathValue(slot.name, form.value)
+				shown := form.value
+				if form.lone {
+					shown = heldLoneCRPlaceholder
+				}
+				_, err := input.write(r)
+				if want := fmt.Sprintf("%s %q %s", slot.name, shown, slot.rule); err == nil || err.Error() != want {
+					t.Errorf("the write answered %v, want %q", err, want)
+				}
+			})
+		}
 	}
 }
