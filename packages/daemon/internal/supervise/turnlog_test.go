@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -197,4 +198,85 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		wantTurnLine(t, h, startedLine, h.generation(), "")
 		wantTurnLine(t, h, endedLine, h.generation(), "")
 	})
+}
+
+// Oh My Pi can begin a new run with no agent_end on its RPC stream for the run before: it goes on
+// from a run whose end waits on a background job's result, or on a follow-up it queued. The claim
+// then reads a second agent_start while it still holds the first turn open. The claim stays in
+// its turn, and nothing of it moves, but the log closes the first turn, marked as an end the
+// daemon did not read (endRead false), and opens the second (inOpenTurn true), each with the claim
+// and its generation. Without the two lines a planner that ran from 07:19 to 09:42 in two runs
+// read as one turn of two and a half hours with no line at the second run's start, and two
+// sessions spent half an hour on a turn the daemon never closed. The second run's own end closes
+// it as every end does.
+func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: testToken})
+	started := h.claim().LastTurnStart
+	h.advance(time.Minute)
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantState(StateWorking)
+	if got := h.claim().LastTurnStart; !got.Equal(started) {
+		t.Fatalf("the claim's turn is dated %s after a run began inside it, want %s: the log follows the run, the claim does not", got, started)
+	}
+	starts, ends := h.records.of(startedLine), h.records.of(endedLine)
+	if len(starts) != 2 || len(ends) != 1 {
+		t.Fatalf("the log holds %d starts and %d ends after a second agent_start with no agent_end between, want 2 and 1", len(starts), len(ends))
+	}
+	for _, line := range []struct {
+		name  string
+		r     loggedRecord
+		key   string
+		value bool
+	}{
+		{"the first turn's end", ends[0], "endRead", false},
+		{"the second turn's start", starts[1], "inOpenTurn", true},
+	} {
+		if claim, ok := line.r.attr("claim"); !ok || claim.String() != string(h.token) {
+			t.Errorf("%s carries claim %v (present %v), want %s", line.name, claim, ok, h.token)
+		}
+		if got, ok := line.r.attr("generation"); !ok || got.Uint64() != h.generation() {
+			t.Errorf("%s carries generation %v (present %v), want %d", line.name, got, ok, h.generation())
+		}
+		if got, ok := line.r.attr(line.key); !ok || got.Bool() != line.value {
+			t.Errorf("%s carries %s %v (present %v), want %v", line.name, line.key, got, ok, line.value)
+		}
+		if delivery, ok := line.r.attr("delivery"); ok {
+			t.Errorf("%s names delivery %v, want none: neither run is a task's", line.name, delivery)
+		}
+	}
+
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.wantState(StateIdle)
+	if starts, ends := h.records.of(startedLine), h.records.of(endedLine); len(starts) != 2 || len(ends) != 2 {
+		t.Fatalf("the log holds %d starts and %d ends once the second run ended, want them paired, 2 and 2", len(starts), len(ends))
+	}
+}
+
+// A claim a restart restored in a turn has read no start of it (Machine.turnStartRead), so the
+// first agent_start it reads may be the shim's replay of the start an earlier daemon read. It
+// writes no turn line for it: a replay is no new run, and an end written for it would close a turn
+// that still runs. That start is then the one this daemon read, so a later start in the same open
+// turn is a new run and writes the pair.
+func TestARestoredTurnsReplayedStartWritesNoTurnLine(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.restart()
+	starts, ends := len(h.records.of(startedLine)), len(h.records.of(endedLine))
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantState(StateWorking)
+	if s, e := len(h.records.of(startedLine))-starts, len(h.records.of(endedLine))-ends; s != 0 || e != 0 {
+		t.Fatalf("a restored turn's replayed start wrote %d start lines and %d end lines, want none", s, e)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	if s, e := len(h.records.of(startedLine))-starts, len(h.records.of(endedLine))-ends; s != 1 || e != 1 {
+		t.Fatalf("a later start in the restored turn wrote %d start lines and %d end lines, want 1 and 1", s, e)
+	}
 }

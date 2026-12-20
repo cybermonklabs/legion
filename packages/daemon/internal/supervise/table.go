@@ -2913,7 +2913,12 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 }
 
 // turnStartedWhileBusy is a turn starting in a claim that is already working. A claim working a
-// turn is in the turn it is already in and nothing moves, except in three claims.
+// turn is in the turn it is already in and nothing moves, except in three claims. Where this
+// daemon read that turn's start itself (Machine.turnStartRead), the new start still writes the
+// turn lines (logRunInOpenTurn), since the agent began a new run whose earlier one's end never
+// reached the daemon. A claim a restart restored in a turn writes none for the first start it
+// reads, which may be the shim's replay of the start an earlier daemon read; that start is the one
+// this daemon read, so a later one writes them.
 //
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
@@ -2972,6 +2977,10 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.turnStartRead {
+			m.logRunInOpenTurn(ev.(StreamTurnStart))
+		}
+		m.turnStartRead = true
 		return nil
 	}
 	if m.compacting != nil {
@@ -2982,6 +2991,29 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+}
+
+// logRunInOpenTurn writes the turn lines of an agent_start that reaches a claim still in the turn
+// whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
+// that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
+// end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
+// over. The claim stays in its turn and nothing of it moves: the agent has been working throughout,
+// and that turn's date (Claim.LastTurnStart), its step record and whatever it confirmed stand.
+// Only the log follows the agent: the earlier turn's end line, naming what its start line named
+// and marked as an end the daemon did not read (endRead false), then this start's line. The new
+// run confirmed no task, so neither its start line nor its end line names a delivery
+// (Machine.turnsDelivery); a delivery the start frame names is logged as what the frame named
+// (startNames). Without these lines a turn the agent began while the daemon held another open
+// wrote no line at all, and a reader counting starts against ends read one turn hours long where
+// the agent ran several.
+func (m *Machine) logRunInOpenTurn(start StreamTurnStart) {
+	m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+	m.turnsDelivery = ""
+	attrs := []any{"inOpenTurn", true}
+	if start.DeliveryID != "" {
+		attrs = append(attrs, "startNames", start.DeliveryID)
+	}
+	m.logTurn(turnStartedLine, "", attrs...)
 }
 
 // busyTurnBegun is the line of the agent_start of a turn recorded from the agent's word
@@ -2996,6 +3028,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 	if delivery != "" {
 		m.turnsDelivery = delivery
 	}
+	m.turnStartRead = true
 	m.logTurn("supervise: the turn the agent reported has begun", delivery)
 }
 
