@@ -97,18 +97,19 @@ func decode(subject string, data []byte) decoded {
 	if err := json.Unmarshal(data, &e); err != nil {
 		return d.undecodable("an envelope that is no JSON object")
 	}
+	payload := []byte(e.Payload)
 	var b body
-	if err := json.Unmarshal([]byte(e.Payload), &b); err != nil {
+	if err := json.Unmarshal(payload, &b); err != nil {
 		var probe struct {
 			BodyOmitted string `json:"body_omitted"`
 		}
-		if json.Unmarshal([]byte(e.Payload), &probe) != nil || probe.BodyOmitted == "" {
+		if json.Unmarshal(payload, &probe) != nil || probe.BodyOmitted == "" {
 			return d.undecodable("a payload that is no body")
 		}
 		b.BodyOmitted = probe.BodyOmitted
 	}
 	if b.BodyOmitted != "" {
-		return d.marker([]byte(e.Payload))
+		return d.marker(payload)
 	}
 	return d.fromBody(b)
 }
