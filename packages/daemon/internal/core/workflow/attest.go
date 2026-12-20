@@ -267,23 +267,24 @@ func namedFailed(s State, t Task, row Row) []string {
 }
 
 // mergedFailure identifies a recorded on-main failure of this step's current run and join attempt
-// that still holds no task: every task it names (namedFailed, or t itself where it names none, as a
-// failure of t's own work does) is still on main. A later merge does not turn an older returned
-// failure into a recorded defect, and a task that leaves main again (its base's ancestry cleared, a
-// new passed head) makes the failure one of work not on main, which the settle judges as any other.
-// A failure recorded with no run of its step (MainFailureNoRun, a held claim's completion) stands
-// only while the step still has no run: a run started there is no longer that failure's run.
+// that still holds no task: every task other than t that it names (namedFailed) is still on main. A
+// later merge does not turn an older returned failure into a recorded defect, and an input that
+// leaves main again (its base's ancestry cleared) makes the failure one of work not on main, which
+// the settle judges as any other. A failure of t's own work keeps its mark: t's move on, as after a
+// pass, writes its passed head, which can clear t's own ancestry fact in the same step, and that
+// must not send back a task the pass would let go on. A failure recorded with no run of its step
+// (MainFailureNoRun, a held claim's completion) stands only while the step still has no run: a run
+// started there is no longer that failure's run.
 func mergedFailure(s State, t Task, row Row) bool {
 	entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
 	if !row.MainFailureRecorded || row.MainFailureNoRun != !ok || row.MainFailureEntry != entry.Entry ||
 		row.MainFailureAttempt != t.JoinAttempt {
 		return false
 	}
-	held := namedFailed(s, t, row)
-	if len(held) == 0 {
-		held = []string{t.ID}
-	}
-	return onMainFailure(s, held)
+	return !slices.ContainsFunc(namedFailed(s, t, row), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return id != t.ID && !onMain(input)
+	})
 }
 
 // mayRejoinAttester says whether the failure of t's own step, where it stood and was recorded as a
