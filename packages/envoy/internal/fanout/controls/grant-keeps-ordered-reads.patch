@@ -6,9 +6,9 @@ It must fail TestTheFanoutUserCreatesNoConsumerOnEitherBucket:
 
 --- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
 +++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
-@@ -314,6 +314,12 @@ func readerCrossings(into string, partitions uint32) []Crossing {
+@@ -358,6 +358,12 @@ func readerCrossings(into string, partitions uint32, placement Placement) []Crossing {
  		stream := "KV_" + bucket
- 		from := AccountOf(stream)
+ 		from := placement.Of(stream)
  		out = append(out, Crossing{Into: into, From: from, Subject: jetStreamAPI + "STREAM.INFO." + stream})
 +		out = append(out, // Control grant-keeps-ordered-reads: fan-out keeps each bucket's ordered reads.
 +			Crossing{Into: into, From: from, Subject: jetStreamAPI + "CONSUMER.CREATE." + stream},        // Control grant-keeps-ordered-reads.
