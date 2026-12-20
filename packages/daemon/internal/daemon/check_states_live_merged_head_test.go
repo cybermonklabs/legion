@@ -183,7 +183,7 @@ func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 		return len(runs) == 2 && len(keys) == 2
 	})
 	r.note("read back: the CI record's bucket holds #%d at H under %s: %s", pull.number, strings.Join(keys, " and "), recordLines(record))
-	r.awaitSettlement(pull.number, from, "open-settled")
+	r.awaitSettlementSince(pull.number, from, "open-settled")
 	r.awaitIntakeIdle("open-settled")
 	if kept, raw := r.keptRuns(head); len(kept) != 0 {
 		r.fail("open-keeps-nothing", "Dispatch keeps %d runs of #%d at H while #%d is open:\n%s", len(kept), pull.number, pull.number, raw)
@@ -257,7 +257,7 @@ func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 	r.github.holds(head, run)
 	r.listener.post("check_run", checkRunHook("completed", pull, head, run))
 	r.awaitRecord(pull.number, head, "record-held", func(runs map[string]recordRun, _ []string) bool { return len(runs) == 1 })
-	r.awaitSettlement(pull.number, from, "open-settled")
+	r.awaitSettlementSince(pull.number, from, "open-settled")
 	closed := pull
 	closed.updatedAt, closed.closed = time.Now(), true
 	r.github.pull(closed)
@@ -303,7 +303,7 @@ func (r *statesProof) rerunAfterMerge(m *mergedHeadRun) {
 	r.github.holds(head, done, m.lint)
 	terminal := time.Now()
 	r.listener.post("check_run", checkRunHook("completed", m.merged, head, done))
-	settled := r.awaitSettlement(m.a.number, terminal, "settled")
+	settled := r.awaitSettlementSince(m.a.number, terminal, "settled")
 	kept := r.awaitKept(head, "row-moves-to-rerun", func(kept []keptRow) bool {
 		for _, row := range kept {
 			if row.name == statesCIJob && row.checkRunID == strconv.FormatInt(done.id, 10) && row.status == "completed" {
@@ -583,9 +583,12 @@ func (r *statesProof) awaitIntakeIdle(assertion string) {
 	}
 }
 
-// awaitSettlement waits up to statesWait for the listener's settlement of pull request number at
-// or after from, and ends the row at assertion where none comes.
-func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
+// awaitSettlementSince waits up to statesWait from now for the listener's settlement of pull
+// request number at or after from, and ends the row at assertion where none comes. It is the
+// merged-head rows' wait: their from is taken before the steps that lead to the settlement, so the
+// wait runs from the call, not from from (awaitSettlement, the ci-results rows' wait, bounds it
+// from from).
+func (r *statesProof) awaitSettlementSince(number int, from time.Time, assertion string) statesSettlement {
 	deadline := time.Now().Add(statesWait)
 	for {
 		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
