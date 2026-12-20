@@ -14,8 +14,10 @@ from unittest import mock
 import deadline_timeouts
 
 
-def rule(label, deadline=None, timeout=None, size=None, tags=(), kind="sh_test", default_timeout=None):
-    """One rule as the query prints it. default_timeout is a timeout Bazel prints that the rule does not set."""
+def rule(label, deadline=None, timeout=None, size=None, tags=(), kind="sh_test", default_timeout=None, wrapper=None):
+    """One rule as the query prints it. default_timeout is a timeout Bazel prints that the rule does not set.
+    wrapper is the first arg the test macros give deadline.sh, the seconds it runs the test under: the
+    src of an sh_test, and the executable of a timed_service_test, which names it in no srcs."""
     tags = list(tags) + ([f"deadline:{deadline}"] if deadline is not None else [])
     attributes = [{"name": "tags", "stringListValue": tags}]
     if timeout is not None:
@@ -24,6 +26,10 @@ def rule(label, deadline=None, timeout=None, size=None, tags=(), kind="sh_test",
         attributes.append({"name": "timeout", "stringValue": default_timeout, "explicitlySpecified": False})
     if size is not None:
         attributes.append({"name": "size", "stringValue": size, "explicitlySpecified": True})
+    if wrapper is not None:
+        if kind != "timed_service_test":
+            attributes.append({"name": "srcs", "stringListValue": ["//bazel/sh:deadline.sh"]})
+        attributes.append({"name": "args", "stringListValue": [str(wrapper), "$(rootpath :inner)", "-test.v"]})
     return {"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}
 
 
@@ -133,13 +139,44 @@ class DeadlineTimeoutsTest(unittest.TestCase):
 
     def test_an_image_step_target_is_held_to_its_steps_test_timeout(self):
         # Its eternal holds 1500 s, but the image step runs it under --test_timeout=1200.
-        status, out, _ = self.run_check([rule("//a:image", deadline=1500, timeout="eternal")])
+        status, out, _ = self.run_check([rule("//a:image", deadline=1500, timeout="eternal", wrapper=1500)])
         self.assertEqual(status, 1, out)
         self.assertIn("//a:image: its deadline of 1500 s is longer than the --test_timeout=1200 its image step in "
                       "ci-leg.sh runs it under", out)
-        # Its short would cut 1200 s, but the step's own 1200 s hold it.
-        status, out, _ = self.run_check([rule("//a:image", deadline=1200, timeout="short")])
+        status, out, _ = self.run_check([rule("//a:image", deadline=1200, timeout="eternal", wrapper=1200)])
         self.assertEqual(status, 0, out)
+
+    def test_an_image_step_target_is_held_to_the_seconds_deadline_sh_runs_it_under(self):
+        # The step's --test_timeout=1200 bounds Bazel, not deadline.sh: a macro that cuts a deadline to
+        # its timeout's seconds gives deadline.sh 60 for a short image, which the step does not raise.
+        status, out, _ = self.run_check([rule("//a:image", deadline=900, timeout="short", wrapper=60)])
+        self.assertEqual(status, 1, out)
+        self.assertIn('::error:://a:image: its deadline of 900 s is longer than the 60 s deadline.sh runs it under '
+                      '(its first arg), so deadline.sh ends it before its deadline: give it timeout = "long" with the '
+                      'reason on that line, or a shorter deadline', out)
+        self.assertIn("1 of the 1 tests with a deadline run under a timeout shorter than it", out)
+
+    def test_a_deadline_longer_than_deadline_sh_is_given_fails_by_name(self):
+        # Each timeout holds 900 s; deadline.sh, an sh_test's src or a timed_service_test's executable,
+        # is given 600 by two of them.
+        status, out, _ = self.run_check([
+            rule("//a:given_test", deadline=900, timeout="long", wrapper=900),
+            rule("//a:cut_run_test", deadline=900, timeout="long", wrapper=600),
+            rule("//a:timed_test", deadline=900, timeout="long", wrapper=600, kind="timed_service_test"),
+        ])
+        self.assertEqual(status, 1, out)
+        for name in ("//a:cut_run_test", "//a:timed_test"):
+            self.assertIn(f"::error::{name}: its deadline of 900 s is longer than the 600 s deadline.sh runs it "
+                          "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the "
+                          "deadline as its first arg, or a shorter deadline", out)
+        self.assertNotIn("//a:given_test", out)
+        self.assertIn("2 of the 3 tests with a deadline run under a timeout shorter than it", out)
+
+    def test_an_unreadable_deadline_sh_argument_fails_as_unreadable(self):
+        status, _, err = self.run_check([rule("//a:odd_test", deadline=60, timeout="short", wrapper="$(SECONDS)")])
+        self.assertEqual(status, 2)
+        self.assertIn("//a:odd_test runs under //bazel/sh:deadline.sh, whose first arg '$(SECONDS)' is no deadline "
+                      "of whole seconds above 0", err)
 
     def test_a_ci_leg_with_no_image_step_bound_is_unreadable(self):
         status, _, err = self.run_check([rule("//a:held_test", deadline=60, timeout="short")],

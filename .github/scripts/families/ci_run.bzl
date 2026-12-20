@@ -147,8 +147,9 @@ def ci_run_targets():
     # holds the deadline, one whose seconds equal it, one shorter, a timeout a size implies, Bazel's
     # default where a rule sets neither, a deadline no category holds, rules it does not read (the
     # named cut fixture, and no other target however it is tagged), an image step's own
-    # --test_timeout from a fixture ci-leg.sh, an unreadable deadline or ci-leg.sh, an answer with
-    # no deadline (UNKNOWN), and a failed query.
+    # --test_timeout from a fixture ci-leg.sh, the seconds deadline.sh is given as its first arg (an
+    # image step's target too, whose flag does not raise them), an unreadable deadline, deadline.sh
+    # argument or ci-leg.sh, an answer with no deadline (UNKNOWN), and a failed query.
     harness_test(
         name = "deadline_timeouts_test",
         src = "//bazel/sh:python-unittest.sh",
