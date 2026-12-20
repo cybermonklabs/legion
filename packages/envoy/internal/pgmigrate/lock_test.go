@@ -3354,37 +3354,25 @@ func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnCo
 // query: on the watch's own context the reading then sends nothing and ends on the stop's cancel
 // (context.Canceled), and the watch must record no error for it. The forwarder holds Postgres's
 // answers from then on, so a reading run detached, as the control runs it, waits its own bound out.
-// Each attempt opens the watch's connection before it starts (handedConnections), so the first
-// reading's bound covers its query alone. If that reading reaches its bound before returning its
-// row, it may still cancel the statement but cannot establish that the row said so. The test then
-// starts a fresh attempt instead of waiting for a second reading on the closed connection.
+//
+// The test needs the first cutting reading's row, since only a row can say the backend was
+// signalled, and a loaded database can answer that reading after its one-second bound. So the
+// watch takes withSignallingBound, which bounds each reading taken before a row has said so, and
+// the test's function gives the first such reading what is left of the test's give-up and any
+// later one deadlineCancelTimeout. In a correct watch only the first reading asks, and the second,
+// taken after the first one's row, keeps deadlineCancelTimeout; a watch that lost the first row's
+// signal would ask again, and its second reading, run detached, still ends at its own one-second
+// bound and fails the test at its assertion rather than at the give-up.
+// TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop leaves the option unset, so its first
+// reading, which never has its row, must end on its own bound, with an error, before the test's
+// give-up. The watch's connection is opened before it starts (handedConnections), so no dial
+// falls in either bound.
 //
 // Control: run every cutting reading detached from the stop, as the one that signals is, and the
 // second reading is sent, its answer is held, and it ends at its own bound a second later
 // ("timeout: context deadline exceeded"), whatever the watch then does with its error.
 func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) {
 	t.Parallel()
-	for attempt := 1; ; attempt++ {
-		if end, bounded := testwait.GiveUpAt(t); bounded && !time.Now().Before(end) {
-			t.Fatalf("no first cutting reading of %d attempts returned its row before the test's give-up", attempt-1)
-		}
-		retry := false
-		if !t.Run(fmt.Sprintf("attempt %d", attempt), func(t *testing.T) {
-			retry = stopAfterSignalledAttempt(t)
-		}) {
-			return
-		}
-		if !retry {
-			return
-		}
-	}
-}
-
-// stopAfterSignalledAttempt checks one watch on its own database. A first reading that reaches its
-// bound cannot establish that its row signalled the backend, so that attempt is retried; every other
-// failure is a failure of the test. The subtest's cleanups close its watch, connections and database
-// before the next attempt starts.
-func stopAfterSignalledAttempt(t *testing.T) bool {
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	pid, blockedErr := waitBehindAReader(t, ctx, url)
@@ -3426,18 +3414,22 @@ func stopAfterSignalledAttempt(t *testing.T) bool {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true)
+	var signallingBounds atomic.Int32
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true, withSignallingBound(func() time.Duration {
+		if signallingBounds.Add(1) > 1 {
+			return deadlineCancelTimeout
+		}
+		if end, bounded := testwait.GiveUpAt(t); bounded {
+			return time.Until(end)
+		}
+		return 1<<63 - 1
+	}))
 	running.Store(w)
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
-	firstErr := testwait.Receive(t, "the first cutting reading to end", firstEnded)
-	if firstErr != nil {
-		if !errors.Is(firstErr, context.DeadlineExceeded) {
-			t.Fatalf("the first cutting reading ended with %v, want its row or the end of its bound", firstErr)
-		}
-		t.Logf("the first cutting reading reached its bound before its row returned; trying again")
-		return true
+	if err := testwait.Receive(t, "the first cutting reading to end", firstEnded); err != nil {
+		t.Fatalf("the first cutting reading ended with %v, want its row: it is bounded by the test's own give-up (withSignallingBound)", err)
 	}
 	err = testwait.Receive(t, "the blocked statement to be cancelled by the first cutting reading", blockedErr)
 	var pgErr *pgconn.PgError
@@ -3462,7 +3454,6 @@ func stopAfterSignalledAttempt(t *testing.T) bool {
 	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
 		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the first cutting reading read", wait)
 	}
-	return false
 }
 
 // A cutting reading that follows a failed one, before any reading's row has said the backend was

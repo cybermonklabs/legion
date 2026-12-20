@@ -1655,13 +1655,35 @@ type watch struct {
 	// the recorded wait, taken just after a reading that was not held back.
 	// Only the watch's goroutine touches it.
 	heldBack bool
+	// signallingBound, where a test sets it (withSignallingBound), bounds each cutting reading
+	// taken before a reading's row has said the backend was signalled, in place of
+	// deadlineCancelTimeout, and is read as each such reading starts: a bound read then, such as
+	// what is left of the test's own deadline. Those are the readings that may be the one that
+	// signals, and the ones the stop does not end. Nil, as in production, leaves every cutting
+	// reading at deadlineCancelTimeout.
+	signallingBound func() time.Duration
+}
+
+// watchOption sets a field of a watch before its goroutine starts.
+type watchOption func(*watch)
+
+// withSignallingBound gives a watch its signallingBound. A test that needs the signalling
+// reading's row, which only a row can carry, sets it to what is left of its own deadline, since a
+// loaded database can answer that reading after deadlineCancelTimeout. A watch without it keeps
+// that bound: TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop's first reading, which
+// never has its row, must end on it, with an error, before the test's give-up.
+func withSignallingBound(bound func() time.Duration) watchOption {
+	return func(w *watch) { w.signallingBound = bound }
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from cut on cancels
 // each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
-func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) *watch {
+func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watch{cancel: cancel, done: make(chan struct{})}
+	for _, opt := range opts {
+		opt(w)
+	}
 	go w.run(ctx, c, interval, dial, pid, cut, cuts)
 	return w
 }
@@ -1789,7 +1811,11 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		ticks.Took()
 		switch {
 		case cutting:
-			readingEnd := time.Now().Add(deadlineCancelTimeout)
+			bound := deadlineCancelTimeout
+			if !backendSignalled && w.signallingBound != nil {
+				bound = w.signallingBound()
+			}
+			readingEnd := time.Now().Add(bound)
 			dialCtx, cancelDial := context.WithDeadline(ctx, readingEnd)
 			queryParent := context.WithoutCancel(ctx)
 			if backendSignalled {
