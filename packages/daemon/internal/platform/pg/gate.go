@@ -50,6 +50,9 @@ var (
 	ErrNoEpoch = errors.New("platform/pg: this pool has taken no leader epoch, so it sends no write")
 	// ErrIsolation is a write transaction asked for at another level than READ COMMITTED.
 	ErrIsolation = errors.New("platform/pg: a write transaction runs at read committed")
+	// ErrBeginText is a transaction whose options name a BEGIN text of their own
+	// (TxOptions.BeginQuery), which this layer never sends: it builds every BEGIN itself.
+	ErrBeginText = errors.New("platform/pg: this layer writes every BEGIN itself, so a transaction names no BEGIN text of its own")
 )
 
 const (
@@ -60,14 +63,11 @@ const (
 )
 
 // admitWrite refuses a write transaction before anything is sent: one at another level than READ
-// COMMITTED, one that names its own BEGIN text (pgx sends that text in place of the level the
-// opening batch sets), and on a gated pool one before the take or after a deposal.
+// COMMITTED, and on a gated pool one before the take or after a deposal. admitBegin refuses a BEGIN
+// text of its own first.
 func (p *Pool) admitWrite(options pgx.TxOptions) error {
 	if options.IsoLevel != "" && options.IsoLevel != pgx.ReadCommitted {
 		return fmt.Errorf("%w: %s was asked for", ErrIsolation, options.IsoLevel)
-	}
-	if options.BeginQuery != "" {
-		return fmt.Errorf("%w: a write named its own BEGIN text %q", ErrIsolation, options.BeginQuery)
 	}
 	if p.gate.Project == "" {
 		return nil
