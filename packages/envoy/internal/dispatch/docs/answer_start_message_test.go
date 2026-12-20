@@ -4,19 +4,23 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -174,5 +178,90 @@ func TestARoomWithNoAnswerStartMessageFailsTheMarkedAnswerReading(t *testing.T) 
 	}
 	if fault := markedAnswerFault(messages, answer); !strings.HasPrefix(fault, "the reconnect's socket read no stateless message") {
 		t.Fatalf("the marked-answer reading of a room with no answer-start message answered %q, want that the socket read no stateless message", fault)
+	}
+}
+
+// hocuspocusBroadcastStatelessType is the Hocuspocus message type a page sends for its room to
+// relay as a Stateless message to the room's other pages (ygo provider/websocket/peer.go).
+const hocuspocusBroadcastStatelessType = 6
+
+// statelessAfterTheMarker is the payload of the BroadcastStateless frame a page sends after the
+// one that carries the answer-start message (relayedStatelessPayloads).
+const statelessAfterTheMarker = "a broadcast after the answer-start message"
+
+// relayedStatelessPayloads has one page of a document room send the room a BroadcastStateless
+// frame carrying contracts.DocumentAnswerStartMessage and then one carrying
+// statelessAfterTheMarker, and answers the payload of each Stateless message another page of the
+// room read, up to the second's. That page never asks for the document, so the room owes it no
+// answer and writes it no answer-start message of its own. The room reads a page's frames in the
+// order sent and queues each relay to the other page in that order, so once the second payload
+// arrives, a relay of the first would have arrived before it. With marker false the room has no
+// answer-start message (Server.StateAnswerStateless unset).
+func relayedStatelessPayloads(t *testing.T, marker bool) []string {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	if !marker {
+		service.srv.StateAnswerStateless = ""
+	}
+	seedServiceText(t, service, artifactID, "A room two pages share.\n")
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	dial := func(login string) *gws.Conn {
+		connection, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{login}})
+		if err != nil {
+			t.Fatalf("connect %s's page to document %s: response=%#v err=%v", login, artifactID, response, err)
+		}
+		testcleanup.Add(t, func() { _ = connection.Close() })
+		return connection
+	}
+	reader := dial("alice")
+	// ygo starts a socket's read loop, which answers the Ping, once the socket is a peer of the
+	// room, so the Pong says the broadcasts below have this page among their targets.
+	readToPong(t, reader, artifactID)
+	sender := dial("bob")
+	for _, payload := range []string{contracts.DocumentAnswerStartMessage, statelessAfterTheMarker} {
+		writeHocuspocusFrame(t, sender, artifactID, hocuspocusBroadcastStatelessType,
+			encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarString(payload) }))
+	}
+
+	_ = reader.SetReadDeadline(rowDeadline(t))
+	var payloads []string
+	for {
+		_, message, err := reader.ReadMessage()
+		if err != nil {
+			t.Fatalf("read the room's messages to alice's page until the relay of %q, having read the Stateless payloads %q: %v", statelessAfterTheMarker, payloads, err)
+		}
+		frame, err := decodeRoomFrame(message)
+		if err != nil {
+			t.Fatalf("read a message the room sent alice's page: %v", err)
+		}
+		if frame.tag != hocuspocusStatelessType {
+			continue
+		}
+		payloads = append(payloads, frame.stateless)
+		if frame.stateless == statelessAfterTheMarker {
+			return payloads
+		}
+	}
+}
+
+// A page cannot make its room tell the room's other pages that an answer to their SyncStep1
+// starts with their next frame: the room does not relay a BroadcastStateless frame that carries
+// contracts.DocumentAnswerStartMessage, and relays the page's next BroadcastStateless as usual.
+func TestAPageCannotSendTheAnswerStartMessageToTheOtherPagesOfItsRoom(t *testing.T) {
+	t.Parallel()
+	if payloads, want := relayedStatelessPayloads(t, true), []string{statelessAfterTheMarker}; !slices.Equal(payloads, want) {
+		t.Fatalf("the other page of the room read the Stateless payloads %q, want %q alone: the room relayed a page's answer-start message", payloads, want)
+	}
+}
+
+// A control of the row above: a room that writes no answer-start message relays a page's
+// BroadcastStateless frame with the same payload to the room's other page, so the row's reading
+// fails there.
+func TestARoomWithNoAnswerStartMessageRelaysAPagesBroadcastOfItsPayload(t *testing.T) {
+	t.Parallel()
+	if payloads, want := relayedStatelessPayloads(t, false), []string{contracts.DocumentAnswerStartMessage, statelessAfterTheMarker}; !slices.Equal(payloads, want) {
+		t.Fatalf("the other page of a room with no answer-start message read the Stateless payloads %q, want %q: the room did not relay what a page broadcast", payloads, want)
 	}
 }
