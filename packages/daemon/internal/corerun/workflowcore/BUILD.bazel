@@ -82,6 +82,7 @@ go_test(
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",
+        "verifying_loader_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
     ],
