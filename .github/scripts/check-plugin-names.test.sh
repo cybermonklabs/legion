@@ -57,6 +57,19 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it scanned" "$(contains "$out" 'no text file or path names the pre-split plugin')"
 
+echo "case: the release version-seed explanation is allowed only in its workflow"
+root=$(fixture release-seed)
+mkdir -p "$root/.github/workflows"
+seed_line="# $old_package, whose version line they continue: their own names hold only npm's"
+printf '%s\n' "$seed_line" > "$root/.github/workflows/release.yaml"
+git -C "$root" add .github/workflows/release.yaml
+run_check "$root"
+check "the release workflow is allowed" "$(is "$status" 0)"
+printf '%s\n' "$seed_line" >> "$root/docs/notes.md"
+run_check "$root"
+check "a copy outside the allowlist fails" "$(is "$status" 1)"
+check "the copy is named" "$(contains "$out" '^::error file=docs/notes.md,line=4::')"
+
 echo "case: a documentation line naming the old package fails, naming the file and line"
 root=$(fixture doc-line)
 printf 'line one\nInstall %s into the profile.\n' "$old_package" >> "$root/docs/notes.md"
