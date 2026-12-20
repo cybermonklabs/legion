@@ -82,6 +82,13 @@ mkdir -p "$DATA/bin" "$DATA/tools" "$DATA/home/.config" "$DATA/home/.cache" "$DA
 # the Job's deadline kills prints no report, and its last mark says how far it came.
 mark() { printf '%s\t%s\n' "$1" "$(date -u +%FT%T.%NZ)" | tee -a "$OUT/phases.tsv"; }
 
+# The seed and the run write their own logs under $OUT, which the pod loses when the Job ends, so
+# their progress lines go to the Job's log as they are written: the seed's day, the run's world,
+# and the deliveries sent and owed objects applied every 5 minutes.
+(tail -n +1 -F "$OUT/seed.log" "$OUT/sim.log" 2> /dev/null |
+  grep --line-buffered -E '^(seed:|progress:|world generated|every delivery sent|WARNING)') &
+PIDS+=($!)
+
 # The stream holds the run's deliveries: about 9M messages over 6 hours.
 STREAM_MAX_BYTES=42949672960
 FILE_STORE=51539607552
