@@ -10,13 +10,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowTestFeed is a WindowEventFeed that answers state, or err.
+// windowTestFeed is a WindowEventFeed that answers stream and consumer, or err.
 type windowTestFeed struct {
-	state WindowEventState
-	err   error
+	stream   WindowStream
+	consumer WindowConsumer
+	err      error
 }
 
-func (f *windowTestFeed) State(context.Context) (WindowEventState, error) { return f.state, f.err }
+func (f *windowTestFeed) Stream(context.Context) (WindowStream, error)     { return f.stream, f.err }
+func (f *windowTestFeed) Consumer(context.Context) (WindowConsumer, error) { return f.consumer, f.err }
+
+// caughtUpFeed is a feed whose delivery durable is bound and has acknowledged every message of a
+// stream with an identity, its last sequence 10 and a MaxAge of 72 hours.
+func caughtUpFeed() *windowTestFeed {
+	return &windowTestFeed{stream: WindowStream{ID: "stream-1", LastSeq: 10, MaxAge: 72 * time.Hour}, consumer: WindowConsumer{Bound: true, AckFloor: 10}}
+}
 
 // windowReadAt is acme/widgets' read_at and complete_read_at.
 func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, complete time.Time) {
@@ -28,16 +36,19 @@ func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, 
 }
 
 // The repair pass stamps a repository's read_at, the time the window's state is current as of,
-// only where the window's events were caught up at the pass's start (every message the stream held
-// for the delivery durable delivered to a bound holder) and every read the repository owed was
-// made: the window then gives way (mergewindow.GitHubReadBound) while its events stall or its owed
-// reads outlast the bound, as it did when a complete read failed. More owed than the bound
-// (windowRepairReads) reads the bound, the longest owed first, and stamps nothing.
+// with the pass's start, only where the delivery durable is bound and its acknowledgement floor has
+// reached the stream's last sequence at that start (every event published before it applied) and
+// every read the repository owed was made: the window then gives way (mergewindow.GitHubReadBound)
+// while its events stall or its owed reads outlast the bound, as it did when a complete read
+// failed. A floor one short of that sequence stamps nothing, however briefly the durable lags; a
+// floor past it stamps, though more messages came since, which no empty queue at one instant could
+// show. More owed than the bound (windowRepairReads) reads the bound, the longest owed first, and
+// stamps nothing.
 func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
-	feed := &windowTestFeed{state: WindowEventState{CaughtUp: true, Created: time.Unix(1_800_000_000, 0), MaxAge: 72 * time.Hour}}
+	feed := caughtUpFeed()
 	r.WithEventFeed(feed)
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
@@ -47,15 +58,15 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Fatalf("control: the cold start stamped read_at %s and complete_read_at %s, want one time", cold, complete)
 	}
 
-	feed.state.CaughtUp = false
+	feed.consumer.AckFloor = feed.stream.LastSeq - 1
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass while the events lag: %v", err)
 	}
 	if lagging, _ := windowReadAt(t, ctx, r.pool); !lagging.Equal(cold) {
-		t.Errorf("read_at after a pass whose events lagged = %s, want it left at %s", lagging, cold)
+		t.Errorf("read_at after a pass whose durable had not reached the stream's last sequence = %s, want it left at %s", lagging, cold)
 	}
 
-	feed.state.CaughtUp = true
+	feed.consumer.AckFloor = feed.stream.LastSeq + 5
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass caught up: %v", err)
 	}
@@ -97,23 +108,23 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 
 // Each way events of the window's stream can be lost before the window applies them records a gap,
 // and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
-// stream created again; the delivery durable created again at the stream's next message with no
-// start of its own while the window holds events it applied (Intake.recordTipCreateGap); the
-// durable not caught up for the stream's MaxAge less windowGapAgeMargin; and an envelope of the
-// repository that does not decode. A loss no gap records is bounded by the slow reconcile: a
-// repository whose last complete read began more than an hour ago, by the database's clock, owes
-// one too (windowColdReadAge). The pass after the cold start, the loss over, makes no complete
-// read. Negative control: the same passes with nothing lost read no list.
+// stream created again (its identity, bus.StreamIDMetadataKey, changed); the delivery durable
+// created again at the stream's next message with no start of its own while the window holds
+// events it applied (Intake.recordTipCreateGap); the durable not caught up for the stream's MaxAge
+// less windowGapAgeMargin; and an envelope of the repository that does not decode. A loss no gap
+// records is bounded by the slow reconcile: a repository whose last complete read began more than
+// an hour ago, by the database's clock, owes one too (windowColdReadAge). The pass after the cold
+// start, the loss over, makes no complete read. Negative control: the same passes with nothing lost
+// read no list.
 func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	t.Parallel()
-	created := time.Unix(1_800_000_000, 0).UTC()
 	for _, row := range []struct {
 		name string
 		lose func(t *testing.T, r *WindowReconcile, feed *windowTestFeed)
 	}{
 		{"nothing lost", func(*testing.T, *WindowReconcile, *windowTestFeed) {}},
 		{"the stream created again", func(_ *testing.T, _ *WindowReconcile, feed *windowTestFeed) {
-			feed.state.Created = created.Add(time.Hour)
+			feed.stream.ID = "stream-2"
 		}},
 		{"the durable created at the stream's next message", func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
 			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_positions (repo, stream_seq, applied_at) values ('acme/widgets', 41, clock_timestamp())`); err != nil {
@@ -125,7 +136,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			}
 		}},
 		{"an outage past the stream's MaxAge", func(t *testing.T, r *WindowReconcile, feed *windowTestFeed) {
-			feed.state.CaughtUp = false
+			feed.consumer.AckFloor = 0
 			if _, err := r.pool.Exec(t.Context(), `update merge_window_event_stream set caught_up_at = clock_timestamp() - interval '72 hours'`); err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +158,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
-			feed := &windowTestFeed{state: WindowEventState{CaughtUp: true, Created: created, MaxAge: 72 * time.Hour}}
+			feed := caughtUpFeed()
 			r.WithEventFeed(feed)
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the cold start: %v", err)
@@ -156,13 +167,12 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 				t.Fatalf("the pass that records the stream's state: %v", err)
 			}
 			lists := windowGitHubReadsOf(fake).lists
-			healthy := feed.state
+			healthy := feed.consumer
 			row.lose(t, r, feed)
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the pass after %s: %v", row.name, err)
 			}
-			healthy.Created = feed.state.Created
-			feed.state = healthy
+			feed.consumer = healthy
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the pass after that: %v", err)
 			}

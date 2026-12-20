@@ -114,6 +114,7 @@ type windowTestGitHub struct {
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
+	base          string // the default branch's head the queue read answers; "base" when empty
 	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
 	stackRefused  bool   // The list refuses its first node's stack fields.
 	directRefused bool   // GitHub refuses every direct read as a whole
@@ -343,8 +344,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
+			base := state.base
+			if base == "" {
+				base = "base"
+			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++

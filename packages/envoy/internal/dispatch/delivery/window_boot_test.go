@@ -179,10 +179,11 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 		t.Fatalf("hold the window's writes: %v", err)
 	}
 	start()
-	testwait.Until(t, "the durable to hold four deliveries outstanding", func() (int, bool) {
-		info := deliveryConsumerInfo(t, observer)
-		return info.NumAckPending, info.NumAckPending == 4
-	})
+	if !windowWaitFor(t, "the durable to hold four deliveries outstanding", func() bool {
+		return deliveryConsumerInfo(t, observer).NumAckPending == 4
+	}) {
+		t.Fatalf("the durable never held four deliveries outstanding while the window's writes waited")
+	}
 	if got := windowGapsRecorded(t, ctx, pool); got != 0 {
 		t.Fatalf("control: %d gaps recorded before the purge, want none", got)
 	}
@@ -193,11 +194,30 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, observer)
-	testwait.Until(t, "the purge's gap", func() (int, bool) {
-		gaps := windowGapsRecorded(t, ctx, pool)
-		return gaps, gaps == 1
-	})
+	if !windowWaitFor(t, "the purge's gap", func() bool { return windowGapsRecorded(t, ctx, pool) == 1 }) {
+		t.Fatalf("%d gaps recorded after the purge, want one", windowGapsRecorded(t, ctx, pool))
+	}
 	if got := windowFactsCounts(t, ctx, pool, 7); got != "head=head-9 files=1 +1 -0" {
 		t.Errorf("#7's facts after the purge = %s, want its last synchronize's head-9", got)
 	}
 }
+
+// windowWaitFor polls until holds answers true, for at most windowTestWait, so a row that fails
+// fails in seconds rather than at the test binary's deadline: a test that holds a lock of its own
+// cannot wait for the intake's stop, which waits for the handler the lock holds.
+func windowWaitFor(t *testing.T, what string, holds func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(windowTestWait)
+	for !holds() {
+		if time.Now().After(deadline) {
+			t.Logf("gave up waiting %s for %s", windowTestWait, what)
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
+}
+
+// windowTestWait bounds windowWaitFor: long enough for a bound durable to hand over four messages
+// on a loaded build machine, short enough to leave the binary's deadline for the rest.
+const windowTestWait = 30 * time.Second

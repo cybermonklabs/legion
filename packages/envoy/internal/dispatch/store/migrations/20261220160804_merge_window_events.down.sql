@@ -13,6 +13,7 @@ alter table pull_request_window_facts
 alter table merge_window_repositories
     drop column code_owners_owed,
     drop column repair_passes,
+    drop column base_moved_at,
     drop column complete_read_at;
 
 drop table merge_window_event_stream;

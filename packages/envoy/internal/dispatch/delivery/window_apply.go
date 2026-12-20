@@ -57,7 +57,8 @@ type windowDB interface {
 var errWindowNotRecorded = errors.New("the merge window's write of the event did not commit")
 
 // errWindowMalformed is a window event that names too little for the window to record, which no
-// delivery of it can: it is parked at once, its pull request owing one read.
+// delivery of it can: it is parked at once as a gap of its repository (parkWindowEvent), which owes
+// that repository a complete read.
 var errWindowMalformed = errors.New("the event names too little for the merge window to record")
 
 // The reasons a pull request owes the repair pass one read (merge_window_repairs).
@@ -67,6 +68,7 @@ const (
 	windowRepairHeadMoved     = "head_moved"
 	windowRepairNotApplied    = "not_applied"
 	windowRepairMalformed     = "malformed"
+	windowRepairMergeable     = "mergeable"
 )
 
 type streamSeqKey struct{}
@@ -100,10 +102,16 @@ type windowSource struct {
 // subject's; a body of another repository than its subject's, a renamed repository's former-name
 // copy, is none of the window's, since the original carries the same event. A body of a kind the
 // window has no view of (a merge group's, an authority event's) is read from the payload, as is an
-// envelope with no body. A body that does not decode is malformed.
+// envelope with no body. A body that does not decode, whole or in its kind's view, is malformed,
+// and its source names the repository and pull request its subject names, so the park records the
+// gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
+	}
+	malformed := func(err error) (windowSource, error) {
+		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
+		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	body, err := githubbody.Of(*envelope)
 	switch {
@@ -112,8 +120,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	case errors.Is(err, githubbody.ErrOtherObject):
 		return windowSource{}, nil
 	case err != nil:
-		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
-		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+		return malformed(err)
 	}
 	if marker := body.Omitted; marker != nil {
 		repo, ok := windowRepoOf(repos, marker.Repository)
@@ -135,19 +142,19 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowPullRequestFields(event)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowReviewFields(event)
 	case "push":
 		event, err := githubbody.PushOf(body)
 		if err != nil {
-			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+			return malformed(err)
 		}
 		p = windowPushFields(event)
 	default:
@@ -344,6 +351,11 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if source.repo == "" {
 		return nil
 	}
+	// A delivery whose window write committed before reads nothing of GitHub again: its claim's row
+	// says so (effectClaimed). A read that fails leaves the claim in the apply's transaction to say.
+	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
+		return nil
+	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
 	err = applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 	if errors.Is(err, errWindowMalformed) {
@@ -433,7 +445,36 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 			return err
 		}
 	}
+	if err := oweWindowMergeable(ctx, tx, e); err != nil {
+		return err
+	}
 	return oweWindowOverdue(ctx, tx, e)
+}
+
+// oweWindowMergeable owes a read of the pull request an open pull_request event names, where the
+// window holds no mergeable answer at the head and base branch its facts hold after the event: a
+// push to it (synchronize), its opening, a retarget, or any event of one no read has answered. The
+// merge bot takes a pull request only where GitHub reads it mergeable at its head (mergebot.Ready),
+// and no event carries that answer, so the read comes at the next repair pass, with the other reads
+// owed (windowRepairsDue). A read that answers UNKNOWN, while GitHub computes, ends nothing: the
+// pull request is read again at the next pass (endWindowRepairs).
+func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
+	if e.p["kind"] != "pr" || e.p["state"] != "open" {
+		return nil
+	}
+	number, err := strconv.Atoi(e.p["number"])
+	if err != nil || number <= 0 {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		insert into merge_window_repairs (repo, number, reason, owed_at)
+		select f.repo, f.number, $3, clock_timestamp() from pull_request_window_facts f
+		where f.repo = $1 and f.number = $2
+			and not (f.mergeable_head is not distinct from f.head_sha and f.mergeable_base_ref is not distinct from f.stack_base)
+			and not (f.conflicting_head is not distinct from f.head_sha and f.conflicting_base_ref is not distinct from f.stack_base)
+		on conflict (repo, number) do nothing`,
+		e.repo, number, windowRepairMergeable)
+	return err
 }
 
 // oweWindowOverdue owes a read of the pull request an event shows the window is behind on, by one
@@ -555,10 +596,17 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 	return err
 }
 
+// windowParkWait bounds the park of an event past the deliveries allowed (windowNotRecorded), on a
+// context of its own: the message's may have ended with the write that failed.
+const windowParkWait = 5 * time.Second
+
 // windowNotRecorded answers whether deliver hands back msg, whose window write did not commit
 // (errWindowNotRecorded, err): while the deliveries the head write allows remain
 // (headWriteMaxDeliveries), yes; past them, the event is parked (parkWindowSource), its pull request
-// owing one read, and acknowledged, unless the park fails too, when it is handed back again.
+// owing one read, on a context of its own bounded by windowParkWait, and acknowledged. A park that
+// fails too is logged at ERROR and the event acknowledged all the same, as the head write's other
+// capped failures are: handed back without end, it would hold one of the durable's few in-flight
+// places for ever, and the slow reconcile (windowColdReadAge) still reads its pull request.
 func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
@@ -566,12 +614,22 @@ func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err er
 			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries, "error", err)
 		return true
 	}
-	repo, number, _ := windowSubjectOf(in.windowRepos, msg.Subject)
-	if parkErr := in.parkWindowSource(ctx, windowSource{repo: repo, number: number}, windowRepairNotApplied, err); parkErr != nil {
-		in.tuning.log.Error("dispatch delivery: a merge window event could not be parked; handing the envelope back", "subject", msg.Subject, "error", parkErr)
-		return true
-	}
+	in.parkPastCap(ctx, msg.Subject, err)
 	return false
+}
+
+// parkPastCap parks the event on subject whose window write failed with cause in every delivery
+// allowed, on a context of its own bounded by windowParkWait: the message's may have ended with
+// the write that failed. A park that fails too is logged at ERROR, and the caller acknowledges the
+// event all the same (windowNotRecorded).
+func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) {
+	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
+	defer cancel()
+	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
+	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil {
+		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
+			"subject", subject, "error", parkErr)
+	}
 }
 
 // windowUndecodable answers whether deliver hands back a message on subject whose envelope or

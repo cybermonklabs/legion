@@ -9,20 +9,25 @@ body: |-
   its pull request owing one read. A marker (a body too large for one message) and GitHub's Event
   Streams `merge_conflict` (now a filter of the delivery durable, consumer generation 4) owe one
   read of the pull request they name; a review or a settlement at a head the window does not hold
-  owes one too. Each repair pass reads, per repository, the merge queue (which also answers the
-  base, so a lost push to it is repaired) and the branch rules (a conditional read), then one direct
+  owes one too. An event that leaves a pull request with no mergeable answer at its head and base
+  branch, a push to it among them, owes one read of it, which the next pass makes; a push that moves
+  the base, where every answer the window holds was GitHub's at the old base, has the next pass read
+  the repository whole, whose list answers each open pull request's `mergeable`. Each repair pass
+  reads, per repository, the merge queue (which also answers the base, so a lost push to it is
+  repaired) and the branch rules (a conditional read), then one direct
   read of each pull request that owes a repair, at most 40; the CODEOWNERS file only where a push
   to the base touched it or says too little to tell; and a pull request's files only where none are
-  recorded at its head, its base and the body's `changed_files`, `additions` and `deletions`. A
-  repository is read whole at its cold start: never read whole, or a gap of the window's events
-  recorded since (the delivery durable created at the stream's next message with no start of its
-  own, the stream created again, an outage past the stream's MaxAge, a malformed or undecodable
-  envelope of the repository, or the durable's `NumPending` falling between two deliveries by more
+  recorded at its head, its base and the body's `changed_files`, `additions` and `deletions`, which
+  a read that moves the head forgets. A repository is read whole at its cold start: never read
+  whole, or a gap of the window's events recorded since (the delivery durable created at the
+  stream's next message with no start of its own, the stream created again by its identity, an
+  outage past the stream's MaxAge, a malformed or undecodable envelope of the repository, or the
+  durable's `NumPending` falling between two deliveries by more
   than one, which a purge, an expiry or a loss makes); and once an hour by the slow reconcile, so
   no lost event leaves a pull request's state wrong longer than an hour. A repair pass stamps a
-  repository's `read_at` only where the delivery durable had every message delivered to a bound
-  holder at the pass's start and every owed read was made, so the window gives way after 15
-  minutes while its events stall.
+  repository's `read_at` with its own start only where the delivery durable is bound and has
+  acknowledged every message the stream held at that start, and every owed read was made, so the
+  window gives way after 15 minutes while its events stall.
 time: 2026-12-20T17:07:12Z
 custom:
     Issue: INFRA-7964
