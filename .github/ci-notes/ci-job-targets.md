@@ -26,7 +26,7 @@ A pull request's run whose [gate](#the-pull-request-gate) tests nothing runs non
 ## The job layout
 
 The workflow has ten job definitions.
-The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 16 ([legs from the selection](#legs-from-the-selection)).
+The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
 The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `quality`, `private-names`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `quality` holds the pull-request quality report, which no job needs; `pr-title` holds the text check alone, and `targets` neither produces nor waits for the report.

@@ -121,6 +121,7 @@ go_vet(
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/provider",
         "//packages/envoy/infra/render",
+        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",

@@ -223,7 +223,6 @@ bun_test(
     tools = [
         "claude",
         "codex",
-        "tar",
     ],
 )
 
