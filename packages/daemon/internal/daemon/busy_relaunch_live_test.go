@@ -14,9 +14,12 @@
 // checkout, paneStandin (claim_compaction_live_test.go), which answers every turn alike and tells
 // the plugin's side question and a compaction's summary apart, and the local runtime that starts a
 // pane where there is no tmux (localruntime_live_test.go). Every stand-in this proof adds is in
-// this file, so the file compiles over the base commit, where none of the shared files has it.
-// The list below names those stand-ins and the two shared helpers the proof calls besides, which
-// the negative control's base commit must hold, as 7df0a64c does:
+// this file, where none of the shared files of the base commit has it; the file no longer compiles
+// over a base without the change it controls (cybermonklabs/legion#3983) all the same, since the
+// shared helpers below that it calls (daemonOverrides, the four-argument AdoptWorkingCopy) came
+// after that change.
+// The list below names those stand-ins and the shared helpers the proof calls besides, which the
+// negative control's base commit must hold:
 //
 //   - a Hindsight stand-in (hindsightStandin). One pane's overlay turns Oh My Pi's memory backend
 //     on at it, and a step arms it to hold the recall of the next prompt. At the pin Oh My Pi
@@ -40,6 +43,14 @@
 //     or an `async` bash job, and a held answer, so a turn — the late turn, a turn of the agent's
 //     own, a subagent's own request — stays open until the step lets it go or the process that
 //     asked dies.
+//   - a hold of the adoption of one claim's working copy (adoptionHolds), in front of the local
+//     runtime. A phase task's send asks the runtime to adopt after the daemon has asked the agent
+//     whether it is in a turn and before the prompt frame (supervise's startSend), so a send held
+//     there meets whatever run the agent starts meanwhile once the step lets it go.
+//   - an Envoy card relayed on a pane's session relay subject (sendCard), as the listener relays a
+//     message of the session's own consumer, through the live proofs' shared paneListenerDelivery
+//     and the idle rig's names of that subject and its frame (idle_rig_agent_test.go). pi-envoy
+//     wakes an idle agent into a run of its own for a card.
 //   - the Envoy listener a pane registers with: the live proofs' shared newPaneListener
 //     (live_agent_proof_test.go), which answers that registration with a consumer of the
 //     session's own, as a session has needed since cybermonklabs/legion#2603.
@@ -52,13 +63,15 @@
 //
 // What a step reads of the relaunch it reads where no new Go symbol is needed: the words of the
 // sentence as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
-// through SQL (readEndedWork), so over the base commit, whose schema has no such column, the read
-// itself is the failure of the assertion that reads it rather than a driver that does not build.
+// through SQL (readEndedWork), so that against a schema with no such column the read itself is
+// the failure of the assertion that reads it.
 package daemon
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,14 +90,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -114,6 +130,11 @@ const busyOwnJobSeconds = 20
 // waiting: two observations of the local runtime, each of which sends what a ready or idle claim
 // holds (supervise's observe), and the settle every proof watches for what must not happen.
 const busyOwnTurnWatch = 2*localObserveInterval + liveSettle
+
+// parkedSendWithin bounds parked-own-run's wait for the send of the tester's start task to reach
+// its held adoption. The send goes at the pane's ready, which the boot has already read, so the
+// adoption has asked long before the step begins.
+const parkedSendWithin = time.Minute
 
 // relaunchFirstPromptWithin is how long a relaunch step waits, from the relaunched process's
 // ready, for the first prompt that process is sent. At this head the prompt goes at the ready
@@ -180,23 +201,29 @@ const (
 	endedWorkDiedCause = "the process died: "
 )
 
-// The five panes, by the provider name each one's stand-in is given in the run's models.yml.
+// The six panes, by the provider name each one's stand-in is given in the run's models.yml.
 const (
 	busyLateProvider       = "latepane"
 	busyOwnProvider        = "ownpane"
+	parkedOwnProvider      = "parkpane"
 	relaunchWorkerProvider = "workerpane"
 	relaunchRootProvider   = "architectpane"
 	relaunchTaskProvider   = "taskpane"
 )
 
-// busyRelaunchLive is one run of the proof: the booted daemon, its five panes, and the Hindsight
+// busyRelaunchLive is one run of the proof: the booted daemon, its six panes, and the Hindsight
 // stand-in one of them recalls from.
 type busyRelaunchLive struct {
 	liveAgentProof
-	// panes is the five live claims, in the order they are seeded.
+	// panes is the six live claims, in the order they are seeded.
 	panes []*busyPane
-	// late, own, worker, root and task are the five issues, one pane each and each its own tree.
-	late, own, worker, root, task string
+	// late, own, worker, root, task and parked are the six issues, one pane each and each its own
+	// tree.
+	late, own, worker, root, task, parked string
+	// adoptions is the runtime the daemon boots over, and parkedSend the hold it keeps on the
+	// adoption of the parked pane's start task until parked-own-run lets it go.
+	adoptions  *adoptionHolds
+	parkedSend *heldAdoption
 	// home and profile are the Oh My Pi home and profile every pane runs under.
 	home, profile string
 	// overlays is each claim's PI_CONFIG_FILES, in order.
@@ -221,16 +248,17 @@ type busyPane struct {
 	stand    *scriptedStandin
 }
 
-// TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive drives the seven steps, each on a
+// TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive drives the eight steps, each on a
 // claim of its own or on one an earlier step left holding nothing: the late turn of a held
-// recall, a turn of the agent's own, a newer task in a late turn, a worker in no turn, and the
-// three relaunches.
+// recall, a turn of the agent's own, a phase task's prompt that meets a run the agent started
+// itself, a newer task in a late turn, a worker in no turn, and the three relaunches.
 func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newBusyRelaunchLive(t)
 	r.run("busy-late-turn", r.busyLateTurn)
 	r.run("busy-own-turn", r.busyOwnTurn)
+	r.run("parked-own-run", r.parkedOwnRun)
 	r.run("newer-task", r.newerTask)
 	r.run("idle-control", r.idleControl)
 	r.run("relaunch-subagent-worker", r.relaunchSubagentWorker)
@@ -240,8 +268,9 @@ func TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive(t *testing.T
 
 // newBusyRelaunchLive readies everything a pane needs before the daemon boots — the `legion`
 // binary and the two plugins built from the checkout, an Oh My Pi profile of the run's own routed
-// to the five stand-ins, the issues seeded with their worker mid-launch — boots the daemon over
-// the local runtime, and waits for every pane to answer what its seed left pending.
+// to the six stand-ins, the issues seeded with their worker mid-launch, the hold on the parked
+// pane's adoption — boots the daemon over the local runtime, and waits for every pane but the
+// parked one to answer what its seed left pending.
 func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -252,7 +281,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	key := func(n int) string { return fmt.Sprintf("%s-%d", proof.cfg.Project, n) }
 	r := &busyRelaunchLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
-		late:           key(1), own: key(2), worker: key(3), root: key(4), task: key(5),
+		late:           key(1), own: key(2), worker: key(3), root: key(4), task: key(5), parked: key(6),
 	}
 	r.panes = []*busyPane{
 		{issue: r.late, title: "the issue whose implementer's turns wait on a held memory recall", at: phase.Implementing,
@@ -265,6 +294,8 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 			role: claim.RoleArchitect, provider: relaunchRootProvider},
 		{issue: r.task, title: "the issue whose implementer dies in its task's turn with a background job running", at: phase.Implementing,
 			role: claim.RoleImplementer, provider: relaunchTaskProvider},
+		{issue: r.parked, title: "the issue whose tester's start task reaches it inside a run an Envoy card woke", at: phase.Testing,
+			role: claim.RoleTester, provider: parkedOwnProvider},
 	}
 	for _, pane := range r.panes {
 		token, err := claim.NewToken(r.project, pane.issue, pane.role)
@@ -277,7 +308,7 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		t.Fatalf("the held recall (%s) must outlast the daemon's wait for a turn (%s) and one observation (%s), and stay under Oh My Pi's own bound on a recall (%s)",
 			busyRecallHold, r.cfg.WorkerRPCTimeout, localObserveInterval, busyRecallClientBound)
 	}
-	// Five trees hold a slot each, which is one over the fixture's cap (testConfig): admission
+	// Six trees hold a slot each, which is over the fixture's cap (testConfig): admission
 	// reads the cap over the slots it repairs, and every tree here must be one it holds.
 	r.cfg.AdmissionCap = len(r.panes)
 	version, err := exec.Command(omp, "--version").Output()
@@ -305,6 +336,9 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
+	r.adoptions = &adoptionHolds{localRuntime: r.rt, holds: map[claim.Token]*heldAdoption{}}
+	// Held before the boot: the daemon sends the parked pane its start task at the pane's ready.
+	r.parkedSend = r.adoptions.holdAdoption(r.pane(r.parked).token)
 
 	r.seed()
 	r.daemon = newRecordingLog(r.log())
@@ -313,36 +347,41 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 		r.awaitReady(pane.token)
 	}
 	for _, pane := range r.panes {
+		if pane.issue == r.parked {
+			continue
+		}
 		r.awaitQuiet(pane.token, 4*time.Minute)
 		if pane.role != claim.RoleArchitect && len(pane.stand.promptsCarrying(startTask(pane.role))) == 0 {
 			t.Fatalf("%s's stand-in answered no turn carrying the task its start left pending, %q", pane.token, startTask(pane.role))
 		}
 	}
-	r.note("every pane is ready and holds nothing: each phase worker answered the task its start left pending, and the root architect owes none")
+	r.note("every pane but %s is ready and holds nothing: each phase worker answered the task its start left pending, and the root architect owes none; %s's start task waits at its held adoption",
+		r.pane(r.parked).token, r.pane(r.parked).token)
 	return r
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
-// the workflow's App tokens stood in for. The clock is the real one: the daemon's wait for a turn
-// is what a held recall outlasts, and it is measured where it is real.
+// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), over
+// the hold of the parked pane's adoption (adoptionHolds), and the workflow's App tokens stood in
+// for. The clock is the real one: the daemon's wait for a turn is what a held recall outlasts, and
+// it is measured where it is real.
 func (r *busyRelaunchLive) overrides() overrides {
-	o := r.rt.daemonOverrides(r.rt)
+	o := r.rt.daemonOverrides(r.adoptions)
 	o.workflowTokens = &workflowTokenRecorder{}
 	return o
 }
 
-// seed records the five issues as the daemon would hold them at the moment each one's worker
+// seed records the six issues as the daemon would hold them at the moment each one's worker
 // began, as claim_compaction_live_test.go's seed does and for its reasons: each a root handed to
 // Legion, in the phase its worker works, with its lifecycle open, an admission slot the seed
 // writes (liveProof.admit), and that worker's claim mid-launch, which this boot relaunches. Each
 // phase worker's claim holds the task its phase's start left pending, which is what keeps
 // admission's repair of a slotted worker holding no task off it (internal/admit/admit.go's
 // resumeSlottedWorkers) — that repair would give the claim its phase's resume task, and every
-// deliver of this driver would be refused `a delivery is already pending` — and every pane
-// answers it before the first step. The root architect's issue stands in accepting, where no
-// phase worker runs, so the repair passes it over as it passes over every architect; its claim
-// holds nothing, as an architect's start leaves it. The issue has no live binding, so
-// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
+// deliver of this driver would be refused `a delivery is already pending` — and every pane but
+// the parked one answers it before the first step. The root architect's issue stands in
+// accepting, where no phase worker runs, so the repair passes it over as it passes over every
+// architect; its claim holds nothing, as an architect's start leaves it. The issue has no live
+// binding, so admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *busyRelaunchLive) seed() {
 	t := r.t
 	t.Helper()
@@ -435,8 +474,10 @@ func (r *busyRelaunchLive) fails(assertion, format string, args ...any) {
 
 // busyLateTurn is R4's measured case: a phase worker's task whose turn waits on a held recall,
 // past the daemon's own wait for it. That wait runs out and takes the task back, the next sweep
-// sends it again into the recall, Oh My Pi answers that send busy, and the turn of the first
-// prompt starts late. At this head that late turn is the task's own: at most one busy answer, the
+// sends it again into the recall, and Oh My Pi answers that send busy: it meets the first prompt,
+// still in flight, and the pin holds until its end only a prompt that meets a run the agent
+// started itself (agent-session.ts's #waitOutAgentStartedRuns). The turn of the first prompt
+// starts late. At this head that late turn is the task's own: at most one busy answer, the
 // turn confirms the task while it runs and its prompt's result retires it, and nothing is sent
 // after it. The base drops that result at the fence and sends the task again at the turn's end
 // (stale-result).
@@ -508,15 +549,17 @@ func (r *busyRelaunchLive) busyLateTurn() {
 
 // busyOwnTurn is a turn of the agent's own that the daemon did not prompt: the task before it
 // starts an `async` bash job and its turn ends, and the job's result starts a turn of Oh My Pi's
-// own, which the stand-in holds open. A task queued in that turn is answered busy at most once and
-// sent only after the turn ends.
+// own, which the stand-in holds open. A task queued in that turn is sent only after the turn ends,
+// and answered busy at most once.
 //
 // The turn is held at its model request rather than at a recall: at the pin the turn a job's
 // result starts runs no recall — a run of the pin made for this proof saw the job's result start
 // that turn with no recall asked, where every prompt before it asked one — and its agent_start
 // reaches the daemon at once, so the daemon has seen the turn begin and sends the task nothing
-// while it runs. This step reads one busy answer at most, for a send that reached the agent before
-// that agent_start did.
+// while it runs. A send that reached the agent before that agent_start did meets a run the agent
+// started itself: the pin holds it unanswered until that run ends and then gives it the next turn
+// (parked-own-run), and only an earlier image answers it busy, which is the one busy answer this
+// step allows.
 func (r *busyRelaunchLive) busyOwnTurn() {
 	pane := r.pane(r.own)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -547,7 +590,7 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 
 	busy := r.busyDeliveries(pane.token, from)
 	if len(busy) > 1 {
-		r.fails("busy-once", "the agent answered %d sends of the task busy during its own turn (%v), want one at most", len(busy), busy)
+		r.fails("busy-once", "the agent answered %d sends of the task busy during its own turn (%v), want one at most: only an earlier image answers busy a send that met that turn before its agent_start reached the daemon, and the pin holds such a send unanswered until the turn ends", len(busy), busy)
 	}
 	turns := pane.stand.promptsCarrying(marker)
 	for _, turn := range turns {
@@ -561,6 +604,148 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 	}
 	r.note("the task queued in that turn was answered busy %d times (%v) over %s, and went once, at +%s, after the turn ended at +%s",
 		len(busy), busy, busyOwnTurnWatch, turns[0].at.Sub(queued).Round(100*time.Millisecond), turnEnd.at.Sub(queued).Round(100*time.Millisecond))
+}
+
+// parkedOwnRun is a phase task's prompt that reaches the agent inside a run the agent started
+// itself. The parked pane's start task, the phase task its start left pending, is held at its
+// send's adoption of the working copy (adoptionHolds): past the daemon's ask of whether the agent
+// is in a turn, and before the prompt frame. Meanwhile one Envoy card (sendCard) wakes the agent
+// into a run of its own, held at its model request. The send is then let go, so its prompt frame
+// meets that run, and the run is held on past the daemon's wait for the prompt's answer.
+//
+// The pin holds such a prompt unanswered until the run ends and then gives it the next turn
+// (agent-session.ts's #waitOutAgentStartedRuns; rpc-mode.ts answers a prompt at its admission),
+// so the daemon's wait for the answer runs out; an earlier image answers it busy. The step reads
+// that the task reached the model once, in a turn after the card's run (parked, one-turn), that
+// the claim still held it when that turn reached the model and retired it after (attributed), and
+// that nothing was charged (no-charge). It asks nothing of which turn the daemon takes for the
+// task's while the send is still adopting: the card's run starts then, and may confirm it.
+func (r *busyRelaunchLive) parkedOwnRun() {
+	pane := r.pane(r.parked)
+	held := r.parkedSend
+	// Let go however the step ends: the daemon's stop waits for the send held here.
+	defer held.let()
+	select {
+	case <-held.arrived:
+	case <-time.After(parkedSendWithin):
+		r.t.Fatalf("timed out after %s waiting for the send of %s's start task to ask for its adoption", parkedSendWithin, pane.token)
+	}
+	task := startTask(pane.role)
+	before := r.listed(pane.token)
+	if before.Pending == nil || !strings.Contains(before.Pending.Task, task) ||
+		(before.State != string(supervise.StateReady) && before.State != string(supervise.StateIdle)) {
+		r.t.Fatalf("with its send held at the adoption, %s is %s and holds %s; want it ready or idle, holding its start task",
+			pane.token, before.State, describePending(before.Pending, task))
+	}
+	delivery := before.Pending.ID
+	r.note("%s's start task %s is held at its adoption of the working copy; the claim is %s, generation %d, budgets %+v",
+		pane.token, delivery, before.State, before.Generation, before.Budgets)
+
+	summary := "CARD-PARKED-" + randomSuffix(r.t)
+	// The task's rule goes first: the task's own request carries the card too, in its history.
+	taskTurn := pane.stand.hold(promptCarrying(task))
+	cardRun := pane.stand.hold(func(seen seenRequest) bool {
+		return !seen.side && !seen.subagent && strings.Contains(seen.conversation, summary)
+	})
+	defer taskTurn.let()
+	defer cardRun.let()
+	from := r.daemon.count()
+	sent := time.Now()
+	since := func(at time.Time) time.Duration { return at.Sub(sent).Round(100 * time.Millisecond) }
+	r.sendCard(pane.token, summary)
+	cardAsked := cardRun.await(r, "the model request of the run the card woke", time.Minute)
+	cardStart := r.awaitLogFrom("the start of the card's run", from, time.Minute, turnStartedOf(pane.token))
+	r.note("the card %s woke the agent: the daemon read its run start at +%s (delivery %v), and its model request is held since +%s",
+		summary, since(cardStart.at), cardStart.Attrs["delivery"], since(cardAsked))
+
+	adopting := r.daemon.count()
+	released := time.Now()
+	held.let()
+	adopted := r.awaitLogFrom("the adoption of the held send", adopting, time.Minute, adoptedFor(pane.token))
+	// The daemon's wait for the prompt's answer runs out inside the card's run, and two
+	// observations and the settle follow it, in which a send again would show.
+	time.Sleep(r.cfg.WorkerRPCTimeout + busyOwnTurnWatch)
+	said := r.logsFrom(adopting, func(record loggedRecord) bool {
+		return record.Attrs["claim"] == string(pane.token) && record.Attrs["delivery"] == delivery
+	})
+	r.note("the send was let go at +%s and adopted at +%s for %v; while the card's run was held the daemon wrote of the task:\n%s",
+		since(released), since(adopted.at), adopted.Attrs["delivery"], indentOutput(strings.Join(recordLines(said), "\n")))
+	ended := r.daemon.count()
+	cardRun.let()
+	// The task's request is held while the claim is read, and let go at once: one that came inside
+	// the card's run would otherwise keep that run from ending, and fail the step at no assertion.
+	var heldAtTurn *api.DeliveryView
+	asked := false
+	readAtTurn := func() {
+		heldAtTurn, asked = r.claim(pane.token).Pending, true
+		taskTurn.let()
+	}
+	var cardEnd *loggedRecord
+	r.await("the card's run to end", 2*time.Minute, func() bool {
+		select {
+		case <-taskTurn.arrived:
+			if !asked {
+				readAtTurn()
+			}
+		default:
+		}
+		cardEnd = r.daemon.firstAfter(ended, streamTurnEnded(pane.token))
+		return cardEnd != nil
+	})
+	if !asked {
+		select {
+		case <-taskTurn.arrived:
+			readAtTurn()
+		case <-time.After(2 * time.Minute):
+			taskTurn.let()
+		}
+	}
+	quiet := r.quietWithin(pane.token, 3*time.Minute)
+	after := r.listed(pane.token)
+
+	busy := r.logsFrom(from, busyRefusal(pane.token))
+	turns := pane.stand.promptsCarrying(task)
+	adoptions := r.logsFrom(from, adoptedFor(pane.token))
+	r.note("the card's run ended at +%s; %d turns carried the task, at %v; %d busy answers; %d adoptions, of %v; the claim held %s when the task's turn reached the model",
+		since(cardEnd.at), len(turns), requestTimes(turns, sent), len(busy), len(adoptions), adoptedDeliveries(adoptions),
+		describePending(heldAtTurn, task))
+	if len(busy) > 0 {
+		r.fails("parked", "the agent answered the task's send busy inside the run the card woke, a run the pin holds such a send unanswered through; the daemon wrote:\n%s",
+			indentOutput(strings.Join(recordLines(busy), "\n")))
+	}
+	for _, turn := range turns {
+		if !turn.at.After(cardEnd.at) {
+			r.fails("parked", "the task reached the model at +%s, inside the card's run, which ended at +%s", since(turn.at), since(cardEnd.at))
+		}
+	}
+	if len(turns) != 1 {
+		r.fails("one-turn", "%d turns carried the task, want one after the card's run: %v", len(turns), requestTimes(turns, sent))
+	}
+	for _, adoption := range adoptions {
+		if adoption.Attrs["delivery"] != delivery {
+			r.fails("one-turn", "the task was sent again under %v, where a send under %s, the prompt the agent holds, is answered from the shim's record of it: %v",
+				adoption.Attrs["delivery"], delivery, adoptedDeliveries(adoptions))
+		}
+	}
+	if heldAtTurn == nil || !strings.Contains(heldAtTurn.Task, task) {
+		r.fails("attributed", "when the task's turn reached the model the claim held %s, so the task was settled before its own turn ran", describePending(heldAtTurn, task))
+	}
+	if stale := r.logsFrom(from, staleResult(pane.token)); len(stale) > 0 {
+		r.fails("attributed", "the daemon dropped %d prompt results of %s at the fence: %v", len(stale), pane.token, recordAttrs(stale))
+	}
+	if !quiet {
+		r.fails("attributed", "within %s of the task's turn the claim never stood ready or idle with no task for %s; it holds %s",
+			3*time.Minute, liveSettle, describePending(r.claim(pane.token).Pending, task))
+	}
+	if charged := r.daemon.firstAfter(from, promptCharged(pane.token)); charged != nil {
+		r.fails("no-charge", "the claim was charged a prompt failure: %v", charged.Attrs)
+	}
+	if after.Budgets != before.Budgets || after.LastStartFailure != "" || after.Generation != before.Generation {
+		r.fails("no-charge", "`legion claims list --json` read budgets %+v, start failure %q and generation %d after the step, and budgets %+v and generation %d before it",
+			after.Budgets, after.LastStartFailure, after.Generation, before.Budgets, before.Generation)
+	}
+	r.note("the task went once, at +%s, after the card's run, its own result retired it, and nothing was charged: budgets %+v, generation %d",
+		since(turns[0].at), after.Budgets, after.Generation)
 }
 
 // newerTask queues an operator's task (`legion claims deliver`) while a late turn of the claim's
@@ -756,6 +941,78 @@ func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	}
 }
 
+// The headers of a relay frame beside its sequence (idleRigStreamSeqHeader), as
+// packages/envoy-client/src/relay-frame.ts names them (RelayHeader): the subject the stream stored
+// the message on, the stream, JetStream's delivery count, and when the stream stored it.
+const (
+	relaySubjectHeader   = "Envoy-Subject"
+	relayStreamIDHeader  = "Envoy-Stream-Id"
+	relayDeliveredHeader = "Envoy-Delivered"
+	relayStoredAtHeader  = "Envoy-Stored-At"
+)
+
+// sendCard relays one Envoy card to the claim's session as the listener relays a message of the
+// session's own consumer (packages/pi-shared/test/omp-harness.ts, sendRelayFrame): on the relay
+// subject and under the stream the pane listener answered the session's registration with
+// (paneListenerDelivery), stored on the session's agent subject, which a session always follows,
+// and first in that stream. The body is a role-lane card as the listener forwards it, built as
+// pi-envoy's card-delivery-omp.test.ts builds one (forwardedRoleEnvelope), with summary as its
+// text. The session's answer `received` on the frame's reply inbox says it took the frame.
+func (r *busyRelaunchLive) sendCard(token claim.Token, summary string) {
+	r.t.Helper()
+	session := r.claim(token).Session
+	if session == "" {
+		r.t.Fatalf("%s names no session to relay a card to", token)
+	}
+	label := "parked-own-run-" + randomSuffix(r.t)
+	minted := sha256.Sum256([]byte(label))
+	envelope, err := json.Marshal(map[string]any{
+		"event_id": "evt-" + label, "source": "envoy", "source_event_id": "source-" + label,
+		"topic":      "notifications.role.card-delivery",
+		"dedupe_key": "envoy.role.forward.publish." + hex.EncodeToString(minted[:])[:32],
+		"issued_at":  time.Now().UnixMilli(), "payload_summary": summary, "trace_id": "trace-" + label,
+	})
+	if err != nil {
+		r.t.Fatalf("encode the card's envelope: %v", err)
+	}
+	delivery := paneListenerDelivery(session)
+	frame := nats.NewMsg(delivery["subject"].(string))
+	frame.Header.Set(relaySubjectHeader, idleRigAgentSubjectPrefix+session)
+	frame.Header.Set(idleRigStreamSeqHeader, "1")
+	frame.Header.Set(relayStreamIDHeader, delivery["stream_id"].(string))
+	frame.Header.Set(relayDeliveredHeader, "1")
+	frame.Header.Set(relayStoredAtHeader, time.Now().UTC().Format(time.RFC3339Nano))
+	frame.Data = envelope
+	bus := testnats.Connect(r.t, r.cfg.NatsURLs[0])
+	replies, err := bus.SubscribeSync(nats.NewInbox())
+	if err != nil {
+		r.t.Fatalf("subscribe to the card frame's reply inbox: %v", err)
+	}
+	frame.Reply = replies.Subject
+	if err := bus.PublishMsg(frame); err != nil {
+		r.t.Fatalf("relay the card to %s's session %s on %s: %v", token, session, frame.Subject, err)
+	}
+	// The daemon's ENVOY_NOTIFICATIONS stream takes the relay subject too, and acknowledges the
+	// frame on the same inbox with a JSON body: the session's own answer is a word.
+	deadline := time.Now().Add(time.Minute)
+	var acknowledged []string
+	for {
+		answer, err := replies.NextMsg(time.Until(deadline))
+		if err != nil {
+			r.t.Fatalf("%s's session %s gave the card's frame no answer within a minute (besides %q): %v", token, session, acknowledged, err)
+		}
+		got := string(answer.Data)
+		if got == idleRigRelayReceived {
+			break
+		}
+		if !strings.HasPrefix(got, "{") {
+			r.t.Fatalf("%s's session %s answered the card's frame %q, want %q", token, session, got, idleRigRelayReceived)
+		}
+		acknowledged = append(acknowledged, got)
+	}
+	r.note("relayed the card to %s's session %s on %s", token, session, frame.Subject)
+}
+
 // awaitQuiet waits until the claim holds no task and is ready or idle, and has stayed so for
 // liveSettle: an Oh My Pi phase worker's turn can run on past its prompt's result (the plugin's
 // phase reminder continues the run once), so a claim read idle once may be read working again.
@@ -929,22 +1186,29 @@ func (r *busyRelaunchLive) awaitListedConfirmed(token claim.Token, marker string
 	r.t.Helper()
 	deadline := time.Now().Add(busyConfirmedWithin)
 	for {
-		var list api.OperatorClaims
-		out := r.legionClaims("list", "--json")
-		if err := json.Unmarshal([]byte(out), &list); err != nil {
-			r.t.Fatalf("decode `legion claims list --json` %s: %v", out, err)
-		}
-		var held api.OperatorClaim
-		for _, listed := range list.Claims {
-			if listed.Token == token {
-				held = listed
-			}
-		}
+		held := r.listed(token)
 		if p := held.Pending; (p != nil && p.ConfirmedAt != nil && strings.Contains(p.Task, marker)) || time.Now().After(deadline) {
 			return held
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// listed is the claim as `legion claims list --json`, the built binary against the daemon, reads
+// it now, and the zero claim when the listing holds none.
+func (r *busyRelaunchLive) listed(token claim.Token) api.OperatorClaim {
+	r.t.Helper()
+	var list api.OperatorClaims
+	out := r.legionClaims("list", "--json")
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		r.t.Fatalf("decode `legion claims list --json` %s: %v", out, err)
+	}
+	for _, held := range list.Claims {
+		if held.Token == token {
+			return held
+		}
+	}
+	return api.OperatorClaim{}
 }
 
 // ---- reads of the daemon's own log ----------------------------------------------------------------
@@ -1017,6 +1281,23 @@ func promptCharged(token claim.Token) func(loggedRecord) bool {
 	}
 }
 
+// turnStartedOf matches the start of a turn of the claim as the daemon read it from the worker
+// stream (supervise's turnStartedLine), naming the delivery the start confirmed where it
+// confirmed one.
+func turnStartedOf(token claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return record.Message == "supervise: a turn started" && record.Attrs["claim"] == string(token)
+	}
+}
+
+// adoptedFor matches the daemon's line for an adoption of the claim's working copy the runtime
+// answered ok, which every send of a phase task makes before its prompt frame (supervise's adopt).
+func adoptedFor(token claim.Token) func(loggedRecord) bool {
+	return func(record loggedRecord) bool {
+		return record.Message == idleRigAdoptedLine && record.Attrs["claim"] == string(token)
+	}
+}
+
 // promptWaitRanOut matches the charge of the daemon's wait for a prompt's turn running out
 // (supervise's noTurn).
 func promptWaitRanOut(token claim.Token) func(loggedRecord) bool {
@@ -1041,6 +1322,25 @@ func recordAttrs(records []loggedRecord) []map[string]any {
 		attrs = append(attrs, kept.Attrs)
 	}
 	return attrs
+}
+
+// recordLines is each record as one line, its message and its attributes, for a note or a
+// failure that quotes what the daemon wrote.
+func recordLines(records []loggedRecord) []string {
+	lines := make([]string, 0, len(records))
+	for _, kept := range records {
+		lines = append(lines, fmt.Sprintf("%s %v", kept.Message, kept.Attrs))
+	}
+	return lines
+}
+
+// adoptedDeliveries is the delivery each adoption line names, in order.
+func adoptedDeliveries(adoptions []loggedRecord) []any {
+	deliveries := make([]any, 0, len(adoptions))
+	for _, adoption := range adoptions {
+		deliveries = append(deliveries, adoption.Attrs["delivery"])
+	}
+	return deliveries
 }
 
 // describePending is a pending task as a step reports it: whether it is the task carrying marker,
@@ -1114,7 +1414,7 @@ func readEndedWork(st *store.Store, token claim.Token) (endedWorkRow, error) {
 
 // ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
 
-// writeOmpProfile writes the profile every pane of this proof shares: the five stand-in
+// writeOmpProfile writes the profile every pane of this proof shares: the six stand-in
 // providers, one model each, and the settings a pane needs to run unattended.
 func (r *busyRelaunchLive) writeOmpProfile() {
 	t := r.t
@@ -1188,6 +1488,60 @@ func subagentCall(marker string) map[string]any {
 			"solutionSpace": "one check: the command is given",
 		}},
 	}
+}
+
+// ---- the held adoption --------------------------------------------------------------------------------
+
+// adoptionHolds is the runtime this proof's daemon runs over: the local runtime, with the adoption
+// of a claim's working copy held where a step asks (holdAdoption). A phase task's send asks the
+// runtime to adopt after the daemon has asked the agent whether it is in a turn and before the
+// prompt frame (supervise's sendPending, adoptionHeld, then startSend), on a context with no
+// deadline, so a send held here stays in flight with that ask behind it for as long as the step
+// needs.
+type adoptionHolds struct {
+	*localRuntime
+
+	mu    sync.Mutex
+	holds map[claim.Token]*heldAdoption
+}
+
+// heldAdoption is one held adoption: arrived closes when the send asks for it, and let lets it go
+// on.
+type heldAdoption struct {
+	arrived chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// holdAdoption holds the next adoption of token's working copy until the step lets it go. It
+// holds that one adoption: the ones after it go at once.
+func (a *adoptionHolds) holdAdoption(token claim.Token) *heldAdoption {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	held := &heldAdoption{arrived: make(chan struct{}), release: make(chan struct{})}
+	a.holds[token] = held
+	return held
+}
+
+func (a *adoptionHolds) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+	a.mu.Lock()
+	held := a.holds[loc.Claim]
+	delete(a.holds, loc.Claim)
+	a.mu.Unlock()
+	if held != nil {
+		close(held.arrived)
+		select {
+		case <-held.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return a.localRuntime.AdoptWorkingCopy(ctx, loc, id, branch)
+}
+
+// let lets the held adoption go on, or the one the hold will take go at once.
+func (h *heldAdoption) let() {
+	h.once.Do(func() { close(h.release) })
 }
 
 // ---- the scripted model stand-in ---------------------------------------------------------------------

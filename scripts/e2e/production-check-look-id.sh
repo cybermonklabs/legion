@@ -9,7 +9,8 @@
 # registration, readiness, grants and reports — each report the raw JSON body the plugin's
 # handoff_complete sends — and for the operator's suspension and resume and the controller's fresh
 # session, and its worker stream, which the driver speaks as `legion worker-shim` and Oh My Pi do, a
-# late answer, the busy answer (session_busy) and a refusal included. Every result is read
+# late answer and a refusal included, and answering busy (session_busy) a prompt that arrives in a
+# turn, as an earlier worker image's Oh My Pi does. Every result is read
 # back from GET /legion/v1/state, from the record route read_record calls, from the operator's claim
 # listing, from the store, from the daemon's log and from what the daemon sent — or did not send —
 # to a role's own connection (packages/daemon/internal/daemon/production_check_look_id_live_test.go,

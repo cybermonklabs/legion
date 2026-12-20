@@ -19,7 +19,7 @@
 // models.yml, the compaction proof's four answer by what the step before them set, a turn's
 // request apart from a compaction's summary request, the late-completion proof's two answer the
 // turn a step armed with a call of the `legion` tool and that tool's result with a WAITING line,
-// and the busy-relaunch proof's five answer what a step scripted in front of the compaction
+// and the busy-relaunch proof's six answer what a step scripted in front of the compaction
 // proof's paneStandin (scriptedStandin). The prompt-rule proof decides nothing by an answer and
 // writes no handler of its own: its two stand-ins are paneStandin at its default, which answers
 // every turn alike. What every proof holds in common is here: the HTTP server, the bodies they

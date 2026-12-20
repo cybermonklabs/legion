@@ -3,7 +3,7 @@
 # the turn which serves a task settles it, and that a relaunched process reads what the relaunch
 # ended in the first prompt it is sent (dispatch://INFRA-3276 R4 and R3). The whole daemon is
 # booted by the function `legion start` calls, over a real PostgreSQL and a real nats-server, and
-# five real `omp --mode rpc` panes run under it — the real `legion worker-shim`, this checkout's
+# six real `omp --mode rpc` panes run under it — the real `legion worker-shim`, this checkout's
 # `legion`, and this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of
 # the run's own — against HTTP model stand-ins of the driver's own and, for one pane, a Hindsight
 # memory stand-in whose held recall is the measured wait between Oh My Pi's acknowledgement of a
@@ -18,8 +18,13 @@
 #                                the late turn confirms the task, its result retires it, nothing is
 #                                sent after it, and no prompt result of the claim is dropped as stale
 #   busy-own-turn                a task queued while a turn of Oh My Pi's own runs — the one an
-#                                `async` bash job's result starts — is answered busy at most once
-#                                and sent only after that turn ends
+#                                `async` bash job's result starts — is sent only after that turn
+#                                ends; only an earlier image answers busy, at most once, a send that
+#                                met that turn, which the pin holds unanswered until the turn ends
+#   parked-own-run               a phase worker's start task whose prompt meets a run the agent
+#                                started itself, the one an Envoy card wakes, is answered no busy,
+#                                goes to the model once, after that run, is retired by its own
+#                                turn, and charges nothing
 #   newer-task                   a task `legion claims deliver` queues during a late turn is taken
 #                                and sent after that turn ends
 #   idle-control                 a worker in no turn is sent its task at once
@@ -62,17 +67,20 @@
 # of <rev> is taken with `git archive` into a directory of the run's own under TMPDIR (removed on
 # any exit), this checkout's driver file is laid over it, `bun install --frozen-lockfile` gives it
 # node_modules of its own, and the same run is made there: the driver, `legion` and both plugins
-# are built from that tree. The driver names no Go symbol the base lacks — it reads the new claim
-# column through SQL and the relaunch sentence as literals — so it builds there. The control passes
+# are built from that tree. The driver no longer builds over a base without the change it controls
+# (cybermonklabs/legion#3983): it calls the local runtime's daemonOverrides
+# (cybermonklabs/legion#5581) and the runtime's four-argument AdoptWorkingCopy
+# (cybermonklabs/legion#6144), both later than that change, so a base control needs a tree that
+# lacks the change and holds those helpers, which no commit does. The control passes
 # when that run fails and each of five steps fails at the assertion it names: busy-late-turn at
 # stale-result (the base drops the late turn's result and sends the task again), newer-task at
 # accepted (`a delivery is already pending`), relaunch-subagent-worker and
 # relaunch-subagent-architect at sentence (the base names no work in what it sends a relaunched
 # process), and relaunch-task at claim-row (the base's schema has no ended_work); what
-# busy-own-turn and idle-control did there is printed as it came. A proof.log an earlier run left
-# in BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR is removed before the base run, so only that run's steps
-# are read. Its last line is `busy relaunch delivery negative control: PASS|FAIL …` with the base
-# run's evidence directory.
+# busy-own-turn, parked-own-run and idle-control did there is printed as it came. A proof.log an
+# earlier run left in BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR is removed before the base run, so only
+# that run's steps are read. Its last line is `busy relaunch delivery negative control: PASS|FAIL …`
+# with the base run's evidence directory.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -221,7 +229,7 @@ negative_control() {
     note "$line"
     note "  ${detail#"${detail%%[![:space:]]*}"}"
   done
-  for step in busy-own-turn idle-control; do
+  for step in busy-own-turn parked-own-run idle-control; do
     line=$(grep -m1 -E "^(ok|FAIL) $step " "$base_evidence/proof.log") || line="no outcome for $step"
     note "as it came: $line"
   done
