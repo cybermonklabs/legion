@@ -397,16 +397,20 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 // The fill writes one row for every item each of the five arms searches, every column what the
 // design's source of its kind gives, and none for what no arm searches - the image, the session's
 // document, the direct message, the project document's first version - and then records itself
-// done with the time. The expectation is read from the live tables apart from the store's own
+// done with the time. The issue holds a pull request by its attribution and one by a link, whose
+// lines its row holds. The expectation is read from the live tables apart from the store's own
 // read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
 //
 // Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
-// failing with the ask source taken out of searchItemSources.
+// failing with the ask source taken out of searchItemSources. An issue source without the lines
+// fails the issue's text and vector.
 func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
+	seedSearchItemsHead(t, store, "example/orrery", 7, "feat(sextant): the sextant reads the sky at dusk", f.issue)
+	seedSearchItemsLink(t, store, f.issue, searchItemsPullRequestURL("example/kite", 99))
 	restartSearchItemsFill(t, store)
 
 	if _, err := store.FillSearchItems(ctx); err != nil {
@@ -416,6 +420,10 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	want := expectedSearchItems(t, store)
 	if len(want) != 10 {
 		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
+	}
+	if lines := "SRCH-1 Search table\nexample/kite#99\nexample/orrery#7 feat(sextant): the sextant reads the sky at dusk\n"; !strings.HasPrefix(
+		want[searchItemKey{"issue", f.issue}][searchItemText], lines) {
+		t.Fatalf("the expected issue's text = %.200q, want it to begin %q: the expectation reads no pull request", want[searchItemKey{"issue", f.issue}][searchItemText], lines)
 	}
 	requireSearchItems(t, stored, want)
 	for key, name := range map[searchItemKey]string{

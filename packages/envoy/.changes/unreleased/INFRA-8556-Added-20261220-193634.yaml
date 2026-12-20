@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A Dispatch search of the present finds an issue by the number and title of each pull request
+  linked to it: the pull requests attributed to the issue and those its external links name by
+  their own URL. A question about what a pull request did, such as "which pull request added the
+  per-route JavaScript byte budgets", now finds the issue that pull request was for, where it found
+  only a comment that named it, or nothing. Triggers on pull_request_heads and issue_external_links
+  keep the issue's row current, and migration 20261220191941 reopens the search items refresh,
+  which rewrites the rows of the issues that have a linked pull request; run the repack of
+  search_items after it reads done. An issue hit's snippet, a search at a past time and meaning
+  search are unchanged.
+time: 2026-12-20T19:36:34Z
+custom:
+  Issue: INFRA-8556

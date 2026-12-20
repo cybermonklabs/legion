@@ -103,6 +103,55 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+// SearchPullRequestLinkPattern is a pull request's own URL as an issue's external link names it,
+// https://github.com/<owner>/<repo>/pull/<number>, with the scheme and the host in any case: the
+// text of refs.PullRequestURLPattern, by which delivery reads the pull requests an issue links,
+// written out here because refs imports this package. api's
+// TestTheSearchTableReadsAPullRequestLinkAsDeliveryDoes holds the two to one text.
+const SearchPullRequestLinkPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$`
+
+// issuePullRequestLines is the lines of the pull requests linked to the issue i, read in the issue
+// source's lateral join: one line a pull request, `<repo>#<number> <title>`, or `<repo>#<number>`
+// where it has no title, joined by newlines in the order of the repository in lower case and the
+// number, through search_text as the rest of the text is; null where the issue has none.
+//
+// The link set is the union of two sources, one row a pull request, keyed by its repository,
+// compared without case as delivery's linkedHeadJoin compares it, and its number. One is the pull
+// requests attributed to the issue (pull_request_heads.issue_key), the attribution the issue page
+// and the results read take an issue's pull requests from. The other is the pull requests its
+// external links name by their own URL (SearchPullRequestLinkPattern), which is how a person or an
+// agent ties an issue to a pull request the attribution gave another issue, or none: an umbrella
+// issue links each pull request of its parts. delivery_pull_requests is no source: it follows
+// pull_request_heads (delivery/stored_attribution.go), and holds no row in production. A pull
+// request's title is its head row's; a link to one no head row holds has no title and spells the
+// repository as the link does. A pull request linked from two issues is a line of both rows.
+//
+// No count bounds the lines. A bound that dropped the oldest would leave an umbrella issue's old
+// pull request unfindable through it, the very miss the lines repair, and BM25's length
+// normalization and saturation of a term's frequency bound what a long list adds to the score of
+// any one query. Each head row and each link is one probe of an index the two tables hold:
+// pull_request_heads_issue_head for the attribution, the primary key of issue_external_links for
+// the issue's links, and pull_request_heads_number for a link's head.
+const issuePullRequestLines = `
+		select search_text(string_agg(p.repo || '#' || p.number || case when p.title = '' then '' else ' ' || p.title end,
+		                              E'\n' order by lower(p.repo), p.number)) as lines
+		  from (
+		    select distinct on (lower(l.repo), l.number) l.repo, l.number, l.title
+		      from (
+		        select h.repo, h.number, h.title, 0 as source
+		          from pull_request_heads h
+		         where h.issue_key = i.key
+		        union all
+		        select coalesce(h.repo, u.part[1] || '/' || u.part[2]), u.part[3]::integer, coalesce(h.title, ''), 1
+		          from issue_external_links e
+		         cross join lateral regexp_match(e.url, '` + SearchPullRequestLinkPattern + `') as u (part)
+		          left join pull_request_heads h
+		            on lower(h.repo) = lower(u.part[1] || '/' || u.part[2]) and h.number = u.part[3]::integer
+		         where e.issue_key = i.key and u.part is not null
+		      ) l
+		     order by lower(l.repo), l.number, l.source
+		  ) p`
+
 // searchItemSource is one kind's source: the statement that reads the current row of each of
 // its items from the live tables, exactly the rows today's arm of that kind searches, and the
 // key the fill walks it by.
@@ -144,20 +193,31 @@ type searchItemSource struct {
 // of its latest version's markdown. A document's name and slug are in its text and its name, and
 // not in its vector, as they are not in the vector today's arm matches: a vector of the two
 // beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector. The insert then adds the words of the text's slash-joined tokens to both, a
-// document's name and slug among them (search_items' trigger, upsertSearchItemsQuery).
+// search_vector would then keep only the markdown's first half. An issue's text and vector add
+// the line of each pull request linked to it (issuePullRequestLines). A strict function is never
+// handed a null: a null spec is the empty spec, a null markdown the empty markdown, and a null
+// vector the empty vector. The insert then adds the words of the text's slash-joined tokens to
+// both, a document's name and slug among them (search_items' trigger, upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
+		// The pull requests' lines follow the line of the key and the title and come before the spec,
+		// with a newline after them, and only where there are any, and their lexemes follow the
+		// issue's own in the vector, through search_vector_with_words (migration 20261217015906): it
+		// keeps the vector as it was where the two would pass Postgres's 1 MB limit of a tsvector, and
+		// leaves eight empty positions before each line, so a quoted phrase does not run from one
+		// pull request's title into the next one's. An issue with no linked pull request keeps the
+		// text and the vector this source wrote before the lines, byte for byte, so the refresh that
+		// writes every row again (RefreshSearchItemsWhen) leaves its row as it is.
 		selected: `
 		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
-		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
+		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' || coalesce(linked.lines || E'\n', '') ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       case when linked.lines is null then coalesce(i.search, ''::tsvector)
+		            else search_vector_with_words(coalesce(i.search, ''::tsvector), linked.lines) end::text
+		  from issues i
+		  left join lateral (` + issuePullRequestLines + `) linked on true`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 	},

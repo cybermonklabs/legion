@@ -244,7 +244,8 @@ func TestSearchTableAddsTheWordsOfSlashJoinedTokens(t *testing.T) {
 // The refresh writes every row again through the fill's read and upsert, so a row written in an
 // older form takes the current one, and a row already current is left as it is; a search of the
 // present waits for none of it, since the fill's record stays done; and the refresh records
-// itself done, so a second pass reads one row and writes nothing.
+// itself done, so a second pass reads one row and writes nothing. The older row is of an issue a
+// pull request is attributed to, and written without its line, which the refresh writes.
 //
 // Negative control: a refresh walked over the fill's record (searchItemsFill in place of
 // searchItemsRefresh in RefreshSearchItemsWhen) finds it done, writes nothing and leaves the older
@@ -255,6 +256,7 @@ func TestSearchTableRefreshRewritesRowsOfAnOlderFormWithoutHoldingSearch(t *test
 	store := openMigratedTestStore(t, latestVersion)
 	seedSearchItems(t, store)
 	issue := seedSearchItemsIssue(t, store, 2, "Write the spec for Dispatch/Legion/Envoy")
+	seedSearchItemsHead(t, store, "example/orrery", 7, "feat(sextant): the sextant reads the sky at dusk", issue)
 	drainSearchItems(t, store)
 	if _, _, done, _ := searchItemsRefreshRecord(t, store); !done {
 		t.Fatal("the refresh's record reads not done on a database migrated empty; want done")

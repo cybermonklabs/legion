@@ -1,0 +1,7 @@
+{
+  "basis": "Two create function statements, which name no table; four create trigger … on public.issue_external_links and public.pull_request_heads, each SHARE ROW EXCLUSIVE on its table, which the first lock takes too; and update public.search_items_refresh … where exists (select from public.search_items): a row updated in search_items_refresh, which the first lock leaves out, and search_items only read. search_items_refresh has no foreign key.",
+  "mode": "transactional",
+  "allowed": ["issue_external_links", "pull_request_heads", "search_items_refresh"],
+  "required": ["issue_external_links", "pull_request_heads", "search_items_refresh"],
+  "first": ["issue_external_links", "pull_request_heads"]
+}
