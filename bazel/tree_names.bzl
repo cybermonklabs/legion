@@ -8,10 +8,14 @@ RequirePackages), reads the tree's names alone. With the tree as its data, its k
 of every file, and an edit to any of them runs it again for nothing. tree_names puts the one empty
 file it writes at the runfiles path of each file of srcs, so the test finds each file, and each
 directory, where the tree has one, and its key holds the paths alone: an edit to a file leaves the
-test's cached result as it was, and a file added, moved or deleted changes the key. It reads paths
-only, at analysis.
+test's key as it was, so Bazel answers it from its cache, and a file added, moved or deleted changes
+the key. It reads paths only, at analysis. The target still depends on srcs in the build graph, so
+a selection that hashes the graph (bazel-diff) still selects the test on such an edit, and the
+cache answers it.
 
-Give it only to a check that reads no byte of these files: each reads as empty.
+Give it only to a check that reads no byte of these files: each reads as empty. A path the test
+also holds as a file of its own (its package's test_files) keeps that file: Bazel puts a test's
+runfiles files over these symlinks.
 """
 
 def _tree_names_impl(ctx):
@@ -31,7 +35,7 @@ def _tree_names_impl(ctx):
     if not symlinks and not root_symlinks:
         fail("%s: srcs hold no file: a census over no name proves nothing" % ctx.label)
     return [DefaultInfo(
-        files = depset([empty]),
+        files = depset(),
         runfiles = ctx.runfiles(symlinks = symlinks, root_symlinks = root_symlinks),
     )]
 

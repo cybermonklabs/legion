@@ -3025,8 +3025,8 @@ filegroup(
 
 # The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
 # tests of the code-rule analyzers, which stat each file or package directory a rule names and read
-# none of them: an edit to a file of the module reruns none of them, and a file added, moved or
-# deleted reruns each.
+# none of them: an edit to a file of the module leaves their keys as they were, and a file added,
+# moved or deleted changes each key.
 # keep
 tree_names(
     name = "go_tree_names",

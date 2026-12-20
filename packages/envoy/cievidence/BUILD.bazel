@@ -41,12 +41,16 @@ go_test(
         anchored(MODULE_READERS),
     ],  # keep
     data = glob(["testdata/**"]),
+    deadline = 300,  # keep
     embed = [":cievidence"],
+    # Its inner keeps no args, so cievidence_census_test (go_test_part's shared) runs this one binary
+    # with its own args, compiled and linked once.
+    shared_inner = True,  # keep
 )
 
-# The tests that parse the module's files (MODULE_READERS), with the module's go_tree
-# (bazel/go/defs.bzl): ciRun of results_ci.go, internal/bus's name of the CI store, githubapp's
-# aliases and every non-test Go file outside this package.
+# The tests that parse the module's files (MODULE_READERS), on cievidence_test's binary (shared),
+# with the module's go_tree (bazel/go/defs.bzl): ciRun of results_ci.go, internal/bus's name of the
+# CI store, githubapp's aliases and every non-test Go file outside this package.
 # keep
 go_test_part(
     name = "cievidence_census_test",
@@ -56,6 +60,7 @@ go_test_part(
         anchored(MODULE_READERS),
     ],
     data = ["//packages/envoy:go_tree"],
+    shared = True,
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -291,8 +291,8 @@ def go_analysis_test(name, tools = [], census = [], **kwargs):
     data names, and read none of them (linttest.RequireFiles, RequirePackages). They run in
     `<name less _test>_census_test`, a go_test_part (shared) on this test's binary whose data is
     the module's paths alone (_MODULE_NAMES), and this test skips them and holds no file of the
-    module. So an edit to a file of the module reruns neither, and a file added, moved or deleted
-    reruns the census part alone."""
+    module. So an edit to a file of the module changes the key of neither, and Bazel answers the
+    census part from its cache; a file added, moved or deleted changes the census part's key alone."""
     if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
         tools = tools + ["go"]
     if not census:
