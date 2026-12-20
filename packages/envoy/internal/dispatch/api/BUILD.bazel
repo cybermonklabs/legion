@@ -2065,6 +2065,7 @@ go_test(
         "write_advice_count_test.go",
         "write_advice_declined_asks_test.go",
         "write_advice_moved_approval_test.go",
+        "write_advice_nested_reads_test.go",
         "write_advice_test.go",
         "write_answers_test.go",
         "write_batch_test.go",
