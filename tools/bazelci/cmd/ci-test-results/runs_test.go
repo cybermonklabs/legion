@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +31,16 @@ func readFixture(t *testing.T, name string) *eventFields {
 		t.Fatalf("%s: %v", name, err)
 	}
 	return fields
+}
+
+// writeEventFields writes event-fields.json content to a new file and returns its path.
+func writeEventFields(t *testing.T, content []byte) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "event-fields.json")
+	if err := os.WriteFile(name, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }
 
 // A slow suite's head report has no route here: neither a selected dispatch of the head that
