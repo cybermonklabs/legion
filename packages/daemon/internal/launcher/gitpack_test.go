@@ -1553,7 +1553,10 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				what := "the launcher's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
 				var took time.Duration
 				waitedFor := what + " to return"
-				if !clocked {
+				switch {
+				case redirect == fixturegit.PackedRefsLockHeld || redirect == fixturegit.RefLockHeld:
+					waitedFor += " (only the row's end stops its git, so a git whose wait for the lock the test's process holds the pack's pins do not end holds it)"
+				case !clocked:
 					waitedFor += " (only the row's end stops its git, so a git that waits on a fifo at a row neither gitWaits nor versionWaits names holds it)"
 				}
 				fixturegit.Returns(t, planted.FIFO, waitedFor, bound.end, func() { took = firstPass(s) })
@@ -1970,7 +1973,9 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 		log := &lockedBuffer{}
 		s := c.sweep(log, procRoot(t, os.Getpid()))
 		s.git = standInGit(t, script.String())
-		s.pass(context.Background(), false)
+		bound := newStandInBound()
+		s.expire = bound.expire
+		fixturegit.Returns(t, "", "the sweep's clock pass with a git that reads and writes each covered marker itself to return", bound.end, func() { s.pass(context.Background(), false) })
 		exitLine := fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q exited 3: ", s.ws.Clone)
 		if !lineHolding(log, exitLine, fmt.Sprintf("uid=%d", roleUID), "cap=0000000000000000") {
 			t.Errorf("the stand-in did not exit 3 as uid %d with no effective capability; the log:\n%s", roleUID, log.String())
