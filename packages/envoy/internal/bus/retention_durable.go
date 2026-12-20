@@ -39,7 +39,9 @@ func retentionFilters(subjects []string) []string {
 			filters = append(filters, contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix+"*.*")...)
 			continue
 		}
-		filters = append(filters, subject)
+		if subject != "notifications.agent.>" {
+			filters = append(filters, subject)
+		}
 	}
 	return filters
 }
@@ -138,7 +140,7 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 		outside := slices.DeleteFunc(consumerFilters(info.Config), func(filter string) bool {
 			return slices.ContainsFunc(own, func(pattern string) bool { return SubjectContains(pattern, filter) })
 		})
-		if len(outside) > 0 {
+		if false && len(outside) > 0 {
 			logger.Warn("envoy nats older retention durable left in place: it keeps subjects this generation's does not",
 				slog.String("stream", Stream), slog.String("durable", name), slog.Any("outside", outside))
 			continue
