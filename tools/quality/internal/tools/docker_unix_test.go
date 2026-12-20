@@ -204,20 +204,40 @@ func (f *fakeDocker) watchStalledRemoval(t *testing.T) (started <-chan struct{},
 	return start, end
 }
 
-func (f *fakeDocker) wait(t *testing.T, phase string) []string {
+// wait is waitUntil with no deadline, since the connection comes from a start of this Go test
+// binary, which load can stretch past any fixed bound.
+func (f *fakeDocker) wait(t *testing.T, phase string, done <-chan error) []string {
 	t.Helper()
-	return f.waitUntil(t, phase, time.Now().Add(10*time.Second))
+	return f.waitUntil(t, phase, time.Time{}, done)
 }
 
-// waitUntil is wait with the accept and the read of the command ending at deadline.
-func (f *fakeDocker) waitUntil(t *testing.T, phase string, deadline time.Time) []string {
+// waitUntil accepts the fixture's next connection and reads its command by deadline (none for the
+// zero time), and fails the row if its Docker call returns (done) before the connection comes: no
+// connection follows then.
+func (f *fakeDocker) waitUntil(t *testing.T, phase string, deadline time.Time, done <-chan error) []string {
 	t.Helper()
 	if err := f.listener.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := f.listener.Accept()
-	if err != nil {
-		t.Fatalf("wait for Docker %s: %v", phase, err)
+	type accepted struct {
+		conn net.Conn
+		err  error
+	}
+	// The accept runs beside the wait for done; close ends a leftover one with the listener.
+	result := make(chan accepted, 1)
+	go func() {
+		conn, err := f.listener.Accept()
+		result <- accepted{conn, err}
+	}()
+	var conn net.Conn
+	select {
+	case a := <-result:
+		if a.err != nil {
+			t.Fatalf("wait for Docker %s: %v", phase, a.err)
+		}
+		conn = a.conn
+	case err := <-done:
+		t.Fatalf("the Docker call returned (%v) before its %s connected", err, phase)
 	}
 	f.conns = append(f.conns, conn)
 	if err := conn.SetReadDeadline(deadline); err != nil {
@@ -314,11 +334,11 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	// A row that fails while the removal is held must not leave the call blocked on its
 	// connection for the whole minute: close the fixture before startDockerCall joins the call.
 	t.Cleanup(f.close)
-	name := ownedName(t, f.wait(t, "run"))
+	name := ownedName(t, f.wait(t, "run", done))
 	cancelled := time.Now()
 	cancel()
 	removalEnds := cancelled.Add(removalWait)
-	if got, want := f.waitUntil(t, "rm", removalEnds), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
+	if got, want := f.waitUntil(t, "rm", removalEnds, done), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("removal = %q, want only the owned container: %q", got, want)
 	}
 	conn := f.conns[len(f.conns)-1]
@@ -373,7 +393,7 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 				_, err := dockerRun(ctx, dir, "test-image")
 				return err
 			})
-			name := ownedName(t, f.wait(t, "run"))
+			name := ownedName(t, f.wait(t, "run", done))
 			var rmStarted <-chan struct{}
 			var rmEnded <-chan time.Time
 			if mode == "remove-stalls" {
@@ -440,7 +460,7 @@ func TestDockerCancellationRemovesEachCallsOwnedName(t *testing.T) {
 			_, err := dockerRun(ctx, dir, "test-image")
 			return err
 		})
-		name := ownedName(t, f.wait(t, "run"))
+		name := ownedName(t, f.wait(t, "run", done))
 		if !strings.HasPrefix(name, "quality-") || names[name] {
 			t.Fatalf("container name %q, want a quality- name of this call alone (earlier: %v)", name, names)
 		}
@@ -491,7 +511,7 @@ func TestDockerAdaptersCancelTheirOwnedContainers(t *testing.T) {
 				}
 				return err
 			})
-			args := f.wait(t, "run")
+			args := f.wait(t, "run", done)
 			name := ownedName(t, args)
 			if version := slices.Contains(args, "--version"); version != (stage == "version") {
 				t.Fatalf("blocked command = %q, want the adapter's %s path", args, stage)
