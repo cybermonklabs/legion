@@ -96,9 +96,9 @@ func RequestOf(fact intake.DispatchIssue) Request {
 }
 
 // RecordedRequest is the request an issue's own record shows and no event of this transaction
-// brings: a stranded child's accepted todo at its root's promotion, or a hand-over the outbox
-// completes (admit's consumeHandover). It reaches a todo the record already took (Recorded), so
-// the change carries the request its door kept where one did (KeepRequest), or that its waiting
+// brings: a stranded child's accepted todo at its root's promotion. It reaches a todo the record
+// already took (Recorded), so the change carries the request its door kept where one did
+// (KeepRequest), or that its waiting
 // merge read held (endPendingRead), with who asked. Otherwise it names no actor, so it counts as a
 // person's that names no person (D17).
 func RecordedRequest(issue record.Issue) Request {
@@ -258,8 +258,8 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 // to place. It is the one statement of that placement, which the engine's doors and admission's
 // (admit's strandedRequest and applyMergeRead) all ask.
 //
-// A root in verifying whose tree does not linger starts its change in place. A root at done or
-// lingering is admission's to re-admit (record.Issue.Readmittable). A child, in verifying or at
+// A root in verifying starts its change in place. A closed root at done is admission's to
+// re-admit (record.Issue.Readmittable). A child, in verifying or at
 // done, starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
 // not live it is admission's: a labelled child becomes a root of its own (admit's orphan), and an
 // unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has

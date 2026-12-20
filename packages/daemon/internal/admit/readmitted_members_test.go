@@ -72,16 +72,16 @@ func putClaimRow(t *testing.T, pool *pgxpool.Pool, root, key string, token claim
 // to todo, as the controller's restart did on 2026-11-23. The backlog parks the root and gives its
 // slot to LEGION-750; the todo re-admits it at generation 2, where it waits in the line.
 //
-// With cleaned false the root comes back inside its linger, so its tree's lifecycle stands open
-// under the workflow, as INFRA-3118's did on 2026-11-23. With cleaned true the tree's cleanup was
-// reserved between the backlog and the todo, as after a linger that ended.
+// With cleaned false the root comes back before the outbox ran its tree's close, so its tree's
+// lifecycle stands open under the workflow, as INFRA-3118's did on 2026-11-23. With cleaned true
+// the tree's cleanup was reserved between the backlog and the todo, as after the close ran.
 func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, cleaned bool) {
 	t.Helper()
 	runningTree(t, pool, cleaned)
 	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("the parked %s = %#v, want it lingering in backlog", rmRoot, got)
+	if got := issue(t, pool, rmRoot); !got.TreeClosedAt(1) || got.Status != "backlog" {
+		t.Fatalf("the parked %s = %#v, want its tree closed at generation 1 in backlog", rmRoot, got)
 	}
 	if !holdsSlot(t, pool, rmActive) || holdsSlot(t, pool, rmRoot) {
 		t.Fatalf("the slots after %s's backlog = %#v, want %s promoted onto the slot it gave back", rmRoot, slots(t, pool), rmActive)
@@ -302,8 +302,8 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	}
 }
 
-// INFRA-5471, case 3: a root re-admitted after its tree's linger ended and the cleanup was
-// reserved has no open tree to run its members in. The registration of its approved spec leaves
+// INFRA-5471, case 3: a root re-admitted after its tree closed and the cleanup was reserved has
+// no open tree to run its members in. The registration of its approved spec leaves
 // it a queued root, so it keeps its place in the line; nothing of the tree starts, the released
 // child at admitted is offered no phase, and no member reads unclassified or at_work while it
 // waits. Once the cleanup has confirmed, the promotion opens the tree's next epoch and brings the
@@ -418,7 +418,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	readmittedTree(t, pool, admission, false)
 	apply(t, pool, admission, "label-off", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B"}, admission.engine)
-	if got := issue(t, pool, rmRoot); got.HandedOver || !got.MembersOwed || got.Lingers() {
+	if got := issue(t, pool, rmRoot); got.HandedOver || !got.MembersOwed {
 		t.Fatalf("the root after its label came off = %#v, want it in todo with no label and its members still owed their return", got)
 	}
 
@@ -591,12 +591,13 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 
 // A root moved to backlog and back to todo while its project is paused comes back with its tree's
 // slots and wait marks of the generation before still standing, since a paused pass releases
-// nothing and the re-admission ends the linger that release reads. The re-admission frees them
-// all, each slot with its state event from its index to null, as a daemon with a workflow queues
-// it, so after the resume the root's promotion opens its tree and brings its members back. Kept,
-// the root's own slot would read as a promotion, and the pass would clear the mark as one an
-// earlier release left and strand the members; a member's slot would fill the cap of one, so the
-// root would never be promoted.
+// nothing, and the re-admission puts the root back in the workflow, so the release that reads its
+// tree as closed no longer frees them. The re-admission frees them all, each slot with its state
+// event from its index to null, as a daemon with a workflow queues it, so after the resume the
+// root's promotion opens its tree and brings its members back. Kept, the root's own slot would
+// read as a promotion, and the pass would clear the mark as one an earlier release left and
+// strand the members; a member's slot would fill the cap of one, so the root would never be
+// promoted.
 func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

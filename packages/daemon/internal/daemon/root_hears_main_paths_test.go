@@ -211,14 +211,14 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
-// park is a person setting the running root to backlog: the engine takes it out of the workflow,
-// where its tree lingers and every claim of it is queued a suspend.
+// park is a person setting the running root to backlog: the engine takes it out of the workflow at
+// done, which stops its tree and closes it.
 func (r *mainPathRig) park() {
 	r.t.Helper()
 	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
-	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
-		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
+	if got := r.issue(); got.Status != "backlog" || got.Phase != phase.Done {
+		r.t.Fatalf("the parked root = %+v, want it out of the workflow at done", got)
 	}
 }
 
@@ -230,7 +230,7 @@ func (r *mainPathRig) handBack() {
 	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
 	got := r.issue()
-	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
+	if got.Generation != before+1 || got.Status != "in_progress" || !record.InWorkflow(got) {
 		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
 	}
 }

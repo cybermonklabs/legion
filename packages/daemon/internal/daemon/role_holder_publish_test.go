@@ -418,7 +418,8 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 }
 
 // The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
-// A recent retired claim without an issue record is excluded; a lingering tree remains included.
+// A recent retired claim without an issue record is excluded, and so is one of a closed tree: a
+// root out of the workflow at done, holding no slot (storetext.ShownRoots).
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
@@ -426,15 +427,15 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateRetired, 24*time.Hour)
 	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateRetired, 24*time.Hour)
 	if _, err := r.pool.Exec(r.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ('LEGION-6', 'LEGION-6', $1, 'lingering', 'done', 0, 'done', '6', 0, $2)`,
-		gatePublishProject, r.clock().Add(time.Hour)); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-6', 'LEGION-6', $1, 'closed', 'done', 0, 'done', '6', 0)`,
+		gatePublishProject); err != nil {
 		t.Fatal(err)
 	}
 	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
 	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
-	want := []string{"LEGION-1", "LEGION-6"}
+	want := []string{"LEGION-1"}
 	for i, tc := range suspensionsKeepTheirRole {
 		issue := fmt.Sprintf("LEGION-%d", 40+i)
 		r.suspendedBy(r.seedClaim(issue, claim.RoleArchitect, "ses-"+string(tc.by), supervise.StateSuspended, 30*24*time.Hour), tc.by)

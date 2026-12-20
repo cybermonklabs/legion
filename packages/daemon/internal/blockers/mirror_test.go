@@ -88,7 +88,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
 	}
 	for _, fact := range []intake.Fact{
-		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
+		intake.DispatchArtifact{}, intake.GateAboveDispatch{},
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchResultChanged{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{}, intake.SignalDeadline{},
 		intake.ProjectUpdated{Project: testProject, Seq: 4},
@@ -106,7 +106,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
 		intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.TaskConfirmed{},
 		intake.GateRequestFound{},
-		intake.CatchUpApplied{}, intake.LingerExpired{}, intake.LingerDeadline{}, intake.OwedPass{}, intake.DaemonBooted{},
+		intake.CatchUpApplied{}, intake.TreeCloseDue{}, intake.OwedPass{}, intake.DaemonBooted{},
 		intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{}, intake.CheckWakeDue{}, intake.CheckLookEnded{},
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},

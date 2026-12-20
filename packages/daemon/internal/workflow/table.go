@@ -41,7 +41,6 @@ const (
 	EffectSuspend EffectKind = "suspend"
 	EffectStart   EffectKind = "start"
 	EffectNotice  EffectKind = "notice"
-	EffectLinger  EffectKind = "linger"
 )
 
 // Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
@@ -183,11 +182,11 @@ func TableOf(line []phase.Phase) []Row {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaitsNot, To: phase.Done,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice}},
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
 				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
 			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice}})
 	}
 	return append(rows, backwardRows(line)...)
 }

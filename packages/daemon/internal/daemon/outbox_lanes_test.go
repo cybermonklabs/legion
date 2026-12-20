@@ -184,9 +184,6 @@ func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatc
 func (d *postingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("postingDispatch takes no hand-over")
-}
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
@@ -296,9 +293,6 @@ func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.Acce
 }
 func (d *laneBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
-}
-func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("laneBoard takes no hand-over")
 }
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
@@ -424,6 +418,27 @@ func outboxRowsOfKind(t *testing.T, pool *store.Pool, issue string, kind record.
 		t.Fatalf("count the %s rows of %s: %v", kind, issue, err)
 	}
 	return rows
+}
+
+// outboxRowsOfKindAnywhere is how many rows of kind the outbox holds, of every issue.
+func outboxRowsOfKindAnywhere(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
+	t.Helper()
+	var rows int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = $1", string(kind)).Scan(&rows); err != nil {
+		t.Fatalf("count the %s rows: %v", kind, err)
+	}
+	return rows
+}
+
+// noticesOf is how many notice rows are queued for issue.
+func noticesOf(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var notices int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = $2",
+		issue, string(record.OutboxKindNotice)).Scan(&notices); err != nil {
+		t.Fatalf("count the notices of %s: %v", issue, err)
+	}
+	return notices
 }
 
 // rowState is what a row's claim, renewal and settle left on it.

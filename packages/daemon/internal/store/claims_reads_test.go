@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -211,7 +210,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	after, pages := claim.Token(""), 0
 	for {
 		f.meter.Reset()
-		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
+		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", after, ClaimsPageLimit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +255,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		t.Errorf("the pages put end to end hold %d claims, want the project's %d in byte order", len(all), len(want))
 	}
 	for _, limit := range []int{0, ClaimsPageLimit + 1} {
-		if _, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", limit); err == nil {
+		if _, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", "", limit); err == nil {
 			t.Errorf("a page of %d claims was answered, want it refused", limit)
 		}
 	}
@@ -271,7 +270,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 				'idle', 0, 0, 0, 0 from generate_series(1, `+strconv.Itoa(c.claims)+`) as n`, "analyze claims")
 		got, after := 0, claim.Token("")
 		for {
-			page, more, err := exact.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, ClaimsPageLimit)
+			page, more, err := exact.st.ShownClaimsPage(ctx, "legion", "LEGION", after, ClaimsPageLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +289,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-legion-legion-9-a-c', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0),
 		('legion-legion-legion-9-ab', 'legion', 'LEGION-9', 'LEGION-9', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0)`, "analyze claims")
-	every, err := order.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
+	every, err := order.st.ShownClaims(ctx, "legion", "LEGION")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +298,7 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	var paged []claim.Token
 	after = ""
 	for {
-		page, more, err := order.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), after, 1)
+		page, more, err := order.st.ShownClaimsPage(ctx, "legion", "LEGION", after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -686,7 +685,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}{
 			{"LiveClaimsTx", func() ([]supervise.Claim, error) { return st.LiveClaimsTx(ctx, tx, "legion") }, []claim.Token{live}},
 			{"RecordClaimsTx", func() ([]supervise.Claim, error) {
-				return st.RecordClaimsTx(ctx, tx, "legion", "legion", time.Now().UTC(), []string{"LEGION-2"})
+				return st.RecordClaimsTx(ctx, tx, "legion", "legion", []string{"LEGION-2"})
 			}, []claim.Token{live, retired}},
 		} {
 			mark := len(sent.statements())

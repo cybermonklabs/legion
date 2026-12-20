@@ -672,9 +672,9 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	admitted := func(when string) {
 		t.Helper()
 		got := r.issue(mnwRoot)
-		if got.Phase != phase.Admitted || got.Status != "in_progress" || got.LastDispatchSeq != reading.LastSeq || got.Lingers() || !r.slotted(mnwRoot) {
-			t.Fatalf("%s: %s stands in %s with %s at %d, lingering %t, slotted %t; want admitted, in_progress at %d, in its slot, no close recorded",
-				when, mnwRoot, got.Phase, got.Status, got.LastDispatchSeq, got.Lingers(), r.slotted(mnwRoot), reading.LastSeq)
+		if got.Phase != phase.Admitted || got.Status != "in_progress" || got.LastDispatchSeq != reading.LastSeq || !r.slotted(mnwRoot) {
+			t.Fatalf("%s: %s stands in %s with %s at %d, slotted %t; want admitted, in_progress at %d, in its slot, no close recorded",
+				when, mnwRoot, got.Phase, got.Status, got.LastDispatchSeq, r.slotted(mnwRoot), reading.LastSeq)
 		}
 		if requests := r.requests(mnwRoot); len(requests) != 0 {
 			t.Fatalf("%s: the requests of %s = %+v, want none", when, mnwRoot, requests)
@@ -770,9 +770,9 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	// This synchronous rig has no timer to pay the close's admission pass.
 	settleOwedPasses(t, r.pool, r.handlers...)
 	closed := r.issue(mnwRoot)
-	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || !closed.Lingers() || r.slotted(mnwRoot) {
-		t.Fatalf("%s after the close made again stands in %s with %s, lingering %t, slotted %t; want the close taken: done, lingering, its slot freed",
-			mnwRoot, closed.Phase, closed.Status, closed.Lingers(), r.slotted(mnwRoot))
+	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || r.slotted(mnwRoot) {
+		t.Fatalf("%s after the close made again stands in %s with %s, slotted %t; want the close taken: done, its slot freed",
+			mnwRoot, closed.Phase, closed.Status, r.slotted(mnwRoot))
 	}
 	if writes := statusWritesOf(t, r.mnwRig, mnwRoot); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus {
 		t.Fatalf("the status writes of %s after the close = %+v, want the set-back dropped and the close's own row alone", mnwRoot, writes)
@@ -791,7 +791,7 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	if left := ownWriteRowsIn(t, r.pool, mnwRoot); len(left) != 0 {
 		t.Fatalf("the rows of %s after the done's event = %q, want none", mnwRoot, left)
 	}
-	if got := r.issue(mnwRoot); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
+	if got := r.issue(mnwRoot); got.Phase != phase.Done || got.Status != record.DoneStatus {
 		t.Fatalf("%s after the done's event stands in %s with %s, want it closed as the close left it", mnwRoot, got.Phase, got.Status)
 	}
 	if requests := r.requests(mnwRoot); len(requests) != 0 {

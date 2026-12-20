@@ -20,8 +20,8 @@ import (
 // That tree's claims and pod carry the root's tokens and names, so when the waiting root leaves the
 // workflow — a person parks it, or someone moves it to a running tree's status and admission releases
 // it — the workflow's record goes to done and nothing acts on the operator's tree: no suspend, no
-// IssueSuspend, no linger close. Set back to todo with the label, the root waits again behind the
-// operator's lifetime.
+// IssueSuspend, no tree close and no workspace removal. Set back to todo with the label, the root
+// waits again behind the operator's lifetime.
 func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, actor, status string }{
@@ -31,7 +31,7 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			seedWaiting(t, pool, "LEGION-OPS", "B")
 			if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-OPS', 1, 'operator')`); err != nil {
@@ -39,15 +39,15 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 			}
 
 			apply(t, pool, admission, "moved", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-OPS", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
-			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != tc.status {
-				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done, not lingering", tc.status, got)
+			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Done || got.Status != tc.status {
+				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done", tc.status, got)
 			}
 			for _, effect := range effects(t, pool) {
 				if effect.issue != "LEGION-OPS" {
 					continue
 				}
 				switch payload := effect.payload.(type) {
-				case record.SuperviseRequest, record.IssueSuspend, record.LingerClose:
+				case record.SuperviseRequest, record.IssueSuspend, record.TreeClose, record.WorkspaceRemove:
 					t.Fatalf("queued %T %#v for LEGION-OPS, want nothing that acts on the operator's tree", payload, payload)
 				}
 			}

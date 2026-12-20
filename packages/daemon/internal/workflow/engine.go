@@ -59,8 +59,7 @@ type Config struct {
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
-	Steps  []record.DesignStep
-	Linger time.Duration
+	Steps []record.DesignStep
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -504,8 +503,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
-	case intake.LingerExpired:
-		return e.lingerExpired(ctx, tx, fact)
+	case intake.TreeCloseDue:
+		return e.treeCloseDue(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.CutoverMergerRepair:
@@ -568,7 +567,7 @@ var acceptanceHolds = map[string]holdTexts{
 		holding: beneathHolding,
 		refusals: map[architectAct]string{
 			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would close the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 		},
 		retro:      beneathAccepted + ". Run each one to done, or end it.",
 		childRules: true,

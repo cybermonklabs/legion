@@ -22,8 +22,8 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 // the role takes it, as a merge-queue removal does (internal/daemon's deliverHeld): the message is
 // a person's or an agent's own, which nothing else repeats, and a kept copy lives one hour from
 // its publish, which a wake the pacing or a pause holds can outlast. It is to end undelivered once
-// the role's claim has failed or retired, or once the issue has left the workflow or its tree
-// lingers, since no wake brings the claim back then; a decision it carries is then to go to the
+// the role's claim has failed or retired, or once the issue or its tree root has left the
+// workflow, since no wake brings the claim back then; a decision it carries is then to go to the
 // architect or the controller as the agent-decision notice of an agent that is not released, so
 // it reaches someone.
 type AgentMessage struct {

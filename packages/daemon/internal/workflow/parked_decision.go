@@ -19,7 +19,7 @@ import (
 // became of it: relayed to the project's controller, which decides whether the tree runs again;
 // kept alone for the next architect start of a root that waits for its slot, whose tree already
 // runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
-// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
+// slot. A decision on a tree that
 // runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
 // every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
 // Dispatch event's id, so a replay writes none of them again.
@@ -28,7 +28,11 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil {
+		return err
+	}
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, !live,
 		decision, record.Notice{}, e.cfg.Steps)
 	if err != nil {
 		return err
@@ -47,8 +51,6 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 		}
 	case record.RelayNoPersonWaiting:
 		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)
-	case record.RelayNotParked:
-		e.logOnCommit(ctx, "workflow: a decision on a lingering root someone moved back into the workflow is not relayed", args...)
 	}
 	return nil
 }
@@ -57,8 +59,8 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 // itself: the half of that question the record answers, the tree key stands in and who decided
 // (record.RelayDecisionOutcome, the rule relayParkedDecision follows). An issue Legion does not
 // record, and one whose tree root it does not hold, is relayed nothing — a worker's finding ask
-// on the controller's report issue is such an issue — and so is a decision on a tree that runs,
-// one on a lingering root someone moved back into the workflow, and one no person made. The
+// on the controller's report issue is such an issue — and so is a decision on a tree that runs
+// and one no person made. The
 // other half is the ask's kind: dispatchAskClosed relays an answer or resolution only on an ask of a
 // kind record.RelaysAskAnswer names, and dispatchAskReply relays a reply whatever its ask's kind.
 //
@@ -70,7 +72,11 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	if err != nil || root == nil {
 		return false, err
 	}
-	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
+	live, err := record.TreeLive(ctx, store, tx, *root, steps)
+	if err != nil {
+		return false, err
+	}
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, !live, actor, steps)
 	if err != nil {
 		return false, err
 	}
@@ -463,7 +469,7 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // hear it now (ArchitectHears), naming everything that tree is owed and nothing claims, for the
 // launch its architect claim stands at (Store.ArchitectLaunches), so a failed forward of an older
 // catch-up is not queued again behind it. A tree with no architect to hear it — no record, no
-// tree root, lingering, out of the workflow, or waiting in `todo` for its slot — is written
+// tree root, out of the workflow, or waiting in `todo` for its slot — is written
 // nothing, and what it is owed waits KEPT for its next start or ready to name, since a catch-up
 // queued for nobody would only be dropped by the ready that follows. No catch-up of a hand-over
 // is paced: it answers a person who is waiting, and it reaches an architect the daemon did not
@@ -508,7 +514,7 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 }
 
 // ArchitectHears says whether root has an architect to hear a person's decision now: it is its
-// tree's root, it does not linger, it has not left the workflow, and it does not wait in `todo`
+// tree's root, it has not left the workflow, and it does not wait in `todo`
 // for an admission slot (record.WaitsForSlot, read with steps, the design-gate steps the
 // deployment gates). It is the one reading of that question the daemon
 // has, so the hand-over of what a row named (HandOverKept) and the hold of a root architect's task
@@ -529,7 +535,7 @@ func ArchitectHears(ctx context.Context, tx pgx.Tx, store record.Store, root rec
 // in a tree that runs, or was released for a wait in a tree that runs, and no queued root is one
 // of those.
 func ArchitectHearsSlotted(root record.Issue) bool {
-	return claim.IsTreeRoot(root.Key, root.Tree) && !root.Lingers() && !record.OutOfWorkflow(root.Status)
+	return claim.IsTreeRoot(root.Key, root.Tree) && !record.OutOfWorkflow(root.Status)
 }
 
 // GatedSteps is the design-gate steps the deployment gates, in the order it names them, which

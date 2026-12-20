@@ -23,7 +23,7 @@ import (
 // pull request already merged is one a release before left there, and the merge will never come
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
 // where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
+// suspended under a mass of tree closes. The sweep then reads and judges verifying issues and
 // each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
@@ -66,7 +66,7 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-// The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
+// The sweep runs first so the resume reads the trees it closed as out of the workflow. The stop of each task
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
@@ -369,8 +369,8 @@ type phaseOwners struct {
 // running step that is not held and is no architect's) on an issue in the
 // workflow whose tree is running — this generation of it, by the one rule every reader of that
 // question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the
-// workflow, its root does not linger, and its root is not itself waiting in the line for the
-// tree to be opened. A lingering tree's claims stay suspended until re-admission runs the tree
+// workflow, its root is in the workflow, and its root is not itself waiting in the line for the
+// tree to be opened. A closed tree's claims stay suspended until re-admission runs the tree
 // again, and a queued root's members are started by the promotion that opens the tree, which
 // gives each mid-phase member its own start (admit's startMidPhaseMembers): a start queued for
 // such an owner instead would re-point the claim at a tree with no lifecycle, and would put the
@@ -415,7 +415,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 		// The tree must be running — this generation of it, by the one rule every reader of that
 		// question asks (record.TreeRuns, read here through record.RunningRoots): the workflow has
-		// opened its lifecycle and not closed it, the root does not linger, and the root is not
+		// opened its lifecycle and not closed it, the root is in the workflow, and the root is not
 		// itself waiting in the line for the tree to be opened, whose architect's first task comes
 		// with its promotion.
 		if _, runs := owners.running[root.Key]; !runs {

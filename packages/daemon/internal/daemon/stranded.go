@@ -105,7 +105,7 @@ func readStranded(ctx context.Context, st *store.Store, records record.Store, pr
 	var stranded []supervise.Claim
 	err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		now := clock().UTC()
-		claims, err := st.ShownClaimsTx(ctx, tx, projectToken, project, now)
+		claims, err := st.ShownClaimsTx(ctx, tx, projectToken, project)
 		if err != nil {
 			return err
 		}

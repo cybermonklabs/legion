@@ -943,15 +943,15 @@ func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project st
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
-// ShownClaims reads live claims and retired claims of open or lingering trees.
-func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+// ShownClaims reads live claims and retired claims of open trees.
+func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
-		return s.ShownClaimsTx(ctx, tx, project, dispatchProject, now)
+		return s.ShownClaimsTx(ctx, tx, project, dispatchProject)
 	})
 }
 
 // ShownClaimsTx reads the shown claims through the caller's snapshot.
-func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string) ([]supervise.Claim, error) {
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		query := `with retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
 			select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
@@ -959,12 +959,12 @@ func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchP
 				cross join lateral (select * from claims where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token)) shown
 			order by token collate "C"`
-		return queryClaims(ctx, tx, query, project, dispatchProject, now)
+		return queryClaims(ctx, tx, query, project, dispatchProject)
 	})
 }
 
 // ShownClaimsPage reads a keyset page of the same claims in byte order.
-func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject string, now time.Time, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
 	if limit < 1 || limit > ClaimsPageLimit {
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
 	}
@@ -975,13 +975,13 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 			), retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
 			select * from ((` + claimColumns + ` from live_claims c
 				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
+				where c.token > $3 collate "C" order by c.token collate "C" limit $4)
 				union all (` + claimColumns + ` from retired_tokens r
 				cross join lateral (select * from claims where token = r.token offset 0) c
 				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
-				order by token collate "C" limit $5`
-			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
+				where c.token > $3 collate "C" order by c.token collate "C" limit $4)) shown
+				order by token collate "C" limit $4`
+			return queryClaims(ctx, tx, query, project, dispatchProject, string(after), limit+1)
 		})
 	})
 	if err != nil {
@@ -1056,18 +1056,18 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 }
 
 // RecordClaimsTx reads the project's live claims and shown retired claims of the named issues.
-func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string) ([]supervise.Claim, error) {
+func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, issues []string) ([]supervise.Claim, error) {
 	if issues == nil {
 		issues = []string{}
 	}
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
 			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.retired)
-			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.retired
+			union all (`+claimSelect+` where c.issue = any($3) and c.project = $1 and c.retired
 				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
 					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
 						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
-			order by token collate "C"`, project, dispatchProject, now, issues)
+			order by token collate "C"`, project, dispatchProject, issues)
 	})
 }
 

@@ -90,7 +90,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			applyFact(t, pool, "api", "old-plan:"+key, given, engine)
 			readmit := func(generation uint64) {
 				t.Helper()
-				lingerTree(t, pool, records, key)
+				closeTreeRecord(t, pool, records, key)
 				if tc.neverMerged {
 					confirmOutboxNeverMerged(t, pool, key)
 				}

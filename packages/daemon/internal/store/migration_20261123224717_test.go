@@ -68,25 +68,28 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		}
 	}
 	records := record.NewStore()
-	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
+	root := func(key, status string, generation uint64, at phase.Phase) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
-			DispatchStatus: status, Rank: "A", HandedOver: true, LingerUntil: linger, Repo: "acme/widgets", DefaultBranch: "main",
+			DispatchStatus: status, Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets"}
 	}
 	parent := "LEGION-1"
+	// The schema of this migration still holds issues.linger_until: LEGION-7 was parked again with
+	// a linger deadline ahead of it.
 	lingers := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
+	lingerUntil := map[string]*time.Time{"LEGION-7": &lingers}
 	approved := 3
 	seed := []record.Issue{
-		root("LEGION-1", "todo", 2, phase.Admitted, nil),
-		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),
-		root("LEGION-3", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's lifecycle open: owed
-		root("LEGION-31", "todo", 2, phase.Admitted, nil),        // spec opened, criteria not yet: owed
-		root("LEGION-4", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's cleanup reserved: owed
-		root("LEGION-5", "todo", 1, phase.Admitted, nil),         // a root that never ran
-		root("LEGION-6", "todo", 2, phase.Admitted, nil),         // promoted, then set back to todo, holding its slot
-		root("LEGION-62", "todo", 2, phase.Admitted, nil),        // promoted, then released for a wait and set back to todo
-		root("LEGION-7", "backlog", 2, phase.Admitted, &lingers), // parked again, lingering
-		root("LEGION-8", "todo", 2, phase.Planning, nil),         // its first phase started
+		root("LEGION-1", "todo", 2, phase.Admitted),
+		root("LEGION-2", "in_progress", 2, phase.Admitted),
+		root("LEGION-3", "todo", 2, phase.Admitted),  // gate opened first, its tree's lifecycle open: owed
+		root("LEGION-31", "todo", 2, phase.Admitted), // spec opened, criteria not yet: owed
+		root("LEGION-4", "todo", 2, phase.Admitted),  // gate opened first, its tree's cleanup reserved: owed
+		root("LEGION-5", "todo", 1, phase.Admitted),  // a root that never ran
+		root("LEGION-6", "todo", 2, phase.Admitted),  // promoted, then set back to todo, holding its slot
+		root("LEGION-62", "todo", 2, phase.Admitted), // promoted, then released for a wait and set back to todo
+		root("LEGION-7", "backlog", 2, phase.Admitted), // parked again, lingering
+		root("LEGION-8", "todo", 2, phase.Planning),    // its first phase started
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
@@ -100,7 +103,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
 				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)`,
 				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
-				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, lingerUntil[issue.Key], issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}
@@ -148,6 +151,12 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		t.Fatalf("the marks after the migration = %v, want %v", got, want)
 	}
 
+	// A rollback past the linger removal undoes it first: it adds back issues.linger_until, which
+	// this migration reads when the roll forward applies it again. None of the roots stands done,
+	// so the way back gives none a deadline.
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, noLingerVersion, noLingerRelease)); err != nil {
+		t.Fatalf("undo the linger removal: %v", err)
+	}
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, membersOwedVersion, membersOwedRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

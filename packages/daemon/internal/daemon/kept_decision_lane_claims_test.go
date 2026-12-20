@@ -21,18 +21,18 @@ import (
 // (keptLaneAudit): the four callers of runOne, the step that runs rows beside each other, and the
 // row an interleaving runs inside a catch-up's publish.
 const (
-	keptSiteRunRow         = "runRow"
-	keptSiteTogether       = "runTogether"
-	keptSiteRaceCatchUp    = "raceRow's catch-up"
-	keptSiteRaceOpRow      = "the race op's row"
-	keptSiteHandOverStarts = "the hand-over's start rows"
-	keptSiteLeftovers      = "quiesce's leftovers"
+	keptSiteRunRow      = "runRow"
+	keptSiteTogether    = "runTogether"
+	keptSiteRaceCatchUp = "raceRow's catch-up"
+	keptSiteRaceOpRow   = "the race op's row"
+	keptSiteMoveStarts  = "the carry's start rows"
+	keptSiteLeftovers   = "quiesce's leftovers"
 )
 
 // keptRowSites is every place the model runs a row, which the inventory of
 // TestTheKeptModelRunsOnlyRowsALaneWouldClaim holds to the lanes' claim rule as a class.
 var keptRowSites = []string{keptSiteRunRow, keptSiteTogether, keptSiteRaceCatchUp, keptSiteRaceOpRow,
-	keptSiteHandOverStarts, keptSiteLeftovers}
+	keptSiteMoveStarts, keptSiteLeftovers}
 
 // keptLaneAudit holds one kept-decision run to the rule a lane of the daemon claims rows by
 // (record's outboxClaimable). Just before a place of the model takes a row's lease or claim,
@@ -212,8 +212,8 @@ func (s *keptAuditedSites) counts() string {
 // two lifecycle rows of one issue at once, which outboxLaneFree forbids the lanes; a row whose
 // simulated crash left its lease, run again while that lease is live, where a lane waits for the
 // lease to lapse; and quiesce running a start that outboxInOrder holds behind an older
-// issue_branch row of its issue. The fourth row drives the hand-over seeds under the audit, as
-// TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild runs them.
+// issue_branch row of its issue. The fourth row drives the carry seeds under the audit, as
+// TestADecisionHeldInTheOldArchitectsTaskAtACarryReachesTheChild runs them.
 //
 // Every place the model runs a row is held to the rule as a class: once every subtest has ended,
 // the test fails naming each place of keptRowSites at which no audited row ran, since nothing here
@@ -228,7 +228,7 @@ func TestTheKeptModelRunsOnlyRowsALaneWouldClaim(t *testing.T) {
 		{"two lifecycle rows of one issue", keptAuditTwoLifecycleRows},
 		{"a crashed row before its lapse", keptAuditCrashedRow},
 		{"a start behind an older issue_branch row at quiesce", keptAuditStartBehindABranch},
-		{"the hand-over seeds", keptAuditHandOverSeeds},
+		{"the carry seeds", keptAuditCarrySeeds},
 	}
 	sites := &keptAuditedSites{ran: map[string]int{}}
 	// A test's cleanup runs once every subtest of it has ended, parallel ones included, so this is
@@ -343,15 +343,15 @@ func keptAuditStartBehindABranch(t *testing.T, sites *keptAuditedSites) {
 	run.runLeftoverRow()
 }
 
-// keptAuditHandOverSeeds drives the seeds of
-// TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild (keptHandOverSeeds) at 300
-// steps with the seek that test sets, through the drive, quiesce and the verdict, under the audit.
-func keptAuditHandOverSeeds(t *testing.T, sites *keptAuditedSites) {
-	for _, seed := range keptHandOverSeeds {
+// keptAuditCarrySeeds drives the seeds of
+// TestADecisionHeldInTheOldArchitectsTaskAtACarryReachesTheChild (keptCarrySeeds) at 300 steps
+// with the seek that test sets, through the drive, quiesce and the verdict, under the audit.
+func keptAuditCarrySeeds(t *testing.T, sites *keptAuditedSites) {
+	for _, seed := range keptCarrySeeds {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 			t.Parallel()
 			run := newKeptRun(t, seed, 300)
-			run.seekHeldHandOver = true
+			run.seekHeldMove = true
 			run.audit = sites.audit(run)
 			run.drive()
 			run.quiesce()

@@ -58,7 +58,7 @@ func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
@@ -1119,18 +1119,16 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	}
 }
 
-// R8: a linger, a park and a close each take the issue out of the workflow or stop its tree, and
-// a wake of any kind then does nothing.
+// R8: a park and a close each take the issue out of the workflow and stop its tree, and a wake of
+// any kind then does nothing.
 func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
-	lingerUntil := wakeAt.Add(time.Hour)
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
 	}{
 		{name: "a park", issue: record.Issue{Status: "backlog", Phase: phase.Implementing}},
 		{name: "a close", issue: record.Issue{Status: "done", Phase: phase.Done}},
-		{name: "a linger", issue: record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1168,7 +1166,7 @@ func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
+// R8: a daemon suspension — a park or a close — takes a released claim
 // over the same way, and a wake then does nothing either.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
@@ -1477,7 +1475,7 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 // every suspension source supervise records (supervise.SuspendSources), a role message wakes the
 // architect only where its own exit or an idle release suspended it: the operator's, the
 // controller's, the daemon's and an unknown suspension hold, and a source with no row fails the
-// test. An exit suspension of an issue that left the workflow, or of a lingering tree, wakes
+// test. An exit suspension of an issue that left the workflow, or of a closed tree, wakes
 // nothing, a start already queued for the architect takes the wake, and a wake while a pause holds
 // the project carries the pause on its start. With listenerWakeExited taken away, listenerWake
 // marks the exit-suspended claim and queues no start.
@@ -1545,13 +1543,11 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		})
 	}
 
-	lingerUntil := wakeAt.Add(time.Hour)
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
 	}{
 		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
-		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1597,8 +1593,8 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 
 	architectToken := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
-	// closedTree is the root LEGION-208 closed with its tree lingering and its own retro after the
-	// close open, its architect's claim suspended by source.
+	// closedTree is the root LEGION-208 closed with its own retro after the close open, its
+	// architect's claim suspended by source.
 	closedTree := func(t *testing.T, source supervise.SuspendSource) *retroRig {
 		t.Helper()
 		r := newRetroRig(t)
@@ -1606,7 +1602,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		r.root(t, phase.Admitted)
 		r.runTo(t, "LEGION-208", phase.Implementing)
 		r.person(t, "LEGION-208", "done")
-		lingering(t, r.pool, "LEGION-208")
+		rootLeft(t, r.pool, "LEGION-208")
 		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", string(source), "session-architect")
 		return r
 	}

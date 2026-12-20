@@ -131,7 +131,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 					t.Fatalf("the old root's step reads %#v, want it as written: %#v", old, tc.old)
 				}
 
-				handOver(t, pool, admission)
+				carryOrphan(t, pool, admission)
 
 				got, ok := childGates(t, pool)[record.DesignStepSpec]
 				if !ok {

@@ -1320,7 +1320,7 @@ func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
 }
 
 // A second production check of the same issue — a rerun's, after the first closed (a child set
-// back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
+// back to todo, a root re-admitted after its close) and its merge opened another — counts its looks
 // from one again, so its implementer's report on look 1 is a new fact, not the first check's
 // report of the same look and verdict: the event a report is recorded under must tell the two
 // checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The
@@ -1564,20 +1564,20 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	}
 }
 
-// A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
-// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
-// completion there belongs to the new generation, so the key names the tree's run and the
-// completion is applied rather than answered already received.
-func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
+// A completion the workflow refused is recorded as processed under its key; the fact recorder
+// stands in for any refusal of the workflow. Re-admission starts a new generation of the tree,
+// raising the root's generation and the tree's run and no member's, and restarts the child's
+// worker in the phase it stood in; the same completion there belongs to the new generation, so the
+// key names the tree's run and the completion is applied rather than answered already received.
+func TestHandoffCompleteAppliesAfterReadmissionTheCompletionTheWorkflowRefusedBefore(t *testing.T) {
 	github := newHandoffGitHub(t)
-	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
+	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "STAND_IN_REFUSAL", Message: "the workflow's refusal this test stands in for"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker's task carries its issue's run, and a claim serving no run is refused before the
 	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}
-	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
+	refused(t, h.complete(request), http.StatusConflict, "STAND_IN_REFUSAL")
 
 	facts.mu.Lock()
 	facts.refusal = nil

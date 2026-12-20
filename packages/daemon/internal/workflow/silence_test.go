@@ -44,7 +44,6 @@ type silenceRecord struct {
 	phase      phase.Phase
 	// generation is the issue's, which the fact's own generation is held against.
 	generation uint64
-	lingers    bool
 	// entry is the entry the run of the role's step names (record.RunEntry.Entry), 0 for none, and
 	// entryTask the work it was raised with; given is the entry the claim was last given work of
 	// (claims.given_entry, record.RoleClaim.GivenEntry). A given equal to entry is a claim level
@@ -110,10 +109,6 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
 	if rec.phase == phase.Held {
 		issue.Hold = &record.Hold{From: phase.Testing}
-	}
-	if rec.lingers {
-		until := silenceClock().Add(time.Hour)
-		issue.LingerUntil = &until
 	}
 	if rec.unrecorded {
 		return issue
@@ -411,11 +406,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 		{name: "the claim is retired", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.state = supervise.StateRetired
-			return rec
-		}()},
-		{name: "the tree lingers", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.lingers = true
 			return rec
 		}()},
 	} {

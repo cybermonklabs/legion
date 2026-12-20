@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,16 +27,15 @@ import (
 
 // A finished root's close suspends every member of its tree, and the suspension of a role in a
 // turn is held for that turn's end. A child carried into a tree of its own before that turn ends —
-// a person's label on it (admission's orphan carry) or the root's hand-over at its linger's expiry
-// (admission's consumption of the hand-over) — moves to a new generation, which the close's
+// a person's label on it (admission's orphan carry) — moves to a new generation, which the close's
 // suspend row serves an earlier one of; the row still holds the role's suspension while the role
 // runs in the old tree (stopInLeftTree), waiting until it stops. The new tree's starts stop that
 // role too: they hold its suspension, as the daemon and keeping its session, and launch nothing of
 // the new tree while it runs in the old one. They do so with the close's hold still in memory, and
-// with nothing held, as after a restart that forgot it. The hold is bounded where the old tree's
-// close would have ended the turn, at the old root's linger expiry, not at the stop timeout. Once
-// the turn ends, or that expiry ends a turn that never does, the new tree's architect launches and
-// the role resumes its session in the new tree.
+// with nothing held, as after a restart that forgot it. The hold is bounded at the stop timeout
+// after the outbox's moment at the start that held it (stopCarried). Once the turn ends, or that
+// bound ends a turn that never does, the new tree's architect launches and the role resumes its
+// session in the new tree.
 func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -48,9 +48,6 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
-		{"the root's hand-over at its linger's expiry", func(apply func(string, intake.Fact)) {
-			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
-		}},
 	}
 	stops := []struct {
 		name string
@@ -61,8 +58,8 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	}{
 		{"with the close's suspension held", true, turnEnds},
 		{"with nothing held, as after a restart", false, turnEnds},
-		{"with the close's suspension held and a turn that never ends", true, lingerExpires},
-		{"with nothing held and a turn that never ends", false, lingerExpires},
+		{"with the close's suspension held and a turn that never ends", true, stopTimeoutEnds},
+		{"with nothing held and a turn that never ends", false, stopTimeoutEnds},
 		{"with the close's suspension held and the operator stopping a hung turn", true, operatorStops},
 	}
 	for _, cc := range carries {
@@ -80,8 +77,9 @@ type turnEnd string
 const (
 	// turnEnds is the turn's own end.
 	turnEnds turnEnd = "turn"
-	// lingerExpires is a turn that never ends, stopped at the old root's linger expiry.
-	lingerExpires turnEnd = "expiry"
+	// stopTimeoutEnds is a turn that never ends, stopped at the stop timeout after the new tree's
+	// start held its suspension.
+	stopTimeoutEnds turnEnd = "stop timeout"
 	// operatorStops is a hung turn the operator suspends, stopped at the stop timeout from then.
 	operatorStops turnEnd = "operator"
 )
@@ -90,16 +88,13 @@ const (
 // carry moves the child, closeHeld holds the close's suspension in memory first, and end says how
 // the role's turn in the old tree ends.
 func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply func(id string, fact intake.Fact)), closeHeld bool, end turnEnd) {
-	// stopTimeout is the machines' stop timeout, and linger the old root's time left to linger, each a
-	// wait no other timer of the test is armed for, so firing one fires only the held suspension's.
-	const stopTimeout, linger = 7 * time.Second, time.Hour
+	// stopTimeout is the machines' stop timeout, a wait no other timer of the test is armed for, so
+	// firing it fires only the held suspension's.
+	const stopTimeout = 7 * time.Second
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// Whole seconds, so the linger expiry Postgres stores (to the microsecond) reads back as set, and
-	// the deadline the daemon names from it is armed as exactly linger from the machines' start.
-	start := time.Now().UTC().Truncate(time.Second)
-	until := start.Add(linger)
+	start := time.Now().UTC()
 	parent := rootKey
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -108,10 +103,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		}
 		for _, put := range []error{
 			seed(record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "root", Phase: phase.Done,
-				Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}),
+				Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}),
 			seed(record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "child", Parent: &parent,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1}),
 		} {
 			if put != nil {
 				return put
@@ -127,7 +121,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -142,9 +136,13 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
+	// ranAt is the outbox's moment at each run of run, which a start that holds the implementer's
+	// suspension bounds the stop from (stopCarried).
+	var ranAt []time.Time
 	run := func(what string) {
 		t.Helper()
 		for range 3 {
+			ranAt = append(ranAt, clock)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("%s: %v", what, err)
 			}
@@ -160,7 +158,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	}
 	if closeHeld {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey,
-			Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-207 lingers"}, clock))
+			Role: claim.RoleImplementer, Generation: 1, Reason: "the root LEGION-207 left the workflow"}, clock))
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the close's suspend: %v", err)
 		}
@@ -246,14 +244,19 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 
 	wantBy := supervise.SuspendedByDaemon
 	switch end {
-	case lingerExpires:
-		if fired := machineClock.fire(linger); fired != 1 {
-			t.Fatalf("fired %d deadlines at the old root's linger expiry, want the held suspension's one", fired)
+	case stopTimeoutEnds:
+		// The stop is bounded once, by the first start that held the suspension: a later start's
+		// bound only moves an earlier one, and the close's suspension names none.
+		if moments := machineClock.momentsOfKind(supervise.TimerSuspend); len(moments) != 1 || !slices.Contains(ranAt, moments[0].Add(-stopTimeout)) {
+			t.Fatalf("the held suspension's deadlines = %v; want one, the stop timeout after one of the outbox's moments %v", moments, ranAt)
+		}
+		if fired := machineClock.fireKind(supervise.TimerSuspend); fired != 1 {
+			t.Fatalf("fired %d deadlines of the held suspension, want its one", fired)
 		}
 	case operatorStops:
 		wantBy = supervise.SuspendedByOperator
 		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: implementer, By: supervise.SuspendedByOperator,
-			Reason: "the turn hangs inside the linger"}); !errors.Is(err, supervise.ErrSuspendHeld) {
+			Reason: "the turn hangs after the root left the workflow"}); !errors.Is(err, supervise.ErrSuspendHeld) {
 			t.Fatalf("the operator's suspend of the hung turn = %v, want it held for the turn", err)
 		}
 		if fired := machineClock.fire(stopTimeout); fired != 1 {
@@ -266,9 +269,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want suspended by %q with its session kept", got, wantBy)
 	}
-	if end != lingerExpires {
-		if fired := machineClock.fire(linger); fired != 0 {
-			t.Fatalf("the deadline at the old root's linger expiry fired %d times after the suspension ran; want it stopped with the hold", fired)
+	if end != stopTimeoutEnds {
+		if live := machineClock.liveOfKind(supervise.TimerSuspend); live != 0 {
+			t.Fatalf("%d deadlines of the held suspension stand after the suspension ran; want it stopped with the hold", live)
 		}
 	}
 	// The work the old generation did — its pushed branch, its handoff, a completion refused as
@@ -338,30 +341,5 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the check before a start waited on its architect's launch in the runtime")
-	}
-}
-
-// A carried child's role still running in its old tree is stopped where that tree's close would
-// have ended it: at the old root's linger expiry while the root lingers. A root that no longer
-// lingers, or none recorded, leaves no close to wait for, so the stop is bounded at the stop timeout
-// from now, as an operator's is.
-func TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)
-	until := now.Add(17 * time.Minute)
-	const stop = 10 * time.Second
-	for _, tc := range []struct {
-		name string
-		root *record.Issue
-		want time.Time
-	}{
-		{"an old root that lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LingerUntil: &until}, until},
-		{"an old root whose linger expired before the start asked", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LingerUntil: &now}, now},
-		{"an old root that no longer lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, now.Add(stop)},
-		{"no old root recorded", nil, now.Add(stop)},
-	} {
-		if got := carriedStopDeadline(tc.root, now, stop); !got.Equal(tc.want) {
-			t.Errorf("%s: carriedStopDeadline = %s, want %s", tc.name, got, tc.want)
-		}
 	}
 }

@@ -290,7 +290,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		})
 	}
 
-	t.Run("a member of a lingering tree, and the linger's expiry", func(t *testing.T) {
+	t.Run("a member of a parked tree", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -301,18 +301,13 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
-		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
-		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the lingering tree")
-		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
-		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
-			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, so no merge of its tree's ends it", got, child.Key, linkedPR)
-		}
+		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the parked tree")
+		holdToldOnce(t, pool, child.Key, linkedPR, "the merge of #43 in the parked tree")
 	})
 
 	// In a project that checks production, the held merge opens no check while the member is in
-	// the workflow (dispatch://INFRA-5910 D6), so the linger's close has no check of it to wait on
-	// (checksTheLingerWaitsOn) and hands the member over.
-	t.Run("a member of a lingering tree whose held merge opens no check, and the linger's expiry", func(t *testing.T) {
+	// the workflow (dispatch://INFRA-5910 D6), its root parked or not.
+	t.Run("a member of a parked tree whose held merge opens no check", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		clock := &checkClock{now: stepClock}
@@ -325,13 +320,9 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
-		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
+		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the parked tree")
 		if check := productionCheck(t, pool, child.Key); check != nil {
-			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want none while %s is in the workflow", child.Key, check, child.Key)
-		}
-		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
-		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
-			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and it has no check to wait on", got, child.Key, linkedPR)
+			t.Fatalf("after the held merge of #43 the check of %s = %+v, want none while %s is in the workflow", child.Key, check, child.Key)
 		}
 	})
 

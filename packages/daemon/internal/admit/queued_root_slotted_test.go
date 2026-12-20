@@ -60,11 +60,12 @@ func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// A root another tree handed to Legion in accepting, retro or merging holds no row of that tree,
-// since those phases keep none: the release takes it back before the hand-over writes the root of
-// its own, and no pass grants it another (record.KeepsSlot). It reaches the line as the other
-// half of the same branch — a queued root holding no row — and its promotion opens its tree
-// whatever the cap says, which is the whole of what the rule costs such a root.
+// A root a person's labelled todo carried out of a closed tree in accepting, retro or merging
+// holds no row of that tree, since those phases keep none: the release takes it back before the
+// carry writes the root of its own, and no pass grants it another (record.KeepsSlot). It reaches
+// the line as the other half of the same branch — a queued root holding no row — and its
+// promotion opens its tree whatever the cap says, which is the whole of what the rule costs such
+// a root.
 func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

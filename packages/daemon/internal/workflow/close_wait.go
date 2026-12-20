@@ -177,7 +177,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
 // what its version showed). Every writer of the wait goes through this, the entry into verifying
-// and a lingering tree's merge among them, so a withdrawal made before a merge reaches the first
+// among them, so a withdrawal made before a merge reaches the first
 // version written after it. A caller with one to add appends it to this. Ended is old's on the
 // same rule: the change's end sets it, and it stays until an uploaded version has said it
 // (record.Store.ClearWaitShown), so a write of the wait between the end and that upload loses no
@@ -530,8 +530,8 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 // read with the issue already standing in verifying, so one held at admitted under it while it
 // stood accepted in merging counts), stores that wait on the issue (enterWait, ended as the merge
 // ended its change) and writes the issue with it (putScope), answering the issue as written and
-// the wait read. Both entries into verifying from a merge store it so, after the move's write:
-// the table's (enterVerifying) and a lingering tree's (closeMerged).
+// the wait read. Every entry into verifying from a merge stores it so, after the move's write
+// (enterVerifying).
 func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, ended *record.WaitChangeEnd, now time.Time) (record.Issue, closeView, error) {
 	view, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
@@ -547,8 +547,8 @@ func (e *Engine) storeEnteredWait(ctx context.Context, tx pgx.Tx, s *TaskScope, 
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
 // view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
 // change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
-// time of its merge snapshot (GitHub's merged_at). Both entries into verifying from a merge write
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged), through storeEnteredWait.
+// time of its merge snapshot (GitHub's merged_at). Every entry into verifying from a merge writes
+// it (enterVerifying), through storeEnteredWait.
 func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	old, err := storedWaitOf(*issue)
 	if err != nil {
@@ -802,12 +802,8 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 			"issue", issue.Key, "tree", issue.Tree, "merges", len(merges))
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
 	for _, merge := range merges {
-		if err := e.openCheck(ctx, tx, issue, merge, lingers); err != nil {
+		if err := e.openCheck(ctx, tx, issue, merge); err != nil {
 			return err
 		}
 	}
@@ -986,7 +982,7 @@ func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	if check == nil {
-		return e.openCheckWithSeq(ctx, tx, issue, issue.Merge, false, fact.Seq, wakeResult,
+		return e.openCheckWithSeq(ctx, tx, issue, issue.Merge, fact.Seq, wakeResult,
 			fmt.Sprintf("%s, recorded while next change %d carries a production failure", fact.Check, issue.NextChange))
 	}
 	check.RelookSeq = fact.Seq
@@ -1426,11 +1422,9 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // (record's outboxInOrder), so a row the close left on its backoff would hold the done write for
 // the backoff, and a row older than the done write is what lets close-wait.md say the close while
 // the issue is still open in Dispatch, which refuses an upload to a closed issue. The issue is
-// marked closed on its checks (issues.closed_on_checks_at). In a tree that does not linger the
-// table's row out of verifying writes done and the issue leaves the workflow (leave), which
-// suspends a merged child's pod where its production check closed while it stood in verifying. In
-// a lingering tree no transition runs, so the close writes the member's done directly, as a merge
-// in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
+// marked closed on its checks (issues.closed_on_checks_at). The table's row out of verifying
+// writes done and the issue leaves the workflow (leave), which suspends a merged child's pod where
+// its production check closed while it stood in verifying. withdrawn is what judgeCloseNoting names once: the
 // withdrawal that left the close waiting for nothing. The move is that of the task that merges
 // (mergingScope), whose merge the issue waited on and which stands in verifying over its done
 // (TaskScope.at): the issue's every other task is done already. That task is done already too, and
@@ -1463,50 +1457,11 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
-	if lingers {
-		return e.closeLingeringMember(ctx, tx, s, row)
-	}
 	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
 	}
 	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
-}
-
-// closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
-// lingering tree, on row, the table's row out of verifying: the status done, the move's end named
-// at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
-// step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
-// the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody and suspends nothing: the linger's own rows already did, and the tree's
-// close retires every member's claims.
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
-	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
-		return err
-	}
-	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
-		return err
-	}
-	if err := e.moveTask(ctx, tx, &s, row.To, s.walk.Place, record.TaskDone); err != nil {
-		return err
-	}
-	if status != "" {
-		s.issue.Status = status
-	}
-	issue, err := e.putScope(ctx, tx, &s)
-	if err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: fmt.Sprintf("%s is done", issue.Key)})
 }
 
 // judgeEachOnChecks judges, on the controller's tick and at boot, each of issues whose checks
@@ -1574,11 +1529,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if err != nil {
 			return err
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		terms := standingTerms(*issue, stored, lingers)
+		terms := standingTerms(stored)
 		if len(terms) == 0 {
 			continue
 		}
@@ -1599,8 +1550,8 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 // close, with its cause and since when it stands (D11): the read that does not count, the checks
 // changed without approval, each issue beneath and each open child, each pull request of its set
 // that holds it, each check without a pass, the production check where it holds the close with its
-// way out, each reported reason, and a reason that waits in a tree that does not run.
-func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) []string {
+// way out, and each reported reason.
+func standingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
 	if unread := stored.Unread; unread != nil {
@@ -1634,9 +1585,6 @@ func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) [
 	}
 	for _, defect := range stored.Defects {
 		terms = append(terms, fmt.Sprintf("Reason %d waits since %s: %s.", defect.ID, since(defect.Since), defect.Text))
-	}
-	if lingers && len(stored.Defects) > 0 {
-		terms = append(terms, fmt.Sprintf("The tree of %s does not run while its root lingers, so no next change starts.", issue.Key))
 	}
 	return terms
 }
@@ -1934,7 +1882,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
 // wherever its stop left it. So the task is done at its merge, and the child waits in verifying
 // with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done, left, or stand as
+// closed tree's member included. Every other task of its plan must be done, left, or stand as
 // merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
 // its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
 // observes the done Dispatch shows, so it is the done's set-back (architectsDoneSetBack).

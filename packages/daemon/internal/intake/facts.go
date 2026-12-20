@@ -93,9 +93,8 @@ type DispatchIssue struct {
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
 	// the status source. True means the source is the issue's daemon session, which tells the
-	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
-	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
-	// authority to confirm never-merged work.
+	// daemon's own status write from a user's or an untyped actor's. It supplies neither
+	// PersonActor nor authority to confirm never-merged work.
 	DaemonActor bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
@@ -451,47 +450,6 @@ func dispatchResolved(resolved *dispatch.ResolvedPriority) record.Resolved {
 	}
 	return record.Resolved{Priority: dispatchPriority(resolved.Priority), From: resolved.From, Known: true}
 }
-
-// Handover is the outbox's direct completion of a hand-over whose Dispatch state is already todo
-// with the legion label, so PATCH would make no event. Admission validates the durable fence.
-type Handover struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	// ResolvedRepo is the repository (owner/name) Dispatch resolved the issue to at the read the
-	// outbox made of it just before it applied this fact (its status executor), carried here so
-	// that this door follows Dispatch's resolution as every other one does (the engine's
-	// ApplyRepositoryChange): it raises a generation with no Dispatch event and no PATCH, so a
-	// root handed over while its repository changed in Dispatch would otherwise come back on the
-	// repository the record holds. It is empty where that read answered no repository and where
-	// nothing read one: the absence of a resolution is no statement by Dispatch about which
-	// repository the issue is on, so admission corrects nothing and the record stands, as a
-	// retained event's missing repository leaves it (workflow.SettleRetainedRepository).
-	ResolvedRepo string
-	// Seq is the sequence Dispatch had run to at that read (dispatch.Issue.LastSeq), zero where
-	// nothing read one. A record that took a later event (record.Issue.LastDispatchSeq above it)
-	// holds a newer statement by Dispatch of the issue's repository than this read, so admission
-	// corrects nothing from it, as the daemon's follow pass leaves a record a later event carried
-	// past its listing: the outbox reads GitHub between its Dispatch read and this fact's apply,
-	// and a person's change of the repository applied in that time would otherwise be undone.
-	Seq int64
-	// RepositoryRead, RepositoryRefusal and RepositoryRefusalKind are what the outbox's
-	// preparation of the fact read of GitHub for ResolvedRepo where it names another repository
-	// than the record holds (the daemon's prepareHandover), as an event's preparation carries them
-	// (DispatchIssue.RepositoryRead, RepositoryRefusal, RepositoryRefusalKind): the read the
-	// correction is written from, or GitHub's refusal it waits with. All empty where nothing was
-	// read, and the correction then writes nothing.
-	RepositoryRead        *ghbranch.Repository
-	RepositoryRefusal     string
-	RepositoryRefusalKind RepositoryRefusalKind
-	// PreparedAgainst is the repository the issue's record held at the outbox's preparation of
-	// the fact (the daemon's prepareHandover), as an event's preparation carries it
-	// (DispatchIssue.PreparedAgainst), kept in memory and never stored: admission's correction is
-	// written only while the record still holds it. Empty where nothing prepared the fact.
-	PreparedAgainst string
-}
-
-func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
 // ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
 // key its grant names, under the Dispatch parent the release read: each a root that queued in
@@ -1254,18 +1212,6 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }
-
-// LingerDeadline is the moment a root's linger the admission block reads runs out, applied as a
-// synthetic fact by the daemon's one timer for it (internal/daemon's wakeAtLingerDeadlines) and
-// never decoded from an event: the block changes at that deadline with no write at all (admit's
-// queueAdmissionBlock), and an admission pass runs only on a fact, so this is the fact that runs
-// one there. Admission is the only handler that acts on it, and does nothing but end its pass with
-// the block judged, which admit's block rule (Admission.Apply) always does for this fact, and
-// written where it moved, which queues that change's state event. It carries nothing: the pass
-// reads the whole project and the clock.
-type LingerDeadline struct{}
-
-func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
 // OwedPass is the timer's synthetic fact that runs the owed admission pass: a fact the pass rule
 // (admit's Admission.Apply) gives a pass for only because it wrote records, or because a catch-up
@@ -2329,7 +2275,7 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
-// running task default) and TREE_LINGERING, and it leaves each of those refusals unspent
+// running task default), and it leaves each of those refusals unspent
 // (Result.Unspent) and writes nothing. The route names one registration by the issue, the
 // generation, the document and the version, and no id decides whether a give is one already taken
 // (ApplyFact runs the handlers for every PlanGiven, factApplies): the workflow decides it against
@@ -2923,17 +2869,16 @@ type CatchUpApplied struct {
 
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
-// LingerExpired records the generation whose post-close linger elapsed. RetrosEnded, set, is
-// instead the hour after the last retro after a close of the tree ended (at RetrosEnded) having
-// passed (record.LingerClose.RetrosEnded): while the linger runs, the stop of the root architect a
-// retro's wake brought back, and past it, the close of what the linger's end left to those retros.
-type LingerExpired struct {
+// TreeCloseDue is a TreeClose row of the root Issue, which left the workflow at Generation, coming
+// due (record.TreeClose): the close of its tree. RetrosEnded, set, is the hour after the last retro
+// after a close of the tree ended (at RetrosEnded) having passed (record.TreeClose.RetrosEnded).
+type TreeCloseDue struct {
 	Issue       string
 	Generation  uint64
 	RetrosEnded *time.Time
 }
 
-func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
+func (f TreeCloseDue) namedIssue() (string, bool) { return f.Issue, true }
 
 // DaemonBooted records a boot of the daemon: every stored claim has its machine again, and the
 // boot replayed what its claims' terminal states owe the workflow. Boot is the boot's record id
@@ -3586,9 +3531,10 @@ func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string,
 
 // HeldParentWaitsForTree says why issue, a parent held before its retro that no issue holds any
 // longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
-// from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
-// where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
-// reopen or the promotion that runs the tree starts what the hold holds.
+// from) waits only for its tree, tree, to run. Where lingers says so, the message says the tree
+// lingers after its root left the workflow; its one source, record.TreeLingers, answers false, so
+// the message says the root waits in the line for the tree to be opened. The reopen or the
+// promotion that runs the tree starts what the hold holds.
 func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
 	before := HeldParentWaitsBefore(from)
 	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)

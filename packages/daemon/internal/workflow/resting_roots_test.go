@@ -20,9 +20,9 @@ import (
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
 // (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
-// Dispatch child of P and opened its step on a person's approval of its own document, C a child a
-// linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
-// child of P filed and never released, and T the root of a tree P is a member of.
+// Dispatch child of P and opened its step on a person's approval of its own document, C a child of
+// R's tree re-admitted as a root of its own after R closed, with R's step carried, M a member of P's
+// own tree, U a Dispatch child of P filed and never released, and T the root of a tree P is a member of.
 const (
 	restingOwnChild    = "LEGION-301"
 	restingCarried     = "LEGION-302"
@@ -261,8 +261,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		// The linger's hand-over made C a root of its own and carried R's step with its basis and
-		// its rest (admit's readmit, the orphan branch).
+		// C's re-admission after R's close made it a root of its own and carried R's step with its
+		// basis and its rest (admit's readmit, the orphan branch).
 		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
 			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)

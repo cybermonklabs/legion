@@ -315,8 +315,8 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
 //     reaches the role the retry starts again, which then moves it back.
 //
-// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
-// closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
+// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root's
+// close closes its tree, and a closed tree runs no child again.
 func childUnderAcceptedParent(child string, ancestor record.Issue, operation string) string {
 	key, at := ancestor.Key, record.StandsAt(ancestor)
 	worker := "worker"
@@ -813,7 +813,7 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 
 // stoppedRun says whether the record of key holds a child whose run a park stopped, read in one
 // read-only transaction: a member of a tree other than tree whose root is parked
-// (record.ParkedPastLinger, at the server's clock), or a member of tree that stands parked at
+// (record.ParkedRoot), or a member of tree that stands parked at
 // done, as an adoption out of a parked tree leaves each record it moves that was not todo
 // (workflow's moveIntoTree). These are the issues Dispatch shows in the workflow that
 // release_children takes (releasableChild). It is an early reading: admission judges an adoption
@@ -836,7 +836,7 @@ func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error)
 			if err != nil || root == nil {
 				return false, err
 			}
-			return record.ParkedPastLinger(*root, s.now()), nil
+			return record.ParkedRoot(*root), nil
 		})
 }
 
@@ -1668,8 +1668,8 @@ func runsPhase(issue *record.Issue) bool {
 // tree beneath it (workflow's AdoptionRefusal says which). The children are applied as one
 // ChildAdoption fact, under the Dispatch parent the release read, and admission adopts them all
 // or refuses the fact, writing nothing: a refusal is the release's answer, naming the child and
-// why, and nothing more is written, Dispatch included. A member of a live tree, or of a tree still
-// in its linger, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
+// why, and nothing more is written, Dispatch included. A member of a live tree, or one past
+// admitted in a tree closed as done, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
 // An adopted child that waits on an unfinished Dispatch issue joins the tree and is held there,
 // never started (blockers.Holds); releaseOutcome names it held.
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {
@@ -2781,8 +2781,7 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // its plan, the newest plan its owner gave or the project's default steps. Every other request, a
 // known merge that lacks its base or its final head among them, waits for the child's merge read,
 // and nothing starts until that read answers. A child still in the workflow is refused
-// (childRunning). A lingering tree runs nothing more, since a todo it reached anyway would admit
-// the child as an orphan root of its own.
+// (childRunning).
 //
 // It is refused while an ancestor of the child has already been accepted
 // (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let
@@ -2793,7 +2792,7 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 //
 // The tree is read once and every judgement of the request is made over those records, as
 // release_children judges a whole wave over one read of them: the architect's ownership of the
-// child (childOfTree), the root whose linger stops a rerun, and the chain the ancestor is found on
+// child (childOfTree) and the chain the ancestor is found on
 // (record.AcceptedAncestorIn).
 //
 // Only after those judgements does it read the child from Dispatch, through the request's cached
@@ -2818,10 +2817,6 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 	at := slices.IndexFunc(tree.members, func(member record.Issue) bool { return member.Key == child.Tree })
 	if at < 0 {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the tree root")
-		return
-	}
-	if root := tree.members[at]; root.Lingers() {
-		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s cannot run in it again", root.Key, child.Key))
 		return
 	}
 	if s.underAcceptedAncestor(w, r, tree.members, child.Tree, child.Key, "", "run it again") {

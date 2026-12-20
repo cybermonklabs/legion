@@ -146,8 +146,8 @@ func TestTheRefusalUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testi
 }
 
 // The refusal under an accepted root names a remedy the root's own record allows, and that remedy
-// is taken. Waiting for the root to close is none: a root that closes lingers, and a lingering
-// tree runs no child again (TREE_LINGERING). The architect's own move back of its root is refused
+// is taken. Waiting for the root to close is none: the root's close ends its tree's run, and a
+// closed root holds every member where it stood. The architect's own move back of its root is refused
 // outside accepting, so the refusal names the role that works the root's retro or merge and the
 // operation that role makes; that role's move back is taken, and the rerun after it is taken too.
 // The root walks a real plan task that stands at its retro or merge place, so the role the

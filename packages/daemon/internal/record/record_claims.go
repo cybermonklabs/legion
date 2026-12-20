@@ -306,13 +306,9 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
-// TreeLingers says whether tree lingers after its close: its root is recorded with a linger
-// deadline, which re-admission clears. Linger holds every member where it stood, so nothing in such
-// a tree transitions, starts a worker, or records a completion.
-func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
-	root, err := store.Issue(ctx, tx, tree)
-	return root != nil && root.Lingers(), err
-}
+// TreeLingers answers false: no tree lingers after its root's close. The workflow core's loader
+// still reads it.
+func TreeLingers(context.Context, Store, pgx.Tx, string) (bool, error) { return false, nil }
 
 // ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
 // tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is

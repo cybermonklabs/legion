@@ -38,7 +38,7 @@ import (
 // else claims, so a decision a release left unclaimed reaches this architect here; one still
 // claimed by a queued start or catch-up is that row's to settle. A child's names none: what a
 // person decided while nobody could hear it is kept for the tree, and stays its root architect's.
-// A tree that lingers or has left the workflow is told nothing, and so is the architect of an
+// A root that has left the workflow is told nothing, and so is the architect of an
 // issue the daemon has not recorded — an operator's spawn of an issue no record of the project
 // holds, the project's own or another project's, whose record the daemon's records do not read
 // (internal/daemon's projectRecords), so its ready drops and queues no catch-up keyed by that
@@ -135,18 +135,11 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
+		if record.OutOfWorkflow(issue.Status) {
 			return intake.Result{}, nil
 		}
-	} else {
-		// A child's own record does not say whether its tree lingers: the close arms the linger on
-		// the root alone (record.TreeLingers).
-		if !record.InWorkflow(*issue) {
-			return intake.Result{}, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return intake.Result{}, err
-		}
+	} else if !record.InWorkflow(*issue) {
+		return intake.Result{}, nil
 	}
 	var hold func(id int64, issue string)
 	if fact.Paced {
@@ -290,7 +283,6 @@ const (
 	ReadyNoTaskNoStep        = "the role has no open step"
 	ReadyNoTaskOutOfWorkflow = "the issue is out of the workflow"
 	ReadyNoTaskNoRoot        = "the tree root is not recorded"
-	ReadyNoTaskLingers       = "the tree lingers"
 	ReadyNoTaskPhaseFinished = "the phase's terminating fact has come"
 	ReadyNoTaskNoClaim       = "the daemon holds no claim row of the worker"
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
@@ -303,7 +295,7 @@ const (
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStepOf), its tree does not linger, and its phase's terminating fact
+// work is this claim's (readyStepOf), and its phase's terminating fact
 // has not arrived —
 // a root whose pull request merged into another issue's branch stands in merging, since that
 // merge moves nothing (record.PullRequest.MergedIntoIssueBase), and its merger must not be handed
@@ -390,10 +382,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if root == nil {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoRoot)
-		return nil
-	}
-	if root.Lingers() {
-		e.gaveNoTask(ctx, fact, at, ReadyNoTaskLingers)
 		return nil
 	}
 	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)

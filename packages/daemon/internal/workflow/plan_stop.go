@@ -263,9 +263,8 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // stop of a task already stopped changes nothing and is no refusal, so a retry of a stop already
 // applied finds it stopped. A task that is done, or left the workflow with its issue before it was
 // done, has nothing left to stop (FinishedTask): each is refused here, before the store's
-// stop, which refuses both states itself and would fail the whole fact, and before the linger a
-// root's leave begins, since the task's own state is the truer answer. A stop in a lingering tree
-// changes nothing and says so, and so does a stop where its hold cannot stand: a root that waits on
+// stop, which refuses both states itself and would fail the whole fact, since the task's own
+// state is the truer answer. A stop where its hold cannot stand changes nothing and says so: a root that waits on
 // a person before its first step (stopRefusal), and the task whose start the issue's wait on its
 // open children holds while no other task runs, so the parent waits in awaiting_children, which no
 // hold is from either (issues_held_from_check): its stop is refused WAITING_ON_CHILDREN, naming
@@ -346,13 +345,6 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	if refusal := intake.FinishedTask(issue.Key, w.Task, w.State, intake.StopOfTask); refusal != nil {
 		return intake.Result{Refusal: refusal}, nil
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
 	// The owner of the issue's wait on its open children stands in that wait while another task
 	// runs: its stop ends the wait, owner and all, in this transaction, and the task stops at the

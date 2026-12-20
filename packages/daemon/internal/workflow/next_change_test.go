@@ -1525,7 +1525,7 @@ func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
 // StartRequestedChange with no routing in front of them, so nothing but the guard holds the start.
 // Admission's door test ("a request read twice starts one change") does not reach the guard: the
 // observation's sequence fence (record.Issue.Outdates) and the doors' scope (an issue at done or
-// verifying, a root at done or lingering) stop a second read before StartNextChange.
+// verifying, a root at done) stop a second read before StartNextChange.
 func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -2994,7 +2994,7 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
-// The active issue's architect is told which look failed, but parked and lingering exits stay silent.
+// The active issue's architect is told which look failed, but a parked exit stays silent.
 // Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
@@ -3064,11 +3064,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				rig.standIn(waitRoot, phase.Done, "done")
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a lingering tree", want: phase.Planning, quiet: true,
-			pending: func(t *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
-				lingerTree(t, rig)
-				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
-			}},
 		{name: "a served phase with no pending delivery", want: phase.Held,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
@@ -3121,7 +3116,7 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 			}
 			notices := noticesOfKind(t, rig.pool, waitRoot, "worker-died")
 			if tc.quiet && len(notices) != died {
-				t.Fatalf("worker-died notices = %d after a parked or lingering failure, want the %d it had", len(notices), died)
+				t.Fatalf("worker-died notices = %d after a parked failure, want the %d it had", len(notices), died)
 			}
 			if !tc.told {
 				return

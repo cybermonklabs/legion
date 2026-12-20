@@ -575,6 +575,20 @@ func (c *heldClock) liveOfKind(kind supervise.TimerKind) int {
 	return live
 }
 
+// momentsOfKind is the moment of each timer of kind armed for a moment (At) that has neither
+// fired nor been stopped.
+func (c *heldClock) momentsOfKind(kind supervise.TimerKind) []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var moments []time.Time
+	for _, timer := range c.timers {
+		if !timer.done && timer.kind == kind && !timer.moment.IsZero() {
+			moments = append(moments, timer.moment)
+		}
+	}
+	return moments
+}
+
 // fireKind is fire for the timers of kind, whatever wait or moment they were armed for.
 func (c *heldClock) fireKind(kind supervise.TimerKind) int {
 	return c.run(func(timer *heldTimer) bool { return timer.kind == kind })

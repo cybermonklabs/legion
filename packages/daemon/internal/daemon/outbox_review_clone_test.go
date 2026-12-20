@@ -39,8 +39,7 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{
@@ -65,7 +64,7 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	if err := os.WriteFile(filepath.Join(review, "notes.txt"), []byte("head\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
+	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: issue.Generation}, time.Now())
 	return &reviewCloneRemoval{runner: runner, row: row, working: working, review: review, sup: sup, rt: rt}
 }
 
@@ -80,7 +79,7 @@ func (r *reviewCloneRemoval) gone(t *testing.T) {
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes the retired review clone an
+// The removal of an issue's workspace at its tree's close removes the retired review clone an
 // earlier build kept for the issue's reviewer with it, so no reviewed issue leaves that checkout
 // on the daemon's host. A removal whose issue has no retired clone removes nothing else. Another
 // issue's claim blocked inside a runtime call while this removal runs holds nothing of it.
@@ -139,9 +138,8 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
+		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	removals := 0
@@ -178,7 +176,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	if err := os.MkdirAll(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
+	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: issue.Generation}, time.Now())
 	for _, machine := range machines {
 		if err := runner.execute(ctx, row); err == nil || removals != 0 {
 			t.Fatalf("removal while %s runs = %v, removals %d, want a wait", machine.Claim().Role, err, removals)

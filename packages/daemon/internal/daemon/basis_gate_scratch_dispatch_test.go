@@ -1832,16 +1832,16 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	}
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
 
-	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done and lingers its
-	// tree.
+	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done, out of the
+	// workflow.
 	r.setStatus(under.Key, "icebox")
 	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
 		"reason": "The human decided no change is needed."}); status != http.StatusOK {
 		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
 	}
-	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done", func() bool {
 		closed := r.record(admitted.Key)
-		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
+		return closed.Status == record.DoneStatus && closed.Phase == phase.Done
 	})
 	if shown := r.issue(admitted.Key).Status; shown != "done" {
 		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)

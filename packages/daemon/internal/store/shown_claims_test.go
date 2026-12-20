@@ -4,24 +4,23 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// A whole answer includes live claims and retired claims only while their tree is
-// open or lingers. A linger ending at the snapshot's time has already ended.
-func TestShownClaimsKeepsOnlyOpenAndLingeringTrees(t *testing.T) {
+// A whole answer includes live claims and retired claims only while their tree is open: a closed
+// root's tree shows no retired claim.
+func TestShownClaimsKeepsOnlyOpenTrees(t *testing.T) {
 	t.Parallel()
 	const seed = `
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('LEGION-1', 'LEGION-1', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0, null),
- ('LEGION-2', 'LEGION-2', 'legion', 'lingering', 'done', 0, 'done', '2', 0, '2026-12-11 00:00:01+00'),
- ('LEGION-3', 'LEGION-3', 'legion', 'ended', 'done', 0, 'done', '3', 0, '2026-12-10 23:59:59+00'),
- ('LEGION-4', 'LEGION-4', 'legion', 'boundary', 'done', 0, 'done', '4', 0, '2026-12-11 00:00:00+00'),
- ('LEGION-5', 'LEGION-5', 'legion', 'slotted', 'done', 0, 'done', '5', 0, null),
- ('LEGION-6', 'LEGION-1', 'legion', 'carried child', 'done', 0, 'done', '6', 0, null);
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+ ('LEGION-1', 'LEGION-1', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0),
+ ('LEGION-2', 'LEGION-2', 'legion', 'closed', 'done', 0, 'done', '2', 0),
+ ('LEGION-3', 'LEGION-3', 'legion', 'closed', 'done', 0, 'done', '3', 0),
+ ('LEGION-4', 'LEGION-4', 'legion', 'closed', 'done', 0, 'done', '4', 0),
+ ('LEGION-5', 'LEGION-5', 'legion', 'slotted', 'done', 0, 'done', '5', 0),
+ ('LEGION-6', 'LEGION-1', 'legion', 'carried child', 'done', 0, 'done', '6', 0);
 insert into slots (issue, index, admitted_at) values ('LEGION-1', 0, now()), ('LEGION-5', 1, now());
 insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
  ('legion', 'LEGION-7', 1, 'operator', false, null),
@@ -39,9 +38,8 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 analyze claims; analyze issues;`
 	f := newPlanFixture(t, pgplan.HistoryFixture, seed)
 	ctx := context.Background()
-	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
-	want := []claim.Token{"token-1-live", "token-1-retired", "token-2-retired", "token-5-retired", "token-6-carried", "token-7-operator"}
-	all, err := f.st.ShownClaims(ctx, "legion", "legion", now)
+	want := []claim.Token{"token-1-live", "token-1-retired", "token-5-retired", "token-6-carried", "token-7-operator"}
+	all, err := f.st.ShownClaims(ctx, "legion", "legion")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +49,7 @@ analyze claims; analyze issues;`
 	var paged []claim.Token
 	var after claim.Token
 	for {
-		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "legion", now, after, 1)
+		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "legion", after, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +75,7 @@ analyze claims; analyze issues;`
 			len(before), len(beforeStatements), pgplan.FixtureRetired+9)
 	}
 	f.meter.Reset()
-	afterClaims, err := f.st.ShownClaims(ctx, "legion", "legion", now)
+	afterClaims, err := f.st.ShownClaims(ctx, "legion", "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

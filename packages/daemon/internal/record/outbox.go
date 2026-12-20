@@ -30,16 +30,19 @@ const (
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
 	OutboxKindGateSeed         OutboxKind = "gate_seed"
-	OutboxKindLingerClose      OutboxKind = "linger_close"
-	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
-	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
-	OutboxKindIssueBranch      OutboxKind = "issue_branch"
-	OutboxKindTaskBranch       OutboxKind = "task_branch"
-	OutboxKindCheckWake        OutboxKind = "check_wake"
-	OutboxKindCheckLook        OutboxKind = "check_look"
-	OutboxKindCheckBound       OutboxKind = "check_bound"
-	OutboxKindWaitDue          OutboxKind = "wait_due"
-	OutboxKindRoleMessage      OutboxKind = "role_message"
+	// OutboxKindTreeClose is the close of a tree whose root left the workflow (TreeClose). Its
+	// stored name is the one a release before gave it, which outbox_project_kind_due's predicate
+	// names and a row queued then carries.
+	OutboxKindTreeClose       OutboxKind = "linger_close"
+	OutboxKindIssueSuspend    OutboxKind = "issue_suspend"
+	OutboxKindWorkspaceRemove OutboxKind = "workspace_remove"
+	OutboxKindIssueBranch     OutboxKind = "issue_branch"
+	OutboxKindTaskBranch      OutboxKind = "task_branch"
+	OutboxKindCheckWake       OutboxKind = "check_wake"
+	OutboxKindCheckLook       OutboxKind = "check_look"
+	OutboxKindCheckBound      OutboxKind = "check_bound"
+	OutboxKindWaitDue         OutboxKind = "wait_due"
+	OutboxKindRoleMessage     OutboxKind = "role_message"
 	// OutboxKindCoreOutage opens or closes the project's one outage issue on Dispatch for a
 	// composed-core outage obligation (CoreOutage, outbox_core_outage.go).
 	OutboxKindCoreOutage OutboxKind = "core_outage"
@@ -238,7 +241,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindTreeClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -889,8 +892,8 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindLingerClose:
-		value := LingerClose{}
+	case OutboxKindTreeClose:
+		value := TreeClose{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

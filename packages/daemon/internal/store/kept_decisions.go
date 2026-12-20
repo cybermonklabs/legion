@@ -22,7 +22,7 @@ import (
 //
 // The telling follows the one validity rule both sides of this machinery follow: a row is told
 // only while its own issue still stands in the claim's tree. An issue that has left it — a child
-// a linger handed to Legion, a parked child a person orphaned, a queued root admission adopted —
+// a person labelled out of a closed tree, a parked child a person orphaned, a queued root admission adopted —
 // is owed its answer by the tree it stands in now, so its row's claim and hold go instead and
 // that tree's next start or catch-up names it. The old architect having been prompted with it as
 // well is the lesser fault: a person's decision is never lost.

@@ -75,7 +75,7 @@ func recordedStatus(t *testing.T, pool *pgxpool.Pool, key string) string {
 // phase a hand-over carried (admit's readmit), and the root waits in the line as `todo` until a
 // slot reaches it. Only a `todo` root is in that line (record.line), so a status correction of its
 // phase would take it out and no slot would ever reach it: the boot leaves such a root, and every
-// issue of a tree that holds no slot or lingers, exactly as it stands.
+// issue of a tree that holds no slot, exactly as it stands.
 func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -92,11 +92,6 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-301", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-300", Project: "LEGION", Title: "a child of the waiting root", Parent: new("LEGION-300"),
 		Phase: phase.Planning, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z"}, phase.Planning)
-	// A lingering root's tree runs nothing: its statuses are its close's to write.
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	seedAt(t, pool, record.Issue{Key: "LEGION-310", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-310", Project: "LEGION", Title: "a lingering root", Phase: phase.Testing, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "ZA", HandedOver: true, LingerUntil: &until}, phase.Testing)
 	// The child of the live tree is corrected all the same, so the skip is the tree's and not a
 	// correction switched off.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -105,7 +100,7 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "boot", intake.DaemonBooted{})
 
-	for _, key := range []string{"LEGION-300", "LEGION-301", "LEGION-310"} {
+	for _, key := range []string{"LEGION-300", "LEGION-301"} {
 		if got := statusWrites(t, pool, key); len(got) != 0 {
 			t.Errorf("the boot queued %+v for %s, want nothing: its tree holds no slot", got, key)
 		}

@@ -679,7 +679,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
+// table's (enterVerifying) and a merge GitHub reports (closeMerged). It answers the change's end
 // (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
@@ -729,8 +729,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // closes with, or the phase done), even while it still stands in verifying. The guard is the
 // engine's alone: the workflow core holds no rule of it.
 //
-// In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
-// again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
+// An issue whose change is already open is refused by StartNextChange's one guard,
 // which this function does not repeat: a rule written twice has no control that can fail. It
 // answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
@@ -767,9 +766,6 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		e.logOnCommit(ctx, "workflow: the next change of an issue waits for its open runs", "issue", key,
 			"generation", issue.Generation, "runs", len(open))
 		return false, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return false, err
 	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
 	return started != nil, err

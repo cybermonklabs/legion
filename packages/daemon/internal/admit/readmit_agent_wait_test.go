@@ -21,9 +21,9 @@ import (
 // An orphan admitted again carries its run to its new generation (record.Store.CarryPlan,
 // carried), and a task of that run whose step waited for its agent still starts, once, telling its
 // worker what its start kept: b's tester step waited for its agent at generation 1, keeping a's
-// report (record.WaitedStart), and the hand-over that admits the orphan again leaves no step of the
-// new generation on that agent. After the hand-over and the admission pass it owes, b's tester has
-// started once at generation 2, and its task carries the report b's start kept.
+// report (record.WaitedStart), and the person's labelled todo that admits the orphan again leaves
+// no step of the new generation on that agent. After that todo and the admission pass it owes, b's
+// tester has started once at generation 2, and its task carries the report b's start kept.
 func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -31,10 +31,9 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child, repo, artifact = "LEGION-208", "LEGION-209", "acme/widgets", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 	const kept = "The widget builds at 5c0ffee5 and its unit tests pass; the tester should run the integration suite."
-	until := fixedNow.Add(time.Hour)
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -53,12 +52,11 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, err := range []error{
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 			recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPlan(ctx, tx, version, tasks, steps),
-			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if err != nil {
 				t.Fatal(err)
@@ -97,10 +95,10 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 			t.Fatal(err)
 		}
 	})
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
-		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
+		t.Fatalf("labelled child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}
 	var starts []record.SuperviseRequest
 	for _, e := range effects(t, pool) {

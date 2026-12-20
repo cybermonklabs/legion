@@ -429,7 +429,7 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // constant's own doc comment is the authority on what the word means.
 var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
+		return "Its tree is closed: " + heldBy + " has finished, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
 			"in the last case that root's promotion ends this hold."
 	}},

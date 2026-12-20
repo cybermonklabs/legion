@@ -306,7 +306,7 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 
 // ShownClaims is the set shown by the operator's unfiltered list.
 func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
+	return s.store.ShownClaims(ctx, s.project, s.dispatchProject)
 }
 
 // LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
@@ -340,7 +340,7 @@ func (s *supervisor) GrantClaim(ctx context.Context, issue, tree, session string
 
 // ShownClaimsPage is one page of the claims shown by the operator's list.
 func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
+	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, after, limit)
 }
 
 // ReadClaim is the claim of token in any state, and false where no claim holds it

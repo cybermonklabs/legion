@@ -21,7 +21,7 @@ type IdleHold int
 const (
 	// IdleHoldNone: nothing held the pod and it is released.
 	IdleHoldNone IdleHold = iota
-	// IdleHoldTreeNotLive: the issue or its tree root has left the workflow, or the root lingers,
+	// IdleHoldTreeNotLive: the issue or its tree root has left the workflow,
 	// and a close of the pod is still to come or still running (LeftPodClose). Such a pod is that
 	// close's to stop, not a release's.
 	IdleHoldTreeNotLive
@@ -98,8 +98,8 @@ const (
 	// it is one thing that happened (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
 	// IdleHoldUnauthorized: the store no longer authorized the teardown when it asked — the run
-	// the release was taken against has moved on, the issue has left the workflow, its tree
-	// lingers or its cleanup is reserved — so the teardown cancelled the release instead of
+	// the release was taken against has moved on, the issue has left the workflow or its
+	// cleanup is reserved — so the teardown cancelled the release instead of
 	// deleting the pod (store.ReleaseCauseUnauthorized).
 	IdleHoldUnauthorized
 	// IdleHoldNoLiveClaim: the record holds the issue, and every claim of it has failed, been
@@ -147,8 +147,8 @@ const (
 	// the pod, and the delivery is what brings a role back into it. A start that waits for its pod
 	// is none, since the next pod serves it.
 	IdleHoldUnownedDelivery
-	// IdleHoldUnownedTreeNotLive: the issue or its tree root has left the workflow, or one of
-	// them lingers. Such a pod is a close's to stop, as it is for the idle rule
+	// IdleHoldUnownedTreeNotLive: the issue or its tree root has left the workflow. Such a pod
+	// is a close's to stop, as it is for the idle rule
 	// (IdleHoldTreeNotLive).
 	IdleHoldUnownedTreeNotLive
 	// IdleHoldUnownedReleasing: a release of this pod is already in progress, so this rule's own
@@ -183,7 +183,7 @@ const (
 	// of a left pod with no live claim (LeftPodClose). No role runs in the pod to read it again, so
 	// the decline on record is the one word the daemon has of that disk, and the pod stays with the
 	// work until a claim of the issue is started or runs a turn and the launcher's read after it
-	// finds the work gone, or the pod is replaced, or the issue or its tree closes or lingers.
+	// finds the work gone, or the pod is replaced, or the issue or its tree closes.
 	// The same hold keeps such a pod after the pod's launcher read its disk and found work there
 	// (IdleDecision.Read), since that read records the same decline.
 	IdleHoldUnownedUnpushedWork
@@ -325,7 +325,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // decision reports:
 //
 //   - the issue and its tree are live, or an open production check or a retro after a close
-//     still uses the pod (pods.InWorkflowNotLingering). An open check keeps its saved session,
+//     still uses the pod (pods.StillTheWorkflows). An open check keeps its saved session,
 //     not idle compute. Every other pod outside the workflow is a close's to stop, and so is one
 //     outside the workflow whose check has a look open (LeftPodClose);
 //
@@ -372,7 +372,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     yet known. Failed, retired and already suspended claims stay as they are and hold nothing;
 //
 //   - where only an open production check keeps the pod the release's — the issue has left the
-//     workflow or its tree lingers, and no retro after the close uses the pod — no claim of it is
+//     workflow or its root has, and no retro after the close uses the pod — no claim of it is
 //     under a suspension that holds, the operator's or the controller's
 //     (IdleHoldUnownedSuspensionHolds), as LeftPodClose keeps such a pod: no daemon rule ends that
 //     suspension, and its holder's resume brings that role back into this pod. A pod in the
@@ -426,8 +426,8 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	ordinary := issue
 	ordinary.RetroHolds = false
 	ordinary.CheckOpen = false
-	if !pods.InWorkflowNotLingering(issue, root, record.OutOfWorkflow) ||
-		view.CheckLookOpen && !pods.InWorkflowNotLingering(ordinary, root, record.OutOfWorkflow) {
+	if !pods.StillTheWorkflows(issue, root, record.OutOfWorkflow) ||
+		view.CheckLookOpen && !pods.StillTheWorkflows(ordinary, root, record.OutOfWorkflow) {
 		return LeftPodClose(view, now, idle)
 	}
 	// Where neither the issue's own standing nor a retro after its close keeps the pod live, the
@@ -435,7 +435,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// pod, and the hold that rule keeps for a suspension that holds stays here (below).
 	withoutCheck := issue
 	withoutCheck.CheckOpen = false
-	checkOnly := !pods.InWorkflowNotLingering(withoutCheck, root, record.OutOfWorkflow)
+	checkOnly := !pods.StillTheWorkflows(withoutCheck, root, record.OutOfWorkflow)
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
 	}
@@ -522,7 +522,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 }
 
 // LeftPodClose decides the pod of an issue the workflow has taken out: one whose issue or tree
-// root has left the workflow, or lingers (pods.InWorkflowNotLingering is false). IdleRelease hands
+// root has left the workflow (pods.StillTheWorkflows is false). IdleRelease hands
 // it such pods with live claims, including one with a still-active production-check look.
 // A pending open check instead uses ordinary idle release, which, where the check alone makes the
 // pod the release's, still keeps it for a suspension that holds as this rule does
@@ -530,11 +530,10 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 // stopped (store.LeftPods). The rule is pure.
 //
 // Such a pod is a close's to stop, and in every shape but one that close is still to come or
-// still running, so the rule keeps the pod for it (IdleHoldTreeNotLive). A tree that lingers is
-// closed when its linger ends, by the linger's close of every member and the cleanup that takes
-// their pods. A root out of the workflow that does not linger has had its tree's close already,
-// or is a root the operator runs a tree under, whose claims and pod are the operator's
-// (leaveUnderOperator).
+// still running, so the rule keeps the pod for it (IdleHoldTreeNotLive). A root out of the
+// workflow has its tree closed once the tree's retros and checks the close waits on have ended
+// (the close of every member and the cleanup that takes their pods), or is a root the operator
+// runs a tree under, whose claims and pod are the operator's (leaveUnderOperator).
 //
 // The one shape no close reaches again is a child that left the workflow while its tree runs on
 // (leftUnderRunningTree): parked in backlog, icebox or triage, or closed as done, under a root
@@ -755,12 +754,11 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 }
 
 // leftUnderRunningTree is whether the pod's issue is a child that left the workflow while its tree
-// runs on: its phase done and its status one that takes it out of the workflow, neither it nor its
-// root lingering, and its root in the workflow. It is the shape in which store.IssueSuspension
+// runs on: its phase done and its status one that takes it out of the workflow, and its root in
+// the workflow. It is the shape in which store.IssueSuspension
 // authorizes a child's close, so the suspension LeftPodClose decides is one that acts.
 func leftUnderRunningTree(view pods.IdleView) bool {
 	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
-		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
 		view.RootStanding().InWorkflow(record.OutOfWorkflow)
 }
 
@@ -797,7 +795,7 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     running on the lane (IdleHoldUnownedReleasing);
 //
 //   - the issue and its tree are the workflow's: neither the issue nor its root has left the
-//     workflow, and neither lingers (pods.InWorkflowNotLingering). A pod in that state is a
+//     workflow (pods.StillTheWorkflows). A pod in that state is a
 //     close's to stop, exactly as it is for the idle rule (IdleHoldUnownedTreeNotLive);
 //
 //   - the runtime holds the issue's Sandbox. Where it does not, the pod this rule would release
@@ -884,7 +882,7 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if view.Releasing {
 		return IdleDecision{Hold: IdleHoldUnownedReleasing}
 	}
-	if !pods.InWorkflowNotLingering(view.Standing(), view.RootStanding(), record.OutOfWorkflow) {
+	if !pods.StillTheWorkflows(view.Standing(), view.RootStanding(), record.OutOfWorkflow) {
 		return IdleDecision{Hold: IdleHoldUnownedTreeNotLive}
 	}
 	if !sandboxPresent {

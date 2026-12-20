@@ -2425,8 +2425,8 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 // heardRepositories is what GitHub intake hears: every repository a record of the project names,
 // as tx reads the records, and every configured rename's partner of those
 // (`repository_renames`), once each, sorted. A record is heard whatever its tree's state, since a
-// root that lingers or closed comes back, by re-admission, a hand-over or an orphan's carry, on
-// the repository it keeps, with no refresh between; a fact from a repository an issue is recorded
+// root that closed comes back, by re-admission or an orphan's carry, on the repository it keeps,
+// with no refresh between; a fact from a repository an issue is recorded
 // on reaches only that issue (workflow's issueForBranch and ownPullRequest). A record that keeps
 // no GitHub spelling of its repository, which its backfill has not filled yet (backfillLater), is
 // passed by, so it stops nothing. A rename's partner is heard in both directions, so the
@@ -3131,38 +3131,6 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	return correctionRead{read: &read}
 }
 
-// prepareHandover readies a hand-over the outbox applies (outbox.consumeHandover) as an event's
-// preparation readies a recorded issue's (prepareRecorded): where the resolution the outbox read
-// from Dispatch moves the record onto another repository (correctionMoves), the fact carries what
-// GitHub answers for that repository now (correctionReads), which the correction admission's
-// hand-over makes is written from (admit's consumeHandover). Any other resolution reads nothing,
-// and so does one whose Dispatch read is older than the record (record.Issue.Outdates), which
-// that correction leaves as it stands. Reads GitHub did not answer ask for a follow of the issue
-// (requestFollowOf), as an event's do: the hand-over is applied whatever its correction writes,
-// so nothing else would read the change again. It runs outside the fact lock, as every
-// preparation does, since the fact's apply performs no I/O. The fact carries the repository the
-// record holds at this preparation (intake.Handover.PreparedAgainst), as an event's does, which
-// its correction is applied against (workflow.Engine.ApplyRepositoryChange says why).
-func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover) (intake.Handover, error) {
-	if handover.ResolvedRepo == "" {
-		return handover, nil
-	}
-	recorded, err := w.recordOf(ctx, handover.Issue)
-	if err != nil || recorded == nil {
-		return handover, err
-	}
-	handover.PreparedAgainst = recorded.Repo
-	if !w.correctionMoves(handover.ResolvedRepo, recorded) || recorded.Outdates(record.ReadSeq, handover.Seq) {
-		return handover, nil
-	}
-	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo)
-	if answer.unanswered() {
-		w.requestFollowOf(handover.Issue)
-	}
-	handover.RepositoryRead, handover.RepositoryRefusal, handover.RepositoryRefusalKind = answer.read, answer.refusal, answer.kind
-	return handover, nil
-}
-
 // requestFollow asks the refresher for a follow of every recorded issue (followRecorded): each
 // follows what Dispatch's listing resolves it to, through the single-issue correction every other
 // pass makes. The boot's listing asks for one when it finds a recorded issue Dispatch resolves to
@@ -3181,9 +3149,9 @@ func (w *workflowRuntime) requestFollow() {
 	wake(w.followWake)
 }
 
-// requestFollowOf asks the refresher for a follow of the recorded issue key alone: an event's or
-// a hand-over's preparation whose correction's reads GitHub did not answer (prepareIssue,
-// prepareHandover), and the engine at the commit of a fact whose correction it did not write
+// requestFollowOf asks the refresher for a follow of the recorded issue key alone: an event's
+// preparation whose correction's reads GitHub did not answer (prepareIssue), and the
+// engine at the commit of a fact whose correction it did not write
 // because the record moved after the fact was prepared or because the fact was prepared while the
 // issue had no record, or while its record held no repository (the refresher's backfill filled it
 // meanwhile, backfillLater), and so read GitHub for no correction (workflow.Config.FollowIssue).

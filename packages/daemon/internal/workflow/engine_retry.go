@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// releaseHeldRoot takes a todo written on a held root whose tree does not linger: the one status
+// releaseHeldRoot takes a todo written on a held root: the one status
 // a person's move in the Dispatch dashboard, the controller's set_status and an operator's
 // `legion issue status` all reach the record as (R7). The hold is cleared, the issue returns to the
 // phase the hold came from and that phase's role is started with its task, which is the effect
@@ -217,9 +217,6 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	case intake.EscalateDecision:
 		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return intake.Result{}, err
-		}
 		// The role the hold is from is the role of the step that works the held task there
 		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
@@ -342,13 +339,6 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
-	}
 	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
@@ -398,9 +388,6 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // phase whose role stands on an entry a role's move back raised out of retro or merging is
 // restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
 // StopForChildren): the child-wait guard holds only starts from a phase before retro.
-//
-// Its callers have established that the tree does not linger, which is what holds every member
-// where it stood.
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
 // reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a

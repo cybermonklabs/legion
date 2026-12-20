@@ -1131,27 +1131,24 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 	}
 }
 
-func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
+func TestStoreRoundTripsHoldStateAndRefusesHeldFromHeld(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	until := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
 	hold := Hold{From: phase.Implementing, Reason: HoldEscalated}
-	lingering := issueFixture("LEGION-210")
-	lingering.LingerUntil = &until
-	lingering.Hold = &hold
+	held := issueFixture("LEGION-210")
+	held.Hold = &hold
 
 	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, lingering, phase.Held)
-		got, err := records.Issue(ctx, tx, lingering.Key)
+		seedAt(t, tx, held, phase.Held)
+		got, err := records.Issue(ctx, tx, held.Key)
 		must(t, err)
-		if got == nil || got.LingerUntil == nil || !got.LingerUntil.Equal(until) || got.Hold == nil || *got.Hold != hold {
-			t.Fatalf("lingering issue state = %#v, want linger until %s and hold %+v", got, until, hold)
+		if got == nil || got.Hold == nil || *got.Hold != hold {
+			t.Fatalf("held issue state = %#v, want hold %+v", got, hold)
 		}
 	})
 
-	cleared := lingering
-	cleared.LingerUntil = nil
+	cleared := held
 	cleared.Hold = nil
 	want := cleared
 	want.Running = fixtureRunning
@@ -1909,7 +1906,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		// (a) LEGION-208: a workspace removal and a status write due behind a running suspend.
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
-		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
+		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{RootGeneration: 1}, now)
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
 		// (b) LEGION-209: a start due behind its branch row, which is running; due a minute before 208's.
 		runningBranch = enqueue(tx, "LEGION-209", IssueBranch{Generation: 1}, now)
@@ -1917,11 +1914,11 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		// (c) LEGION-210: a start behind a branch row on its backoff, which nobody runs.
 		enqueue(tx, "LEGION-210", IssueBranch{Generation: 1}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
-		// (d) LEGION-211: a due linger close with nothing of its issue running.
-		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
+		// (d) LEGION-211: a due tree close with nothing of its issue running.
+		enqueue(tx, "LEGION-211", TreeClose{Generation: 1}, now)
 		// OTHER-7: shape (a) in another project.
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "suspend", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
-		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
+		enqueue(tx, "OTHER-7", WorkspaceRemove{RootGeneration: 1}, now)
 		lease(tx, runningSuspend)
 		lease(tx, runningBranch)
 		lease(tx, otherSuspend)
@@ -2224,9 +2221,9 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	var removalID int64
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1})
-		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1})
+		removalID = enqueue(tx, "LEGION-208", WorkspaceRemove{RootGeneration: 1})
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
-		enqueue(tx, "LEGION-209", LingerClose{Generation: 1})
+		enqueue(tx, "LEGION-209", TreeClose{Generation: 1})
 		all := []string{"supervise:LEGION-208:suspend", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
 		if got := due(tx, "", nil); !reflect.DeepEqual(got, all) {
 			t.Fatalf("due rows with nothing leased = %v, want %v", got, all)
@@ -2287,7 +2284,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, payload := range []OutboxPayload{
 			SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1},
-			WorkspaceRemove{Linger: 1},
+			WorkspaceRemove{RootGeneration: 1},
 		} {
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			must(t, err)
@@ -3287,7 +3284,7 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 		want := map[string]SuperviseRequest{
 			"close suspend": {Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Reason: "the tree of LEGION-208 lingers"},
 			"start":         {Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Task: "Continue Workflow."},
-			"tree close":    {Op: "tree_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Linger: 1},
+			"tree close":    {Op: "tree_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, RootGeneration: 1},
 		}
 		if !reflect.DeepEqual(kept, want) {
 			t.Fatalf("supervise rows after 0035 = %+v, want %+v: the phase-end suspend deleted and every other row kept", kept, want)

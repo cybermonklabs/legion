@@ -431,15 +431,10 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
 // at that place, and handed to the core, which owes it at once where the step's agent is free and
 // holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds, and any start in a tree that lingers, is not made, as the hand-on of a
-// waiting step makes none there.
+// its open children holds is not made, as the hand-on of a waiting step makes none there.
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {
-		return err
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil || lingers {
 		return err
 	}
 	for _, row := range left.Tasks {

@@ -61,10 +61,9 @@ func (p checkStatesProgress) cursor() int64 {
 }
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
-// records, is not done and does not linger, one after another, before the durable consumers start.
-// An issue in any phase is read: the workflow's handler holds the state of an issue in any phase
-// it records, and moves none (workflow's checkState). A done or lingering issue has no head left
-// to test.
+// records and is not done, one after another, before the durable consumers start. An issue in
+// any phase is read: the workflow's handler holds the state of an issue in any phase it records,
+// and moves none (workflow's checkState). A done issue has no head left to test.
 //
 // Each page of an issue's log follows the retry rule of every boot catch-up (readWithRetries): a
 // page Dispatch refuses is read again for an error Dispatch may stop giving, then the issue is
@@ -86,7 +85,7 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 		}
 		keys := make([]string, 0, len(recorded))
 		for _, issue := range recorded {
-			if issue.Phase == phase.Done || issue.Lingers() {
+			if issue.Phase == phase.Done {
 				continue
 			}
 			keys = append(keys, issue.Key)

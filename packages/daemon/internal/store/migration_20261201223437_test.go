@@ -248,7 +248,6 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 // nothing and records no reason of a next change for either.
 func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, doneByChecksVersion-1)
 	execAll(t, store,
@@ -266,9 +265,9 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 		last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome)::text from production_checks order by issue`
 	issuesBefore, checksBefore := rowsAsText(t, store, issues), rowsAsText(t, store, checks)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the done-by-checks migration: %v", err)
-	}
+	// The store stops at this migration: a later one drops issues.linger_until, which the
+	// comparison reads.
+	migrateThrough(t, store, doneByChecksVersion)
 
 	if got := rowsAsText(t, store, issues); !reflect.DeepEqual(got, issuesBefore) {
 		t.Fatalf("the closed issues after the migration = %v, want them as they were: %v", got, issuesBefore)

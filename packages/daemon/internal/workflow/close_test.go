@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A child leaving the workflow ends only the child: the shipped daemon lingers the closed issue's
+// A child leaving the workflow ends only the child: the shipped daemon closes the closed issue's
 // own tree and wakes the tree's architect for a child (reducers.ts reduceIssueClosed). Here the
 // root is mid-implementation when its child's pull request merges, or a human moves the child out
 // of the workflow. The child leaves the table: its phase is parked in done, so no transition or status
-// write follows. The root keeps its phase, its linger stays unarmed, none of its claims is stopped,
-// and the architect is told which child left and how. What the child's claims get is the
+// write follows. The root keeps its phase, its tree is neither stopped nor closed, none of its
+// claims is stopped, and the architect is told which child left and how. What the child's claims get is the
 // status's: a child closed as done by a human has every claim closed (issue_close), and one
 // parked in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox
 // the one IssueSuspend its leave writes deletes. A merge no longer takes a child out of the
@@ -51,19 +51,18 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-43"})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 
 			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "child-leaves", tc.fact, engine, admissionStub{})
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact = %#v, %v", result, err)
 			}
 			var rootPhase phase.Phase
-			var lingering bool
-			if err := pool.QueryRow(context.Background(), "select phase, linger_until is not null from issues where key = 'LEGION-208'").Scan(&rootPhase, &lingering); err != nil {
+			if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&rootPhase); err != nil {
 				t.Fatalf("read root: %v", err)
 			}
-			if rootPhase != phase.Implementing || lingering {
-				t.Fatalf("root phase=%s lingering=%t, want implementing and no linger", rootPhase, lingering)
+			if rootPhase != phase.Implementing {
+				t.Fatalf("root phase=%s, want implementing", rootPhase)
 			}
 			var childPhase phase.Phase
 			if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-209'").Scan(&childPhase); err != nil {
@@ -72,7 +71,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			if childPhase != phase.Done {
 				t.Fatalf("child phase = %s, want parked in done", childPhase)
 			}
-			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, "workspace_remove", 0)
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {
 				if stopped["LEGION-209/"+string(role)] != 1 || stopped["LEGION-208/"+string(role)] != 0 {
@@ -101,26 +100,30 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	}
 }
 
-// Admission frees the slot of a root a human moves to triage, so the engine lingers its tree as it
-// does for backlog, icebox, and done: a tree without a slot must not keep running.
-func TestARootMovedToTriageLingersItsTree(t *testing.T) {
+// Admission frees the slot of a root a human moves to triage, so the engine stops its tree as it
+// does for backlog, icebox, and done: a tree without a slot must not keep running. Nothing of the
+// tree runs that the close would stop, so the leave closes it too (closeTreeIfDue).
+func TestARootMovedToTriageStopsAndClosesItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "root-triage", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "root", Rank: "U"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
 	var rootPhase phase.Phase
-	var lingering bool
-	if err := pool.QueryRow(context.Background(), "select phase, linger_until is not null from issues where key = 'LEGION-208'").Scan(&rootPhase, &lingering); err != nil {
+	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&rootPhase); err != nil {
 		t.Fatalf("read root: %v", err)
 	}
-	if rootPhase != phase.Done || !lingering {
-		t.Fatalf("root in triage: phase=%s lingering=%t, want its tree lingering", rootPhase, lingering)
+	if rootPhase != phase.Done {
+		t.Fatalf("root in triage: phase=%s, want done, out of the workflow", rootPhase)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
+	assertOutboxCount(t, pool, "linger_close", 0)
+	assertOutboxCount(t, pool, "workspace_remove", 1)
+	if closed := superviseRequests(t, pool, "tree_close"); len(closed) != len(claim.Roles) {
+		t.Fatalf("tree_close rows = %v, want one of each of the root's roles", closed)
+	}
 }
 
 func noticeKinds(t *testing.T, pool *pgxpool.Pool, issue string) []record.NoticeKind {
@@ -181,12 +184,12 @@ func issueSuspensions(t *testing.T, pool *pgxpool.Pool, issue string) []record.I
 
 // An issue close is fenced as a suspend is: it acts unless a newer start has run against the claim
 // — a person set the done child todo again, whose run it must not end — and a row without an id is
-// never dropped. It names no linger, so no root is read for it; a tree close acts on its linger
-// alone.
+// never dropped. It names no root generation, so no root is read for it; a tree close acts on the
+// root's close at its generation alone (record.Issue.TreeClosedAt).
 func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 	t.Parallel()
-	until := time.Date(2026, 9, 23, 5, 0, 0, 0, time.UTC)
-	lingering := &record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Generation: 7, LingerUntil: &until}
+	closed := &record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Phase: phase.Done, Status: "done", Generation: 7}
 	for _, tc := range []struct {
 		name      string
 		id        int64
@@ -198,14 +201,14 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 		{name: "an issue close no start followed", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 4, want: true},
 		{name: "an issue close a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, want: false},
 		{name: "an issue close with no id", id: 0, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, want: true},
-		{name: "an issue close of a lingering tree reads no root", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, root: lingering, want: false},
+		{name: "an issue close of a closed tree reads no root", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, root: closed, want: false},
 		{name: "a suspend a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "suspend"}, lastStart: 11, want: false},
 		// A stopped task's step stop is fenced as a suspend is (stopTask): a later version of the
 		// plan that starts the task again writes a start the stop must not undo.
 		{name: "a step stop no start followed", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 4, want: true},
 		{name: "a step stop a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 11, want: false},
-		{name: "a tree close of its linger", id: 10, stop: record.SuperviseRequest{Op: "tree_close", Linger: 7}, lastStart: 11, root: lingering, want: true},
-		{name: "a tree close with no root", id: 10, stop: record.SuperviseRequest{Op: "tree_close", Linger: 7}, lastStart: 4, want: false},
+		{name: "a tree close of its close", id: 10, stop: record.SuperviseRequest{Op: "tree_close", RootGeneration: 7}, lastStart: 11, root: closed, want: true},
+		{name: "a tree close with no root", id: 10, stop: record.SuperviseRequest{Op: "tree_close", RootGeneration: 7}, lastStart: 4, want: false},
 		{name: "a start is not a stop", id: 10, stop: record.SuperviseRequest{Op: "start"}, lastStart: 4, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,7 +312,7 @@ func TestTheNoticeOfAChildsMoveNamesItsOpenPullRequestAndEachIssueUnderItNotDone
 			if tc.pr != "" {
 				seedPR(t, pool, record.PullRequest{State: tc.pr, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", MergeSHA: "merge-43", Failing: []string{}})
 			}
-			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 			seq := int64(2)
 			if tc.linked {
 				linkDeploy(t, pool, applyFacts(t, pool, engine), "LEGION-209", "LEGION-208", seq, "fix/deploy")
@@ -356,7 +359,7 @@ func TestAMergeOfTheOpenPullRequestOfAClosedChildClosesNothing(t *testing.T) {
 	pool := migratedPool(t)
 	now := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC)
 	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 	done := intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}
 	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact done = %#v, %v", result, err)

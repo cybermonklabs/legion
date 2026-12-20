@@ -11,18 +11,16 @@ import (
 )
 
 // The guard of a next change is the engine's startChangeIfDue (next_change.go), and no rule of it is
-// the workflow core's (ChangeGuard is not in the Lean copy). Three conditions hold the change, each
+// the workflow core's (ChangeGuard is not in the Lean copy). Two conditions hold the change, each
 // read here on its own, through each path that still asks the guard while a reason waits:
 //
-//   - an open run of the issue, of any generation (next_change.go:701-709);
-//   - an issue out of the workflow (record.InWorkflow, next_change.go:677);
-//   - a tree that lingers (next_change.go:710).
+//   - an open run of the issue, of any generation (record.Store.OpenRuns);
+//   - an issue out of the workflow (record.InWorkflow).
 //
 // The paths: a read of the checks that fails, through the judge of the close (close_wait.go:1117);
 // a production check's fail (check.go:750); and a role's report_defect, which judges the close in
 // verifying (waitNamesDefects, judgeCloseNoting). The owning architect reports, the reporter
-// mayReportDefect accepts from retro on. A report_defect in a tree that lingers is refused before
-// any guard (defectReport's TREE_LINGERING), so that path has no lingering case.
+// mayReportDefect accepts from retro on.
 //
 // The open run here is a run of an older generation, which only the production check's path keeps
 // open through its fact: on the other two the same fact's settle ends a run of a generation that is
@@ -37,23 +35,21 @@ import (
 // TestNoNextChangeStartsForAnIssueOutOfTheWorkflow, which drove the guard through that removed
 // caller.
 //
-// Against origin/main two of the three conditions are new: the read of the open runs, and the
-// out-of-workflow gate, where origin tests the phase alone (issue.Phase != phase.Verifying), so a
-// parked issue in verifying starts its change there. The lingering tree's return is origin's. The
-// baseline, with no condition holding, starts the change on every path, so a guard that held
-// everything fails it.
+// Against origin/main both conditions are new: the read of the open runs, and the out-of-workflow
+// gate, where origin tests the phase alone (issue.Phase != phase.Verifying), so a parked issue in
+// verifying starts its change there. The baseline, with no condition holding, starts the change on
+// every path, so a guard that held everything fails it.
 func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
 		name     string
-		lingers  bool
 		olderRun bool
 		ask      func(t *testing.T, rig *waitRig)
 	}{
-		{name: "a read of the checks that fails", lingers: true, ask: func(t *testing.T, rig *waitRig) {
+		{name: "a read of the checks that fails", ask: func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 		}},
-		{name: "a production check's fail", lingers: true, olderRun: true, ask: func(t *testing.T, rig *waitRig) {
+		{name: "a production check's fail", olderRun: true, ask: func(t *testing.T, rig *waitRig) {
 			rig.report(waitRoot, 1, "fail", "the widget cache serves a stale page in production", nil)
 		}},
 		{name: "the owning architect's report_defect", ask: func(t *testing.T, rig *waitRig) {
@@ -68,15 +64,13 @@ func TestTheNextChangesGuardReadsEachConditionOnEveryPath(t *testing.T) {
 			name     string
 			seed     func(t *testing.T, rig *waitRig)
 			holds    bool
-			lingers  bool
 			olderRun bool
 		}{
 			{name: "no condition holds", seed: func(*testing.T, *waitRig) {}},
 			{name: "a run of an older generation is open", seed: seedGoneTasksRun, holds: true, olderRun: true},
 			{name: "the issue is out of the workflow", seed: parkWaitRoot, holds: true},
-			{name: "the tree lingers", seed: lingerTree, holds: true, lingers: true},
 		} {
-			if tc.lingers && !path.lingers || tc.olderRun && !path.olderRun {
+			if tc.olderRun && !path.olderRun {
 				continue
 			}
 			t.Run(path.name+", "+tc.name, func(t *testing.T) {

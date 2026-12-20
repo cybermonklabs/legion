@@ -207,9 +207,9 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.statuses) != 0 || len(d.handOvers) != 0 || len(d.messages) != 0 || len(d.acceptanceWrites) != 0 || len(d.markedWrites) != 0 {
-		t.Fatalf("the daemon wrote to Dispatch: statuses %v, hand-overs %v, messages %v, acceptance writes %v, marked writes %v",
-			d.statuses, d.handOvers, d.messages, d.acceptanceWrites, d.markedWrites)
+	if len(d.statuses) != 0 || len(d.messages) != 0 || len(d.acceptanceWrites) != 0 || len(d.markedWrites) != 0 {
+		t.Fatalf("the daemon wrote to Dispatch: statuses %v, messages %v, acceptance writes %v, marked writes %v",
+			d.statuses, d.messages, d.acceptanceWrites, d.markedWrites)
 	}
 }
 
@@ -325,8 +325,7 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 }
 
 // reconcileView is what the reconcile's tests read of an issue: where its record stands, the
-// Dispatch status and sequence it last took, its label, whether it lingers and whether it holds
-// an admission slot.
+// Dispatch status and sequence it last took, its label, and whether it holds an admission slot.
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -334,7 +333,6 @@ type reconcileView struct {
 	LastDispatchSeq int64
 	OwnState        record.IssueState
 	HandedOver      bool
-	Lingers         bool
 	Slot            bool
 }
 
@@ -347,7 +345,7 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 			return err
 		}
 		view = reconcileView{Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus, LastDispatchSeq: issue.LastDispatchSeq,
-			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil}
+			OwnState: issue.OwnState, HandedOver: issue.HandedOver}
 		slots, err := records.Slots(ctx, tx)
 		view.Slot = slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key })
 		return err

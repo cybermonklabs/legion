@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,7 +117,7 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 	holding, endHolding := s.plan.claimCall(ctx, holdRecordedSessionsCall)
 	defer endHolding()
 	return store.Transact(holding, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
+		held, err := s.supervisor.store.HoldRecordedSessions(ctx, s.plan.project, s.supervisor.dispatchProject)
 		if err != nil {
 			return err
 		}
@@ -137,7 +136,7 @@ func (s *supervision) holdRecordedSessions(ctx context.Context) error {
 // ends, is read before each claim.
 func (s *supervision) suspendSessionConflicts(ctx context.Context) error {
 	reading, endReading := s.plan.claimCall(ctx, readSessionConflictsCall)
-	conflicts, err := s.supervisor.store.SessionConflicts(reading, s.plan.project, s.supervisor.dispatchProject, time.Now().UTC())
+	conflicts, err := s.supervisor.store.SessionConflicts(reading, s.plan.project, s.supervisor.dispatchProject)
 	endReading()
 	if err != nil {
 		return err

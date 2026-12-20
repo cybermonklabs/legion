@@ -150,10 +150,9 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	expired := time.Now().Add(-time.Minute)
 	parent := rootKey
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: rootKey, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A",
-		LingerUntil: &expired, LastDispatchSeq: 1}
+		LastDispatchSeq: 1}
 	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: childKey, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 2,
 		Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "B", LastDispatchSeq: 2}
 	for _, issue := range []record.Issue{root, child} {

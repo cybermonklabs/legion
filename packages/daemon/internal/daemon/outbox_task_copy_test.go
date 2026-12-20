@@ -225,13 +225,12 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		t.Fatalf("the removal with a delivery pending on b's branch = %v (removed %+v), want a wait and nothing removed", err, rig.removed)
 	}
 
-	// The claim's process goes with its tree's close, the expiry of the tree's linger.
-	until := time.Now().Add(-time.Minute)
+	// The claim's process goes with its tree's close, which comes once its root has left the workflow.
 	closing := copyIssue
-	closing.Phase, closing.Status, closing.LingerUntil = phase.Done, "done", &until
+	closing.Phase, closing.Status = phase.Done, "done"
 	putOutboxIssue(t, rig.pool, rig.records, closing)
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "tree_close", Tree: copyIssue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Linger: 1}, time.Now())); err != nil {
+		Role: claim.RoleImplementer, Generation: 1, RootGeneration: 1}, time.Now())); err != nil {
 		t.Fatalf("close the implementer's claim: %v", err)
 	}
 	if held := machine.Claim(); held.State != supervise.StateRetired {
@@ -280,7 +279,7 @@ func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testin
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes each task's working copy
+// The removal of an issue's workspace at its tree's close removes each task's working copy
 // beside the issue's own, then the issue's own: legion-208.b, legion-208.c.2, whose aside a removal
 // cut short left beside it, and legion-208.d, of which only that aside is left. It removes nothing
 // of another issue (legion-2080, legion-2080.b), nothing that is no task's working copy
@@ -293,9 +292,8 @@ func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testin
 // legion-208 alone).
 func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
-	until := time.Now().Add(-time.Minute)
 	done := copyIssue
-	done.Phase, done.Status, done.Generation, done.LingerUntil = phase.Done, "done", 2, &until
+	done.Phase, done.Status, done.Generation = phase.Done, "done", 2
 	rig := newCopyRig(t, done)
 	issueDir := rig.issueCopy(t).Dir
 	beside := filepath.Dir(issueDir)
@@ -312,7 +310,7 @@ func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if err := rig.runner.execute(context.Background(), mustOutboxRow(t, done.Key, record.WorkspaceRemove{Linger: done.Generation, Tree: done.Tree}, time.Now())); err != nil {
+	if err := rig.runner.execute(context.Background(), mustOutboxRow(t, done.Key, record.WorkspaceRemove{RootGeneration: done.Generation, Tree: done.Tree}, time.Now())); err != nil {
 		t.Fatalf("remove the workspace of %s: %v", done.Key, err)
 	}
 	var got []string
@@ -329,7 +327,7 @@ func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) 
 	}
 
 	alone := newCopyRig(t, done)
-	if err := alone.runner.execute(context.Background(), mustOutboxRow(t, done.Key, record.WorkspaceRemove{Linger: done.Generation, Tree: done.Tree}, time.Now())); err != nil {
+	if err := alone.runner.execute(context.Background(), mustOutboxRow(t, done.Key, record.WorkspaceRemove{RootGeneration: done.Generation, Tree: done.Tree}, time.Now())); err != nil {
 		t.Fatalf("remove the workspace of %s with no working copy of a task: %v", done.Key, err)
 	}
 	if want := []workspace.Workspace{alone.issueCopy(t)}; !reflect.DeepEqual(alone.removed, want) {

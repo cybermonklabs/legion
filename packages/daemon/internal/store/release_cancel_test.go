@@ -117,7 +117,7 @@ func TestACancelResumesNoClaimAnEarlierReleaseSuspended(t *testing.T) {
 // of an issue that has left run on in it with their launcher tokens and `gh` credentials.
 //
 // The sequence is the one production runs: the release's stops have suspended the pod's claims,
-// the root is parked while the check runs so the linger's rows are queued above the release's,
+// the root is parked while the check runs so the close's rows are queued above the release's,
 // and the release's teardown is the next row of the lane.
 func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing.T) {
 	t.Parallel()
@@ -130,11 +130,10 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 		t.Fatalf("record the implementer's suspension: %v", err)
 	}
 
-	// The root is parked: its tree lingers, its phase is done (moveRunIssue, which ends its runs),
-	// and its close queues its own rows above the release's (workflow's beginLinger).
+	// The root is parked: its phase is done (moveRunIssue, which ends its runs), and its close
+	// queues its own rows above the release's (workflow's leave).
 	moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) {
-		until := time.Now().Add(time.Hour)
-		root.Status, root.LingerUntil = "backlog", &until
+		root.Status = "backlog"
 	})
 	var closeRow int64
 	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
@@ -692,8 +691,7 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 			stoppedByTheRelease(t, st, claim.RoleImplementer, boundary)
 			stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
 			moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) {
-				until := time.Now().Add(time.Hour)
-				root.Status, root.LingerUntil = "done", &until
+				root.Status = "done"
 			})
 			exec("open the retro after the root's close", `insert into run_retros
 				(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
@@ -710,7 +708,7 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 				// implementing as its walk leaves it there (moveRunIssue), and the tree's run is
 				// raised beside it.
 				moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) {
-					root.Status, root.Generation, root.LingerUntil = "in_progress", 2, nil
+					root.Status, root.Generation = "in_progress", 2
 				})
 				exec("raise the tree's run with the re-admission", `update issues set tree_generation = 2 where key = $1`, rootIssue)
 				exec("end the retro by the todo", `update run_retros set ended_at = now() - interval '1 minute', outcome = 'stopped',

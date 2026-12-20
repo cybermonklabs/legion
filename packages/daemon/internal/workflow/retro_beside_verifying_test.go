@@ -58,7 +58,7 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 // terms of its close are met, a read of its checks and the pass of its production check, and it
 // closes from verifying to done (closeOnChecks). The close owes no second retro, since the run's
 // retro started at the sign-off (retroAtClose), and it spares the retro's agent: a root's close
-// spares the agent of every open retro of its tree from the linger's suspension (beginLinger), and
+// spares the agent of every open retro of its tree from the stop's suspension (stopTree), and
 // a child's close spares the agent of its own open retro (spareRetroAgent, in leave). So after the
 // close the run's run_retros row is still open, with no end and no outcome, nothing stops the
 // implementer's claim, which keeps its session, and no IssueSuspend takes the pod it works in. The
@@ -76,7 +76,7 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 		seed  func(t *testing.T, r *retroRig)
 		merge intake.PullRequestMerged
 	}{
-		{name: "a root, whose close lingers its tree", key: "LEGION-208", run: 1,
+		{name: "a root, whose close stops its tree", key: "LEGION-208", run: 1,
 			seed:  func(t *testing.T, r *retroRig) { r.root(t, phase.Admitted) },
 			merge: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}},
 		{name: "a child, whose close leaves its tree running", key: "LEGION-209", run: 3,

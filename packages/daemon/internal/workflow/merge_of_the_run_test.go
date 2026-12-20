@@ -262,7 +262,6 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 //   - the boot's sweep (sweepMerged);
 //   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
 //     opens no check of its own, though GitHub made it last;
-//   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
 //   - a person's done, after the issue's own merge in reviewing, which opens no check.
 //
 // The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read
@@ -368,24 +367,6 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				mustSpend(t, "the merge of "+linkedPR+" at 10:00 onto LEGION-300's branch", r.apply("merged-6990", merged))
 				closedDone(t, r.pool, root.Key, "the merge of "+linkedPR+" onto LEGION-300's branch")
 				readTheChecks(t, r.pool, r.apply, root.Key)
-			},
-		},
-		{
-			name: "the close at its own merge of a member of a lingering tree", key: "LEGION-209", number: deployLink.Number, merges: []int{43, deployLink.Number},
-			drive: func(t *testing.T, r rig) {
-				root := stepRoot(t, r.pool, phase.Implementing)
-				child := stepChild(t, r.pool, "LEGION-209", phase.Merging, nil)
-				seedChildPR(t, r.pool, record.PullRequestOpen)
-				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, child.Key, root.Key, 2, deployLink)))
-				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", r.apply("read-6990", mergedDeployRead(child.Key, ten, ten.Add(time.Minute))))
-				mustSpend(t, "the park of the root", r.apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
-					Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
-				if check := productionCheck(t, r.pool, child.Key); check != nil {
-					t.Fatalf("premise: before its merge %s's check = %+v, want none while it is in the workflow", child.Key, check)
-				}
-				mustSpend(t, "the merge of #43 at 09:00", r.apply("merged-43", own(43, nine)))
-				closedDone(t, r.pool, child.Key, "the merge of #43 in the lingering tree")
-				readTheChecks(t, r.pool, r.apply, child.Key)
 			},
 		},
 		{

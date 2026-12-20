@@ -102,7 +102,7 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // basis the step stood or waited on: the step waits for a person's approval of the root's own
 // document, as it did before the basis (R3).
 //
-// A root out of the workflow, or whose tree lingers (record.Stopped, of the root as this
+// A root out of the workflow (record.Stopped, of the root as this
 // transaction reads it), takes no basis, standing or pending: the registration drops the basis
 // before anything reads it, so it refuses nothing and is written as one with no basis. Its
 // architect can still be in the turn its leave suspends, so its registration can land after the
@@ -119,7 +119,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if fact.Basis != nil && record.Stopped(*issue) {
 		e.logOnCommit(ctx, "workflow: a registration on a basis of a root out of the workflow takes no basis", "issue", issue.Key,
 			"step", fact.Step.OrSpec(), "ancestor", fact.Basis.Issue, "basis", fact.Basis.ArtifactID, "basis_version", fact.Basis.Version,
-			"pending", fact.Basis.Pending != nil, "phase", issue.Phase, "status", issue.Status, "lingers", issue.Lingers())
+			"pending", fact.Basis.Pending != nil, "phase", issue.Phase, "status", issue.Status)
 		fact.Basis = nil
 	}
 	if refusal, err := e.acceptedBasis(ctx, tx, fact); err != nil || refusal.Refusal != nil {
@@ -1163,7 +1163,7 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
 // whose tree finished is re-admitted by it as a new generation, as a person's own todo re-admits
-// one today, and its tree lingering or long closed makes no difference. A root whose tree is live
+// one today, however long its tree has been closed. A root whose tree is live
 // — its lifecycle stands open under the workflow, or it waits in the line for its tree to be
 // opened, or it waits on a person — is no handover, whatever Dispatch shows: its gate takes the
 // approval as today, and the park's own event, when the daemon applies it, takes the tree out
@@ -1202,9 +1202,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // event, a rename say, changes no status and leaves the approval queuing the root.
 //
 // dispatchArtifact ties its skip of the root's own gate to this decision, any outcome but
-// handoverNone, rather than to the tree being live: a lingering root that is not parked — closed
-// as done, or still in triage — is no handover and keeps today's behaviour, its gate taking the
-// event, so a reopen inside the linger sees the approvals given while it lingered.
+// handoverNone, rather than to the tree being live: a closed root that is not parked — closed as
+// done, or still in triage — is no handover and keeps today's behaviour, its gate taking the
+// event, so a reopen sees the approvals given while it was closed.
 func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (handoverDecision, error) {
 	if !fact.MayQueueHandover() {
 		return handoverDecision{}, nil
@@ -1677,9 +1677,6 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // owed, settleChildArchitectOpenings); that gate's hold of a merger's start reaches the child's
 // merger once it holds merging.
 //
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
-// suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
-//
 // The closed message is sent to each of them, with the ending of its recipient
 // (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
 // and the root's architect that a merger that has not started waits. The opening is decided for
@@ -1695,7 +1692,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // the gate, through the one rule every writer of the owed opening calls (the SQL function
 // design_news_opening_settled, through record.Store.SettleOpening and CloseOpenings): the opening a
 // holder owed news is owed (owed), the opening the opened message told (not owed), and the close,
-// which settles every told row of the tree, linger or not, since an opening owed before a close is
+// which settles every told row of the tree, since an opening owed before a close is
 // never told. Each moves the row's opening number, so a task that carried an earlier opening never
 // clears a later one at its confirmation, and an opened message never leaves a holder owed an
 // opening it was told: a later version that changes ask blocks alone then sends that holder
@@ -1716,9 +1713,6 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		if err := e.store.CloseOpenings(ctx, tx, root.Tree); err != nil {
 			return err
 		}
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, root.Tree); err != nil || lingers {
-		return err
 	}
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
 	if err != nil {

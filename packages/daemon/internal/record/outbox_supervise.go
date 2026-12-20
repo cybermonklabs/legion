@@ -272,10 +272,11 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so the way back of 20261203110224_claim_session_agent takes the key
 	// off each queued supervise row.
 	Agent plan.AgentID `json:"agent,omitempty"`
-	// Linger is the root generation whose linger a tree close expires. A member keeps its
-	// generation across re-admission, so the close acts only while its tree lingers at that root
-	// generation: never in the tree's next run, nor in a later linger of it.
-	Linger uint64 `json:"linger,omitempty"`
+	// RootGeneration is the generation of the tree's root whose close a tree close belongs to. A
+	// member keeps its generation across re-admission, so the close acts only while the root stands
+	// closed at that generation (Issue.TreeClosedAt): never in the tree's next run, nor in a later
+	// close of it. Its key is the one a release before named, which a row queued then still carries.
+	RootGeneration uint64 `json:"linger,omitempty"`
 	// Reason is why a suspend stops the claim, for the line the suspended claim logs.
 	Reason string `json:"reason,omitempty"`
 	// TurnStart fences the `suspend` of a left pod's close on a turn: it is the newest turn start
@@ -292,9 +293,9 @@ type SuperviseRequest struct {
 	// run (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 	TurnStart *time.Time `json:"turnStart,omitempty"`
 	// CheckLook is the look of the issue's production check a start starts, 0 for a phase start.
-	// A check start runs after the close, where the issue has no phase and its tree may linger, so
-	// the outbox fences it on the open check and its look (the row acts only while the check is
-	// open at that look with the look open) instead of on the generation and the lingering tree.
+	// A check start runs after the close, where the issue has no phase and its tree may have closed,
+	// so the outbox fences it on the open check and its look (the row acts only while the check is
+	// open at that look with the look open) instead of on the generation and the tree's standing.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
 	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
@@ -323,9 +324,9 @@ type SuperviseRequest struct {
 	Reported bool `json:"reported,omitempty"`
 	// RetroRun is the run (the issue's generation) of the retro Legion runs after the issue's
 	// close that a start delivers, 0 for every other start. Like a look's start it runs after the
-	// close, where the issue stands in no phase and its tree may linger, so the outbox fences it
-	// on the run's open retro and its agent (RunRetro) instead of on the generation and the
-	// lingering tree. It names a role of the issue, no phase, no entry and no look, and it is no
+	// close, where the issue stands in no phase and its tree may have closed, so the outbox fences
+	// it on the run's open retro and its agent (RunRetro) instead of on the generation and the
+	// tree's standing. It names a role of the issue, no phase, no entry and no look, and it is no
 	// start for news, for a slot or for the wake of a root architect (RetroWake): the validation
 	// refuses any other row that carries it. A release before this field refuses a row that
 	// carries it (DisallowUnknownFields), and the way back of migration 20261126164240_run_retros

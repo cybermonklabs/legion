@@ -161,19 +161,19 @@ type ReparentSeed struct {
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
-// LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
-// the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
-// end of that retro queues it, due then. In a tree whose linger still runs it stops the root
-// architect a retro's wake brought back, and the root's pod with it (the workflow's
-// suspendArchitectAfterRetros and suspendAfterRetros); in a tree past its linger it closes what the
-// linger's end left to the tree's retros (the workflow's closeTreeAfterRetros and
-// closeAfterRetros). A row with none is the linger's own end.
-type LingerClose struct {
+// TreeClose is the close of the tree of the row's issue, a root that left the workflow at
+// Generation, coming due (the workflow's treeCloseDue). RetrosEnded, set, makes it the hour after
+// the end of the tree's last retro after a close (at RetrosEnded): the end of that retro queues it,
+// due then (the workflow's closeTreeAfterRetros). A row with none closes the tree at once: the
+// close of the tree's last production check the close waited on queues one (the workflow's
+// checkClosed). Its kind and keys are those a release before named, which an outbox row queued
+// then still carries.
+type TreeClose struct {
 	Generation  uint64     `json:"generation"`
 	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
 }
 
-func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
+func (TreeClose) OutboxKind() OutboxKind { return OutboxKindTreeClose }
 
 // IssueSuspend stops an issue's pod after its close has stopped every role, and deletes the
 // Sandbox the roles ran in (runtime.IssueSuspender). Both workflow generations and this row's ID
@@ -323,13 +323,16 @@ func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 // WorkspaceRemove removes the workspace named by the row's issue.
 type WorkspaceRemove struct {
-	// Linger is the root generation whose linger the removal expires. Like a tree close, it acts
-	// only while the tree lingers at that root generation: once re-admission moves the root on, the
-	// workspace there is the tree's next run's, whatever generation the issue itself keeps.
-	Linger uint64 `json:"linger"`
-	// Tree is the tree whose linger queued the removal. An issue adopted into another tree since
+	// RootGeneration is the generation of the tree's root whose close queued the removal. Like a
+	// tree close, it acts only while the root stands closed at that generation
+	// (record.Issue.TreeClosedAt): once re-admission moves the root on, the workspace there is the
+	// tree's next run's, whatever generation the issue itself keeps. Its key is the one a release
+	// before named, which a row queued then still carries.
+	RootGeneration uint64 `json:"linger"`
+	// Tree is the tree whose close queued the removal. An issue adopted into another tree since
 	// (workflow.Engine.Adopt) works there now, so the removal finishes without acting. A row queued
-	// by an earlier release has none, and is fenced by Linger against the issue's current tree.
+	// by an earlier release has none, and is fenced by RootGeneration against the issue's current
+	// tree.
 	Tree string `json:"tree,omitempty"`
 }
 
@@ -340,8 +343,8 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // the push that creates a branch of a large repository, where it takes a push that moves one. A
 // start of the issue waits while the row is unfinished (outboxInOrder).
 type IssueBranch struct {
-	// Generation is the issue generation the branch is created for. A row of an earlier generation,
-	// or of a tree that lingers, finishes without acting.
+	// Generation is the issue generation the branch is created for. A row of an earlier generation
+	// finishes without acting.
 	Generation uint64 `json:"generation"`
 	// From is where a next change's branch starts: the base the merge it starts from merged into
 	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in

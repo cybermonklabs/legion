@@ -48,9 +48,8 @@ const (
 // decides is which of them it is told, and it records the telling in the same transaction as the
 // notice.
 //
-// An issue the daemon does not record, and one whose tree lingers after leaving the workflow,
-// write nothing: there is nobody in such a tree to act, as there is nobody for a worker-died of
-// a lingering member. An engine built without the pod tables records nothing either, exactly as
+// An issue the daemon does not record writes nothing. An engine built without the pod tables
+// records nothing either, exactly as
 // it wakes nothing (Config.Pods).
 //
 // The bounds are read and written through the store, never kept here, because a daemon that
@@ -62,9 +61,6 @@ func (e *Engine) volumeNearFull(ctx context.Context, tx pgx.Tx, fact intake.Volu
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
-		return intake.Result{}, err
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return intake.Result{}, err
 	}
 	report := fact.Report
