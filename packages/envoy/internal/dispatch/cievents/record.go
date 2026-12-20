@@ -56,27 +56,15 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
-// Facts, the record's further facts of each of its runs by check-run id; Known, whether the record
-// holds any row of the head; Missing, its gaps; and Generation, the stream sequence of the newest
-// stream position among its rows, epoch first.
+// Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the
+// stream sequence of the newest stream position among its rows, epoch first.
 type Head struct {
 	Runs       []cievidence.CheckRun
-	Facts      map[int64]RunFacts
 	Suites     []Suite
 	Placed     map[int64]int
 	Known      bool
 	Missing    []Gap
 	Generation uint64
-}
-
-// RunFacts are a run's facts the record keeps beside its cievidence state: GitHub's external_id
-// ("" where none was sent), which a writer finds a run it created by when the create's response was
-// lost, and the hex digest of the run's whole output (contracts.CheckRunOutputDigest), "" where the
-// record does not know it, which a writer compares to tell whether a run's output changed without
-// reading GitHub. An empty digest equals no other, an empty one included.
-type RunFacts struct {
-	ExternalID   string
-	OutputDigest string
 }
 
 // Suite is one check suite as the record holds it (plan D4): the fields check_suite owns; its
@@ -260,10 +248,6 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		isNamed := r.Status != ""
 		if isNamed {
 			head.Runs = append(head.Runs, r.checkRun())
-			if head.Facts == nil {
-				head.Facts = map[int64]RunFacts{}
-			}
-			head.Facts[r.ID] = RunFacts{ExternalID: r.ExternalID, OutputDigest: r.OutputDigest}
 			if r.CheckSuiteID != 0 {
 				named = append(named, r.CheckSuiteID)
 			}
