@@ -235,7 +235,8 @@ theorem control_pass_beside_linked_request :
 theorem case_tester_fail_tells_once :
     outcome (step (start implTest Tester "t" default [] true true) testFail) =
       { moved [(ResultFailed, 0)] 2 TaskPassed with defects := [("m", Tester, "m1")],
-          told := ["L-7:3:m:tester:1:0:task m's pull request:m1"], tells := [("t", ownFailTell)] } := by
+                                                     told := ["L-7:3:m:tester:1:0:task m's pull request:m1"],
+                                                     tells := [("t", ownFailTell)] } := by
   decide +kernel
 
 theorem control_tester_fail_tells_once :
