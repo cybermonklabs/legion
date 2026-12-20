@@ -125,6 +125,8 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // person's approve grant and spends through its proxy, never released. It reaches the routes
 // whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
 // routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
+// It serves registered-session delegation too (Options.ServesDelegation), because the route,
+// body and target gates keep that credential to its subject's reads and project answer writes.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -143,13 +145,12 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
-		// The read class, the results list, the approve list and their gate are Dispatch's own
-		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
-		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
-		// the routes its list names and an approve-only token the routes the approve list names.
+		// These opt-ins depend on Dispatch's route and body gates; a verifier without those
+		// gates must refuse the limited shapes whole.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,
+		ServesDelegation:  true,
 	})
 }
 
