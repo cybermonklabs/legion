@@ -47,7 +47,6 @@ packages/daemon/internal/daemon/clean_session_stop_test.go 2
 packages/daemon/internal/daemon/completion_rollback_live_test.go 3
 packages/daemon/internal/daemon/conflict_merger_live_test.go 2
 packages/daemon/internal/daemon/conflict_no_takeover_live_test.go 1
-packages/daemon/internal/daemon/controller_exchange_live_test.go 1
 packages/daemon/internal/daemon/controller_launch_test.go 3
 packages/daemon/internal/daemon/controller_sandbox_test.go 1
 packages/daemon/internal/daemon/controller_sweep_live_test.go 3
@@ -90,11 +89,13 @@ packages/daemon/internal/daemon/merge_state_review_requests_test.go 1
 packages/daemon/internal/daemon/merge_wait_readable_live_test.go 1
 packages/daemon/internal/daemon/message_refused_live_test.go 1
 packages/daemon/internal/daemon/notice_exceptions_test.go 1
+packages/daemon/internal/daemon/obligation_sweep_test.go 1
 packages/daemon/internal/daemon/omphome_linux_test.go 5
 packages/daemon/internal/daemon/outbox_lifecycle_test.go 1
 packages/daemon/internal/daemon/outbox_provisions_test.go 5
 packages/daemon/internal/daemon/outbox_stop_cut_backoff_test.go 1
-packages/daemon/internal/daemon/owner_steps_live_test.go 1
+packages/daemon/internal/daemon/owner_steps_client_live_test.go 1
+packages/daemon/internal/daemon/owner_steps_live_test.go 2
 packages/daemon/internal/daemon/parent_waits_live_test.go 2
 packages/daemon/internal/daemon/pause_checks_test.go 3
 packages/daemon/internal/daemon/pause_foreign_test.go 1
@@ -118,7 +119,6 @@ packages/daemon/internal/daemon/repository_refresh_test.go 14
 packages/daemon/internal/daemon/resume_rule_test.go 1
 packages/daemon/internal/daemon/retro_after_close_live_test.go 14
 packages/daemon/internal/daemon/review_permission_test.go 2
-packages/daemon/internal/daemon/review_reads_test.go 1
 packages/daemon/internal/daemon/rig_smoke_live_test.go 1
 packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go 18
 packages/daemon/internal/daemon/role_profile_live_test.go 10
