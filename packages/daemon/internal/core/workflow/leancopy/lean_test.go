@@ -228,6 +228,18 @@ func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
 }
 
+// The engine's review handler (Engine.review, workflow/review.go): the route the exclusion WorkNotStanding names, and
+// each case beside it against review.go.
+var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
+	"Workflow.ReviewHandler.handler_leaves_unstood", "Workflow.ReviewHandler.handler_cases")
+
+func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
+}
+func TestLean_ReviewHandler_handler_cases(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_cases")
+}
+
 // LEGION's ruling of 2026-12-19 11:30:16Z, option (a) (ClassifyJoinWait's case (iii)): once its inputs pass again, the
 // settle rejoins, its join carried, a task that implements nothing and waits for attestation before its first join.
 var firstJoinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.FirstJoinRules",
