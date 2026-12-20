@@ -86,6 +86,34 @@ theorem settleAttestationOf_cases (settled : State) (t : Task) (st : Stepping) :
     | exact Or.inr (Or.inl rfl)
     | (refine Or.inr (Or.inr ⟨?_, ?_, ?_, _, _, _, _, ?_, rfl⟩) <;> simp_all)
 
+/-- Where no task of the stepping stands signed off, the pass's loop moves nothing: each task the loop reads is the
+one it started with (the loop writes only the task it moves), and none is signed off. -/
+theorem signOffMoved_none (st : Stepping)
+    (hn : ∀ k, k < st.s.tasks.length → signedOff st.s (st.s.tasks.getD k default) = false) :
+    signOffMoved st = [] := by
+  unfold signOffMoved signOffWalk
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+  refine forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+    [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
+    (fun _ (r : Stepping × List String) => r.1 = st ∧ r.2 = [])
+    (fun r => r.2 = []) ⟨rfl, rfl⟩ ?_ (fun _ hb => hb.2)
+  intro n hn' r ⟨hI, hL⟩
+  have hn'' : n < st.s.tasks.length := by rw [← hr]; exact hn'
+  have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step).getD n default = n := by
+    rw [getD_range' hn']
+    simp
+  rw [hel]
+  try dsimp only
+  subst hI
+  rw [hn n hn'']
+  exact ⟨_, rfl, rfl, hL⟩
+
 /-- The ids the sign-off pass's loop moved are distinct, where the tasks' ids are: each is the id of a task at its own
 index of the loop, in task order. -/
 theorem signOffMoved_nodup (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : (signOffMoved st).Nodup := by
@@ -482,10 +510,12 @@ theorem signOffLoop_of (K : Stepping → Prop)
   · exact ⟨_, rfl, hr⟩
   · exact ⟨_, rfl, hMove _ _ _ _ _ _ _ _ hr⟩
 
-/-- **The sign-off pass's loop keeps every property its own move keeps**: the move on of the task at an index, with the
-accepted step's report, no notice and the acceptance's run ended, then the mark of the accepted place. -/
-theorem signOffLoop_concrete (K : Stepping → Prop)
+/-- **The sign-off pass's loop keeps every property its own move keeps**, with the guard the loop read: the task
+stands signed off where the loop moves it, and the move is the loop's own — the accepted step's report, no notice and
+the acceptance's run ended, then the mark of the accepted place. -/
+theorem signOffLoop_guarded (K : Stepping → Prop)
     (hMove : ∀ (b : Stepping) (ti : Nat) (t : Task), K b → b.s.tasks.getD ti default = t →
+      signedOff b.s t = true →
       K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length
         (moveOn b ti (acceptedReport b.s t) default
           (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
@@ -503,7 +533,19 @@ theorem signOffLoop_concrete (K : Stepping → Prop)
   try dsimp only
   split
   · exact ⟨_, rfl, hK⟩
-  · exact ⟨_, rfl, hMove _ _ _ hK rfl⟩
+  · rename_i hsigned
+    exact ⟨_, rfl, hMove _ _ _ hK rfl (by simpa using hsigned)⟩
+
+/-- **The sign-off pass's loop keeps every property its own move keeps**: `signOffLoop_guarded` where the guard the
+loop read is not needed. -/
+theorem signOffLoop_concrete (K : Stepping → Prop)
+    (hMove : ∀ (b : Stepping) (ti : Nat) (t : Task), K b → b.s.tasks.getD ti default = t →
+      K (acceptedMove (stepAt t t.«at»).1.phase t b.effects.length
+        (moveOn b ti (acceptedReport b.s t) default
+          (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
+            (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (st : Stepping) (h : K st) : K (signOffLoop st) :=
+  signOffLoop_guarded K (fun b ti t hb hcur _ => hMove b ti t hb hcur) st h
 
 /-- **The sign-off pass's loop keeps every property its moves keep**, with what the loop knows of each move: the task
 stands at an index of the list, the ids are distinct, the task is signed off there, and the move is the loop's own —

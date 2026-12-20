@@ -1872,6 +1872,22 @@ func TestLean_AddsOwes_settleSignOffs(t *testing.T) {
 	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffs")
 }
 
+var s4FaultsSignOffNoResettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffNoResettle",
+	"Workflow.Faults.SignOffNoResettle.differs", "Workflow.Faults.SignOffNoResettle.refutes",
+	"Workflow.Faults.SignOffNoResettle.copy_meets")
+
+func TestLean_Faults_SignOffNoResettle_differs(t *testing.T) {
+	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.differs")
+}
+
+func TestLean_Faults_SignOffNoResettle_refutes(t *testing.T) {
+	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.refutes")
+}
+
+func TestLean_Faults_SignOffNoResettle_copy_meets(t *testing.T) {
+	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.copy_meets")
+}
+
 var s4FaultsSignOffIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffIgnored",
 	"Workflow.Faults.SignOffIgnored.differs", "Workflow.Faults.SignOffIgnored.refutes",
 	"Workflow.Faults.SignOffIgnored.copy_meets")

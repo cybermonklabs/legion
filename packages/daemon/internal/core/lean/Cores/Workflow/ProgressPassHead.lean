@@ -974,10 +974,10 @@ theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestatio
   ok_unfold [Workflow.settleAttestations]
   repeat' ph_step
 
-/-- The sign-off pass's loop: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance. -/
-theorem Ph.signOffLoop {st : Stepping} (h : Ph st) : Ph (signOffLoop st) := by
-  ok_unfold [Workflow.signOffLoop, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' ph_step
+/-- The sign-off pass's loop: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance
+(`SignOffResettle.signOffLoop_concrete`, the loop's induction). -/
+theorem Ph.signOffLoop {st : Stepping} (h : Ph st) : Ph (signOffLoop st) :=
+  SignOffResettle.signOffLoop_concrete Ph (fun _ _ _ hb _ => Ph.acceptedMove (Ph.moveOn hb)) st h
 
 /-- One task's attestation settle: a rejoin or a move (`moveOn`, then `acceptedMove`). -/
 theorem Ph.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Ph st) :

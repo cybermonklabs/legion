@@ -585,6 +585,7 @@ MODULES = {
         "Cores.Workflow.Faults.SignOffJoinedReplaces",
         "Cores.Workflow.Faults.SignOffMovesHeld",
         "Cores.Workflow.Faults.SignOffMutants",
+        "Cores.Workflow.Faults.SignOffNoResettle",
         "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
@@ -1133,6 +1134,9 @@ MODULES = {
         "Cores.Workflow.SignOffEvent",
     ],
     "Cores.Workflow.Faults.SignOffMutants": [
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.Faults.SignOffNoResettle": [
         "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.Faults.SignOffRefused": [

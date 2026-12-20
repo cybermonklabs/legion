@@ -562,8 +562,12 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
 
 /-- Where no task stands signed off, the rule leaves the stepping. -/
 theorem signOffs_none {st out : Stepping} (h : SignOffsSettled st out)
-    (hmoved : signOffMoved st = [])
     (hn : ∀ k < st.s.tasks.length, ¬ SignedOff st.s (st.s.tasks.getD k default)) : out = st := by
+  have hmoved : signOffMoved st = [] :=
+    SignOffResettle.signOffMoved_none st fun k hk => by
+      cases hs : signedOff st.s (st.s.tasks.getD k default)
+      · rfl
+      · exact absurd ((signedOff_iff _ _).mp hs) (hn k hk)
   by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
   · exact h.1 hg
   · simp only [not_or, Bool.not_eq_true] at hg

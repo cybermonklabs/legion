@@ -203,26 +203,10 @@ def settleAttestationOfGate (gate : Stepping → Nat → Bool × Stepping) (sett
                              head := row.commit, verdict := row.verdict, summary := row.summary,
                              body := row.report } ended worked)
 
-/-- `signOffLoop` (`Step.lean`) over the gate `gate`. -/
-def signOffLoopGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
+/-- `signOffWalk` (`Step.lean`) over the gate `gate`: one loop giving the stepping and the ids it moved. -/
+def signOffWalkGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping × List String := Id.run do
   if st.s.lingers || signOffHeld st.s then
-    return st
-  let mut st := st
-  for ti in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD ti default
-    if !signedOff st.s t then
-      continue
-    let step := (stepAt t t.«at»).1
-    let row := rowAt st.s.rows t.id t.«at» step.role
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-    let (_, worked) := endingOf st.s t Accepting row entry
-    st := acceptedMove step.phase t st.effects.length (moveOnGate gate st ti (acceptedReport st.s t) default worked)
-  return st
-
-/-- `signOffMoved` (`Step.lean`) over the gate `gate`. -/
-def signOffMovedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : List String := Id.run do
-  if st.s.lingers || signOffHeld st.s then
-    return []
+    return (st, [])
   let mut st := st
   let mut moved : List String := []
   for ti in [0:st.s.tasks.length] do
@@ -235,7 +219,15 @@ def signOffMovedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     let (_, worked) := endingOf st.s t Accepting row entry
     st := acceptedMove step.phase t st.effects.length (moveOnGate gate st ti (acceptedReport st.s t) default worked)
     moved := moved ++ [t.id]
-  return moved
+  return (st, moved)
+
+/-- `signOffLoop` (`Step.lean`) over the gate `gate`. -/
+def signOffLoopGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
+  (signOffWalkGate gate st).1
+
+/-- `signOffMoved` (`Step.lean`) over the gate `gate`. -/
+def signOffMovedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : List String :=
+  (signOffWalkGate gate st).2
 
 /-- `resettleMoved` (`Step.lean`) over the gate `gate`. -/
 def resettleMovedGate (gate : Stepping → Nat → Bool × Stepping) (settled : State) (moved : List String)
@@ -523,15 +515,20 @@ theorem settleAttestationOfGate_copy : settleAttestationOfGate mergeAttested = s
   unfold settleAttestationOfGate settleAttestationOf
   rw [moveOnGate_copy]
 
+theorem signOffWalkGate_copy : signOffWalkGate mergeAttested = signOffWalk := by
+  funext st
+  unfold signOffWalkGate signOffWalk
+  rw [moveOnGate_copy]
+
 theorem signOffLoopGate_copy : signOffLoopGate mergeAttested = signOffLoop := by
   funext st
   unfold signOffLoopGate signOffLoop
-  rw [moveOnGate_copy]
+  rw [signOffWalkGate_copy]
 
 theorem signOffMovedGate_copy : signOffMovedGate mergeAttested = signOffMoved := by
   funext st
   unfold signOffMovedGate signOffMoved
-  rw [moveOnGate_copy]
+  rw [signOffWalkGate_copy]
 
 theorem resettleMovedGate_copy : resettleMovedGate mergeAttested = resettleMoved := by
   funext settled moved st

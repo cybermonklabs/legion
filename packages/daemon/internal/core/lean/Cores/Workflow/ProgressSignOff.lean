@@ -42,27 +42,15 @@ theorem signOffLoop_of (K : Stepping → Prop)
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
       K (moveOn st ti c n w))
     (hAcc : ∀ st p t n, K st → K (acceptedMove p t n st))
-    (st : Stepping) (h : K st) : K (signOffLoop st) := by
-  unfold signOffLoop
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine forIn_range_inv K h fun ti b hb => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hb
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  have hS := (SignOffRules.signedOff_iff _ _).mp hs
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  try dsimp only [ForInStep.value]
-  exact hAcc _ _ _ _ (hMove _ _ _ _ _ hb (index_lt_of_stepAt hS.1) hS.2.1 hS.1)
+    (st : Stepping) (h : K st) : K (signOffLoop st) :=
+  SignOffResettle.signOffLoop_guarded K
+    (fun b ti t hb hcur hs =>
+      have hS := (SignOffRules.signedOff_iff _ _).mp hs
+      have hr : (b.s.tasks.getD ti default).state = TaskRunning := by rw [hcur]; exact hS.2.1
+      have hok : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
+        rw [hcur]; exact hS.1
+      hAcc _ _ _ _ (hMove b ti _ _ _ hb (index_lt_of_stepAt hok) hr hok))
+    st h
 
 /-- The sign-off pass only adds effects, keeping their ids: its loop's moves, and the re-settle's rejoins and moves. -/
 theorem grows_settleSignOffs (st : Stepping) : ProgressEntry.Grows st (settleSignOffs st) :=
@@ -70,12 +58,12 @@ theorem grows_settleSignOffs (st : Stepping) : ProgressEntry.Grows st (settleSig
     signOffLoop_of (ProgressEntry.Grows st)
       (fun x ti c n w hx _ _ _ => hx.trans (ProgressEntry.grows_moveOn x ti c n w))
       (fun x p t n hx => hx.trans (ProgressReport.grows_acceptedMove p t n x)) st (ProgressEntry.Grows.refl st)
-  SignOffResettle.settleSignOffs_of (ProgressEntry.Grows st) st hL fun _ =>
+  SignOffResettle.settleSignOffs_of (ProgressEntry.Grows st) st hL fun _ moved =>
     SignOffResettle.resettleMoved_of (ProgressEntry.Grows st)
       (fun x ti hx => hx.trans (ProgressEntry.grows_rejoinAttester x ti))
       (fun x ti c n w p t k hx =>
         (hx.trans (ProgressEntry.grows_moveOn x ti c n w)).trans (ProgressReport.grows_acceptedMove p t k _))
-      _ _ _ hL
+      _ moved _ hL
 
 /-- **The sign-off pass keeps the invariant within a fact**: its loop's moves, then the re-settle's rejoins
 (`ProgressEntry.rejoinAttester_keeps`) and moves of a running task at a step; where the counter wrapped, the pass only

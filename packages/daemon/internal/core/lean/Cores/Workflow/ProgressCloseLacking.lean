@@ -153,8 +153,11 @@ and, where the input's ids are distinct, they keep them. -/
 theorem ok_settleFix (s : State) («at» : Core.Time) :
     Ok s (NewSettle «at») s.applied (settleFix s «at») ∧
       (C5Frames.DistinctTasks s → (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id)) :=
-  Ok.settleSignOffs (ok_settleAttestationsFix s «at») (Or.inl rfl) fun hd =>
-    (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1
+  Ok.settleSignOffs (ok_settleAttestationsFix s «at») (Or.inl rfl)
+    (fun hd => (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1)
+    (fun hk => by
+      rw [show (NewSettle «at»).kind = EventSettle from rfl] at hk
+      exact absurd hk (by decide))
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
