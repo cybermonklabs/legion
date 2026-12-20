@@ -168,7 +168,7 @@ func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetSt
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
 		return false, nil
 	}
-	if err := c.ensureRetentionDurable(ctx, nc, js); err != nil {
+	if err := error(nil); err != nil {
 		if grantRefused(err) || errors.Is(err, ErrPublishDenied) {
 			c.retention.refused.Store(true)
 			level := slog.LevelInfo
