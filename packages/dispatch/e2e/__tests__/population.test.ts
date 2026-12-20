@@ -42,6 +42,7 @@ const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",
+  "//packages/dispatch:e2e_verified_github": "file:e2e/verified-github-run.sh",
   "//packages/dispatch:e2e_visual": "file:e2e/visual-run.sh",
 };
 
@@ -87,6 +88,18 @@ function buildBlock(build: string, target: string): string | undefined {
   if (start < 0) return undefined;
   const end = build.indexOf("\n)\n", start);
   return end < 0 ? undefined : build.slice(start, end);
+}
+
+/** The text of what the target named `target` runs: its BUILD rule, and each script of this
+ *  package that its `command` names, since a command that hands its run to a script
+ *  (e2e/verified-github-run.sh) sets the run's environment there. A named script this package
+ *  does not hold throws rather than reading as a command that sets nothing. */
+function commandText(target: string): string {
+  const block = buildBlock(buildFile, target) ?? "";
+  const command = /\n {4}command = ([\s\S]*?)(?:\n {4}[a-z_]+ = |$)/u.exec(block)?.[1] ?? "";
+  const named = [...command.matchAll(/"(e2e\/[\w./-]+\.sh)"/gu)];
+  const scripts = named.map(([, script]) => readFileSync(join(packageDir, script ?? ""), "utf8"));
+  return [block, ...scripts].join("\n");
 }
 
 /** The index at `path`, refused where it is not the two lists the rule writes: a test that read
@@ -312,10 +325,10 @@ test("a spec the config runs only under an environment variable is in the index 
     for (const entry of gated) {
       if (entry.targets.length === 0) faults.push(`${entry.spec} has no target in the index`);
       for (const label of entry.targets) {
-        const block = buildBlock(buildFile, label.split(":")[1] ?? "") ?? "";
+        const block = commandText(label.split(":")[1] ?? "");
         if (!admits.some((assignment) => block.includes(assignment))) {
           faults.push(
-            `the index places ${entry.spec} under ${label}, whose command in BUILD.bazel sets none of ${admits.join(", ")}, so it never runs the spec`
+            `the index places ${entry.spec} under ${label}, whose command in BUILD.bazel, with the scripts it runs, sets none of ${admits.join(", ")}, so it never runs the spec`
           );
         }
       }
