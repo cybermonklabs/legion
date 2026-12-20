@@ -455,7 +455,12 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: "closed"}))
+	ended := mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))[0]
+	if evs, err := l.Range(ctx, closing, ended, ended); err != nil || len(evs) != 1 {
+		t.Fatalf("range the end: %v, %v", evs, err)
+	} else if back, err := event.Decode[event.SessionEnded](evs[0].Body); err != nil || back.Code != event.CodeClosed {
+		t.Fatalf("the closed session's end read back %+v, %v; want code closed", back, err)
+	}
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
@@ -554,5 +559,34 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	}
 	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
 		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	}
+}
+
+// A turn ends with one of event.TurnCodes, each of which the log takes and reads back; it refuses
+// closed, a session's code, and an empty code.
+func TestATurnEndsWithATurnCode(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	for i, code := range event.TurnCodes {
+		turn := i + 1
+		seqs := mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
+		evs, err := l.Range(ctx, sid, seqs[1], seqs[1])
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("range turn %d's end: %v, %v", turn, evs, err)
+		}
+		if back, err := event.Decode[event.TurnEnded](evs[0].Body); err != nil || back.Code != code {
+			t.Fatalf("turn %d ended with %q and read back %+v, %v", turn, code, back, err)
+		}
+	}
+	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
+			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
+		}
 	}
 }
