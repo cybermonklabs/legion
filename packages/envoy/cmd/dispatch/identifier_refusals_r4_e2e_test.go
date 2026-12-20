@@ -99,9 +99,15 @@ var identifierMainControlParts = []struct {
 	name    string
 	entries *regexp.Regexp
 }{
-	{"main-control-r02-dgh", regexp.MustCompile(`^r02-(delete|get|head)-`)},
-	{"main-control-r02-pp", regexp.MustCompile(`^r02-(patch|post)-`)},
-	{"main-control-r02-put-on", regexp.MustCompile(`^(r02-put-|r(0[3-9]|[1-9][0-9])-)`)},
+	{"main-control-r01-post-v1", regexp.MustCompile(`^r01-post-api-v1-`)},
+	{"main-control-r01-delete-put", regexp.MustCompile(`^r01-(delete|put)-`)},
+	{"main-control-r02-delete", regexp.MustCompile(`^r02-delete-`)},
+	{"main-control-r02-get-head", regexp.MustCompile(`^r02-(get|head)-`)},
+	{"main-control-r02-patch", regexp.MustCompile(`^r02-patch-`)},
+	{"main-control-r02-post-v1", regexp.MustCompile(`^r02-post-api-v1-`)},
+	{"main-control-r02-post-put-v2", regexp.MustCompile(`^r02-(post|put)-api-v2-`)},
+	{"main-control-r02-put-v1", regexp.MustCompile(`^r02-put-api-v1-`)},
+	{"main-control-r03-on", regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`)},
 }
 
 // identifierMainControlPartOf is the main-control family that runs entry id: the first part whose
