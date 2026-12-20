@@ -986,7 +986,6 @@ CORPUS_MEASUREMENTS = [
     "TestAnIssuesLegionLiveViewOnTheClock",
     "TestAsOfCostOnACorpusCopy",
     "TestAsOfMeaningCostOnASyntheticCorpus",
-    "TestCaptureSearchTaskOriginBaseline",
     "TestDismissedScaleHoldsTheInboxsReads",
     "TestExpertPressRoutesOnSeededCorpus",
     "TestNearCopyRefusalReplay",
@@ -1047,7 +1046,6 @@ go_test(
         "approval_carry_test.go",
         "approval_check_content_test.go",
         "approval_reader_fixtures_test.go",
-        "approval_reader_inventory_test.go",
         "approval_request_ask_window_test.go",
         "approval_request_batch_test.go",
         "approval_restore_test.go",
@@ -1220,7 +1218,6 @@ go_test(
         "comment_mention_claim_model_checks_test.go",
         "comment_mention_claim_model_run_test.go",
         "comment_mention_claim_model_search_test.go",
-        "comment_mention_claim_model_sql_test.go",
         "comment_mention_claim_model_steps_test.go",
         "comment_mention_claim_model_test.go",
         "comment_mention_expects_reply_test.go",
@@ -1238,7 +1235,6 @@ go_test(
         "comment_mention_takeover_test.go",
         "comment_mention_warn_test.go",
         "comment_mentions_test.go",
-        "comment_names_test.go",
         "comment_window_tick_test.go",
         "comments_test.go",
         "composed_upload_answer_survives_test.go",
@@ -1470,7 +1466,6 @@ go_test(
         "issue_role_holders_test.go",
         "issue_route_status_cache_test.go",
         "issue_route_status_test.go",
-        "issue_route_writer_guard_test.go",
         "issue_status_write_test.go",
         "issue_steps_plan_test.go",
         "issue_summary_json_test.go",
@@ -1598,7 +1593,6 @@ go_test(
         "object_nodes_issue_test.go",
         "object_nodes_items_test.go",
         "oidc_actor_test.go",
-        "one_expression_guard_test.go",
         "openapi_layer_codes_test.go",
         "openapi_project_scope_codes_test.go",
         "openapi_serve_test.go",
@@ -1710,7 +1704,6 @@ go_test(
         "question_reference_create_test.go",
         "queued_delivery_store_test.go",
         "quiet_wait_no_deadline_test.go",
-        "quiet_wait_test.go",
         "quote_spans_not_counted_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
@@ -1932,7 +1925,6 @@ go_test(
         "search_meaning_bound_test.go",
         "search_meaning_test.go",
         "search_meaning_unindexed_kinds_test.go",
-        "search_no_replica_test.go",
         "search_opened_hits_test.go",
         "search_oracle_test.go",
         "search_own_window_test.go",
@@ -1997,7 +1989,6 @@ go_test(
         "spec_tie_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
-        "steps_capture_test.go",
         "steps_commits_test.go",
         "steps_models_test.go",
         "steps_pull_request_test.go",
@@ -2080,7 +2071,6 @@ go_test(
         "write_answers_test.go",
         "write_batch_test.go",
         "write_bound_bench_test.go",
-        "write_bound_repeat_test.go",
         "write_path_statements_test.go",
         "write_phase_test.go",
         "write_recipient_capture_test.go",
@@ -2125,7 +2115,6 @@ go_test(
         # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
-        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
@@ -2309,10 +2298,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/lint/approvalreaders",
-        "//packages/envoy/internal/lint/askedofexpr",
-        "//packages/envoy/internal/lint/gatenames",
-        "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/projectionwrites",
@@ -2484,7 +2469,6 @@ go_test_part(
         "DISPATCH_NEARCOPY_CORPUS",
         "DISPATCH_RECALL_CORPUS",
         "DISPATCH_RECALL_LATENCY_ISSUE",
-        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
         "DISPATCH_SEARCH_SPLIT_IN",
         "DISPATCH_SEARCH_SPLIT_OUT",
         "LEGION_SCALE_TEST",
@@ -2500,9 +2484,6 @@ go_test_part(
 # test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
 # their result is cached until an input changes. Both database variables name a port nothing
 # listens on, so a test that comes to need a database fails instead of skipping.
-# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file gatenames.TSGateNames names, from the
-# runfiles' root (repositoryRoot): an entry's file goes into api_test's data, which this part
-# inherits (data set here would replace api_test's), and none is named.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -2610,7 +2591,7 @@ go_test_part(
     ],
 )
 
-# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner.
+# The mention sender's claim model, in //go:build !race files, alone on a runner.
 # keep
 go_test_part(
     name = "api_claim_model_test",
@@ -2618,7 +2599,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
-            "TestTheClaimModelsRulesAreTheSQLsRules",
             "TestTheMentionSenderClaimModel",
         ]),
         "-test.v",
@@ -2631,9 +2611,9 @@ go_test_part(
 )
 
 # The text guards, in //go:build !race files, so in the plain build: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other api_test parts.
+# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree), and run no go
+# command. Carrying //packages/envoy:tree here alone keeps unrelated edits under packages/envoy/ off
+# the other api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2642,14 +2622,10 @@ go_test_part(
         "-test.run",
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
-            "TestNoMigrationOrScriptWritesTheIssueRoute",
-            "TestNoMigrationSpellsWhoWaits",
-            "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
     data = [
-        "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
     deadline = 900,

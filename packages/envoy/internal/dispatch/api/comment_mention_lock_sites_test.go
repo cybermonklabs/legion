@@ -5,9 +5,9 @@ package api
 type lockSite uint8
 
 const (
-	// lockSiteNone is a function the list does not name: the claim model panics if it takes the
+	// The zero value is a function the list does not name: the claim model panics if it takes the
 	// lock, since a locked section the model does not know of would run outside every step.
-	lockSiteNone lockSite = iota
+	_ lockSite = iota
 	// lockSiteLane is a function only a lane goroutine calls (serve), each of whose locked
 	// sections the model makes a step of its own.
 	lockSiteLane

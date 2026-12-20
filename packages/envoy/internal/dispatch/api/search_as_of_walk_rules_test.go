@@ -30,7 +30,7 @@ const cutFixtureFault = 0
 // cutWalkSide is what one side gives one meaning arm, as cutWalkRules reads it: rows, the walk's
 // own rows in its order (cutWalkWindows); eligible, how many windows of each distance pass the
 // arm's test (cutWalkEligible); and representatives, each owner's representative window
-// (cutWalkRepresentatives).
+// (cutWalkByOwner).
 type cutWalkSide struct {
 	rows            []string
 	eligible        map[string]int

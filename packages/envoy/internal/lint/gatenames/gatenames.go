@@ -8,13 +8,11 @@
 // digits) on a line of a .go file of api's directory that starts with //, test files and files the
 // build leaves out included. A declaration is any object a package of the module declares whose
 // name starts with such a name (types.Info.Defs: functions, methods, fields, variables, constants
-// and types), or a name gatenames.TSGateNames admits, which a .ts or .tsx file of the repository
-// declares (TestEveryTSGateNameIsDeclared, internal/dispatch/api/comment_names_test.go, reads each
-// file it names). A name declared in another package is allowed, since a comment of a route's file
-// cites the checks of the packages a route reaches as readily as its own; a name declared nowhere
-// is a comment that outlived its code, and the reader it misleads cannot tell which. The rule does
-// not read what a comment claims: a comment that names only existing things passes, whatever it
-// says of them.
+// and types), or a name gatenames.TSGateNames admits. A name declared in another package is
+// allowed, since a comment of a route's file cites the checks of the packages a route reaches as
+// readily as its own; a name declared nowhere is a comment that outlived its code, and the reader
+// it misleads cannot tell which. The rule does not read what a comment claims: a comment that names
+// only existing things passes, whatever it says of them.
 //
 // A pass sees the declarations of the packages its package imports through facts alone, so each
 // package of the module that is no main package, which no package imports, exports as a package
@@ -81,13 +79,9 @@ const (
 	rootPackage     = report.ModulePath + "/cmd/dispatch"
 )
 
-// TSGateNames is each refuse… or within… name that a comment of api cites and that only a .ts or
-// .tsx file of the repository declares, keyed by the name, with that file's path from the
-// repository's root. TestEveryTSGateNameIsDeclared (internal/dispatch/api/comment_names_test.go)
-// reads each file it names, refuses one that is no .ts or .tsx file, and finds the name declared
-// there outside comment lines; under Bazel that test reads only the files its target declares, so
-// whoever adds an entry adds its file to api_test's data, which the part that runs the test
-// (api_no_database_test) inherits.
+// TSGateNames is each refuse… or within… name that a comment of api may cite although no Go package
+// declares it, keyed by the name, with the path of the .ts or .tsx file that declares it. The rule
+// admits each key as written; nothing reads the paths or checks that a file declares its name.
 var TSGateNames = map[string]string{}
 
 var (

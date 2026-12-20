@@ -521,7 +521,7 @@ type LogPage = { key: string; after: number };
  * and the event's time; and, where the page is full (EVENT_PAGE), the event its next page follows.
  * Dispatch writes that event on the old parent's log at each move of an issue (Dispatch's
  * api/issue_patch.go), and only that write and an issue's creation set a parent
- * (api/issue_route_writer_guard_test.go). A page that the capture lacks, that Dispatch does not
+ * (the code-rule analyzer issuecolumns). A page that the capture lacks, that Dispatch does not
  * answer 200 or that holds no list of events, a child.removed event that names no child, and a
  * full page whose last event is no later than the one it follows, so that its next page would not
  * advance, refuse the case, since the issues that left are then unknown.

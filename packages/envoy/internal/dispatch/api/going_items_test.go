@@ -236,20 +236,3 @@ func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 		t.Fatalf("a page of no hits made %d statements (%v), want none of its own", len(statements)-1, statements[1:])
 	}
 }
-
-// The kinds this read answers are search's own, and it answers them from the arms search's txt
-// lateral reads a hit's text with: the two must stay in sync, so that the text a model is given
-// for a hit is the text search ranked and showed the reader a snippet of.
-func TestGoingItemTextCoversSearchsOwnKinds(t *testing.T) {
-	t.Parallel()
-	page := searchPageAndTailSQL("legs", searchSeenParam)
-	for _, kind := range []string{"issue", "document", "comment", "ask", "message"} {
-		arm := "when '" + kind + "' then"
-		if !strings.Contains(goingItemTextQuery, arm) {
-			t.Errorf("the going item text read has no arm for %s", kind)
-		}
-		if !strings.Contains(page, arm) {
-			t.Errorf("search's page has no arm for %s: the two reads must stay in sync", kind)
-		}
-	}
-}

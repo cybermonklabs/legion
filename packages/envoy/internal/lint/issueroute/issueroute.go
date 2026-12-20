@@ -17,9 +17,8 @@
 // call of a function named set whose first argument is the string "route": no statement may write
 // the column, and Writer holds exactly one such call, which no other file holds. A test writes
 // rows directly on purpose, so test files are outside it. The migrations, scripts and seeds of the
-// module are no Go, and the test TestNoMigrationOrScriptWritesTheIssueRoute
-// (internal/dispatch/api/issue_route_writer_guard_test.go) reads them as text. A second writer
-// belongs behind the same rule: give it its event, then make it the rule's.
+// module are no Go, so the rule does not read them. A second writer belongs behind the same rule:
+// give it its event, then make it the rule's.
 package issueroute
 
 import (

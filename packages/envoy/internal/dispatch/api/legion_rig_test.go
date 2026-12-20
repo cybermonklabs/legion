@@ -30,8 +30,8 @@ const (
 type legionVerdict int
 
 const (
-	// legionTaken is a credential that the checks in front of the handler let through.
-	legionTaken legionVerdict = iota
+	// The zero value is a credential that the checks in front of the handler let through.
+	_ legionVerdict = iota
 	// legionRefusedFirst is a credential that a check in front of the handler refuses for every
 	// write, with a code of its own.
 	legionRefusedFirst
