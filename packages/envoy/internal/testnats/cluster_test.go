@@ -272,8 +272,9 @@ func (d deadlineTB) Deadline() (time.Time, bool) { return d.at, true }
 //
 // No verdict reads how long a call took. A ready cluster can lose its meta leader on a loaded
 // machine and need the passing call asked again, which the body explains beside the until call.
-// The failing call's bound is read from the end its failure names: that end must come before the
-// deadline the call was given, and no earlier than short/2 before it, the earliest the test's
+// The failing call's bound is read from the end its failure names: that end must come no later than
+// the deadline the call was given (testDeadline names that deadline itself where a stall before the
+// wait began has already passed it), and no earlier than short/2 before it, the earliest the test's
 // deadline gives (testDeadline is halfway to the deadline when little is left).
 func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	t.Parallel()
@@ -291,8 +292,8 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	}
 	// Ask the passing call again whenever it fails, as one whose meta leader was lost can, each time
 	// once AwaitReady under the test's own deadline has seen the cluster ready again, until one passes
-	// within the test's give-up (until, bounded by boundOf). An AwaitReady a deadline only seconds
-	// away alone fails never passes, so the row fails at that give-up; being parallel, it fails there alone.
+	// within the test's give-up (until, bounded by boundOf). An AwaitReady that a deadline only seconds
+	// away fails by itself never passes, so the row fails at that give-up; being parallel, it fails there alone.
 	until(t, boundOf(t), "a call on a ready cluster to pass under a deadline a few seconds away", func() (string, bool) {
 		message := await(time.Now().Add(short))
 		if message != "" {
@@ -320,8 +321,10 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	}
 	// Nor an end read from a fixed span shorter than the test's deadline gives: testDeadline is
 	// halfway to the deadline here (little is left), so the end is no earlier than short/2 before
-	// at. A fixed span shorter than short/2 would be named earlier and fail here; one in
-	// [short/2, short) still passes, as it did before, so this bounds only the fixed-span mistake.
+	// at. A fixed span shorter than short/2, read as the wait begins, would be named earlier and
+	// fail here; a stall between at and the wait's start raises the span this still catches, so the
+	// check can miss such a mistake under load but never fails a sound bound. A span in
+	// [short/2, short) passes, as it did before, so this bounds only the fixed-span mistake.
 	if earliest := at.Add(-short / 2); named.Before(earliest) {
 		t.Fatalf("control: the failing wait named its end %s, want one no earlier than %s, which the test's deadline gives", named.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano))
 	}
