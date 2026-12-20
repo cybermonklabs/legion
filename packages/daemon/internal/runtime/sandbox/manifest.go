@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -189,11 +190,21 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
+	proxied := r.proxiesAnyGitHub()
 	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
 	case ExchangeAndBroker:
+		if proxied {
+			return runtimeOwnedComposedExchangeBrokerOrProxy
+		}
 		return runtimeOwnedComposedExchangeOrBroker
 	case ExchangeIdentity:
+		if proxied {
+			return runtimeOwnedComposedExchangeOrProxy
+		}
 		return runtimeOwnedComposedOrExchange
+	}
+	if proxied {
+		return runtimeOwnedComposedOrProxy
 	}
 	return runtimeOwnedOrComposed
 }
@@ -331,6 +342,14 @@ type launch struct {
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
+	// proxied is the GitHub proxy decision (Runtime.proxiesGitHubIn) for the pod this launch
+	// builds, and proxyDefault and proxyPairs the account directory its role is told as
+	// GH_CONFIG_DIR and the renames its forwarder's bundle routes by where its GitHub is behind the
+	// proxy (Runtime.proxyRoute), all decided once in prepare; a launch that keeps a pod reads the
+	// pod's own decision instead (launch.proxiesGitHub).
+	proxied      bool
+	proxyDefault string
+	proxyPairs   []ghrepo.Rename
 	// Zero for Claude Code launches and any launch that trades nothing.
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
@@ -368,6 +387,13 @@ type keptPod struct {
 	// recorded is whether the pod records a checker at all; a pod that records none was built
 	// under no setting, or by a daemon before the record.
 	recorded bool
+	// proxied is the GitHub proxy decision (Runtime.proxiesGitHubIn) read of this pod when the
+	// launch began: the pod's gh volume of the slot projects no hosts directory of its Secret, the
+	// deployment names the slot's secrets, and the pod is enrolled. forwarder is the loopback
+	// address the slot's forwarder listens on there, by the slots the pod was built with
+	// (forwarderAddress).
+	proxied   bool
+	forwarder string
 }
 
 // Records the leak-check manifest digest a pod was built under. A pod's install is made once at
@@ -688,6 +714,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	// A launch carries no shared bearer: its role trades its pod's exchange identity at the secrets
 	// broker, and relaunch supplies the transition token to a launch that keeps a pod without one.
 	l.secrets, l.prompt = secrets, prompt
+	l.proxied = r.proxiesGitHubIn(nil, launcherOf(l.slot()))
+	if l.proxied {
+		l.proxyDefault, l.proxyPairs = r.proxyRoute(spec)
+	}
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
@@ -967,7 +997,10 @@ func kubeletEscape(text string) string {
 // deployment's trusted list in its root (ghconfig.PairsFile, ghconfig.PrepushRepositoriesFile), at
 // the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
 // instead, the pairs file and the list included: a Secret projection with no items would project
-// every key of the Secret, the launcher token among them.
+// every key of the Secret, the launcher token among them. A slot behind the broker's proxy holds no
+// directory (gitHubBundles), and its volume projects the deployment's trusted list alone, which
+// the push step reads at its one fixed path whatever bundle the role's gh reads: a kept pod tells
+// such a slot by its projecting no hosts directory (proxiesGitHubIn).
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
@@ -982,7 +1015,11 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		items := ghItemsOf(l.gitHubDirs[role])
+		if r.proxiesGitHubIn(nil, role) {
+			items = []corev1.KeyToPath{{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}}
+		}
+		if len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,
