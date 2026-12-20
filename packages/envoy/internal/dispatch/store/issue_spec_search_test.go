@@ -507,19 +507,13 @@ func TestAFillBatchLeavesAnIssueAWriterHoldsInItsRetryList(t *testing.T) {
 	}
 }
 
-// coldReadMS is the time of one 8 KiB read on the storage the 5 s rule is measured against: the
-// recipe's storage screen admits a node at 0.687 ms a read or slower.
-const coldReadMS = 0.687
-
-// titleWriteBuffers runs the title write the PATCH makes (api/issue_patch.go) under EXPLAIN
-// (ANALYZE, BUFFERS) and answers the shared buffers its statement touched, read or hit, the index
-// entries it enters included.
-func titleWriteBuffers(t *testing.T, ctx context.Context, store *Store, key, title string) int64 {
+// statementBuffers runs statement under EXPLAIN (ANALYZE, BUFFERS) and answers the shared buffers
+// it touched, read or hit.
+func statementBuffers(t *testing.T, ctx context.Context, store *Store, statement string, args ...any) int64 {
 	t.Helper()
 	var raw []byte
-	if err := store.Pool.QueryRow(ctx, `explain (analyze, buffers, format json)
-		update issues set title = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1`, key, title).Scan(&raw); err != nil {
-		t.Fatalf("explain the title write of %s: %v", key, err)
+	if err := store.Pool.QueryRow(ctx, `explain (analyze, buffers, format json) `+statement, args...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
 	}
 	var plans []struct {
 		Plan struct {
@@ -528,9 +522,50 @@ func titleWriteBuffers(t *testing.T, ctx context.Context, store *Store, key, tit
 		} `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("read the plan of the title write: %v (%d plans)", err, len(plans))
+		t.Fatalf("read the plan of %s: %v (%d plans)", statement, err, len(plans))
 	}
 	return plans[0].Plan.Hit + plans[0].Plan.Read
+}
+
+// A fill batch costs each of its candidates by the stored size of its newest spec version's vector,
+// read from the TOAST pointer: the candidates of issues whose specs hold 10,000 words touch no more
+// buffers than those of issues with a one-word spec. A lexeme count reads every TOAST page of every
+// candidate's vector, thousands of cold reads for a batch that writes a few issues.
+func TestAFillBatchCostsItsCandidatesWithoutReadingTheirSpecVectors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	var large strings.Builder
+	for i := range 10000 {
+		fmt.Fprintf(&large, "w%dx ", i)
+	}
+	var small, wide []string
+	for i := 1; i <= 4; i++ {
+		small = append(small, seedSpecIssue(t, ctx, store, i, fmt.Sprintf("Plan %d", i), "zebrafish"))
+		wide = append(wide, seedSpecIssue(t, ctx, store, i+4, fmt.Sprintf("Plan %d", i+4), large.String()))
+	}
+	var last string
+	if err := store.Pool.QueryRow(ctx, `select max(key) from issues`).Scan(&last); err != nil {
+		t.Fatalf("read the last key: %v", err)
+	}
+	smallBuffers := statementBuffers(t, ctx, store, issueSpecFillCandidates, small, last, issueSpecSearchCandidates)
+	wideBuffers := statementBuffers(t, ctx, store, issueSpecFillCandidates, wide, last, issueSpecSearchCandidates)
+	if wideBuffers > smallBuffers+8 {
+		t.Errorf("the fill's candidates of 4 issues with 10,000-word specs touched %d buffers, of 4 with one-word specs %d; want no more than a few index pages apart",
+			wideBuffers, smallBuffers)
+	}
+}
+
+// coldReadMS is the time of one 8 KiB read on the storage the 5 s rule is measured against: the
+// recipe's storage screen admits a node at 0.687 ms a read or slower.
+const coldReadMS = 0.687
+
+// titleWriteBuffers answers the shared buffers the title write the PATCH makes
+// (api/issue_patch.go) touched, the index entries it enters included.
+func titleWriteBuffers(t *testing.T, ctx context.Context, store *Store, key, title string) int64 {
+	t.Helper()
+	return statementBuffers(t, ctx, store,
+		`update issues set title = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1`, key, title)
 }
 
 // The title write of an issue whose spec holds 15,000 words, once the cutover is set and the row
