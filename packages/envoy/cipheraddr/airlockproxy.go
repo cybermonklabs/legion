@@ -9,9 +9,10 @@ import (
 // AirlockProxyUser is the user name of the proxy credential in the airlock proxy URL: the URL
 // `agent-secrets NAME -- command` puts in the command's HTTPS_PROXY and https_proxy when the
 // broker holds NAME's value back (cmd/cipher's airlock.go), with the grant's proxy password beside
-// this name. The proxy reads the password alone and leaves the user part unread
-// (proxy.proxyPassword), so it is a fixed word that says which program built the URL rather than
-// the secret's name: a name in a proxy URL reaches a proxy log and a client's own error text.
+// this name. The proxy authenticates the call by the password alone, and reads the user only for
+// the caller its lines name (AirlockProxyCaller, the proxy's proxyCredential), so it is a fixed
+// word, or that word and a caller, that says which program built the URL rather than the secret's
+// name: a name in a proxy URL reaches a proxy log and a client's own error text.
 const AirlockProxyUser = "agent-secrets"
 
 // PlaceholderPrefix opens every placeholder the broker hands a command in place of a value its
