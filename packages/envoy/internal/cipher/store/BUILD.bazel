@@ -39,13 +39,14 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # keep
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
+        "earlier_texts_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -135,6 +136,10 @@ type bootConfig struct {
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, under the
+	// test hooks, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
@@ -364,6 +369,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.
@@ -441,6 +450,9 @@ type bootConfig struct {
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
 	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
 	Writing writingSettings
+	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
+	// for none, and otherwise the login its migrations run as.
+	ClickHouse telemetry.Config
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),

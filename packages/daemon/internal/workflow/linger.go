@@ -123,7 +123,23 @@ import (
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
+//
+// Last, once every write above is made, the leave drops in tx each read of the
+// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// ancestor's approval request where no step of it waits on that request any more, which a root's
+// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
+// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
+// which asks the same question before and after its call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+		return err
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key)
+}
+
+// leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -377,7 +393,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
 	// leave) and may close the ones above it on the way. The same departure may be the last one an
 	// ancestor held before its retro waited for, a parent whose last step is not the owner's
-	// acceptance (record.HoldForChildren): the fact's settle starts its retro (releaseHeldParents),
+	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
+	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
 	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
 	// request of its set holds in merging waits for that pull request, which no departure moves
 	// (closeMerged).
@@ -408,6 +425,78 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
+}
+
+// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
+// the issue as the leave left it: each read of its checks where nothing reads them
+// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
+// since a deleted row's call already on the wire would go on, and its lane would log the row as one
+// another lane finished: such a row ends at its own run, whose executor asks the same question.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if !used {
+		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
+}
+
+// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
+// store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
+}
+
+// dropUnwaitedBasisSeeds deletes each read of an ancestor's approval request of key that waits to
+// run where no step of key waits on that request at the seed's registration and generation in a
+// step the deployment gates, the one fence the read's fact applies under (pendingBasisRead). It
+// stops at the first seed a step still waits on, at a row it cannot decode, and where the store
+// refuses a delete: the seed's executor asks the same question of any row behind it.
+func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindPendingBasisSeed)
+		if err != nil || !found {
+			return err
+		}
+		payload, err := record.DecodeOutboxPayload(row)
+		seed, ok := payload.(record.PendingBasisSeed)
+		if err != nil || !ok {
+			return nil
+		}
+		waits, err := PendingBasisSeedWaits(ctx, e.store, tx, key, seed)
+		if err != nil {
+			return err
+		}
+		if waits && e.gatesStep(seed.Step.OrSpec()) {
+			return nil
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the pending-basis seed no step waits on",
+			"issue", key, "row", row.ID, "step", seed.Step, "ask", seed.Ask)
+	}
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done

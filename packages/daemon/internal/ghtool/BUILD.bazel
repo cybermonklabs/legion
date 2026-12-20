@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "ghtool_test",
+    timeout = "long",  # no passing run in CI 2026-12-13 to 18: main's timeout kept, which its 900 s deadline sets
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",
@@ -51,7 +52,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/programbound",

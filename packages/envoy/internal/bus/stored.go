@@ -138,11 +138,12 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 // has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
-// was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
-// than holding its caller to ctx's end. Its one wait for the connection is RequestOnConnection's
-// (connForRequest), so a caller holding the role's guard, which marks ctx so (WithLockHeld), hears
-// the loss at once, unsent, while the connection is down, and waits for it with the guard let go
-// (Reconnected). The listener bounds this read by roleKeepDrainWindow, one KeptRoleClaimWindow.
+// was lost with its connection fails at nats.go's report of the drop with
+// ErrRequestLostWithConnection rather than holding its caller to ctx's end. Its one wait for the
+// connection is RequestOnConnection's (connForRequest), so a caller holding the role's guard,
+// which marks ctx so (WithLockHeld), hears the loss at once, unsent, while the connection is down,
+// and waits for it with the guard let go (Reconnected). The listener bounds this read by
+// roleKeepDrainWindow, one KeptRoleClaimWindow.
 func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
@@ -514,12 +515,14 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 }
 
 // watchUnowned is the watch of a request on conn, a connection no client owns
-// (RequestConfirmedOnConn): conn's life (lifeOf), taken before its reconnect count is read, as
-// watchConnection takes them, with no client and no client's connection events. Both reads wait
-// for nats.go's connection lock, so its caller makes them within ctx (readWithin).
+// (RequestConfirmedOnConn): its reconnect count, then conn's life once the drain has taken every
+// report nats.go sent before that read (lifeOf, connLife.settled), as watchConnection takes them,
+// with no client and no client's connection events. Both reads wait for nats.go's connection lock,
+// so its caller makes them within ctx (readWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
-	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
-	watch.reconnects = conn.Stats().Reconnects
+	life := lifeOf(conn)
+	watch := connWatch{conn: conn, reconnects: conn.Stats().Reconnects}
+	watch.life = life.settled()
 	return watch
 }
 

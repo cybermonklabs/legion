@@ -3,6 +3,7 @@ package api
 import (
 	"go/ast"
 	"go/constant"
+	"go/importer"
 	"go/token"
 	"go/types"
 	"os"
@@ -12,10 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
 // The packages that say what register_plan and stop_task answer of their own: this one, whose
@@ -29,6 +29,7 @@ const (
 	planRouteFile     = "plan.go"
 	planRouteWorkflow = "../workflow"
 	planRouteIntake   = "../intake"
+	planRoutePackage  = "github.com/sjawhar/legion/daemon/internal/api"
 )
 
 // historyEntry opens an entry of version.go's contract history: `// <n>: ` at the start of a
@@ -100,29 +101,40 @@ type censusFunc struct {
 	info *types.Info
 }
 
-// loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
-// go command it runs works in the checkout's directory of this package (testcheckout): under
-// Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
-// refuses.
+// loadCodeCensus type-checks this package, the workflow and intake from their non-test source,
+// together (testtypes.CheckPackages), so a call from plan.go into the workflow names the
+// workflow's own declaration, against the compiled types of everything else the three import
+// (testtypes.CompiledDependenciesOf: the target's go_export_data under Bazel, the go command under
+// go test). The workflow core's adapter (corerun/workflowcore) is checked from source too, and
+// not walked: this package hands its intake.Handler to intake's types, and its compiled types
+// would name the compiled intake, which is not the checked one.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
-	config := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  testcheckout.Dir(t),
-	}
-	pkgs, err := packages.Load(config, ".", planRouteWorkflow, planRouteIntake)
+	const workflowPackage, intakePackage = "github.com/sjawhar/legion/daemon/internal/workflow", "github.com/sjawhar/legion/daemon/internal/intake"
+	const adapterPackage = "github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	compiled, err := testtypes.CompiledDependenciesOf(planRoutePackage, workflowPackage, intakePackage, adapterPackage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if packages.PrintErrors(pkgs) > 0 {
-		t.Fatal("the census could not type-check the source it reads")
+	fset := token.NewFileSet()
+	pkgs, err := testtypes.CheckPackages(fset, importer.ForCompiler(fset, "gc", compiled), []testtypes.Source{
+		{Path: planRoutePackage, Dir: "."},
+		{Path: workflowPackage, Dir: planRouteWorkflow},
+		{Path: intakePackage, Dir: planRouteIntake},
+		{Path: adapterPackage, Dir: "../corerun/workflowcore"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("the census could not type-check the source it reads: %v", err)
 	}
-	census := codeCensus{funcs: map[*types.Func]censusFunc{}}
+	census := codeCensus{fset: fset, funcs: map[*types.Func]censusFunc{}}
 	read := map[string]int{}
 	for _, pkg := range pkgs {
-		census.fset = pkg.Fset
-		for _, file := range pkg.Syntax {
-			if pkg.Name == "api" && filepath.Base(pkg.Fset.Position(file.Pos()).Filename) != planRouteFile {
+		name := pkg.Types.Name()
+		if pkg.Types.Path() == adapterPackage {
+			continue
+		}
+		for _, file := range pkg.Files {
+			if name == "api" && filepath.Base(fset.Position(file.Pos()).Filename) != planRouteFile {
 				continue
 			}
 			for _, decl := range file.Decls {
@@ -130,12 +142,12 @@ func loadCodeCensus(t *testing.T) codeCensus {
 				if !ok || fn.Body == nil {
 					continue
 				}
-				object, ok := pkg.TypesInfo.Defs[fn.Name].(*types.Func)
+				object, ok := pkg.Info.Defs[fn.Name].(*types.Func)
 				if !ok {
-					t.Fatalf("%s: %s declares no function the type checker knows", pkg.Fset.Position(fn.Pos()), fn.Name.Name)
+					t.Fatalf("%s: %s declares no function the type checker knows", fset.Position(fn.Pos()), fn.Name.Name)
 				}
-				census.funcs[object] = censusFunc{decl: fn, info: pkg.TypesInfo}
-				read[pkg.Name]++
+				census.funcs[object] = censusFunc{decl: fn, info: pkg.Info}
+				read[name]++
 			}
 		}
 	}

@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -488,7 +490,9 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // is testSigningKey and the session store holds every session at generation 0 (currentSessions)
 // unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
 // case that gives no document service (built.Docs) gets one over the router's store, event broker,
-// identity and server URL, which is shut down once t ends.
+// identity and server URL, which is shut down once t ends. The identity and the router share one
+// identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
@@ -500,7 +504,10 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}
 	}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -583,11 +590,20 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
 	flow := signInFlow(boot)
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -885,9 +901,9 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
 	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, carrying the delivery-rank revision
-	// STRAY holds, and the server's record of it, naming no previous owner and the operator as the
-	// owner it left.
+	// change owner on STRAY, by the fallback's system actor, carrying STRAY's visibility and the
+	// delivery-rank revision STRAY holds, and the server's record of it, naming no previous owner
+	// and the operator as the owner it left.
 	var appended, records int
 	var revision int64
 	var actor, payload, recordOwner string
@@ -901,7 +917,7 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	`).Scan(&appended, &actor, &payload, &records, &recordOwner, &revision); err != nil {
 		t.Fatalf("read STRAY's access events: %v", err)
 	}
-	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
+	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "visibility": "public", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
 		actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" || payload != want || recordOwner != "|operator@example.com" {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",

@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -925,14 +926,14 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockMigrations), so no connection the pool can give carries the
+// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockMigrations' FreeSessionLockThenReset call (give
+// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
 // and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
@@ -1142,9 +1143,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			movePastEveryPause(t, fake)
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE %s) after %d attempts: the alter was not bounded", err, waited, pgerrcode.LockNotAvailable, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
@@ -2016,9 +2016,9 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 				}
 				return
 			}
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming asks_approval_kind_check", err)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming asks_approval_kind_check", err, pgerrcode.CheckViolation)
 			}
 		})
 	}

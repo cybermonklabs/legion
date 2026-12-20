@@ -13,10 +13,16 @@ import (
 
 const Image = "docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
 
+// Instructions is the Build Jobs recipe of tests/models/README.md on one line. It renders the
+// manifest to a file before kubectl starts, because a pipe would start kubectl even when job
+// refuses its labels.
 func Instructions(model, depth string) string {
 	return "exhaustive runs TLC on a Java runtime only in CI or in a build Job: " +
+		`( manifest=$(mktemp "${TMPDIR:-/tmp}/model-job.XXXXXX") && trap 'rm -f -- "$manifest"' EXIT && ` +
 		"go -C tools run ./models/cmd/models job " + model + " --depth " + depth + " --stage exhaustive --image " + Image +
-		` | kubectl -n <the build namespace> create -f - (see "Build Jobs" in tests/models/README.md for placement options)`
+		" --label 'owner=<owner>' --label 'project=<project>'" +
+		` > "$manifest" && kubectl -n '<the build namespace>' create -f "$manifest" )` +
+		` (see "Build Jobs" in tests/models/README.md for placement options)`
 }
 
 type Options struct {
@@ -38,7 +44,8 @@ exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`
 
 type object = map[string]any
 
-// Manifest returns a batch/v1 Job. The caller has validated the model and depth.
+// Manifest returns a batch/v1 Job with o.Labels on its metadata and pod template.
+// The caller has validated the model, depth, owner and project.
 func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 	seconds, remainder := new(big.Int), new(big.Int)
 	seconds.QuoRem(budget, big.NewInt(int64(time.Second)), remainder)
@@ -70,7 +77,7 @@ func Manifest(model manifest.Model, budget *big.Int, o Options) map[string]any {
 	labels := map[string]string{"app.kubernetes.io/name": "formal-model"}
 	maps.Copy(labels, o.Labels)
 	return object{
-		"apiVersion": "batch/v1", "kind": "Job", "metadata": object{"generateName": "model-" + model.ID[:min(len(model.ID), 45)] + "-"},
+		"apiVersion": "batch/v1", "kind": "Job", "metadata": object{"generateName": "model-" + model.ID[:min(len(model.ID), 45)] + "-", "labels": labels},
 		"spec": object{"backoffLimit": 0, "activeDeadlineSeconds": deadline, "ttlSecondsAfterFinished": 86400,
 			"template": object{"metadata": object{"labels": labels}, "spec": pod}},
 	}

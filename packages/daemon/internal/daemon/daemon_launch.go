@@ -262,15 +262,15 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // worker_backends puts on Claude Code that is none of Legion's, the one case where a role of the
 // plan, which runs on Oh My Pi, changes the answer, and it reads it under ctx, the context of the
 // call that asks, so each reader asks this only of a claim the cheap terms of the stale-plugin rule
-// find stale (supervise.StaleRefusesCalls, staleForTheLane). A caller that holds a transaction of
-// the store hands in backends that read through it (stateNoPluginInstall): the pool refuses such a
-// caller a second connection (poolguard.ErrNestedAcquire).
+// find stale (supervise.RelaunchReplacesStalePlugin, staleForTheLane). A caller that holds a
+// transaction of the store hands in backends that read through it (stateNoPluginInstall): the
+// pool refuses such a caller a second connection (poolguard.ErrNestedAcquire).
 //
 // A read of the issue's plan that fails is the error, and the answer beside it says nothing of
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs
 // the error once, or returns it, and decides nothing on it — no call refused, no relaunch posted,
 // no registration charged, no count made — and asks again at its next call or pass
-// (staleForTheLane, supervise.StaleRefusesCalls, supervise's staleRegistration).
+// (staleForTheLane, supervise.RelaunchReplacesStalePlugin, supervise's staleRegistration).
 func noPluginInstall(ctx context.Context, cfg config.Config, backends roleBackend, c supervise.Claim) (bool, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return false, nil
@@ -329,6 +329,21 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
+}
+
+// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
+// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
+// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
+// under it the boot queues no row for the mark, no launch tells of one, no runner of the
+// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
+// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
+// this one rule, as the idle release reads idleRelease, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
 }
 
 // adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)

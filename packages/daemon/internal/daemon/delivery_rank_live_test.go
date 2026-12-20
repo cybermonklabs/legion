@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -232,6 +233,9 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
+	// The daemon's read-only bearer, which Dispatch's whole read presents (rankProject.stateProxy),
+	// as a deployment's daemon serves its state to the state_token_file bearer.
+	cfg.StateTokenFile = writeSecret(t, "state-token", "rank-state-"+randomSuffix(t)+randomSuffix(t))
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +722,7 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 func (p *deliveryRankProof) orderHolders() {
 	board := p.board()
 	r := board.project("A", 2)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
 	h := r.putHolder("H: prerequisite holding a slot")

@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -92,7 +93,6 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
-	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
@@ -124,6 +124,7 @@ type Runtime struct {
 	bootTimeout             time.Duration
 	registrationIntervals   int
 	busyBackoff             time.Duration
+	markRowBound            time.Duration
 	provisionBound          time.Duration
 	launchBound             time.Duration
 	terminationGrace        time.Duration
@@ -133,6 +134,7 @@ type Runtime struct {
 	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	gitHubRoute             func(repo ghrepo.Repository) (string, []ghrepo.Rename)
 	store                   Store
 	conns                   runtime.Conns
 	launchers               *launchers
@@ -153,6 +155,12 @@ type Runtime struct {
 	// keptVolumeBound is how long a launch gives a pod with a kept volume to start where the boot
 	// timeout is shorter (startBound): keptVolumeAttachWait, which a test sets short.
 	keptVolumeBound time.Duration
+	// cacheStartBound is how long a launch's wait gives a repository cache that its pod's fill can
+	// only be waiting for to leave starting (cacheWontServe): workspace.CacheStartTimeout, which a
+	// test sets short.
+	cacheStartBound time.Duration
+	// renames is Options.RepositoryRenames.
+	renames ghrepo.Renames
 	// clock is what the runtime's polled waits run on: each await's budget and recheck (every wait
 	// of the probe, a role launcher's, a pod's end, a new pod's, a Sandbox's deletion and a
 	// repository cache's Service), the deadlines awaitRoleLauncher, ensureSandbox and
@@ -203,6 +211,13 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
+	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
+	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// launchAfterTemplate and launchBeforeRunning are Options.LaunchAfterTemplate and
+	// LaunchBeforeRunning: the live proof's holds of a launch at either side of its mark's
+	// passes, nil in production.
+	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every
 	// input of a shape — the image, the kind's reservation, the operator's volumes and mounts, the
@@ -295,6 +310,10 @@ type Runtime struct {
 	// its record would read the same before a strand and after its unstrand; a write for another
 	// issue's name costs a read of this one an Uncertain, answered again a tick later.
 	strandedGen uint64
+	// lostCreates names each Sandbox a read by its name found after a create whose answer was lost
+	// (foundCreated), until the launch's try takes it (takeLostCreate). Written and read under mu,
+	// under the pod's launch turn.
+	lostCreates map[string]bool
 	// intendedEnds is, by pod uid, the act of the daemon's own that is about to end that pod
 	// (meanToEndPod), written before the Sandbox patch or delete that carries it out. endReadings
 	// is, by pod uid, what the daemon read about the cause of a pod's end (captureEndReading),
@@ -329,6 +348,16 @@ type Runtime struct {
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
 	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
+	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
+	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
+	// It is the fencing counter every write of the project controller pod's gateway-class mark
+	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
+	// earlier boot. Zero means unset; a controller launch, and a write of the controller's mark,
+	// fails until a positive id is set.
+	gatewayClassBoot atomic.Int64
+	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
+	// one New builds, markClient): each sent once, its answer returned to the writer.
+	marks rest.Interface
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -342,6 +371,9 @@ func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
 	c, err := clients(rc)
 	if err != nil {
 		return nil, err
+	}
+	if r.marks == nil {
+		r.marks = c.marks
 	}
 	if err := r.start(ctx, c); err != nil {
 		return nil, err
@@ -379,6 +411,8 @@ func checkSupervision(opts Options) error {
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
 		return refuse("no github directories function for the pods' gh directories")
+	case opts.AgentSecrets != nil && len(opts.AgentSecrets.GitHub) > 0 && opts.GitHubRoute == nil:
+		return refuse("no github route function for the forwarders' gh bundles")
 	case opts.Store == nil:
 		return refuse("no store")
 	case opts.Conns == nil:
@@ -455,11 +489,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("the busy backoff %s is not positive", opts.BusyBackoff)
 	case opts.GitHubRefreshInterval < 0:
 		return refuse("the GitHub refresh interval %s is negative", opts.GitHubRefreshInterval)
-	case (opts.DispatchURL == "") != (opts.Dispatch.Bearer == "" && !opts.Dispatch.Broker):
-		return refuse("the Dispatch URL and its credential are configured together (URL %q, Dispatch.Bearer given: %t, Dispatch.Broker: %t)",
-			opts.DispatchURL, opts.Dispatch.Bearer != "", opts.Dispatch.Broker)
-	case opts.Dispatch.Bearer != "" && opts.Dispatch.Broker:
-		return refuse("Dispatch.Bearer is given beside Dispatch.Broker: a launch's Dispatch credential is the shared bearer or its role's own trade at the secrets broker, never both")
+	case (opts.DispatchURL == "") != !opts.Dispatch.Broker:
+		return refuse("the Dispatch URL and Dispatch.Broker are configured together (URL %q, Dispatch.Broker: %t): a launch's Dispatch credential is its role's own trade at the secrets broker",
+			opts.DispatchURL, opts.Dispatch.Broker)
 	case opts.Dispatch.Transition != "" && !opts.Dispatch.Broker:
 		return refuse("Dispatch.Transition is given without Dispatch.Broker: it is the shared token a launch into a pod built before the broker carries, which only Dispatch.Broker hands out")
 	case opts.Dispatch.Broker && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
@@ -468,14 +500,6 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
-	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
-		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
-	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
-		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
-	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
-		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
-	case opts.ControllerOnlyExchange && opts.ListenerBroker:
-		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -528,7 +552,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -567,22 +591,23 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
-		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
-		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
+		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
+		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
-		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		gitHubDirs: opts.GitHubDirs, gitHubRoute: opts.GitHubRoute,
+		store: opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},

@@ -1570,8 +1570,9 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 // workflow applies to the pull request it records there; a push to a branch of any other shape
 // decodes to the BasePush that says a pull request's base may have moved, since that is the shape
 // of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
-// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
-// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
+// GitHub's deletion of an issue's branch, a push whose after is GitHub's zero commit (commitid.Zero:
+// 40 zeros, or 64 in a SHA-256 repository), names no head and decodes to no fact; the deletion of
+// a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1595,8 +1596,11 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 		{ref: "refs/heads/bot/LEGION-208", base: "bot/LEGION-208"},
 		{ref: "refs/tags/legion/LEGION-208"},
 		{ref: "refs/heads/"},
-		{ref: "refs/heads/legion/LEGION-208", after: record.NoCommit},
-		{ref: "refs/heads/main", after: record.NoCommit, base: "main"},
+		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 40)},
+		{ref: "refs/heads/main", after: strings.Repeat("0", 40), base: "main"},
+		// A SHA-256 repository's zero commit is 64 zeros, and its deletion is no fact either.
+		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 64)},
+		{ref: "refs/heads/main", after: strings.Repeat("0", 64), base: "main"},
 	} {
 		t.Run(strings.TrimSpace(tc.ref+" "+tc.after), func(t *testing.T) {
 			data := bytes.ReplaceAll(captured, []byte("refs/heads/legion/LEGION-208"), []byte(tc.ref))
@@ -2507,86 +2511,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	}
 	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
 	if got, err := resolveReviewPermission(context.Background(), answering(true, nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
-		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-	}
-}
-
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody) before resolveReviewPermission reads its author's permission, since a
-// restored body carries the Legion footer the workflow needs. It is read only for a review the
-// normalizer capped, with an id and an author; a review with no id keeps its capped body and
-// BodyTruncated true, and a failed read naks the delivery the same way a failed permission read
-// does.
-func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
-	t.Parallel()
-	truncated := PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, State: "approved", Author: "legion-reviewer[bot]",
-		Body: "a capped body", BodyTruncated: true}
-	var asked []PullRequestReview
-	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
-				asked = append(asked, review)
-				return body, err
-			}}
-	}
-	t.Run("a truncated review is replaced with the answer and BodyTruncated is cleared", func(t *testing.T) {
-		asked = nil
-		got, err := resolveReviewBody(context.Background(), answering("the full body with a footer", nil), truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "the full body with a footer" || resolved.BodyTruncated {
-			t.Fatalf("the review = %#v, want the restored body with BodyTruncated cleared", got)
-		}
-		if len(asked) != 1 {
-			t.Fatalf("GitHub was asked %d times, want once", len(asked))
-		}
-	})
-	t.Run("a review with no id is not looked up", func(t *testing.T) {
-		asked = nil
-		noID := truncated
-		noID.ID = 0
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), noID)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated || len(asked) != 0 {
-			t.Fatalf("a review with no id = %#v, asked %v; want its capped body kept and no call made", got, asked)
-		}
-	})
-	t.Run("a review that was not truncated is not looked up", func(t *testing.T) {
-		asked = nil
-		full := truncated
-		full.BodyTruncated = false
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), full)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || len(asked) != 0 {
-			t.Fatalf("an untruncated review = %#v, asked %v; want it unchanged and no call made", got, asked)
-		}
-	})
-	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec")}, truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated {
-			t.Fatalf("with no reader = %#v, want the capped body kept", got)
-		}
-	})
-	t.Run("a failed read naks the delivery", func(t *testing.T) {
-		if _, err := resolveReviewBody(context.Background(), answering("", errors.New("GitHub answered 502")), truncated); err == nil {
-			t.Fatal("a failed body read resolved; want the error, so the delivery is retried")
-		}
-	})
-	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
-	if got, err := resolveReviewBody(context.Background(), answering("ignored", nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
 		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
 	}
 }

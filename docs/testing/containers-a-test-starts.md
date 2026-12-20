@@ -17,10 +17,17 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
   The daemon's NATS fixture (`packages/daemon/internal/testnats`) takes its pool from the target's `nats_jetstream` service, a `rules_itest` service that runs the nats-server release Bazel declares and needs no Docker; only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
+  The event store's fixture (`packages/envoy/internal/dispatch/telemetry/telemetrytest`) does the same for the self-starting test binaries of `cmd/dispatch` and `cmd/listener`: one helper process per test binary, `packages/envoy/internal/eventstoreimage`, which the target holds in its `data` and names in `TELEMETRY_STORE_IMAGE_HELPER`, runs the store's ClickHouse, NATS server and reader and the Postgres Dispatch boots on (`telemetrytest.DispatchDatabaseURL`), and removes them when the test binary ends.
+  Both helper commands serve one lifecycle, `packages/envoy/internal/containerhelper`.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
   `scripts/e2e/docs/overview.md` lists each proof's container limits.
+
+- A Postgres container gets a 1 GiB `/dev/shm`, as CI's Postgres services have (`.github/scripts/postgres-service-settings.sh`): `--shm-size 1g` on `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in compose, or an `emptyDir` with `medium: Memory` mounted at `/dev/shm` in a pod.
+  The server keeps its dynamic shared memory there (`dynamic_shared_memory_type = posix`, the default), and docker's default 64 MiB fills in a test run: a statement then fails with "could not resize shared memory segment … No space left on device", a backend can then crash, and the whole server restarts and answers 57P03 while it recovers.
+  Docker sets `/dev/shm` only when it creates a container, so a script that reuses one refuses one with less.
+  A server started with `dynamic_shared_memory_type = mmap`, as `legion-testpg` and `//bazel/postgres:server` start theirs, keeps that memory in its data directory and needs none.
 
 - Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
   declare a `VOLUME` that a plain `docker rm -f` leaves on the host.

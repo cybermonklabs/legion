@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -61,6 +62,15 @@ type rankProxy struct {
 	next     *rankGate
 	refuse   bool
 	rank     []rankExchange
+}
+
+// dispatchProxy is newRankProxy in front of the board's Dispatch, which then takes the DPoP proofs
+// a daemon on dispatch_token_broker behind it signs for the proxy's URL
+// (scratchDispatch.acceptProofsAt).
+func (b *rankBoardRig) dispatchProxy(decorate func(*http.Request)) *rankProxy {
+	proxy := newRankProxy(b.t, b.server.base, decorate)
+	b.server.acceptProofsAt(proxy.url)
+	return proxy
 }
 
 // rankUpstream is the context key of the upstream the proxy chose for one request.
@@ -232,7 +242,7 @@ func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchan
 func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *rankProxy) {
 	board := p.board()
 	a, b := board.project("A", cap), board.project("B", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	return a, b, proxy
 }
@@ -321,9 +331,7 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 }
 
 // dispatchWithoutRankRevisions is main at 7a913c8d (#8570), the last main this change merged whose
-// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch. It must hold #8570's edit
-// of migration 20261105121325_text_trees, since a Dispatch built before that edit refuses the
-// database this change's Dispatch created ("migrations refused, none applied").
+// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch.
 const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence: the
@@ -331,9 +339,9 @@ const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 // reads again.
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
-	board := p.board()
+	board := p.boardOverBase()
 	a := board.project("A", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")
@@ -399,7 +407,7 @@ func (p *deliveryRankProof) legacyDuringRead() {
 func (p *deliveryRankProof) ancestorDuringRead() {
 	board := p.board()
 	a, foreign := board.project("A", 1), board.project("Q", 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	holder := a.putWorkerHolder("Slot holder")

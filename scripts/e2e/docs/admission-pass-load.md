@@ -34,7 +34,7 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
   Each of the 300 seeded roots of the line has a `blocked_by` link to a running issue that no step finishes, and every event of such a root keeps that link, so only the roots a step mints compete for the free slots; the first boot's settle fails the run unless the state route's free count (`cap - inUse + p0`) equals the seed's.
   The blocked roots stay in the line, so every pass still reads and judges all 300, and the `c-same-decisions` dump holds them, identical on both arms.
   Every seeded slot holder is in a phase that keeps its slot without a review binding, so the boot gives none back.
-  After the records, the seed writer writes the `step_starts` row of each run in progress with the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), in one transaction on the direct connection, as a production daemon holds those rows; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
+  The seed writes each issue past `admitted` where it stands with `recordtest.SeedAt`, the `step_starts` row of each run in progress among it, as a production daemon holds those rows, so the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), which the seed writer runs after the records in one transaction on the direct connection, opens none; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
   It then applies the cutover merger repair once, the real fact under its one event id `cutover-merger-repair:ACME`, as a production daemon's `processed_events` already holds it; each boot fails the run when its repair line shows the repair ran rather than being taken as a duplicate (`… the repair ran at an earlier boot`).
   Every other boot step up to the consumers' start runs at every boot, as in production, so a delay at which one of them overruns its bound is `not-run`, with that step's error as the reason.
 
@@ -221,6 +221,8 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 `scripts/e2e/admission-pass-load.yaml` is the Job, in the form of `packages/envoy/internal/dispatch/legion/legionbench/r8.yaml`: gVisor, the worker image by digest, the pool's Spot class, 8 CPUs and 32 GiB requested and limited.
 Its opening comment lists the inputs it renders and the command that renders it; the build farm's label domain and bucket are inputs this file does not name.
+The renderer requires `OWNER`, the login of the person responsible for the run, and `PROJECT`, or `LEGION_PROJECT` when `PROJECT` is empty.
+It checks both against `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$` before emitting a manifest and writes them on the Job and its pod template.
 
 From an issue pod, follow the deployment's heavy-work page for a Job in `builds`:
 

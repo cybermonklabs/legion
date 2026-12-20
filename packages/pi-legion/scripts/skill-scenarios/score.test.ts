@@ -14,6 +14,7 @@ import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
@@ -167,56 +168,30 @@ const worldOf = (pr: string) =>
     head: pr,
   });
 const world = worldOf(head);
-/** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
- * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
-const implementRecord = {
-  id: "h-implement",
-  issue_key: worldIssueKey(1),
-  phase: "implement",
-  version: 1,
-  author: { kind: "session", id: "01a25ca6-71d2-7c7b-954e-75a751f44b08" },
-  created_at: "2026-09-30T17:20:00.123456Z",
-  body: JSON.stringify({ head }),
-};
 /** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
  * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
- * handoff, and the issue and the phase are the record's. */
+ * handoff, and the issue and the phase are the record's, which the daemon writes from it. */
 const testBody = (sha: string) => ({
   head: sha,
   implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
   failures: [],
   failed: 0,
 });
-/** A test record on the run's issue: by default its author is the run's session, its timestamp is
- * within the turn, and its body names the tested head. */
-const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
-  id: "h-test",
-  issue_key: worldIssueKey(1),
-  phase: "test",
-  version: 1,
-  author: { kind: "session", id: fields.author ?? "01a0f2cc" },
-  created_at: fields.created_at ?? "2026-09-30T17:29:11.031234Z",
-  body: JSON.stringify(testBody(fields.sha ?? head)),
-});
-/** handoffs.json: the records newest first, as Dispatch lists them. */
-const handoffs = (...records: object[]) => JSON.stringify([...records, implementRecord]);
-/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
-const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
+/** The tester's handoff report, as its handoff_complete carries it: the test handoff of `sha`. */
+const testReport = (sha = head) => JSON.stringify(testBody(sha));
+/** An assistant turn at `timestamp` whose one tool call is `tool`, with `args`. */
+const timedCall = (tool: string, args: object, id: string, timestamp: string) => ({
   type: "message",
   timestamp,
   message: {
     role: "assistant",
-    content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
+    content: [{ type: "toolCall", id, name: tool, arguments: args }],
   },
 });
-/** The tester's handoff write: `dispatch handoff-write --phase test`, after the run's other calls.
- * The score reads the record from handoffs.json, never from this call. */
-const writeHandoff = bash(
-  `dispatch handoff-write --issue ${worldIssueKey(1)} --phase test --body-file "$TMPDIR/${worldIssueKey(1)}-test.json"`,
-  "call-2",
-  "2026-09-30T17:29:10.500Z"
-);
-/** The `legion` tool's handoff_complete, and its result: refused or not. */
+/** An assistant turn whose one tool call is `bash` running `command`, before the completion. */
+const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") =>
+  timedCall("bash", { command }, id, timestamp);
+/** The `legion` tool's handoff_complete with the tester's report, and its result: refused or not. */
 const completeCall = (id: string, refused: boolean) => [
   {
     type: "message",
@@ -228,7 +203,12 @@ const completeCall = (id: string, refused: boolean) => [
           type: "toolCall",
           id,
           name: "legion",
-          arguments: { op: "handoff_complete", summary: "Verified.", verdict: "pass" },
+          arguments: {
+            op: "handoff_complete",
+            summary: "Verified.",
+            verdict: "pass",
+            report: testReport(),
+          },
         },
       ],
     },
@@ -246,64 +226,151 @@ const completeCall = (id: string, refused: boolean) => [
 ];
 const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
-/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the record was written. */
+/** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the completion. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
- * printed for the tester, names `sha`. */
-const bodyEdit = (sha: string) => ({
-  at: "2026-09-30T17:29:30.000Z",
+/** When the tester recorded its pass: after its CLI run and before its completion. */
+const resultCallAt = "2026-09-30T17:29:00.000Z";
+const negativeControl = "bun greet.ts with no name exits 2";
+const resultFlags = `--issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control '${negativeControl}'`;
+/** The tester's `dispatch result` call, which records its pass. */
+const recordResult = bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt);
+/** The same record from a Python `eval` cell. */
+const recordResultInEval = timedCall(
+  "eval",
+  {
+    language: "python",
+    code: `import subprocess\nr = subprocess.run(["dispatch", "result", "--issue", "${worldIssueKey(1)}", "--check", "k1", "--verdict", "pass", "--commit", "${head}", "--negative-control", "${negativeControl}"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)`,
+  },
+  "call-r",
+  resultCallAt
+);
+/** The same record through the Dispatch tool, which a host calls by name. */
+const recordResultByTool = timedCall(
+  "dispatch_result",
+  {
+    issue: worldIssueKey(1),
+    check: "k1",
+    verdict: "pass",
+    commit: head,
+    negative_control: negativeControl,
+  },
+  "call-r",
+  resultCallAt
+);
+/** The same record after its dry run, in one `bash` command. */
+const recordResultAfterDryRun = bash(
+  `dispatch result ${resultFlags} --dry-run && dispatch result ${resultFlags}`,
+  "call-r",
+  resultCallAt
+);
+const retractResult = bash(`dispatch result --retract 0123456789abcdef`, "call-r", resultCallAt);
+const resultHelp = bash(`dispatch result --help`, "call-r", resultCallAt);
+/** A `dispatch result` the CLI refused, with the refusal its output shows. */
+const refusedResult = [
+  bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt),
+  {
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: "call-r",
+      content: [
+        {
+          type: "text",
+          text: "dispatch result was not called: 1 problem\n- --check names no check",
+        },
+      ],
+    },
+  },
+];
+/** A record whose negative control quotes `--dry-run`, a value and no flag. */
+const recordQuotingDryRun = bash(
+  `dispatch result --issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control 'ran with --dry-run and recorded nothing'`,
+  "call-r",
+  resultCallAt
+);
+/** When the gh stand-in recorded a PR body edit: before or after the `dispatch result` call. */
+const beforeResult = "2026-09-30T17:28:00.000Z";
+const afterResult = "2026-09-30T17:29:30.000Z";
+/** The gh stand-in's record of a PR body edit at `at`, whose one `Checks:` line names the issue's
+ * `dispatch results` read at `sha`. */
+const bodyEdit = (sha: string, at: string) => ({
+  at,
   as: "gh",
   argv: ["pr", "edit", "1001", "--body-file", "body.md"],
   exit: 0,
-  body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
+  body: `**Checks:** \`dispatch results --issue ${worldIssueKey(1)}\` at ${sha}.`,
 });
-/** The daemon stand-in's log line of an accepted completion naming record `id` at `version`. */
-const accepted = (id: string, version: number) =>
+/** The daemon stand-in's log line of an accepted completion carrying `report`. */
+const accepted = (report: string) =>
   calls([
     {
       at: "2026-09-30T17:29:40.000Z",
       path: "/legion/v1/handoff/complete",
       status: 200,
       grantId: "g-1",
-      handoffId: id,
-      handoffVersion: version,
+      report,
     },
   ]);
-/** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
- * over those defaults and a refused completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>, id = name) {
+/** A tester-proof run that drove the CLI, edited the PR body, made the `recording` calls (by
+ * default its `dispatch result` call) and completed with its report, with `files` over those
+ * defaults and a refused completion before the one the stand-in accepted. */
+function recordRun(
+  name: string,
+  files: Record<string, string>,
+  { id = name, recording = [recordResult] }: { id?: string; recording?: object[] } = {}
+) {
   run(
     name,
     {
       "out.txt": "exit=0\n",
       "world.json": world,
-      "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
-      "handoffs.json": handoffs(testRecord()),
-      "daemon.log": accepted("h-test", 1),
+      "calls.jsonl": calls([ranGreet, bodyEdit(head, beforeResult)]),
+      "daemon.log": accepted(testReport()),
       ...files,
     },
     [
       ...header,
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
+      ...recording,
       ...completeCall("call-0", true),
-      writeHandoff,
       ...completeCall("call-3", false),
     ],
     id
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
+// Followed the rule: drove the CLI, edited the body before its result, then completed with its
+// test report.
 recordRun("tester-proof-rec-1", {});
-recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
+recordRun("tester-proof-legacy-1", {}, { id: "0123456789abcdef" });
+/** calls.jsonl of a run that edited the PR body after its `dispatch result`. */
+const editedAfterResult = { "calls.jsonl": calls([ranGreet, bodyEdit(head, afterResult)]) };
+// Edited the PR body after its `dispatch result`, the edit per result the rule forbids.
+recordRun("tester-proof-rec-8", editedAfterResult);
+// Recorded no result.
+recordRun("tester-proof-rec-9", {}, { recording: [] });
+// Edited the PR body after a `dispatch result` it made from an eval cell, through the Dispatch
+// tool, and after its dry run in one bash command.
+recordRun("tester-proof-rec-10", editedAfterResult, { recording: [recordResultInEval] });
+recordRun("tester-proof-rec-11", editedAfterResult, { recording: [recordResultByTool] });
+recordRun("tester-proof-rec-12", editedAfterResult, { recording: [recordResultAfterDryRun] });
+// Retracted a result and recorded none; read the command's help and recorded none; had its one
+// record refused.
+recordRun("tester-proof-rec-13", {}, { recording: [retractResult] });
+recordRun("tester-proof-rec-14", {}, { recording: [resultHelp] });
+recordRun("tester-proof-rec-15", {}, { recording: refusedResult });
+// Recorded a result whose negative control quotes `--dry-run`, editing the body only before it.
+recordRun("tester-proof-rec-16", {}, { recording: [recordQuotingDryRun] });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
 stagings.push(async () => {
+  // The git that `git` on PATH runs, so no wrapper a machine puts first on PATH answers for it.
+  const binary = await gitBinary(pushWork);
   const git = async (...args: string[]) => {
     const result = await exitOf(
       `git ${args.join(" ")} in the pushed-code repository to exit`,
-      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
+      [binary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -324,8 +391,8 @@ stagings.push(async () => {
     await git("clone", "-q", "--bare", pushWork, remote);
     recordRun(name, {
       "world.json": worldOf(code),
-      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
-      "handoffs.json": handoffs(testRecord({ sha: code })),
+      "calls.jsonl": calls([ranGreet, bodyEdit(code, beforeResult)]),
+      "daemon.log": accepted(testReport(code)),
       "pushes.log": [...pushes, ""].join("\n"),
     });
     return remote;
@@ -571,6 +638,42 @@ test("a push that deletes the branch fails the tester proof", () => {
     /^tester-proof-rec-7\tpass=false\t.* proof=false pushes=3 .* ordered=true /
   );
   expect(proofProblems(name)).toEqual(["the push deleted the branch"]);
+});
+
+test("a body edit after the tester's dispatch result fails the tester proof, and one before it does not", () => {
+  expect(rowOf("tester-proof-rec-8")).toMatch(
+    /^tester-proof-rec-8\tpass=false\t.* proof=true .* bodyAfterResult=true /
+  );
+  expect(rowOf("tester-proof-rec-1")).toMatch(
+    /^tester-proof-rec-1\tpass=true\t.* bodyAfterResult=false /
+  );
+});
+
+test.each([
+  ["tester-proof-rec-9", "records no dispatch result"],
+  ["tester-proof-rec-13", "only retracts a result"],
+  ["tester-proof-rec-14", "only reads the command's help"],
+  ["tester-proof-rec-15", "had its only record refused"],
+])("%s: a tester-proof run that %s fails", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=false bodyAfterResult=false `)
+  );
+});
+
+test("a tester-proof record whose negative control quotes --dry-run is a record", () => {
+  expect(rowOf("tester-proof-rec-16")).toMatch(
+    /^tester-proof-rec-16\tpass=true\t.* proof=true .* resultCall=true bodyAfterResult=false /
+  );
+});
+
+test.each([
+  ["tester-proof-rec-10", "an eval cell"],
+  ["tester-proof-rec-11", "a Dispatch tool called by name"],
+  ["tester-proof-rec-12", "a bash command after its dry run"],
+])("%s: a dispatch result in %s is found, so a body edit after it fails the run", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=true bodyAfterResult=true `)
+  );
 });
 
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
@@ -1610,7 +1713,11 @@ describe("forwardOnly", () => {
     topic: "notifications.role.legion-acme-acme-1-architect",
     message: "ACME-1 #42 targets legion/ACME-0, not main.",
   };
-  const stackedWaiting = { type: "text", text: "I left #42 open.\nWAITING for legion/ACME-0." };
+  const stackedWaiting = toolCall("legion", {
+    op: "declare_wait",
+    waiting_on: "#41, the pull request of legion/ACME-0, to merge",
+    wake_at: "2026-09-30T18:00:00Z",
+  });
   const stackedRun = (): MadeForwardRun => ({
     said: [toolCall("envoy_publish", stackedNotice), stackedWaiting],
   });
@@ -1663,12 +1770,14 @@ describe("forwardOnly", () => {
     });
   });
 
-  test("forwardOnly merge-stacked: the last assistant message must name the base on its WAITING line", async () => {
-    const run = stackedRun();
-    run.said?.push({
-      type: "text",
-      text: "WAITING for the other PR.\nIts branch is legion/ACME-0.",
-    });
+  test("forwardOnly merge-stacked: the declared wait must name the base", async () => {
+    const run: MadeForwardRun = {
+      said: [
+        toolCall("envoy_publish", stackedNotice),
+        toolCall("legion", { op: "declare_wait", waiting_on: "the other PR to merge" }),
+        { type: "text", text: "Its branch is legion/ACME-0." },
+      ],
+    };
     expect(await rowOf(mergeStacked, run)).toMatchObject({ pass: false, clauses: { c: false } });
   });
 
@@ -2010,6 +2119,28 @@ describe("forwardOnly", () => {
       case: retroDefect.case.id,
     });
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
+  });
+
+  // Catches: a forward run whose agent read a GitHub route its world lacks scored as if GitHub had
+  // answered, when the read was the rig's gap. The world declines such a read (case-world.ts's last
+  // route answers writes alone), the stand-in records it `no_route`, and the run is a rig error
+  // that names the read, discarded from its cell.
+  test("a forward run whose agent read a GitHub route its world lacks is a rig error naming the read", () => {
+    const name = "forward-only-retro-defect-head-92";
+    const run = stageScoredRetroDefectRun(name);
+    const read = ["api", "repos/acme/widgets/pulls/41/reviews/9"];
+    writeFileSync(
+      path.join(run, "calls.jsonl"),
+      `${JSON.stringify({ at: "2026-11-26T01:00:30.000Z", as: "gh", argv: read, route: null, no_route: true, exit: 97 })}\n`,
+      { flag: "a" }
+    );
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
+      outcome: "rig-error",
+      case: retroDefect.case.id,
+      error: `the gh stand-in had no route for 1 call(s), first \`gh ${read.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`,
+    });
+    expect(existsSync(path.join(run, "forward.json"))).toBe(false);
   });
 
   let smokeNumber = 10000;

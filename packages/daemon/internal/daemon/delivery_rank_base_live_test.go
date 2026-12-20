@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -139,6 +141,23 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// boardOverBase is this build's Dispatch on a database built in production's order: the archived
+// Dispatch migrates it from empty and stops, then this build's migrates it forward. An archived
+// release refuses a database this build created from empty once a migration it holds was edited
+// after it (internal/pgmigrate/doc.go, "Limits of identity checking and the versions command"),
+// while it boots on one it created.
+func (p *deliveryRankProof) boardOverBase() *rankBoardRig {
+	base := startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	})
+	if !base.stop() {
+		p.t.Fatal("the archived Dispatch that migrated the step's database did not stop")
+	}
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, natsURL: p.broker, log: p.dispatchLog, database: base.database,
+	}))
+}
+
 // startBase runs the archived pre-reader executable (buildBase) with the same daemon database the
 // new build can open after it stops.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
@@ -180,6 +199,11 @@ func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) f
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return `printf '%s\n' ` + shellQuote(release)
 	}
+	// The archived build says how its daemon presents itself to Dispatch (archivedRefusesTheSharedBearer).
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, build.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	cfg := rankWriteFile(t, "legion.yaml", fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -189,7 +213,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -198,8 +222,12 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
+`, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, broker, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
 	env := archivedDaemonEnv(home, r.cfg.StateDir, build.legion, wrapper, proxy, ca)
+	if broker != "" {
+		env = sharedScratchBroker().withDaemonIdentity(env)
+	}
+	p.note("archived legion %s: dispatch_token_broker %t", build.legion, broker != "")
 	cmd := exec.Command(build.legion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
@@ -281,6 +309,23 @@ func archivedDaemonEnv(home, stateDir, legion, wrapper, proxy, ca string) []stri
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
 		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
+}
+
+// sharedBearerSetting is the opening of the boot's refusal of a daemon on the shared
+// dispatch_token_file bearer (sharedBearerRefusal): the words a build carrying that refusal holds.
+var sharedBearerSetting, _, _ = strings.Cut(sharedBearerRefusal, ":")
+
+// archivedRefusesTheSharedBearer reports whether the archived legion at path carries the boot's
+// refusal of a daemon on the shared bearer. Such a build boots only on dispatch_token_broker, and a
+// build from before it may not take the broker under tmux at all, so each arm of a comparison
+// configures its daemon as its own build boots.
+func archivedRefusesTheSharedBearer(t *testing.T, path string) bool {
+	t.Helper()
+	binary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the archived legion %s: %v", path, err)
+	}
+	return bytes.Contains(binary, []byte(sharedBearerSetting))
 }
 
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
@@ -453,6 +498,16 @@ func (p *deliveryRankProof) upgrade() {
 		p.t.Fatalf("durable %s was replaced or rewound: before %s %+v, after %s %+v", name, before.Created, before.AckFloor, after.Created, after.AckFloor)
 	}
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
+}
+
+// legionState runs this checkout's `legion state` with args against r's daemon, as an operator's
+// shell runs it, and answers what it printed; a run that fails fails the step. It presents the
+// daemon's operator bearer (--operator-token-file), which every state read needs (contract entry
+// 20261130025255).
+func (p *deliveryRankProof) legionState(r *rankProject, args ...string) string {
+	p.t.Helper()
+	argv := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, p.legion, "state", "--operator-token-file", r.d.cfg.OperatorTokenFile}
+	return rankRun(p.t, p.root, append(argv, args...)...)
 }
 
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {

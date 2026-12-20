@@ -470,14 +470,14 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyRefusingNothing(t, pool, engine, settledAt("head", 1, tc.failing...))
 			if got := issuePhase(t, pool); got != phase.Implementing {
 				t.Fatalf("after the settlement the issue is in %s, want implementing", got)
 			}
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", Summary: "implemented",
+				Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "head", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			if got := issuePhase(t, pool); got != phase.Testing {
@@ -535,8 +535,8 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, "supervise", 0)
 			assertOutboxCount(t, pool, "dispatch_status", 0)
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 0 || rounds != 0 {
-				t.Fatalf("pass = %d, rounds = %d; want neither counted: nothing went back", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 0 {
+				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
 		})
 	}
@@ -787,13 +787,6 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return returnCountsOf(t, pool, "LEGION-208").Pass
-}
-
-// implementerRounds is the implementer's count of the review rounds, which review_round_cap
-// bounds (recordRound).
-func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	return returnCountsOf(t, pool, "LEGION-208").Rounds
 }
 
 // returnCountsOf is the counts of returns of key's one task at its generation, where the workflow

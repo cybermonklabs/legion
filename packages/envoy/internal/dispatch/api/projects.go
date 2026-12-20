@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -151,7 +151,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
 	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
+	if length := text.Units16(input.Name); length > contracts.ProjectNameMax {
 		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
 		return createdProject{}, false
 	}
@@ -202,11 +202,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	var created createdProject
+	var visibility string
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
+		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
 	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt); err != nil {
+		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false
@@ -228,14 +229,17 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+	// project.created's row carries the project's visibility after the create, which Legion's event
+	// store reads (model.ProjectCreatedPayload); the answer carries none, as a project read does.
+	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
+		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
 	// The answer carries the rank revision project.created stored, which the broker read in the
 	// event's own statement, as a project read answers it.
-	if payload, ok := event.Payload.(model.Project); ok {
+	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
 		created.RankRevision = payload.RankRevision
 	}
 	if err := tx.Commit(r.Context()); err != nil {

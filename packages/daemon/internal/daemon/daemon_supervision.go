@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -68,7 +69,16 @@ type supervision struct {
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
 	// and the pod-update walk for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
+	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
+	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
+	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
+	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// recorder records the daemon's agents' conversations and writes them to the Envoy listener's
+	// Legion agent registry for supervision's life (registryRecorder): every claim's registration
+	// (supervise.Deps.Registered) and the operator's controller's (api.Options.ControllerRegistered).
+	// Its Mirror is started with the machines, and is nil with no envoy_url.
+	recorder agenthistory.Recorder
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -376,8 +386,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
-		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		IssueInTurn:               sup.claimInTurn,
+		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:                p.reviewHead,
 		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -385,7 +395,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
-		ControllerOnlyExchange:    cfg.ControllerOnlyExchange,
 		StepStands:                p.stepStands,
 		WaitHolds:                 p.waitHolds,
 		WaitTaskCurrent:           p.waitTaskCurrent,
@@ -452,6 +461,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		},
 		PaneDataDirs: paneDataDirs(rt, cfg),
 	}
+	// Every registration a claim persists is recorded, and written to the listener's Legion agent
+	// registry (registryRecorder). The claims loaded above, every claim of the project in any state,
+	// are the agents the daemon ran before it recorded registrations: each session they record now,
+	// the one each last abandoned, and each other session claim_sessions holds for one of them are
+	// restored into the record before the mirror's first batch reads it, so the registry names each
+	// of those sessions too (agenthistory.Recorder.Restore). So is the session the project's
+	// controllers row records, the operator's controller's, which holds no claim (controllerOfRecord).
+	recorder := registryRecorder(cfg, p, st, backends, log)
+	recorder.Restore(boot, p.project, append(slices.Clip(claims), controllerOfRecord(boot, st, p.project, log)...))
+	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
@@ -466,7 +485,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.backends, supervisionOf.planRole = backends, planRole
+	supervisionOf.backends, supervisionOf.planRole, supervisionOf.recorder = backends, planRole, recorder
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
 	// after their deps: the one callback whose receiver is supervision itself, set here before
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
@@ -684,6 +703,14 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}
 	close(s.supervisor.restored)
+	// The registry mirror writes for supervision's life, beside the machines (registryRecorder).
+	if mirror := s.recorder.Mirror; mirror != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			mirror.Run(s.supervisor.ctx)
+		}()
+	}
 
 	observations, err := s.runtime.Observe(s.supervisor.ctx)
 	if err != nil {

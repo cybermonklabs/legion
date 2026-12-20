@@ -35,13 +35,14 @@ def _go_sdk_command_impl(ctx):
         tools = [sdk.go],
         command = _BUILD,
         arguments = [sdk.go.path, sdk.root_file.dirname, binary.path, ctx.attr.command],
+        # PATH for mktemp and rm, a constant, as bazel/go/module_proxy.bzl's action has it: the
+        # client's PATH would key the action on the runner's directories.
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
+            "PATH": "/usr/bin:/bin",
         },
-        # PATH, for mktemp and rm; env's variables are set over it.
-        use_default_shell_env = True,
         mnemonic = "GoSdkCommand",
         progress_message = "Building the Go SDK's %s %%{label}" % ctx.attr.command,
     )
