@@ -2944,6 +2944,14 @@ readyz_of() {
 # JOB_END_JQ: a Job's end from its JSON: Complete or Failed, or nothing while it runs.
 JOB_END_JQ='[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty'
 
+# migrate_pod_message JOB: the last termination message a container of JOB's pods left, of its
+# current attempt or the one before it, or nothing. The Job controller deletes an OnFailure pod
+# once the Job reaches its backoff limit or deadline, so only a read while the Job runs sees it.
+migrate_pod_message() {
+  kube_read get pods -l "job-name=$1" -o json 2>/dev/null |
+    jq -r '[.items[].status.containerStatuses[]? | .state.terminated.message, .lastState.terminated.message | select(. != null and . != "")] | last // empty' 2>/dev/null || true
+}
+
 # migrate_probe_start IMAGE: the probe of IMAGE (manifests/migrate-probe.yaml) created, after any
 # earlier one is deleted; migrate_probe_result reads it. Its name repeats across runs, so the lock is
 # read first.
@@ -2993,9 +3001,10 @@ migrate_probe_result() {
 # logs/migrate-NAME.log. Returns 0 once the Job is Complete, MIGRATE_JOB holding {name,
 # completed_at}. Returns 1 once it is Failed or has not ended past its deadline, MIGRATE_ERROR naming
 # the step's error: its pod's termination message, which is the tail of its log on an error
-# (FallbackToLogsOnError), or else the tail of the log kubectl gave.
+# (FallbackToLogsOnError), read after the wait or else the last one read during it, or else the
+# tail of the log kubectl gave.
 migrate_job_run() {
-  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() kv deadline body="" cond="" why msg
+  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() kv deadline body="" cond="" why msg="" seen logs_read=true
   shift
   image=$(state .images.dispatch)
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
@@ -3016,9 +3025,11 @@ migrate_job_run() {
     fi
     [ -z "$cond" ] || break
     (($(now) < deadline)) || break
+    seen=$(migrate_pod_message "$job")
+    [ -z "$seen" ] || msg=$seen
     sleep 3
   done
-  kube_read logs "job/$job" -c envoy-dispatch --tail=200 >"$log" 2>&1 || true
+  kube_read logs "job/$job" -c envoy-dispatch --tail=200 >"$log" 2>&1 || logs_read=false
   case $cond in
     Complete)
       MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body")
@@ -3028,9 +3039,14 @@ migrate_job_run() {
     Failed) why=failed ;;
     *) why="did not end within $((MIGRATE_DEADLINE_SECONDS + MIGRATE_WAIT_SLACK_SECONDS)) s" ;;
   esac
-  msg=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null |
-    jq -r '[.items[].status.containerStatuses[]? | .state.terminated.message, .lastState.terminated.message | select(. != null and . != "")] | last // empty' 2>/dev/null) || msg=""
-  [ -n "$msg" ] || msg=$(tail -n 20 "$log")
+  seen=$(migrate_pod_message "$job")
+  [ -z "$seen" ] || msg=$seen
+  if ! $logs_read; then
+    printf 'kubectl gave no log of the Job (above). The last termination message read from its container, the tail of its log: %s\n' "${msg:-none was read}" >>"$log"
+  elif [ -z "$msg" ]; then
+    msg=$(tail -n 20 "$log")
+  fi
+  [ -n "$msg" ] || msg="no pod of the Job left a termination message, and kubectl gave no log of it"
   MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: $(tr '\n' ' ' <<<"$msg" | tail -c 2000)"
   return 1
 }

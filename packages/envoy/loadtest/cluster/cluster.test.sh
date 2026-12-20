@@ -483,7 +483,14 @@ flags_name_dir() {
 # FAKE_MIGRATE_IMAGE; else its probe refuses migrate as an unknown subcommand, as a build before
 # INFRA-7368 does. A migrate Job has no end for its first FAKE_MIGRATE_POLLS polls (default 0), then
 # fails where FAKE_MIGRATE_FAIL is set, its pod's termination message that text, and completes
-# otherwise.
+# otherwise. FAKE_MIGRATE_POD_GONE models restartPolicy OnFailure at the backoff limit: while the
+# Job runs its pod waits in back-off, the attempt before holding that message, and once the Job has
+# failed the Job controller has deleted the pod, so no pod and no log of it is left.
+migrate_ended() {
+  local polls=0
+  [ ! -f "$FAKE_DIR/job.$1.polls" ] || polls=$(cat "$FAKE_DIR/job.$1.polls")
+  ((polls > ${FAKE_MIGRATE_POLLS:-0}))
+}
 job_image() { awk '$1 == "image:" { print $2; exit }' "$FAKE_DIR/job.$1.yaml"; }
 image_carries() {
   [ "${FAKE_MIGRATE:-}" = carries ] || { [ -n "${FAKE_MIGRATE_IMAGE:-}" ] && [[ $1 == *"$FAKE_MIGRATE_IMAGE"* ]]; }
@@ -580,8 +587,17 @@ case $verb in
         # A migrate Job's pod, its container ended with FAKE_MIGRATE_FAIL's text as its termination
         # message.
         if [[ $sel == job-name=migrate-* ]]; then
-          jq -n --arg n "${sel#job-name=}-x2b7q" --arg m "${FAKE_MIGRATE_FAIL:-}" '{items: [{metadata: {name: $n},
-            status: {phase: "Failed", containerStatuses: [{name: "envoy-dispatch", state: {terminated: {exitCode: 1, message: $m}}}]}}]}'
+          name=${sel#job-name=}
+          if [ -z "${FAKE_MIGRATE_POD_GONE:-}" ]; then
+            jq -n --arg n "$name-x2b7q" --arg m "${FAKE_MIGRATE_FAIL:-}" '{items: [{metadata: {name: $n},
+              status: {phase: "Failed", containerStatuses: [{name: "envoy-dispatch", state: {terminated: {exitCode: 1, message: $m}}}]}}]}'
+          elif migrate_ended "$name"; then
+            echo '{"items": []}'
+          else
+            jq -n --arg n "$name-x2b7q" --arg m "${FAKE_MIGRATE_FAIL:-}" '{items: [{metadata: {name: $n},
+              status: {phase: "Running", containerStatuses: [{name: "envoy-dispatch", state: {waiting: {reason: "CrashLoopBackOff"}},
+                lastState: {terminated: {exitCode: 1, message: $m}}}]}}]}'
+          fi
           exit 0
         fi
         file=$FAKE_DIR/pods.json
@@ -1208,6 +1224,11 @@ case $verb in
         fi
         ;;
       *" job/migrate-"*)
+        for a in "$@"; do [[ $a != job/migrate-* ]] || name=${a#job/}; done
+        if [ -n "${FAKE_MIGRATE_POD_GONE:-}" ] && migrate_ended "$name"; then
+          echo 'error: timed out waiting for the condition' >&2
+          exit 1
+        fi
         if [ -n "${FAKE_MIGRATE_FAIL:-}" ]; then echo "$FAKE_MIGRATE_FAIL"; else echo 'migrate: completed release build fake'; fi
         ;;
       *) echo 'fake log line' ;;
@@ -1796,7 +1817,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -8403,6 +8424,21 @@ FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit
   fail "up's stop does not name the step's error: $(cat "$tmp/out")"
 ! grep -qE -- 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" || fail "up scaled a server of a build whose migrate step failed"
 grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log || fail "logs/migrate-dispatch.log does not keep the Job's log"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the failed step exited $RC: $(cat "$tmp/out")"
+
+# At the backoff limit the Job controller deletes the OnFailure pod, so no pod and no log is left
+# once the Job has failed: the stop names the message the pod's container left while the Job ran,
+# not the error kubectl gives for a Job with no pod, and the run's log keeps that message.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-pod-gone
+FAKE_MIGRATE_POD_GONE=1 FAKE_MIGRATE_POLLS=2 FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) || fail "up went on past a migrate step whose pod the Job controller deleted: $(cat "$tmp/out")"
+stop=$(grep -F 'the migrate step failed: the Job migrate-dispatch of ' "$tmp/out") || stop=""
+{ grep -qF -- "$err" <<<"$stop" && ! grep -qF 'timed out waiting for the condition' <<<"$stop"; } ||
+  fail "up's stop does not name the message the deleted pod left while the Job ran: $(cat "$tmp/out")"
+grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log ||
+  fail "logs/migrate-dispatch.log does not keep the deleted pod's last message: $(cat "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed step exited $RC: $(cat "$tmp/out")"
 
