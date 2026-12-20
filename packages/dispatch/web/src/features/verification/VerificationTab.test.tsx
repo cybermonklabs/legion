@@ -1085,6 +1085,36 @@ test("a target the pull request's run did not select reads Not due at this head,
   expect(passedPill.className).toContain(successText);
 });
 
+test("a not-due head does not hide another head without a result", async () => {
+  const notDue = targetCheck(
+    "c-multiple-heads",
+    { case: "target_not_selected", state: "not_selected" },
+    []
+  );
+  if (notDue.ci === undefined) throw new Error("Expected the first head's CI read");
+  notDue.pass_stands = {
+    answer: "no",
+    subjects: [
+      { answer: "yes", basis: head, ci: notDue.ci },
+      {
+        answer: "no",
+        reason: "no_result",
+        basis: { kind: "pull_request", pull_request: 8, commit: otherCommit },
+        ci: { ...notDue.ci, case: "target_no_result", state: "no_result", commit: otherCommit },
+      },
+    ],
+  };
+  const { getIssueResults, view } = renderTab(verification, [notDue]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  expect((await screen.findByTestId("verification-check-pass-stands")).textContent).toBe(
+    "No pass stands"
+  );
+});
+
 test("an issue with no Verification document shows the command that makes one", () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {

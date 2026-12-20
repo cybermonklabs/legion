@@ -36,6 +36,7 @@ import {
   NOT_DUE_LABEL,
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
+  notDueAtEveryHead,
   resultRoleWords,
 } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
@@ -397,14 +398,14 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. A Bazel target the pull request's run did not select is
- *  not due at that head: the server answers yes there with no result, so its standing says so in
- *  the muted tone and never that a pass stands. */
+ *  not due at that head: where the server answers yes only for that reason at each head it read,
+ *  the standing says so in the muted tone and never that a pass stands (`notDueAtEveryHead`). */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const [label, tone] =
     check.pass_stands.reason === "not_yet_due"
       ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
-      : check.ci?.case === "target_not_selected"
+      : notDueAtEveryHead(check)
         ? [NOT_DUE_LABEL, textMutedOnSurfaceMuted]
         : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);

@@ -264,6 +264,40 @@ test("a target the pull request's run did not select reads Not due at this head,
   expect(statementState(atNamedCommit([passed]))).toBe("met");
 });
 
+// Not due holds only where every head the server read is not due: a head of another pull request
+// with no result, a failure or an unknown answer keeps its standing. Catches: a row that reads the
+// newest head's not-selected case alone and hides that other head. The control: two heads that are
+// both not due read Not due at this head.
+test("a not-due head does not hide another head with no result, a failure or an unknown answer", () => {
+  const notSelected = { case: "target_not_selected", state: "not_selected" } as const;
+  const notDueHead = (block: CheckBlock, pullRequest: number, commit: string) => ({
+    answer: "yes" as const,
+    basis: { kind: "pull_request" as const, pull_request: pullRequest, commit },
+    ci: block.ci,
+  });
+  const other = { kind: "pull_request" as const, pull_request: 8, commit: OTHER_COMMIT };
+  for (const [answer, reason] of [
+    ["no", "no_result"],
+    ["no", "fail"],
+    ["unknown", "read_failed"],
+  ] as const) {
+    const block = targetCheck(notSelected, []);
+    block.pass_stands = {
+      answer,
+      subjects: [notDueHead(block, 7, COMMIT), { answer, reason, basis: other }],
+    };
+    expect(checkStanding(block).state).not.toBe("not-due");
+    expect(rowReading(block).state).not.toBe("not-due");
+  }
+
+  const both = targetCheck(notSelected, []);
+  both.pass_stands = {
+    answer: "yes",
+    subjects: [notDueHead(both, 7, COMMIT), notDueHead(both, 8, OTHER_COMMIT)],
+  };
+  expect(rowReading(both)).toEqual({ state: "not-due", word: "Not due at this head" });
+});
+
 // ---------------------------------------------------------------------------------------------
 // A check that reads the live deploy: one of production or of the graph, run after the merge or
 // on the default branch (the server's `readsTheLiveDeploy`, `results_deploys.go`). The server

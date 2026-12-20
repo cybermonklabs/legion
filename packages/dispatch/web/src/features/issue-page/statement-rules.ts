@@ -8,6 +8,7 @@ import type {
 } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
+import { notDueAtEveryHead } from "./check-facts";
 import type { CheckState, StatementState } from "./page-words";
 
 /**
@@ -244,7 +245,7 @@ export interface CheckStanding {
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
   if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
-  if (check.ci?.case === "target_not_selected") return { state: "not-due" };
+  if (notDueAtEveryHead(check)) return { state: "not-due" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
