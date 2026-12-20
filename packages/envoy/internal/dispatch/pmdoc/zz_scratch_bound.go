@@ -6,9 +6,11 @@ package pmdoc
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ZZBoundReport is what the bound saw over one write (ZZBoundStart to ZZBoundEnd).
@@ -25,6 +27,7 @@ type ZZBoundReport struct {
 var zz struct {
 	on, started            bool
 	base                   int
+	at                     time.Time
 	start, firstSum, limit uint64
 	seen                   map[*Node]bool
 	report                 ZZBoundReport
@@ -55,9 +58,27 @@ func zzBegin() {
 		return
 	}
 	zz.report.Calls++
+	if os.Getenv("ZZ_STACKS") != "0" {
+		var callers []string
+		pcs := make([]uintptr, 12)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+		for frame, more := frames.Next(); more; frame, more = frames.Next() {
+			name := frame.Function[strings.LastIndex(frame.Function, "/")+1:]
+			if strings.HasPrefix(name, "testing.") {
+				break
+			}
+			callers = append(callers, name)
+		}
+		since := time.Duration(0)
+		if zz.started {
+			since = time.Since(zz.at).Round(time.Millisecond)
+		}
+		fmt.Printf("ZZCALL %d unit=%d since=%v: %s\n", zz.report.Calls, zzUnit(), since, strings.Join(callers, " < "))
+	}
 	if zz.started {
 		return
 	}
+	zz.at = time.Now()
 	zz.started = true
 	zz.start, zz.firstSum = zzWork(), 0
 	zz.limit = 112*uint64(zz.base) + 16*1024
@@ -88,6 +109,9 @@ func zzOver() bool {
 	}
 	if !zz.report.Stopped {
 		zz.report.Stopped, zz.report.UnitAtStop = true, unit
+		if os.Getenv("ZZ_STACKS") != "0" {
+			fmt.Printf("ZZSTOP call=%d unit=%d since=%v\n", zz.report.Calls, unit, time.Since(zz.at).Round(time.Millisecond))
+		}
 	}
 	return zz.report.On
 }
