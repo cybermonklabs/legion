@@ -248,9 +248,9 @@ func Livez(service func() *Service) http.Handler {
 	})
 }
 
-// decideFunc is how the service decides a request: Decide, unless a test replaces it to hand the
-// answer a grant of its own.
-type decideFunc func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error)
+// DecideFunc is how the service decides a request: Decide, unless a test or a test fixture
+// replaces it to hand the answer a decision of its own (StartDeciding).
+type DecideFunc func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error)
 
 // Start connects to the hub as the service's own user and answers every authorization request it
 // is sent, in the replicas' queue group, until Close. It runs the deployed replica settings unless
@@ -264,7 +264,14 @@ func Start(ctx context.Context, settings Settings, deps Deps) (*Service, error) 
 	return start(ctx, settings, deps, Decide)
 }
 
-func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (*Service, error) {
+// StartDeciding is Start with decide in place of Decide, for a test fixture that answers with a
+// decision of its own. Every answer still passes the grant guard (admit). The broker never calls
+// it.
+func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	return start(ctx, settings, deps, decide)
+}
+
+func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -281,6 +288,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 	issuer, err := newIssuerKey(issuerPair)
 	if err != nil {
 		return nil, fmt.Errorf("natscallout: BROKER_NATS_ISSUER_SEED_FILE: %w", err)
+	}
+	// ClickHouse's issuer must be a key the broker does not hold: the deployment signs ClickHouse's
+	// JWTs with its own seed, and the issuer seed here signs every answer.
+	if deps.ClickHouseIssuer == issuer.public {
+		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for ClickHouse's JWTs")
 	}
 	curvePair, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
 	if err != nil {
@@ -535,7 +547,7 @@ type answerer struct {
 	account     string
 	deps        Deps
 	services    []config.NATSService
-	decide      decideFunc
+	decide      DecideFunc
 	clock       clock.Clock
 	refusalWork func()
 	// drops is the hand-off of what the service drops unanswered, which the counter moves into

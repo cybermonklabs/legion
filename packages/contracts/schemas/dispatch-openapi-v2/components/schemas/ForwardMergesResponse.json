@@ -4,6 +4,9 @@
     "base": {
       "type": "string"
     },
+    "base_merges_only": {
+      "type": "boolean"
+    },
     "conflict_merges": {
       "items": {
         "type": "string"
@@ -35,6 +38,7 @@
     "from",
     "to",
     "forward_merge_only",
+    "base_merges_only",
     "conflict_merges"
   ],
   "type": "object"
