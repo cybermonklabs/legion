@@ -1089,18 +1089,16 @@ const HEAD_AND_LAYOUTS = [
 ].join(", ");
 
 // Row 7 at one of the column's widths, with a mouse: the head, its controls and the divider take
-// the design language's control height, spacing and type sizes. Beside the column the head draws
-// its controls as words, with no icon, so the icons audit reads nothing there, as it says. A step
-// of the merged row below.
+// the design language's control height, spacing and type sizes. Over the layout seed the head
+// draws an icon, and the icons audit reads it (a row over one question drew none). A step of the
+// merged row below.
 async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<void> {
   await page.setViewportSize({ height: HEIGHT, width });
   await page.goto(`/?item=${scene.asks[0]}`);
   await expect(page.locator("[data-inbox-head]")).toBeVisible();
   await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
   await nextFrames(page);
-  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts", {
-    nothingToRead: ["icons"],
-  });
+  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
 }
 
 // Row 7 on a phone, with a finger: the phone layout's bar over the list, each control on its
