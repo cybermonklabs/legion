@@ -197,8 +197,7 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let merged := mergedFailure st.s t row
-    let rejected := (verdictOf t row.role row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) &&
-      !merged
+    let rejected := rowRejects st.s t row && !merged
     if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
       st := rejoinAttester st ti
       continue
