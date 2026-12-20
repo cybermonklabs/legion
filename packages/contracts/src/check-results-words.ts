@@ -37,6 +37,13 @@ export function derivedResult(
   return ci.result === undefined ? undefined : results.find((result) => result.id === ci.result);
 }
 
+/** A target check's selectors and evidence in words, and apart from them the page of the job that
+ *  reported the deciding result, which each reader links or prints after the words itself. */
+export interface CITargetSource {
+  words: string;
+  jobUrl?: string;
+}
+
 /**
  * A target check's selectors and evidence, which `dispatch results`, the Verification tab and the
  * issue page name in place of a CI job: the target and its case from the read, the configuration
@@ -44,7 +51,7 @@ export function derivedResult(
  * that reported the deciding result, never its conclusion. A blank selector adds no words. A check
  * whose read names no target is a job's, and gets undefined.
  */
-export function ciTargetSourceWords(check: CheckBlock): string | undefined {
+export function ciTargetSource(check: CheckBlock): CITargetSource | undefined {
   const ci = check.ci;
   if (ci?.target === undefined) return undefined;
   const parts = [`${ci.target}${ci.test === undefined ? "" : ` case ${JSON.stringify(ci.test)}`}`];
@@ -52,8 +59,8 @@ export function ciTargetSourceWords(check: CheckBlock): string | undefined {
   if (configuration) parts.push(`configuration ${configuration}`);
   if (ci.execution?.length) parts.push(ci.execution.join(", "));
   if (ci.job_name !== undefined) parts.push(`job ${ci.job_name}`);
-  if (ci.job_url !== undefined) parts.push(ci.job_url);
-  return parts.join("; ");
+  const words = parts.join("; ");
+  return ci.job_url === undefined ? { words } : { jobUrl: ci.job_url, words };
 }
 
 /**

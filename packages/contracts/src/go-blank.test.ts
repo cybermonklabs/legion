@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import goUnicodeIsSpace from "../fixtures/go-unicode-isspace.json";
-import { ciTargetSourceWords } from "./check-results-words";
+import { ciTargetSource } from "./check-results-words";
 import type { CheckBlock } from "./dispatch-api";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
 
@@ -80,7 +80,9 @@ describe("goTrimSpace", () => {
   });
 });
 
+// The job's page stays apart from the words, so a reader that links it never cuts it out of them.
 test("target configuration words trim Go space and retain the byte-order mark", () => {
+  const jobUrl = "https://github.com/acme/widgets/actions/runs/9001/job/77";
   const rows: Array<[string, string]> = [
     ["\u0085race\u0085", "//proof:test; configuration race"],
     ["\uFEFFrace\uFEFF", "//proof:test; configuration \uFEFFrace\uFEFF"],
@@ -90,10 +92,10 @@ test("target configuration words trim Go space and retain the byte-order mark", 
   expect(
     rows.map(([configuration]) => [
       configuration,
-      ciTargetSourceWords({
+      ciTargetSource({
         ci_config: configuration,
-        ci: { target: "//proof:test" },
+        ci: { job_url: jobUrl, target: "//proof:test" },
       } as CheckBlock),
     ])
-  ).toEqual(rows);
+  ).toEqual(rows.map(([configuration, words]) => [configuration, { jobUrl, words }]));
 });

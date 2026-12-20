@@ -9,7 +9,7 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import {
-  ciTargetSourceWords,
+  ciTargetSource,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -414,7 +414,7 @@ function resultLines(
  *  verdict, its commit, the producer `ci`, the run and the conclusion that decided it, and where
  *  that commit stands, as a recorded result's line says it; a check the run did not decide says
  *  why, in the sentence Dispatch wrote. A check a Bazel target proves names the target and its
- *  evidence (`ciTargetSourceWords`) in place of the run and the conclusion, and before that
+ *  evidence (`ciTargetSource`) in place of the run and the conclusion, and before that
  *  sentence; a target the pull request's run did not select is not due at that head, so its line
  *  says only that, and is neither a result nor the lack of one. The check's words end each other
  *  line. Whether a pass stands follows, from the same `pass_stands` and in the same words as a
@@ -459,8 +459,11 @@ function ciCheckLines(
       ...recorded,
     ];
   }
-  const targetSource = ciTargetSourceWords(check);
-  const target = targetSource === undefined ? undefined : `Bazel target ${targetSource}`;
+  const targetSource = ciTargetSource(check);
+  const target =
+    targetSource === undefined
+      ? undefined
+      : `Bazel target ${targetSource.words}${targetSource.jobUrl === undefined ? "" : `; ${targetSource.jobUrl}`}`;
   if (derived === undefined) {
     return [
       `${checkHeading(check)}: no result: ${target === undefined ? "" : `${target}; `}${ci.detail} ${check.text}`,

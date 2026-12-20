@@ -1,4 +1,4 @@
-import { ciTargetSourceWords, derivedResult } from "@legion/contracts";
+import { ciTargetSource, derivedResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
@@ -39,7 +39,7 @@ import { speaksForTheCheckNow } from "./statement-rules";
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves
- *  it, or its Bazel target (`ciTargetSourceWords`), after its own `run` where the server reads one.
+ *  it, or its Bazel target (`ciTargetSource`), after its own `run` where the server reads one.
  *  The check's `ci` is the read of that run or target at one head, and the result that read
  *  derived is the one `ci.result` names (`derivedResult`), drawn as a recorded one is, under the
  *  check. Where that read derived none, the body says why in the server's own words
@@ -61,11 +61,15 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
   }
   if (check.ci !== undefined) {
-    const target = ciTargetSourceWords(check);
+    const target = ciTargetSource(check);
     facts.push(
       target === undefined
         ? { draw: "text", name: "ci_check", value: check.ci.run }
-        : { draw: "text", name: "ci_target", value: target }
+        : {
+            draw: "text",
+            name: "ci_target",
+            value: target.jobUrl === undefined ? target.words : `${target.words}; ${target.jobUrl}`,
+          }
     );
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });

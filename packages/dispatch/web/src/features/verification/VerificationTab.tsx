@@ -1,5 +1,6 @@
 import {
-  ciTargetSourceWords,
+  type CITargetSource,
+  ciTargetSource,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -19,6 +20,7 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { safeExternalHref } from "../../lib/external-href";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
@@ -139,28 +141,33 @@ function Screenshot({ reference }: { reference: string }): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
 }
 
-/** A CI fact's words: a job check's run, or a target check's `ciTargetSourceWords`, whose last
- *  part, the deciding job's page, is a link a reader can follow. */
+/** A CI fact's words: a job check's run, or a target check's words (`ciTargetSource`), then the
+ *  deciding job's page. CI's report names that page, so it is a link only where it is an http or
+ *  https address (`safeExternalHref`), and its text otherwise. */
 function CIFactWords({
   target,
-  jobURL,
   run,
 }: {
-  target: string | undefined;
-  jobURL: string | undefined;
+  target: CITargetSource | undefined;
   run: string;
 }): ReactNode {
   if (target === undefined) return run;
-  if (jobURL === undefined || !target.endsWith(jobURL)) return target;
+  if (target.jobUrl === undefined) return target.words;
+  const href = safeExternalHref(target.jobUrl);
   return (
     <>
-      {target.slice(0, target.length - jobURL.length)}
-      <a
-        className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-        href={jobURL}
-      >
-        {jobURL}
-      </a>
+      {target.words}
+      {"; "}
+      {href === null ? (
+        target.jobUrl
+      ) : (
+        <a
+          className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          href={href}
+        >
+          {target.jobUrl}
+        </a>
+      )}
     </>
   );
 }
@@ -410,7 +417,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
-  const target = ciTargetSourceWords(check);
+  const target = ciTargetSource(check);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -460,7 +467,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             label={target === undefined ? "CI check" : "Bazel target"}
             testId="verification-check-ci"
           >
-            <CIFactWords target={target} jobURL={check.ci.job_url} run={check.ci.run} />
+            <CIFactWords target={target} run={check.ci.run} />
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">
