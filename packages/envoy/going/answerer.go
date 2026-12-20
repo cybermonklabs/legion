@@ -621,6 +621,10 @@ type answerRun struct {
 	// seedBodies is the characters of each body the seeding search gave the model, in its rank
 	// order (Outcome.SeedBodyChars).
 	seedBodies []int
+	// carried is every whole number the bodies of the seed's items carry (answerNumbers), each
+	// backed by its item: the check takes it as it takes a number the words write
+	// (unreturnedNumber).
+	carried []int64
 	// askAgain is the most times the structured attempt asks again (Answerer.askAgain). accepted
 	// says the check read a reply of that attempt and accepted it, which is then the attempt's
 	// last, so Run does not hold it to the server's own rules of a last reply the check did not

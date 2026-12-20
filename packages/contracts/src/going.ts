@@ -103,14 +103,15 @@ export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
  *  `cut` frame. Generated into Go as `contracts.GoingAnswerWordMax`. */
 export const GOING_ANSWER_WORD_MAX = 120;
 
-/** The most of one hit's own text the model is shown, in runes, so a single long document cannot
- *  fill the run's budget. Generated into Go as `contracts.GoingHitRuneMax`. */
-export const GOING_HIT_RUNE_MAX = 2000;
+/** The most of one hit's body the model is shown, in runes: the passage search matched, so a
+ *  single long document cannot fill the run's budget. Generated into Go as
+ *  `contracts.GoingHitRuneMax`. */
+export const GOING_HIT_RUNE_MAX = 600;
 
-/** The most hit text one run shows the model in total, in runes; a hit past it is still named to
- *  the model, with its kind, id and title and no body, and stays something the answer may cite.
- *  Generated into Go as `contracts.GoingRequestRuneMax`. */
-export const GOING_REQUEST_RUNE_MAX = 30000;
+/** The most hit text one run shows the model in total, in runes, spent in the search's rank order;
+ *  a hit past it is still named to the model, with its kind, id and title and no body, and stays
+ *  something the answer may cite. Generated into Go as `contracts.GoingRequestRuneMax`. */
+export const GOING_REQUEST_RUNE_MAX = 8000;
 
 /** The most searches one run makes: the server's own seeding search alone, since the card's call
  *  is offered no tool and answers from what that search found. Generated into Go as

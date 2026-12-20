@@ -309,8 +309,8 @@ const GoingAnswerWordMax = 120
 // with no body, and stays something the answer may cite.
 // Generated from GOING_HIT_RUNE_MAX and GOING_REQUEST_RUNE_MAX in packages/contracts so the
 // server's bounds and the page's account of them cannot drift apart.
-const GoingHitRuneMax = 2000
-const GoingRequestRuneMax = 30000
+const GoingHitRuneMax = 600
+const GoingRequestRuneMax = 8000
 
 // GoingSearchMax is the most searches one run makes, the server's own seeding search counting as
 // the first, and GoingModelCallMax the most calls it makes to the model, which bounds a model

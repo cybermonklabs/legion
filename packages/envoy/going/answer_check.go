@@ -185,12 +185,16 @@ func (r *answerRun) names(kinds []string) bool {
 }
 
 // unreturnedNumber is the first whole number text writes on its own (answerNumbers) that none of
-// the numbers the words write on their own (asked) is, and false where it writes none. A number
-// the words write, such as the 7 of "closed in the last 7 days", is the reader's own, which the
-// answer may repeat.
+// the numbers the words write on their own (asked) is, nor any number a body of the seed's items
+// carries (carried), and false where it writes none. A number the words write, such as the 7 of
+// "closed in the last 7 days", is the reader's own, which the answer may repeat; one an item
+// carries, such as the open-children count of an issue hit's fields, is backed by that item.
 func (r *answerRun) unreturnedNumber(text string) (int64, bool) {
+	r.mu.Lock()
+	carried := r.carried
+	r.mu.Unlock()
 	for number := range answerNumbers(text) {
-		if !slices.Contains(r.asked, number) {
+		if !slices.Contains(r.asked, number) && !slices.Contains(carried, number) {
 			return number, true
 		}
 	}

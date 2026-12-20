@@ -154,6 +154,50 @@ func TestTheShortAnswerToAChartQuestionGivesNoNumberItsWordsDoNot(t *testing.T) 
 	}
 }
 
+// TestACountAHitCarriesStands: a number one of the seed's items carries is backed by that item, as
+// a number the words write is: to words that name a chart, a reply that gives the open-children
+// count an issue hit's fields carry stands at once, and one that gives a count no item carries is
+// still asked to leave it out (countsWithoutRead).
+func TestACountAHitCarriesStands(t *testing.T) {
+	t.Parallel()
+	const words = "Chart how many open children DEMO-40 has."
+	issue := going.Hit{Kind: "issue", ID: "DEMO-40", Title: "The spring count", Href: "/issues/DEMO-40"}
+	seed := func() *reads {
+		return &reads{hits: []going.Hit{issue}, bodies: map[string]string{
+			issue.Key(): "The spring count\nstatus: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada",
+		}}
+	}
+	for _, c := range []struct {
+		name    string
+		replies []string
+		calls   int
+		asked   map[int]string
+	}{
+		{name: "the count the hit carries", replies: []string{"DEMO-40 has 3 open child issues."}, calls: 1},
+		{name: "a count no hit carries", replies: []string{"DEMO-40 has 5 open child issues.", "DEMO-40's children are listed on its page."},
+			calls: 2, asked: map[int]string{1: going.CountsWithoutRead}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			replies := make([]goingtest.Reply, 0, len(c.replies))
+			for _, reply := range c.replies {
+				replies = append(replies, goingtest.Reply{Final: &goingtest.Final{Answer: reply}, Chunk: 5})
+			}
+			model := goingtest.NewModel(t, replies...)
+			stream := &answerStream{}
+			if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), seed().request(words, stream), stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != c.calls {
+				t.Fatalf("the model served %d calls, want %d", len(requests), c.calls)
+			}
+			askedAgain(t, requests, c.asked)
+		})
+	}
+}
+
 // TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems: no item the card's run found holds
 // the blocks and blocked_by links between issues, so an answer to words that ask about them that
 // says what they decide is asked for once more, to link the items that come closest instead

@@ -39,6 +39,7 @@ go_test(
         "filter_golden_test.go",
         "filter_test.go",
         "schema_test.go",
+        "search_test.go",
         "token_test.go",
     ],
     data = glob(["testdata/**"]),

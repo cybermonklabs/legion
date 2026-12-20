@@ -37,6 +37,9 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 		}
 		if seeding {
 			r.seedBodies = append(r.seedBodies, utf8.RuneCountInString(body))
+			for number := range answerNumbers(body) {
+				r.carried = append(r.carried, number)
+			}
 		}
 		writeItem(&items, hit, body)
 	}

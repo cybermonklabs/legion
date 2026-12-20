@@ -333,7 +333,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		}
 		hits := make([]going.Hit, 0, len(found.Results))
 		for _, result := range found.Results {
-			hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+			hits = append(hits, goingHitOf(result))
 		}
 		return hits, nil
 	}
@@ -349,11 +349,10 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-// goingBodies is each hit's own stored text, the text search ranked, cut to
-// contracts.GoingHitRuneMax runes a hit and keyed as going.Hit.Key keys it (goingItemText), read
-// for run requestID: the comments and messages among them are recorded as the run's before the
-// texts are handed on (recordGoingPosts), so a delete of one withdraws the run's answer
-// (goingWithdrawal).
+// goingBodies is each hit's body, the passage search matched, cut to contracts.GoingHitRuneMax
+// runes a hit and keyed as going.Hit.Key keys it (goingItemText), read for run requestID: the
+// comments and messages among them are recorded as the run's before the texts are handed on
+// (recordGoingPosts), so a delete of one withdraws the run's answer (goingWithdrawal).
 func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]string, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]string, error) {
 		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)

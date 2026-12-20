@@ -2,108 +2,16 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-// seededItemTexts is what seedGoingItemText wrote: one hit of every kind search ranks, with the
-// text each holds, plus the ids an answer must find nothing for.
-type seededItemTexts struct {
-	hits       []going.Hit
-	texts      map[string]string
-	issueTitle string
-	issueSpec  string
-}
-
-// seedGoingItemText writes one item of every kind search ranks, each with text of its own, a
-// comment holding only white space, and gives back what goingItemText must answer for them. The
-// texts carry characters outside ASCII so a cut by bytes could not pass for a cut by runes.
-func seedGoingItemText(t *testing.T, database *store.Store) seededItemTexts {
-	t.Helper()
-	ctx := context.Background()
-	const project, issueKey = "ITEM", "ITEM-1"
-	seeded := seededItemTexts{
-		texts:      map[string]string{},
-		issueTitle: "Ünïcödé title — 日本語",
-		issueSpec:  "The spec's own words: naïve café.",
-	}
-	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ($1, 'Items', 'alice')`, project)
-	mustExecItemText(t, database.Pool, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, $2, 1, $3, '{"kind":"user","id":"alice"}', 'A')
-	`, issueKey, project, seeded.issueTitle)
-	seedItemTextSpec(t, database.Pool, project, issueKey, seeded.issueSpec)
-	// issue_embedding_text composes the issue's text out of its title and the markdown of the
-	// latest version of its primary document, which is what meaning search embedded and so what
-	// an answer is shown.
-	seeded.texts["issue:"+issueKey] = seeded.issueTitle + "\n\n" + seeded.issueSpec
-
-	var document string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (project_key, slug, name, kind, created_by, ref_key)
-		values ($1, 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $1 || '/notes-md')
-		returning id::text
-	`, project).Scan(&document); err != nil {
-		t.Fatalf("seed the document: %v", err)
-	}
-	addItemTextVersion(t, database.Pool, document, 1, "# An earlier draft")
-	addItemTextVersion(t, database.Pool, document, 2, "# The latest — ✓")
-	seeded.texts["document:"+document] = "# The latest — ✓"
-
-	var comment string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, issueKey, "A comment — ü").Scan(&comment); err != nil {
-		t.Fatalf("seed the comment: %v", err)
-	}
-	seeded.texts["comment:"+comment] = "A comment — ü"
-
-	var ask string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question, options, state, answer)
-		values ($1, '{"kind":"session","id":"asker"}', 'Which region?', '[{"label":"eu"}]', 'answered', '{"text":"eu, for latency","option":"eu"}')
-		returning id::text
-	`, issueKey).Scan(&ask); err != nil {
-		t.Fatalf("seed the ask: %v", err)
-	}
-	// The ask's text is the text its search vector is built from: the question, then
-	// ask_search_suffix's option labels and descriptions, the answer's text and its selected
-	// labels, each part separated by a space and an absent part empty (migration 0019).
-	seeded.texts["ask:"+ask] = "Which region? eu eu, for latency "
-
-	var message string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, issueKey, "A message — ✉").Scan(&message); err != nil {
-		t.Fatalf("seed the message: %v", err)
-	}
-	seeded.texts["message:"+message] = "A message — ✉"
-
-	var blank string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', '   ') returning id::text
-	`, issueKey).Scan(&blank); err != nil {
-		t.Fatalf("seed the white-space comment: %v", err)
-	}
-
-	seeded.hits = []going.Hit{
-		{Kind: "issue", ID: issueKey},
-		{Kind: "document", ID: document},
-		{Kind: "comment", ID: comment},
-		{Kind: "ask", ID: ask},
-		{Kind: "message", ID: message},
-		{Kind: "comment", ID: blank},
-		{Kind: "comment", ID: "00000000-0000-4000-8000-00000000000a"},
-		{Kind: "issue", ID: "ITEM-404"},
-	}
-	return seeded
-}
 
 func mustExecItemText(t *testing.T, pool *store.Pool, sql string, args ...any) {
 	t.Helper()
@@ -112,144 +20,193 @@ func mustExecItemText(t *testing.T, pool *store.Pool, sql string, args ...any) {
 	}
 }
 
-// seedItemTextSpec gives issueKey its primary document, as issue creation does, with spec as its
-// first version.
-func seedItemTextSpec(t *testing.T, pool *store.Pool, project, issueKey, spec string) {
-	t.Helper()
-	var artifactID string
-	if err := pool.QueryRow(context.Background(), `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, issueKey, project).Scan(&artifactID); err != nil {
-		t.Fatalf("seed the primary document of %s: %v", issueKey, err)
-	}
-	addItemTextVersion(t, pool, artifactID, 1, spec)
-}
-
 func addItemTextVersion(t *testing.T, pool *store.Pool, artifactID string, number int, markdown string) {
 	t.Helper()
 	mustExecItemText(t, pool, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')`,
 		artifactID, number, markdown)
 }
 
-// Every kind search ranks answers that item's own stored text: an issue its title and its spec as
-// issue_embedding_text composes them, which is what meaning search embedded for it, a document
-// the markdown of its latest version, a comment and a message their bodies, and an ask the
-// question and suffix search ranks it by. An item the database holds nothing for is absent from
-// the answer, and so is one whose text is only white space, which matches nothing by meaning
-// either.
-func TestGoingItemTextAnswersEachKindsOwnText(t *testing.T) {
+// seededPassage is a document seedBlockDocument wrote: its id, its latest markdown, and the block of
+// it a search matched, with the block's text and where it starts in the markdown, in characters.
+type seededPassage struct {
+	document, markdown, block, blockText string
+	start                                int
+}
+
+// seedBlockDocument writes, in project ITEM with issue ITEM-1, a document whose latest version is
+// markdown, and a block of it, block, whose text starts at the character start of that markdown and
+// runs length characters, as the block index stores a block (document_blocks, document_block_texts).
+func seedBlockDocument(t *testing.T, pool *store.Pool, markdown string, start, length int) seededPassage {
+	t.Helper()
+	mustExecItemText(t, pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice') on conflict do nothing`)
+	mustExecItemText(t, pool, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('ITEM-1', 'ITEM', 1, 'Items', '{"kind":"user","id":"alice"}', 'A') on conflict do nothing`)
+	seeded := seededPassage{markdown: markdown, block: "9d3c1f2e-77a0-4b8e-9c55-2f1e0a6b4c3d", start: start}
+	if err := pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('ITEM-1', 'ITEM', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&seeded.document); err != nil {
+		t.Fatalf("seed the document: %v", err)
+	}
+	addItemTextVersion(t, pool, seeded.document, 1, "# An earlier draft")
+	addItemTextVersion(t, pool, seeded.document, 2, markdown)
+	seeded.blockText = string([]rune(markdown)[start : start+length])
+	mustExecItemText(t, pool, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1::uuid, $2::text, $1::text || '#' || $2::text, 'paragraph', md5($3::text), left($3::text, 200), 2, now())`, seeded.document, seeded.block, seeded.blockText)
+	mustExecItemText(t, pool, `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, 2, $3)`,
+		seeded.document, seeded.block, seeded.blockText)
+	return seeded
+}
+
+// blockHit is a search's hit on seeded's block: its href names the block, as search writes it.
+func (seeded seededPassage) blockHit(snippet string) going.Hit {
+	return going.Hit{Kind: "document", ID: seeded.document, Title: "notes.md", Snippet: snippet,
+		Href: "/issues/ITEM-1/artifacts/notes?q=marker#b-" + text.EncodeBlockID(seeded.block)}
+}
+
+// TestAHitsBodyIsThePassageSearchMatched: a hit whose href names a block is given the passage that
+// block stands in - the characters of its document's latest version that start at most 150 before
+// the block's start - and no more than its runes, so a document of 10,000 characters whose matched
+// block starts at character 7,000 gives a body that holds the block's marker word, at most 600
+// characters long, where the document's first characters would hold none of it.
+func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedGoingItemText(t, database)
-	texts, err := goingItemText(context.Background(), database.Pool, seeded.hits, contracts.GoingHitRuneMax)
+	markdown := strings.Repeat("Filler words of the long notes. ", 219)[:7000] + "The pelican marker sits in this block." + strings.Repeat(" More filler.", 230)
+	markdown = markdown[:10000]
+	seeded := seedBlockDocument(t, database.Pool, markdown, 7000, 38)
+	hit := seeded.blockHit("The <mark>marker</mark> word")
+	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	for key, want := range seeded.texts {
-		if got := texts[key]; got != want {
-			t.Errorf("%s reads %q, want %q", key, got, want)
-		}
+	body := texts[hit.Key()]
+	if !strings.Contains(body, "pelican marker") || len([]rune(body)) > 600 {
+		t.Fatalf("the block hit's body is %q (%d characters), want the passage holding the block's marker, at most 600 characters", body, len([]rune(body)))
 	}
-	if len(texts) != len(seeded.texts) {
-		t.Fatalf("goingItemText answered %d items (%v), want the %d the database holds text for: an item it finds nothing for and a white-space one are absent",
-			len(texts), texts, len(seeded.texts))
+	if want := string([]rune(markdown)[7000-150:]); !strings.HasPrefix(want, body) {
+		t.Errorf("the block hit's body does not start 150 characters before the block: %q", body)
 	}
 }
 
-// The cut is by runes and not by bytes, so an answer shown a text of two-byte and four-byte
-// characters is shown the characters asked for.
-func TestGoingItemTextCutsToRunes(t *testing.T) {
+// A hit whose href names no block is given search's own snippet for it, cut to its runes, and so is
+// a block hit whose block's text the document's latest version no longer holds; a page none of
+// whose hits names a block makes no statement.
+func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedGoingItemText(t, database)
-	const runes = 7
-	texts, err := goingItemText(context.Background(), database.Pool, seeded.hits, runes)
+	seeded := seedBlockDocument(t, database.Pool, strings.Repeat("Ünïcödé text — 日本語. ", 40), 100, 20)
+	comment := going.Hit{Kind: "comment", ID: "00000000-0000-4000-8000-00000000000c", Href: "/issues/ITEM-1#comment-c", Snippet: "A comment's matched words — ü and more"}
+	gone := seeded.blockHit("the snippet of a block that is gone")
+	gone.Href = "/issues/ITEM-1/artifacts/notes#b-" + text.EncodeBlockID("0f0e0d0c-0000-4000-8000-000000000000")
+	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{comment, gone}, 12)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
-	for key, whole := range seeded.texts {
-		want := string([]rune(whole)[:runes])
-		if got := texts[key]; got != want {
-			t.Errorf("%s cut to %d runes reads %q, want %q", key, runes, got, want)
+	for _, hit := range []going.Hit{comment, gone} {
+		if got, want := texts[hit.Key()], text.HeadRunes(hit.Snippet, 12); got != want {
+			t.Errorf("%s reads %q, want its snippet cut to 12 runes, %q", hit.Key(), got, want)
 		}
 	}
-	if got := texts["issue:ITEM-1"]; len([]rune(got)) != runes || len(got) == runes {
-		t.Fatalf("the issue's cut text is %q: %d runes in %d bytes, want %d runes of a text the bytes would cut differently",
-			got, len([]rune(got)), len(got), runes)
+	recorder := &storetest.StatementRecorder{}
+	pool := storetest.Traced(t, database.Pool, recorder, nil)
+	if _, err := goingItemText(context.Background(), pool, []going.Hit{comment}, 100); err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	if statements := recorder.Statements(); len(statements) != 0 {
+		t.Fatalf("a page of no block hit made %d statements (%v), want none", len(statements), statements)
 	}
 }
 
-// The cut is the statement's own, and it lands on the character boundary the Go helper's cut
-// landed on: left counts characters in a UTF-8 database, so a budget falling between one-, two-,
-// three- and four-byte characters answers the bytes text.HeadRunes answered of the whole value.
-func TestGoingItemTextCutsWhereTheRuneHelperCut(t *testing.T) {
+// The passage is cut by runes and not by bytes: a document of two-, three- and four-byte
+// characters gives the characters asked for, where text.HeadRunes cuts them.
+func TestThePassageIsCutToRunes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedGoingItemText(t, database)
-	// A text whose characters are of all four widths, so a cut inside it says which unit the
-	// statement counted in: bytes, UTF-16 units or characters.
-	const satellites = "Déjà vu — 🛰🛰 two satellites"
-	var wide string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into comments (issue_key, author, body) values ('ITEM-1', '{"kind":"user","id":"alice"}', $1) returning id::text
-	`, satellites).Scan(&wide); err != nil {
-		t.Fatalf("seed the four-byte comment: %v", err)
+	// Numbered sentences, so the matched block's text stands once in the document.
+	var sentences []string
+	for i := range 30 {
+		sentences = append(sentences, fmt.Sprintf("Déjà vu %02d — 🛰🛰 two satellites. ", i))
 	}
-	hits := append(seeded.hits, going.Hit{Kind: "comment", ID: wide})
-	seeded.texts["comment:"+wide] = satellites
-	for _, runes := range []int{1, 2, 9, 10, 11, 12, 13} {
-		texts, err := goingItemText(context.Background(), database.Pool, hits, runes)
+	markdown := strings.Join(sentences, "")
+	start := len([]rune(strings.Join(sentences[:12], "")))
+	seeded := seedBlockDocument(t, database.Pool, markdown, start, len([]rune(sentences[12])))
+	hit := seeded.blockHit("")
+	for _, runes := range []int{3, 9, 13, 600} {
+		texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, runes)
 		if err != nil {
 			t.Fatalf("goingItemText cut to %d runes: %v", runes, err)
 		}
-		for key, whole := range seeded.texts {
-			want := text.HeadRunes(whole, runes)
-			if got := texts[key]; got != want {
-				t.Errorf("%s cut to %d runes reads %q (%d bytes), want the helper's %q (%d bytes)",
-					key, runes, got, len(got), want, len(want))
-			}
+		if got, want := texts[hit.Key()], text.HeadRunes(string([]rune(markdown)[start-150:]), runes); got != want {
+			t.Errorf("cut to %d runes the passage reads %q, want %q", runes, got, want)
 		}
 	}
 }
 
-// A page of hits costs one statement whatever kinds it names, and a page naming none makes no
-// statement at all.
+// A page of hits costs one statement however many of them name a block.
 func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seeded := seedGoingItemText(t, database)
+	seeded := seedBlockDocument(t, database.Pool, strings.Repeat("Plain words. ", 200), 500, 26)
 	recorder := &storetest.StatementRecorder{}
 	pool := storetest.Traced(t, database.Pool, recorder, nil)
-	if _, err := goingItemText(context.Background(), pool, seeded.hits, 100); err != nil {
+	hits := []going.Hit{seeded.blockHit("a"), {Kind: "comment", ID: "00000000-0000-4000-8000-00000000000d", Snippet: "b"}}
+	if _, err := goingItemText(context.Background(), pool, hits, 100); err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	if statements := recorder.Statements(); len(statements) != 1 {
-		t.Fatalf("one page of %d hits made %d statements (%v), want one", len(seeded.hits), len(statements), statements)
-	}
-	texts, err := goingItemText(context.Background(), pool, nil, 100)
-	if err != nil || len(texts) != 0 {
-		t.Fatalf("goingItemText over no hits = %v, %v; want an empty answer and no error", texts, err)
-	}
-	if statements := recorder.Statements(); len(statements) != 1 {
-		t.Fatalf("a page of no hits made %d statements (%v), want none of its own", len(statements)-1, statements[1:])
+		t.Fatalf("one page of %d hits made %d statements (%v), want one", len(hits), len(statements), statements)
 	}
 }
 
-// The kinds this read answers are search's own, and it answers them from the arms search's txt
-// lateral reads a hit's text with: the two must stay in sync, so that the text a model is given
-// for a hit is the text search ranked and showed the reader a snippet of.
-func TestGoingItemTextCoversSearchsOwnKinds(t *testing.T) {
+// A search result reaches the answerer with its snippet as plain text: the marks search draws the
+// matched words with are dropped and the HTML search escapes is read back, so the model is given
+// the words a reader reads.
+func TestASearchHitCarriesItsSnippetAsPlainText(t *testing.T) {
 	t.Parallel()
-	page := searchPageAndTailSQL("legs", searchSeenParam)
-	for _, kind := range []string{"issue", "document", "comment", "ask", "message"} {
-		arm := "when '" + kind + "' then"
-		if !strings.Contains(goingItemTextQuery, arm) {
-			t.Errorf("the going item text read has no arm for %s", kind)
-		}
-		if !strings.Contains(page, arm) {
-			t.Errorf("search's page has no arm for %s: the two reads must stay in sync", kind)
+	hit := goingHitOf(displaymodel.SearchResult{
+		Kind: "comment", ID: "c", Href: "/issues/ITEM-1#comment-c", Snippet: "The <mark>pelican</mark> &amp; the &lt;heron&gt;",
+	})
+	if hit.Snippet != "The pelican & the <heron>" {
+		t.Fatalf("the hit is %+v, want its snippet as plain text", hit)
+	}
+}
+
+// TestAnIssueHitCarriesItsFields: an issue hit's body is its snippet and then its fields, read in
+// the same statement as the page's passages: its status, its assignee, how many of its children
+// are open (any status but done) and who holds its claim. An issue with three open children and
+// one done child names 3; one with no assignee and no claim says so.
+func TestAnIssueHitCarriesItsFields(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, assignee, claimed_by, claimed_at, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'in_progress', 'ada@example.test', '{"kind":"session","id":"s-ada"}', now(), '{"kind":"user","id":"alice"}', 'A'),
+		       ('ITEM-8', 'ITEM', 8, 'A quiet issue', 'triage', null, null, null, '{"kind":"user","id":"alice"}', 'B')`)
+	for number, status := range map[int]string{11: "todo", 12: "in_progress", 13: "review", 14: "done"} {
+		mustExecItemText(t, database.Pool, `
+			insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
+			values ($1, 'ITEM', $2, 'A child', $3, 'ITEM-7', '{"kind":"user","id":"alice"}', $4)`,
+			fmt.Sprintf("ITEM-%d", number), number, status, fmt.Sprintf("C%d", number))
+	}
+	hits := []going.Hit{
+		{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"},
+		{Kind: "issue", ID: "ITEM-8", Href: "/issues/ITEM-8", Snippet: "A quiet issue"},
+	}
+	texts, err := goingItemText(context.Background(), database.Pool, hits, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	for key, want := range map[string]string{
+		"issue:ITEM-7": "The heron count\nstatus: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada",
+		"issue:ITEM-8": "A quiet issue\nstatus: triage; assignee: none; open children: 0; claimed by: nobody",
+	} {
+		if got := texts[key]; got != want {
+			t.Errorf("%s reads %q, want %q", key, got, want)
 		}
 	}
 }

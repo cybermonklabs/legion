@@ -2,94 +2,144 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"html"
+	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// goingItemTextQuery reads one page of hits' texts in one statement, whatever kinds the page
-// holds: the hits arrive as two parallel text[] parameters through unnest, so the statement costs
-// three parameters and one round trip however many kinds and ids a page names, where a statement
-// per hit would cost one round trip each. A kind no arm names, or an id no row holds, answers
-// null and is dropped by the final where, so the read refuses nothing.
+// goingItemTextQuery reads one page of hits' passages and issue fields in one statement: the hits
+// arrive as three parallel text[] parameters through unnest, each hit's kind, id and the block of
+// it search matched ("" for none), so the statement costs four parameters and one round trip
+// however many hits a page names.
 //
-// The five arms mirror the kind arms of search.go's own txt lateral (issue/document/comment/ask/
-// message -> table and text column); the two must stay in sync, since this is the text the model
-// is given to read for a hit search showed it, and a hit whose body says something other than
-// what search ranked is a hit the answer cites for words no reader finds there. The ask's arm is
-// the same expression as search's (askSearchTextOf), its answer read from the ask's node.
+// A document hit that names a block is given its passage: the text of its document's latest
+// version that starts at most 150 characters before that block's start, cut to $4 characters. The
+// block's start is where its stored text (document_block_texts, its latest version) first stands
+// in that markdown. A document no row holds, a block no row holds, or a block whose text the
+// latest version no longer holds answers no row, and the hit is given its snippet instead
+// (goingItemText).
 //
-// The one arm written differently is the issue's, and deliberately: search's txt lateral reuses
-// r.issue_title, the title alone, because a snippet is drawn around the query's own words in it,
-// while an answer must be given what meaning search embedded for the issue, which is its title
-// and its primary document - issue_embedding_text(i.title, issue_embedding_spec(i.key)), the
-// expression embedqueue's issueRows and migration 0140's triggers build an issue's vector from.
-// An issue ranked by meaning was ranked on its spec, so showing a model the title alone would
-// show it none of what the hit matched.
+// An issue hit is given its fields: its status, its assignee, how many of its children are open -
+// any status but done, as an issue's progress counts its children done - and who holds its claim,
+// so a status, count or "who" question is answered from the hit itself.
 //
-// The ids of four of the kinds are uuids and the issue's is its key, so each wanted id is cast
-// once, guarded (store.CastableUUID): an id in no uuid spelling resolves to no row rather than
-// answering SQLSTATE 22P02 for the whole page.
-//
-// The cut is made here, where the row is read, so a whole document version never crosses the wire
-// for a hit that shows a paragraph of it: left counts characters in a UTF-8 database, which is the
-// cut a page of hits needs, and is how this repository cuts text it is about to show (search.go,
-// migrations 0087 and 0100).
+// The id is cast once, guarded (store.CastableUUID): an id in no uuid spelling resolves to no row
+// rather than answering SQLSTATE 22P02 for the whole page. The cut is made here, where the row is
+// read, so a whole document version never crosses the wire for a hit that shows a passage of it:
+// substr and strpos count characters in a UTF-8 database, which is the cut a page of hits needs.
 var goingItemTextQuery = `with wanted as (
-  select w.kind, w.id, ` + store.CastableUUID("w.id") + ` as uuid
-    from unnest($1::text[], $2::text[]) as w(kind, id)
+  select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid
+    from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
-select w.kind, w.id, left(txt.text, $3::int)
+select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
+       null::text, null::text, null::int, null::text, null::text
   from wanted w
-  left join lateral (
-    select case w.kind
-      when 'issue' then (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) from issues i where i.key = w.id)
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = w.uuid order by v.number desc limit 1)
-      when 'comment' then (select c.body from comments c where c.id = w.uuid)
-      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = w.uuid)
-      when 'message' then (select m.body from messages m where m.id = w.uuid)
-    end as text
-  ) txt on true
- where txt.text is not null`
+  join lateral (select a.markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
+  join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
+ where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
+union all
+select 'issue', i.key, null, i.status, i.assignee,
+       (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
+       i.claimed_by->>'kind', i.claimed_by->>'id'
+  from wanted w
+  join issues i on i.key = w.id
+ where w.kind = 'issue'`
 
-// goingItemText answers each hit's own stored text, cut to runes characters, keyed as
-// going.Hit.Key keys it. The statement makes that cut (goingItemTextQuery), so a hit's whole
-// stored text never crosses the wire; left counts characters in a UTF-8 database, which is the
-// cut text.HeadRunes makes of a whole value in Go. A hit the database holds nothing for is absent
-// from the answer, and so is one whose text is only white space. The guard reads the cut text, so
-// one hit more is dropped than cutting after the read dropped: a text whose first runes characters
-// are white space and whose content comes later was kept, with a body of white space, and is now
-// absent, which is a body that showed a reader nothing either way.
+// goingItemText answers each hit's body, cut to runes characters, keyed as going.Hit.Key keys it:
+// the passage search matched, and an issue's fields. A document hit whose href names a block
+// (#b-<id>) is given the passage that block stands in (goingItemTextQuery); every other hit, and a
+// block hit whose passage could not be read, is given search's own snippet for it
+// (going.Hit.Snippet), cut in Go as text.HeadRunes cuts; and an issue hit's body ends with a line
+// of its fields, its status, assignee, open children and claim holder (issueFields), read in the
+// same statement as the page's passages. A hit with no passage, no fields and a snippet of white
+// space alone is absent from the answer, which is a body that showed a reader nothing. A page that
+// names no block and no issue makes no statement.
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]string, error) {
 	texts := map[string]string{}
-	if len(hits) == 0 {
+	var kinds, ids, blocks []string
+	for _, hit := range hits {
+		if strings.TrimSpace(hit.Snippet) != "" {
+			texts[hit.Key()] = text.HeadRunes(hit.Snippet, runes)
+		}
+		block, named := hrefBlock(hit.Href)
+		if hit.Kind == "issue" || named && hit.Kind == "document" {
+			kinds, ids, blocks = append(kinds, hit.Kind), append(ids, hit.ID), append(blocks, block)
+		}
+	}
+	if len(ids) == 0 {
 		return texts, nil
 	}
-	kinds, ids := make([]string, len(hits)), make([]string, len(hits))
-	for position, hit := range hits {
-		kinds[position], ids[position] = hit.Kind, hit.ID
-	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, runes)
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, id, value string
-		if err := rows.Scan(&kind, &id, &value); err != nil {
+		var kind, id string
+		var passage, status, assignee, claimKind, claimID *string
+		var openChildren *int32
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID); err != nil {
 			return nil, err
 		}
-		// White space matches nothing by meaning, which is why the coverage pass leaves such an
-		// item out of search at all (embedqueue's nothingToEmbed); an answer has nothing to show
-		// for it either.
-		if strings.TrimSpace(value) == "" {
-			continue
+		key := going.Hit{Kind: kind, ID: id}.Key()
+		switch {
+		case kind == "issue":
+			open := 0
+			if openChildren != nil {
+				open = int(*openChildren)
+			}
+			fields := issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID))
+			if snippet := texts[key]; snippet != "" {
+				fields = snippet + "\n" + fields
+			}
+			texts[key] = fields
+		case passage != nil && strings.TrimSpace(*passage) != "":
+			texts[key] = *passage
 		}
-		texts[going.Hit{Kind: kind, ID: id}.Key()] = value
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return texts, nil
+}
+
+// issueFields is the line of an issue hit's fields the model is given beside its snippet: its
+// status, its assignee ("none" where it has none), how many of its children are open, and who
+// holds its claim, by kind and id ("nobody" where no one does), such as "status: in_progress;
+// assignee: ada@example.test; open children: 3; claimed by: session s-ada".
+func issueFields(status, assignee string, openChildren int, claimKind, claimID string) string {
+	if assignee == "" {
+		assignee = "none"
+	}
+	claim := "nobody"
+	if claimID != "" {
+		claim = strings.TrimSpace(claimKind + " " + claimID)
+	}
+	return fmt.Sprintf("status: %s; assignee: %s; open children: %d; claimed by: %s", status, assignee, openChildren, claim)
+}
+
+// hrefBlock is the block a hit's href names, the id after its "#b-" as search writes it
+// (text.EncodeBlockID), and false where it names none.
+func hrefBlock(href string) (string, bool) {
+	at := strings.LastIndex(href, "#b-")
+	if at < 0 {
+		return "", false
+	}
+	block, err := url.PathUnescape(href[at+len("#b-"):])
+	return block, err == nil && block != ""
+}
+
+// goingHitOf is one search result as the answerer is given it: what the model may cite, named as
+// search names it (goingHitTitle), with search's snippet of it as plain text - the marks search
+// draws the matched words with dropped, and the HTML search escapes read back - which is the body
+// a hit whose href names no block is given (goingItemText).
+func goingHitOf(result displaymodel.SearchResult) going.Hit {
+	snippet := html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(result.Snippet))
+	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet}
 }
