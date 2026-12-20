@@ -2463,11 +2463,6 @@ go_test_part(
     ],
 )
 
-# The architecture notes' test (ARCHITECTURE_NOTES) in the race build, on api_test's Postgres. Its
-# data is the notes, beside the test files and pins every part holds, so of the parts that run a
-# database an edit to a note reaches this part alone; api_test's env names the cipher-refgen that
-# api_test's data holds, so this part gives an env of its own. It gives api_test's tags without
-# slow (_API_PART_TAGS): its one test reads the notes and imports them into one database.
 # keep
 go_test_part(
     name = "api_architecture_notes_test",
