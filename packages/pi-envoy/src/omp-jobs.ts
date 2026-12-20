@@ -23,11 +23,13 @@ export const TOOL_EXECUTION_START = "tool_execution_start";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
-/** A background job's state, as Oh My Pi's job statuses give it. */
-type JobState = "running" | "completed" | "failed";
+/** A background job's state, as Oh My Pi's job statuses give it: a cancelled job's run was cut,
+ *  neither completed nor failed (`async/job-manager.ts:695-703`), as the release judges a run its
+ *  cancel aborts (`task/executor.ts:3214-3226`). */
+type JobState = "running" | "completed" | "failed" | "incomplete";
 
 const JOB_ENDS: Readonly<Record<string, JobState>> = {
-  cancelled: "failed",
+  cancelled: "incomplete",
   completed: "completed",
   failed: "failed",
   running: "running",
@@ -39,12 +41,20 @@ function jobStateIn(status: unknown): JobState | undefined {
     : undefined;
 }
 
+/** A `task` item's progress status: an aborted run was cut (`task/executor.ts:3226`). */
 const PROGRESS_STATES: Readonly<Record<string, AgentStreamSubagentState>> = {
-  aborted: "failed",
+  aborted: "incomplete",
   completed: "completed",
   failed: "failed",
   pending: "pending",
   running: "running",
+};
+
+/** How a reply that ended a turn says the run ended, by its stop: an abort cut it. */
+const REPLY_ENDS: Readonly<Record<string, AgentWorkEnd>> = {
+  aborted: "incomplete",
+  error: "failed",
+  stop: "completed",
 };
 
 export function isTime(value: unknown): value is number {
@@ -78,11 +88,13 @@ function namedJob(
   return job === undefined || state === undefined ? undefined : { job, state };
 }
 
-/** A job as the host's own snapshot lists it (`getAsyncJobSnapshot`'s running and recent jobs). */
+/** A job as the host's own snapshot lists it (`getAsyncJobSnapshot`'s running and recent jobs,
+ *  `session/async-job-views.ts:14-28`). */
 export interface OmpJob {
   readonly id: string;
   readonly agentId?: string;
   readonly status: string;
+  readonly startTime?: number;
   readonly endTime?: number;
 }
 
@@ -114,6 +126,12 @@ export type WorkRecord =
       /** When the newest record the session's branch holds was written: the end of the work the
        *  take-up finds of an ended process. */
       readonly lastAt?: number;
+      /** The cut that ended a listed job, made by a move of this process away from the session
+       *  that job was of, and whether that is this session (`OmpLiveSource.cutOf`). */
+      readonly cutOf?: (
+        id: string,
+        startTime: number | undefined
+      ) => { readonly at: number; readonly here: boolean } | undefined;
     }
   | { readonly kind: "opened"; readonly at: number }
   | { readonly kind: "prompted"; readonly at: number }
@@ -455,9 +473,10 @@ function noteTask<T extends ChildTimes>(
     if (result === undefined || id === undefined) continue;
     const error = text(result.error);
     // Oh My Pi's own rule (`task/index.ts` at the pinned release): a run that exited 0 and
-    // carries an error, a failed merge of its work included, needs recovery, so it failed.
+    // carries an error, a failed merge of its work included, needs recovery, so it failed; an
+    // aborted run was cut (`task/executor.ts:3214-3226`).
     const failed = result.aborted === true || result.exitCode !== 0 || error !== undefined;
-    const end = failed ? "failed" : "completed";
+    const end = result.aborted === true ? "incomplete" : failed ? "failed" : "completed";
     const kept = child(id, result, end);
     const live = keeper.live?.(id) !== undefined;
     const ended = noteEnd(work, keeper, id, end, { at, child: true });
@@ -519,19 +538,22 @@ function noteSnapshots<T extends ChildTimes>(
   }
 }
 
-/** The jobs the host lists when it takes a session up, which are the session's own (its owner
- *  filter, `asyncJobSnapshot` in `session/async-job-views.ts:32-44` at the pinned release): each
- *  piece of work with no end they list takes the state they list it in, an end its
- *  `async-result` message has not recorded yet included, dated by the list where the job has no
- *  end time yet, as one cancelled whose run has not settled (`async/job-manager.ts:700`, `:884`
- *  and `:589`); and the work they leave out that no event of the serving process saw start ends
- *  with all the work below it (`AgentWork.takeUp`). */
+/** The jobs the host lists when it takes a session up, which are the process's own, of each
+ *  session it served under its one agent (its owner filter, `asyncJobSnapshot` in
+ *  `session/async-job-views.ts:32-44` at the pinned release): a job a move away from another
+ *  session cut was that session's, so it is none of this one's (`cutOf`). Each piece of work with
+ *  no end they list takes the state they list it in, an end its `async-result` message has not
+ *  recorded yet included, dated by the list where the job has no end time yet, and a cancelled
+ *  one by the cut of the move that cancelled it, which comes before its run settles
+ *  (`async/job-manager.ts:695-703`, then `:589`); and the work they leave out that no event of the
+ *  serving process saw start ends with all the work below it (`AgentWork.takeUp`). */
 function noteListed<T extends ChildTimes>(
   work: AgentWork<T>,
   record: Extract<WorkRecord, { readonly kind: "listed" }>,
   keeper: ChildKeeper<T>
 ): void {
-  const { at, jobs, lastAt, owned } = record;
+  const { at, cutOf, lastAt, owned } = record;
+  const jobs = record.jobs.filter((job) => cutOf?.(job.id, job.startTime)?.here !== false);
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
     if (job === undefined) continue;
@@ -540,9 +562,10 @@ function noteListed<T extends ChildTimes>(
     if (state === "running") {
       if (child !== undefined) noteRunning(work, keeper, id, child.since, false);
     } else if (state !== undefined) {
+      const cut = job.status === "cancelled" ? cutOf?.(job.id, job.startTime) : undefined;
       noteEnd(work, keeper, id, state, {
         child: job.agentId !== undefined,
-        settledAt: isTime(job.endTime) ? job.endTime : at,
+        settledAt: cut?.at ?? (isTime(job.endTime) ? job.endTime : at),
       });
     }
     if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
@@ -624,6 +647,9 @@ interface CallRecord {
   toolName?: string;
   intent?: string;
   started?: boolean;
+  /** For a `task` call, the children its arguments request (`requestedChildren`), and when its
+   *  assistant message was written. */
+  requested?: { readonly names: readonly string[]; readonly at: number | undefined };
   returned?: {
     readonly failed: boolean;
     readonly at: number | undefined;
@@ -631,6 +657,48 @@ interface CallRecord {
     /** Whether the session's binding heard it end, and the branch holds no entry of it yet. */
     readonly heard: boolean;
   };
+}
+
+/** The children a `task` call's arguments request, by name: one item, or a batch under `tasks`,
+ *  each an item or a bare name (`task/types.ts:81-151` at the pinned release). */
+export function requestedChildren(args: unknown): string[] {
+  const call = fields(args);
+  const items: unknown[] = Array.isArray(call?.tasks) ? call.tasks : [call];
+  return items.flatMap((item) => {
+    const name = typeof item === "string" ? item : text(fields(item)?.name);
+    return name === undefined ? [] : [name];
+  });
+}
+
+/** A `task` call a branch holds no result of: the children its arguments request, and when its
+ *  assistant message was written. */
+export interface OpenTaskCall {
+  readonly toolCallId: string;
+  readonly names: readonly string[];
+  readonly at: number | undefined;
+}
+
+/** The `task` calls of `entries` that have no result among them. */
+export function openTaskCalls(entries: readonly unknown[]): OpenTaskCall[] {
+  const open = new Map<string, OpenTaskCall>();
+  for (const raw of entries) {
+    const entry = fields(raw);
+    const message = entry?.type === "message" ? fields(entry.message) : undefined;
+    const result = callResult(message);
+    if (result !== undefined) {
+      open.delete(result.toolCallId);
+      continue;
+    }
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const item of message.content) {
+      const part = fields(item);
+      const toolCallId = text(part?.id);
+      if (part?.type !== "toolCall" || part.name !== "task" || toolCallId === undefined) continue;
+      const names = requestedChildren(part.arguments);
+      if (names.length > 0) open.set(toolCallId, { at: entryTime(raw), names, toolCallId });
+    }
+  }
+  return [...open.values()];
 }
 
 /** The calls of a session's branch, oldest first, as its entries are added root first: each call
@@ -666,7 +734,10 @@ export class BranchCalls<T extends ChildTimes> {
       (entry?.type === "message" && fields(entry.message)?.role === "user");
     const record = jobRecord(raw);
     // A process's own end is no activity of the session, and dates no end it gives.
-    if (record?.kind !== "exit") this.#dated(at, runs);
+    if (record?.kind !== "exit") {
+      this.#dated(at, runs);
+      this.#replied(entry, at);
+    }
     if (record !== undefined) {
       this.#note(record, false);
       return;
@@ -686,7 +757,30 @@ export class BranchCalls<T extends ChildTimes> {
       const call = this.#call(id);
       call.toolName = name;
       call.intent = text(part.intent);
+      if (name === "task") call.requested = { at, names: requestedChildren(part.arguments) };
     }
+  }
+
+  /** The `task` calls of the branch it holds no result of (`OpenTaskCall`). */
+  openTasks(): OpenTaskCall[] {
+    return this.#calls.flatMap(({ requested, returned, toolCallId }) =>
+      requested === undefined || returned !== undefined || requested.names.length === 0
+        ? []
+        : [{ at: requested.at, names: requested.names, toolCallId }]
+    );
+  }
+
+  /** Gives the work a child's own session's newest record (`AgentWork.replied`): a reply that
+   *  ended a turn, by its stop and the time the release stamped at its end
+   *  (`session/agent-session.ts:7144-7146`), else none. */
+  #replied(entry: Record<string, unknown> | undefined, at: number | undefined): void {
+    const child = this.#scope?.at(-1);
+    if (child === undefined) return;
+    const message = entry?.type === "message" ? fields(entry.message) : undefined;
+    const stop = message?.role === "assistant" ? text(message.stopReason) : undefined;
+    const state = stop !== undefined && Object.hasOwn(REPLY_ENDS, stop) ? REPLY_ENDS[stop] : undefined;
+    const ended = isTime(message?.completedAt) ? message.completedAt : at;
+    this.#work.replied(child, state === undefined || ended === undefined ? undefined : { at: ended, state });
   }
 
   /** A call's result the session's binding heard end before the branch holds it: added as the

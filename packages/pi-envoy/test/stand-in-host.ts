@@ -65,6 +65,8 @@ export type SessionContext = {
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
+    /** The header the session was made with (`ReadonlySessionManager.getHeader`). */
+    readonly getHeader?: () => Record<string, unknown> | undefined;
     readonly ensureOnDisk: () => Promise<void>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;

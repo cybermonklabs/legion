@@ -12,6 +12,7 @@ import {
   type ChildTimes,
   entryTime,
   noteWork,
+  type OpenTaskCall,
 } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
@@ -141,6 +142,11 @@ async function storedSize(storage: HostSessionStorage, key: string): Promise<num
   }
 }
 
+/** Whether `storage` holds a session at `key`. */
+export async function sessionStored(storage: HostSessionStorage, key: string): Promise<boolean> {
+  return ((await storedSize(storage, key)) ?? 0) > 0;
+}
+
 /** The text `storage` holds at `key` past the byte `from`, with the size the read saw. */
 async function storedTextFrom(
   storage: HostSessionStorage,
@@ -208,6 +214,11 @@ export class SessionFileCalls<T extends ChildTimes> {
     const read = this.#reads.then(() => this.#read(count, current));
     this.#reads = read.catch(() => undefined);
     return read;
+  }
+
+  /** The `task` calls the branch read so far holds no result of. */
+  openTasks(): OpenTaskCall[] {
+    return this.#walk.openTasks();
   }
 
   async #read(

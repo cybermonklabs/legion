@@ -4324,7 +4324,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // A subagent's lifecycle frames come on its spawner's bus: the session's for its own subagents,
   // a subagent's own for those it spawns.
   const stopLifecycle = pi.events?.on(TASK_SUBAGENT_LIFECYCLE, (data) =>
-    liveFacts.frame(data, Date.now())
+    liveFacts.frame(data, Date.now(), activeSessionContext?.sessionManager.getSessionFile())
   );
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches, and
    *  the facts of each of those sessions the host no longer serves. */
@@ -5715,6 +5715,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const cancelSessionWork = (session: string): void => {
     const at = leaveCut?.session === session ? leaveCut.at : Date.now();
     leaveCut = undefined;
+    const snapshot = activeSessionContext?.getAsyncJobSnapshot?.();
+    if (snapshot != null) {
+      liveFacts.cut(session, at, [...snapshot.running, ...snapshot.recent]);
+    }
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     if (tools === undefined) return;

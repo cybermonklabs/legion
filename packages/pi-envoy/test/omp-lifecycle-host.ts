@@ -1,0 +1,539 @@
+// A stand-in Oh My Pi process for the live view's lifecycle: one top-level session's binding of
+// the extension and each subagent's own binding of the same module, as the pinned release binds
+// the extension's factory once for each session it runs (`sdk.ts:2350-2380`), the session files
+// its storage keeps, the host's job list (`session/async-job-views.ts:32-44`) and the lifecycle
+// frames on each spawner's bus (`task/executor.ts:3233-3244`, `:3615-3626`, `:5123-5135`). Every
+// record carries the time its caller names and every hook runs on the clock its caller sets, so a
+// caller can hold a record's time and a hook's arrival apart, as the release does. The files are
+// read from memory, so a read of one ends within the turns a caller lets run, whatever the disk.
+import { setSystemTime } from "bun:test";
+import path from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamFrame,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+} from "@legion/contracts";
+import type {
+  AsyncJob,
+  AsyncJobSnapshot,
+  HostSessionStorage,
+  PiApi,
+} from "@legion/pi-shared/pi-types";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { until } from "@legion/test-fixtures/wait";
+import type { EnvoyModule } from "./envoy-module";
+import {
+  createPi,
+  type PiFixture,
+  sessionContext,
+  settle,
+  topLevelSession,
+} from "./extension-harness";
+import { advanceRowGeneration, natsState, responseWithRegistration } from "./listener-stand-in";
+import type { RowSessionStorage } from "./session-storage";
+import type { SessionContext } from "./stand-in-host";
+
+/** The bus channel the release sends a subagent's lifecycle frames on
+ *  (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`, `packages/tui/src/overlays/session-observer-registry.ts:7`). */
+const LIFECYCLE = "task:subagent:lifecycle";
+
+type Fields = Record<string, unknown>;
+type Entry = { readonly id: string; readonly [field: string]: unknown };
+
+const decoder = new TextDecoder();
+
+/** Sets the clock every hook and every read of the extension sees. */
+export function clockAt(at: number): void {
+  setSystemTime(new Date(at));
+}
+
+/** One session's records as the release appends them to its file: the header with the time the
+ *  session was made (`session/session-manager.ts:5867-5877`), written with its first entry, since
+ *  a new session's file is written only once it holds one (`#fileIsCurrent`, `:5894`), then each
+ *  entry, its parent the one before it. Each line also goes to `write`, as a storage of rows
+ *  takes it. */
+export class Journal {
+  readonly entries: Entry[] = [];
+  /** The file's lines, the header first. */
+  readonly lines: string[] = [];
+  #madeAt: number | undefined;
+
+  constructor(
+    readonly file: string,
+    readonly session: string,
+    readonly write: (key: string, text: string) => void
+  ) {}
+
+  /** The session was made at `at`, which its header gives once it is written. */
+  made(at: number): void {
+    this.#madeAt ??= at;
+  }
+
+  /** The header the session was made with, which its manager holds before the file has it
+   *  (`ReadonlySessionManager.getHeader`). */
+  header(): Fields | undefined {
+    if (this.#madeAt === undefined) return undefined;
+    return { id: this.session, timestamp: new Date(this.#madeAt).toISOString(), type: "session" };
+  }
+
+  add(fields: Fields, at: number): Entry {
+    if (this.lines.length === 0) {
+      const made = new Date(this.#madeAt ?? at).toISOString();
+      this.#line(JSON.stringify({ id: this.session, timestamp: made, type: "session" }));
+    }
+    const entry: Entry = {
+      ...fields,
+      id: `${path.basename(this.file, ".jsonl")}-${this.entries.length + 1}`,
+      parentId: this.entries.at(-1)?.id ?? null,
+      timestamp: new Date(at).toISOString(),
+    };
+    this.#line(JSON.stringify(entry));
+    this.entries.push(entry);
+    return entry;
+  }
+
+  #line(line: string): void {
+    this.lines.push(line);
+    this.write(this.file, `${line}\n`);
+  }
+}
+
+/** The files one top-level session and its subagents keep, which outlive the process that wrote
+ *  them: kept as files, or, with `rows`, as rows of SQL storage's stand-in, with no file. */
+export class Disk {
+  readonly #journals = new Map<string, Journal>();
+
+  constructor(
+    readonly root: string,
+    readonly rows?: RowSessionStorage
+  ) {}
+
+  /** The file of the top-level session `session`. */
+  sessionFile(session: string): string {
+    return path.join(this.root, `${session}.jsonl`);
+  }
+
+  /** The file of the subagent `id` that the session at `parentFile` spawned, beside it as the
+   *  release keeps it (`task/output-manager.ts:135-146`). */
+  childFile(parentFile: string, id: string): string {
+    return path.join(parentFile.slice(0, -".jsonl".length), `${id}.jsonl`);
+  }
+
+  journal(file: string, session: string): Journal {
+    let journal = this.#journals.get(file);
+    if (journal === undefined) {
+      journal = new Journal(file, session, (key, text) => this.rows?.append(key, text));
+      this.#journals.set(file, journal);
+    }
+    return journal;
+  }
+
+  /** The files as file storage reads them (`readText`, `readTextFrom`;
+   *  `session/session-storage.ts:2185-2217`), from memory, so a read ends within the turns a
+   *  caller lets run. */
+  readonly #files: HostSessionStorage = {
+    readText: async (key) => this.#text(key),
+    readTextFrom: async (key, offset) => {
+      const bytes = Buffer.from(this.#text(key));
+      return { size: bytes.length, text: bytes.subarray(offset).toString("utf8") };
+    },
+  };
+
+  /** The storage the release reads each session through. */
+  get storage(): HostSessionStorage {
+    return this.rows ?? this.#files;
+  }
+
+  /** The part of a session manager that hands the release's storage out (`getStorage`), which
+   *  the stand-in host's context type leaves out. */
+  readonly stored = { getStorage: () => this.storage };
+
+  #text(key: string): string {
+    const lines = this.#journals.get(key)?.lines ?? [];
+    if (lines.length === 0) throw new Error(`ENOENT: no session file at ${key}`);
+    return `${lines.join("\n")}\n`;
+  }
+}
+
+/** A job as the host's list gives it (`session/async-job-views.ts:14-28`). */
+export function listedJob(
+  id: string,
+  type: "bash" | "task",
+  owner: string,
+  startTime: number
+): AsyncJob {
+  return {
+    ...(type === "task" && { agentId: id }),
+    id,
+    label: type === "task" ? id : "sleep 900",
+    ownerId: owner,
+    startTime,
+    status: "running",
+    type,
+  };
+}
+
+/** A binding's own jobs, its context's `getAsyncJobSnapshot` (owner-filtered,
+ *  `session/async-job-views.ts:32-44`). */
+export class JobList {
+  running: AsyncJob[] = [];
+  recent: AsyncJob[] = [];
+
+  snapshot(): AsyncJobSnapshot {
+    return {
+      delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+      recent: this.recent,
+      running: this.running,
+    };
+  }
+
+  add(job: AsyncJob): void {
+    this.running = [...this.running.filter((each) => each.id !== job.id), job];
+  }
+
+  /** A cancel: the job reads cancelled at once, with no end time until its run settles
+   *  (`async/job-manager.ts:695-703`, `:589`). */
+  cancel(id: string): void {
+    const job = this.running.find((each) => each.id === id);
+    if (job === undefined) return;
+    this.running = this.running.filter((each) => each !== job);
+    this.recent = [{ ...job, status: "cancelled" as const }, ...this.recent].slice(0, 5);
+  }
+
+  /** The job's run settled at `at`; a cancelled one keeps its status. */
+  settle(id: string, status: AsyncJob["status"], at: number): void {
+    const cancelled = this.recent.find((each) => each.id === id && each.endTime === undefined);
+    if (cancelled !== undefined) {
+      this.recent = this.recent.map((each) =>
+        each === cancelled ? { ...each, endTime: at } : each
+      );
+      return;
+    }
+    const job = this.running.find((each) => each.id === id);
+    if (job === undefined) return;
+    this.running = this.running.filter((each) => each !== job);
+    // The list keeps the five newest settled jobs (`getRecentJobs(5)`).
+    this.recent = [{ ...job, endTime: at, status }, ...this.recent].slice(0, 5);
+  }
+}
+
+/** One binding of the extension: the top-level session's or a subagent's, with the file its own
+ *  records go to. `disposed`: the release disposed a subagent's session and emptied its entries
+ *  (`session/agent-session.ts:10020`, `:10214`, `session/session-manager.ts:9311-9328`). */
+export class Binding {
+  readonly jobs = new JobList();
+  disposed = false;
+
+  constructor(
+    readonly fixture: PiFixture,
+    readonly context: () => SessionContext,
+    readonly journal: () => Journal
+  ) {}
+
+  hook(name: string, event: unknown = {}): Promise<unknown> {
+    return Promise.resolve(this.fixture.handlers.get(name)?.(event, this.context()));
+  }
+
+  /** A message the session records at `at`: its `message_start`, the record, its `message_end`.
+   *  A reply carries the time it completed, which the release stamps at its `message_end` and
+   *  keeps in the record (`session/agent-session.ts:7144-7146`). */
+  async message(message: Fields, at: number): Promise<void> {
+    const stamped = {
+      ...message,
+      ...(message.role === "assistant" && { completedAt: at }),
+      timestamp: at,
+    };
+    await this.hook("message_start", { message: stamped });
+    this.journal().add({ message: stamped, type: "message" }, at);
+    await this.hook("message_end", { message: stamped });
+  }
+
+  /** A call `toolCallId` of `toolName`: the reply that makes it, then its start, which the release
+   *  journals before its extensions hear of it (`session/agent-session.ts:7175-7177`, `:6164-6176`). */
+  async call(toolCallId: string, toolName: string, args: Fields, at: number): Promise<void> {
+    const intent = `Running ${toolName}`;
+    await this.message(
+      {
+        content: [{ arguments: args, id: toolCallId, intent, name: toolName, type: "toolCall" }],
+        role: "assistant",
+        stopReason: "toolUse",
+      },
+      at
+    );
+    this.journal().add(
+      {
+        customType: "tool_execution_start",
+        data: { intent, startedAt: new Date(at).toISOString(), toolCallId, toolName },
+        type: "custom",
+      },
+      at
+    );
+    await this.hook("tool_execution_start", { args, intent, toolCallId, toolName });
+  }
+
+  /** The call's result: its `tool_execution_end`, then the result's `message_start` and
+   *  `message_end`, after which the host appends it (`packages/agent/src/agent-loop.ts:4344-4351`,
+   *  `session/agent-session.ts:7148-7153`, `:7205`). */
+  async result(toolCallId: string, toolName: string, details: Fields, at: number): Promise<void> {
+    const content = [{ text: "", type: "text" }];
+    await this.hook("tool_execution_end", {
+      isError: false,
+      result: { content, details },
+      toolCallId,
+      toolName,
+    });
+    const message = {
+      content,
+      details,
+      isError: false,
+      role: "toolResult",
+      timestamp: at,
+      toolCallId,
+      toolName,
+    };
+    await this.hook("message_start", { message });
+    await this.hook("message_end", { message });
+    this.journal().add({ message, type: "message" }, at);
+  }
+
+  /** A `task` call's progress (`tool_execution_update`). */
+  progress(toolCallId: string, ids: readonly string[]): Promise<unknown> {
+    const progress = ids.map((id, index) => ({
+      assignment: `Task ${id}`,
+      id,
+      index,
+      status: "pending",
+    }));
+    return this.hook("tool_execution_update", {
+      args: {},
+      partialResult: { content: [], details: { progress } },
+      toolCallId,
+      toolName: "task",
+    });
+  }
+
+  /** The release's `async-result` message for `jobs`, written at `at`
+   *  (`session/async-job-delivery.ts:173-200`). */
+  async jobsEnded(jobs: readonly Fields[], at: number): Promise<void> {
+    const details = {
+      jobs,
+      meta: { source: { type: "report", value: "background job delivery" } },
+    };
+    const content = "Background jobs ended.";
+    const message = { content, customType: "async-result", details, display: true, role: "custom" };
+    await this.hook("message_start", { message: { ...message, timestamp: at } });
+    this.journal().add(
+      { content, customType: "async-result", details, display: true, type: "custom_message" },
+      at
+    );
+    await this.hook("message_end", { message: { ...message, timestamp: at } });
+  }
+
+  /** A lifecycle frame on this binding's bus of the subagent `id` its call `parentToolCallId`
+   *  spawned (`SubagentLifecyclePayload`, `session-observer-registry.ts:23-40`). */
+  frame(id: string, status: string, parentToolCallId: string, sessionFile: string): void {
+    this.fixture.pi.events.emit(LIFECYCLE, {
+      agent: "task",
+      agentSource: "bundled",
+      description: `Task ${id}`,
+      detached: true,
+      id,
+      index: 0,
+      parentToolCallId,
+      sessionFile,
+      status,
+    });
+  }
+}
+
+/** One Oh My Pi process: the top-level session's binding, on the session `current` names, and the
+ *  bindings of the subagents it runs. */
+export class OmpProcess {
+  /** Every subagent binding it bound, each stopped at the end of a run. */
+  readonly subs: Binding[] = [];
+  current: string;
+  /** Whether it ended: a crash stops it with no event, so nothing it does reaches a viewer. */
+  ended = false;
+
+  private constructor(
+    readonly module: EnvoyModule,
+    readonly disk: Disk,
+    readonly main: Binding,
+    first: string
+  ) {
+    this.current = first;
+  }
+
+  /** The `slot`th process of a run, serving `first`, on that slot's module instance. */
+  static async start(slot: number, disk: Disk, first: string): Promise<OmpProcess> {
+    globalThis.fetch = (async (input, init) =>
+      responseWithRegistration(input, init, [])) as typeof fetch;
+    const module = await pooledModule(slot);
+    const fixture = createPi();
+    let process: OmpProcess | undefined;
+    const current = () => process?.current ?? first;
+    const journal = () => disk.journal(disk.sessionFile(current()), current());
+    const read = () => journal().entries;
+    const main: Binding = new Binding(
+      fixture,
+      () => context,
+      () => journal()
+    );
+    // The release's session manager reads an entry and the leaf too, which the stand-in host's
+    // context type leaves out.
+    const leaf = {
+      getEntry: (id: string) => read().find((each) => each.id === id),
+      getLeafId: () => read().at(-1)?.id ?? null,
+    };
+    const context: SessionContext = {
+      ...sessionContext(first),
+      agent: { id: "Main", kind: "main" },
+      getAsyncJobSnapshot: () => main.jobs.snapshot(),
+      sessionManager: {
+        ...topLevelSession,
+        ...disk.stored,
+        ...leaf,
+        getBranch: read,
+        getEntries: read,
+        getSessionFile: () => disk.sessionFile(current()),
+        getSessionId: () => current(),
+      },
+    };
+    testAgentRoster().push({ id: "Main", kind: "main", session: context, sessionFile: null });
+    await module.default(fixture.pi as unknown as PiApi);
+    process = new OmpProcess(module, disk, main, first);
+    return process;
+  }
+
+  /** Binds the extension for the subagent `id`, spawned by `parent` (the session's own agent
+   *  where undefined), whose records go to `file`. */
+  async bind(id: string, file: string, parent?: string): Promise<Binding> {
+    const fixture = createPi();
+    await this.module.default(fixture.pi as unknown as PiApi);
+    const session = `${path.basename(path.dirname(file))}.${id}`;
+    const journal = this.disk.journal(file, session);
+    const read = () => (binding.disposed ? [] : journal.entries);
+    const binding: Binding = new Binding(
+      fixture,
+      () => context,
+      () => journal
+    );
+    const context: SessionContext = {
+      ...sessionContext(session),
+      agent: { id, kind: "sub", parentId: parent ?? "Main" },
+      getAsyncJobSnapshot: () => binding.jobs.snapshot(),
+      sessionManager: {
+        ...topLevelSession,
+        ...this.disk.stored,
+        getBranch: read,
+        getEntries: read,
+        getHeader: () => journal.header(),
+        getSessionFile: () => file,
+        getSessionId: () => session,
+      },
+    };
+    testAgentRoster().push({ id, kind: "sub", session: context, sessionFile: file });
+    this.subs.push(binding);
+    await binding.hook("session_start");
+    return binding;
+  }
+
+  /** The process ends with no event: nothing it publishes from here reaches a viewer. */
+  crash(): void {
+    this.ended = true;
+    advanceRowGeneration();
+  }
+
+  /** Stops every binding it bound, as the end of a run: its subagents', then its session's. */
+  async stop(): Promise<void> {
+    for (const binding of this.subs) {
+      if (!binding.disposed) await binding.hook("session_shutdown");
+    }
+    await this.main.hook("session_shutdown");
+    this.ended = true;
+  }
+}
+
+/** The extension's module with the record of facts it exports for a suite. */
+type PooledModule = EnvoyModule & {
+  readonly ompLiveRecordForTests?: () => {
+    readonly sessions: readonly string[];
+    readonly agents: readonly string[];
+  };
+};
+
+const pool: PooledModule[] = [];
+
+/** The module instance of a run's `slot`th process, each process of a run on its own one, so its
+ *  module-level record of facts is that process's alone. A loaded instance stays loaded for the
+ *  life of the test process, so the instances are reused from run to run, each run stopping every
+ *  binding it bound; an instance that still holds facts at its next run fails it. */
+async function pooledModule(slot: number): Promise<PooledModule> {
+  pool[slot] ??= (await import(`../extensions/envoy.ts?lifecycle-model-${slot}`)) as PooledModule;
+  const module = pool[slot];
+  const held = module.ompLiveRecordForTests?.();
+  if (held !== undefined && held.sessions.length + held.agents.length > 0) {
+    throw new Error(`module instance ${slot} still holds facts: ${JSON.stringify(held)}`);
+  }
+  return module;
+}
+
+/** The `session_exit` record the release appends as it disposes a session
+ *  (`session/agent-session.ts:6229`, `session/exit-diagnostics.ts:9`). */
+export const SESSION_EXIT = {
+  customType: "session_exit",
+  data: { kind: "normal", reason: "dispose" },
+  type: "custom",
+} as const;
+
+/** Disposes a subagent's session at `at`: its `session_exit` record, then its `session_shutdown`
+ *  (`session/agent-session.ts:10014-10020`), then its entries emptied. */
+export async function dispose(binding: Binding, at: number): Promise<void> {
+  binding.journal().add(SESSION_EXIT, at);
+  await binding.hook("session_shutdown");
+  binding.disposed = true;
+}
+
+let inboxes = 0;
+
+/** The frames a viewer of `session` sees live: those published on its subject, the newest last. */
+export function published(session: string, from = 0): AgentStreamFrame[] {
+  const subject = agentStreamFramesSubject(session);
+  const frames: AgentStreamFrame[] = [];
+  for (let index = from; index < natsState.published.length; index += 1) {
+    const { subject: on, data } = natsState.published[index] ?? {};
+    if (on === subject) frames.push(JSON.parse(decoder.decode(data)) as AgentStreamFrame);
+  }
+  return frames;
+}
+
+/** The reply on `inbox` once it came. */
+async function answerOn(inbox: string): Promise<unknown> {
+  const read = () => {
+    const answer = natsState.published.find(({ subject }) => subject === inbox);
+    return answer === undefined ? undefined : JSON.parse(decoder.decode(answer.data));
+  };
+  await settle();
+  return read() ?? until(`the answer on ${inbox}`, read);
+}
+
+/** Arms `session` for a viewer that reads the subagents frame, and answers a fresh replay. */
+export async function replay(session: string): Promise<readonly AgentStreamFrame[]> {
+  const subject = agentStreamControlSubject(session);
+  const control =
+    natsState.controls.get(subject) ??
+    (await until(`the control subscription of ${session}`, () => natsState.controls.get(subject)));
+  const inbox = `inbox-lifecycle-model-${++inboxes}`;
+  control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+  control.push(
+    JSON.stringify({ frames: ["plan", "subagents"], type: "replay", v: AGENT_STREAM_PROTOCOL }),
+    inbox
+  );
+  return ((await answerOn(inbox)) as { readonly frames: readonly AgentStreamFrame[] }).frames;
+}
+
+/** How many control subscriptions `session`'s subject had: a new process opens its own. */
+export function controlsOf(session: string): number {
+  return natsState.controlsByTopic.get(agentStreamControlSubject(session))?.length ?? 0;
+}

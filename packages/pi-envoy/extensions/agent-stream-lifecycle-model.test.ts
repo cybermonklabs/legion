@@ -1,0 +1,1847 @@
+// Oh My Pi's subagent lifecycle, proved by generated interleavings of the pinned release's own
+// events (`.omp-pin`, 18.18.6-sami.20261216-034156): a seeded generator drives the extension
+// through the stand-in process `../test/omp-lifecycle-host` with sequences only the release's own
+// order allows, and after every event a small model of what the release holds (the oracle) is read
+// against what a viewer of the session sees: the live subagents frame and a fresh replay, each
+// child's card, and the status and end of each call that started work. A failure prints the seed
+// and the shortest sequence that still breaks the same invariant the same way.
+//
+// The stated limit of invariant 5: an end no record holds, a switch's cancel or one a frame gives
+// alone, reads the time it arrived within the process that saw it, live and on every replay; each
+// restart that takes it up moves it to the newest record of its session written before that
+// restart, every file of the session counted, never earlier, and the `session_exit` a cleanly
+// exited process wrote in the session holds it from then. An end a record holds never moves.
+//
+// `LIFECYCLE_SEED` and `LIFECYCLE_RUNS` set the seed and the count of sequences, for a longer run
+// with a new seed than the fixed one below.
+import { describe, expect, spyOn, test } from "bun:test";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamFrame,
+  type AgentStreamSubagent,
+  agentStreamSubagentEnded,
+} from "@legion/contracts";
+import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { until } from "@legion/test-fixtures/wait";
+import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import * as ompSessionFile from "../src/omp-session-file";
+import { settle, useExtensionHarness } from "../test/extension-harness";
+import { advanceRowGeneration, natsState, resetNatsStandIn } from "../test/listener-stand-in";
+import {
+  type Binding,
+  clockAt,
+  controlsOf,
+  Disk,
+  dispose,
+  listedJob,
+  OmpProcess,
+  published,
+  replay,
+  SESSION_EXIT,
+} from "../test/omp-lifecycle-host";
+import { RowSessionStorage } from "../test/session-storage";
+
+useExtensionHarness();
+
+/** Where the stand-in's sessions are kept: the files are read from memory, so no directory is
+ *  made. */
+const ROOT = "/omp-lifecycle-model";
+
+/** How a run's last reply stopped (`agent_end`'s last assistant message). */
+type Stop = "stop" | "error" | "aborted";
+/** The release's own judgment of a finalized run, its end frame's status
+ *  (`task/executor.ts:3213-3240`). */
+type Judgment = "completed" | "failed" | "aborted";
+/** A child's state, or a call's status, as a viewer reads it once it ended. */
+type Ended = "completed" | "failed" | "incomplete";
+/** The storage that keeps a run's sessions: files, or the rows of SQL storage. */
+type Storage = "files" | "rows";
+type SessionKey = "a" | "b";
+
+type Step =
+  /** The session's own `task` call starts each of `names` and registers a job for each, owned by
+   *  the session's agent (`task/index.ts:1891-1945`): in the background, answered at once; or,
+   *  `foreground`, inside a turn of the session's agent that waits on it. */
+  | { readonly k: "spawn"; readonly names: readonly string[]; readonly foreground: boolean }
+  /** A running child's own `task` call starts `name` in the background. */
+  | { readonly k: "gspawn"; readonly parent: string; readonly name: string }
+  /** The job's body launches the subagent: its session is made, then its start frame goes out on
+   *  its spawner's bus, before its own extensions bind (`session/session-manager.ts:5867-5877`,
+   *  `task/executor.ts:5077-5137`). */
+  | { readonly k: "launch"; readonly agent: string }
+  /** The subagent's own binding of the extension: its `session_start` (`sdk.ts:2350-2380`). */
+  | { readonly k: "bind"; readonly agent: string }
+  /** Its first run: `before_agent_start` ("prompt"), `agent_start` and the prompt
+   *  (`extensibility/extensions/types.ts:1274-1290`, `packages/agent/src/agent-loop.ts:716-722`). */
+  | { readonly k: "begin"; readonly agent: string }
+  /** A running subagent's call and its result: `tool_execution_end` before the result's
+   *  `message_end` (`packages/agent/src/agent-loop.ts:4344-4351`). */
+  | { readonly k: "work"; readonly agent: string }
+  /** A command the session's agent or a running subagent moves to the background, as a job its
+   *  process numbers (`async/job-manager.ts:1146`). */
+  | { readonly k: "bash"; readonly owner: string }
+  /** That job ends: its owner's `async-result` (`session/async-job-delivery.ts:173-200`). */
+  | { readonly k: "settle"; readonly job: string }
+  /** The run's `agent_end`; `pause`, a stop that waits on its own running work
+   *  (`session/agent-session.ts:8811-8817`). */
+  | { readonly k: "end"; readonly agent: string; readonly stop: Stop; readonly pause: boolean }
+  /** The run's end frame on its spawner's bus, once the run is finalized after its `agent_end`
+   *  (`task/executor.ts:3231-3245`). */
+  | { readonly k: "frame"; readonly agent: string; readonly status: Judgment }
+  /** The spawner's `async-result` of the subagent's task job. */
+  | { readonly k: "deliver"; readonly agent: string }
+  /** The session's message wakes an ended child: a wake turn, which registers a job and sends its
+   *  start frame before the run (`task/executor.ts:3545-3626`, `session/agent-session.ts:8420-8425`,
+   *  `:8223`, `:8232`). */
+  | { readonly k: "wake"; readonly agent: string }
+  /** The release parks an idle child: its session is disposed, recording `session_exit`
+   *  (`registry/agent-lifecycle.ts:1197-1211`, `session/agent-session.ts:10014-10020`). */
+  | { readonly k: "park"; readonly agent: string }
+  /** A message revives a parked child: its binding is made again with `before_agent_start`
+   *  ("revive", `task/subagent-session-options.ts:519-531`), then a wake turn. */
+  | { readonly k: "revive"; readonly agent: string }
+  /** A switch to the other session file: `/new` to it while the host never served it
+   *  (`session/agent-session.ts:17895-18009`), else `/resume` (`:20033-20259`). Inside it, the
+   *  abort of the turn of the session's agent ends each foreground child (`foregroundAborts`);
+   *  then the release cancels every job the session's agent owns (`:5296-5309`, `:17910`,
+   *  `:20250`), whose children end after `session_switch`, and, `update`, a background task's
+   *  progress comes between `session_before_switch` and `session_switch`. */
+  | { readonly k: "switch"; readonly update: boolean }
+  /** A person aborts the turn of the session's agent, which ends each foreground child first
+   *  (`foregroundAborts`). */
+  | { readonly k: "abort" }
+  /** `reload()`: a switch to the same file (`session/agent-session.ts:19971-19976`), whose abort
+   *  ends each foreground child (`:20043-20044`) and which cancels no job (`:20250`). */
+  | { readonly k: "reload" }
+  /** The process ends and a new one takes the session up: `clean`, an exit that records
+   *  `session_exit` in each session it runs, then stops its binding
+   *  (`session/agent-session.ts:10014-10020`, `:6229`); else a kill, which records nothing. */
+  | { readonly k: "restart"; readonly clean: boolean };
+
+/** A generated event: how long after its records its hooks arrive, and whether time passed past
+ *  a viewer's watch (`AGENT_STREAM_WATCH_TTL_MS`) before it. */
+type Event = Step & { readonly skew: number; readonly idle: boolean };
+
+/** One run of a subagent, as the release holds it. */
+interface ModelRun {
+  /** Its start: its start frame's, the time its session was made for the first run. */
+  readonly start: number;
+  readonly first: boolean;
+  /** Whether its `agent_start` came. */
+  hooked: boolean;
+  paused: boolean;
+  /** The release cancelled it (a switch away, a reap): its abort is owed. */
+  cancelled: boolean;
+  end?: number;
+  /** Whether a record holds its end: its last reply's, which its `agent_end` follows. A run that
+   *  only its frame or a switch's cancel ended has none, since a frame carries no time
+   *  (`session-observer-registry.ts:23-40`) and a cancel writes nothing. */
+  recorded?: boolean;
+  stop?: Stop;
+  judged?: Judgment;
+  /** Its last reply that ended a turn, its `agent_end`'s, and how it stopped, while that reply is
+   *  still its own session's newest record: a reader after its process ended reads it as the
+   *  run's end, since no record tells a pause on its own work from an end
+   *  (`session/agent-session.ts:8811-8833`). */
+  reply?: { readonly at: number; readonly stop: Stop } | undefined;
+}
+
+/** A call of a subagent's own, which its card lists. */
+type OwnCall =
+  | { readonly kind: "read" }
+  | { readonly kind: "bash"; readonly job: string; readonly process: number }
+  | { readonly kind: "task"; readonly agent: string };
+
+interface ModelAgent {
+  readonly key: string;
+  readonly name: string;
+  readonly session: SessionKey;
+  readonly depth: 1 | 2;
+  readonly parent?: string;
+  /** The spawner's call that started it. */
+  readonly call: string;
+  readonly process: number;
+  /** Its own session's file, beside its spawner's. */
+  file: string;
+  readonly runs: ModelRun[];
+  readonly calls: OwnCall[];
+  launched: boolean;
+  bound: boolean;
+  parked: boolean;
+  /** Its task job, in its spawner's job manager: settled once its run is finalized. */
+  job: "running" | "settled" | "delivered" | "cancelled";
+  /** Whether a turn of the session's agent waits on its call, which then answers with no job. */
+  readonly foreground: boolean;
+  /** When the release cancelled its job before its launch, which then never comes. */
+  cancelledAt?: number;
+  /** Whether a record dates that cancel: the end of the run that reaped it. */
+  cancelRecorded?: boolean;
+  /** Whether the end frame of a job cancelled before its launch came, which the release sends
+   *  for a run that never began too (`task/executor.ts:3231-3245`). */
+  framed?: boolean;
+  /** It ended with its process: the newest record that process wrote under its session. */
+  gone?: number;
+  /** Whether a record fixes that end: a `session_exit` of the process it ended with. */
+  goneFixed?: boolean;
+}
+
+interface ModelJob {
+  /** Its id, which only its process's job manager keeps apart (`async/job-manager.ts:1140-1160`). */
+  readonly id: string;
+  readonly process: number;
+  readonly session: SessionKey;
+  /** `Main`, or the key of the subagent that owns it. */
+  readonly owner: string;
+  readonly call: string;
+  end?: number;
+  state?: "completed" | "incomplete";
+  /** Whether a record fixes its end: its `async-result`, the end of the run that reaped it, or
+   *  the newest record of the process it ended with. A cancel writes none. */
+  recorded?: boolean;
+}
+
+/** What the release holds, and the times of its records, as the generated events make it. */
+class Model {
+  process = 1;
+  session: SessionKey = "a";
+  readonly agents = new Map<string, ModelAgent>();
+  readonly jobs: ModelJob[] = [];
+  numbered = 0;
+  calls = 0;
+  /** The session files the host served. */
+  readonly visited = new Set<SessionKey>(["a"]);
+  /** Whether a turn of the session's agent runs. */
+  turn = false;
+  /** The newest record each process wrote under each session. */
+  readonly newest = new Map<string, number>();
+
+  wrote(at: number, session = this.session): void {
+    const key = `${this.process}:${session}`;
+    this.newest.set(key, Math.max(this.newest.get(key) ?? 0, at));
+  }
+
+  agent(key: string): ModelAgent {
+    const found = this.agents.get(key);
+    if (found === undefined) throw new Error(`no agent ${key}`);
+    return found;
+  }
+
+  /** The agents of the session the host is on. */
+  here(): ModelAgent[] {
+    return [...this.agents.values()].filter((agent) => agent.session === this.session);
+  }
+
+  below(agent: ModelAgent): ModelAgent[] {
+    return [...this.agents.values()].filter((each) => each.parent === agent.key);
+  }
+
+  /** The agent's newest run, where it is open in this process. */
+  live(agent: ModelAgent): ModelRun | undefined {
+    const run = agent.runs.at(-1);
+    return run?.end === undefined && agent.gone === undefined && agent.process === this.process
+      ? run
+      : undefined;
+  }
+
+  /** Whether the agent waits on own work: a background job, or a subagent whose job has not
+   *  handed it its result. */
+  busy(agent: ModelAgent): boolean {
+    const job = this.jobs.some((each) => each.owner === agent.key && each.end === undefined);
+    const below = this.below(agent).some(
+      (each) => each.job === "running" || each.job === "settled"
+    );
+    return job || below;
+  }
+}
+
+/** How a run's end reads: by its judgment, else by its last reply's stop. */
+function shownEnd(run: ModelRun): Ended {
+  const aborted = run.stop === "aborted" || (run.stop === undefined && run.cancelled);
+  const stopped = run.stop === "error" ? "failed" : aborted ? "aborted" : "completed";
+  const by = run.judged ?? stopped;
+  return by === "aborted" ? "incomplete" : by;
+}
+
+/** The judgments the release can give a run whose last reply stopped so
+ *  (`task/executor.ts:3209-3226`): a timeout, an abort or a missing yield can overrule a normal
+ *  stop, and an aborted run is always judged aborted. */
+const JUDGMENTS: Readonly<Record<Stop, readonly Judgment[]>> = {
+  aborted: ["aborted"],
+  error: ["failed", "aborted"],
+  stop: ["completed", "failed", "aborted"],
+};
+
+/** The same seeded sequence of numbers each run (mulberry32). */
+function random(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = state;
+    mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+/** The steps the release can take next from what `model` holds, each with its weight. */
+function choices(model: Model): [Step, number][] {
+  const out: [Step, number][] = [];
+  const used = new Set(model.here().map((agent) => agent.name));
+  const free = ["A", "B", "C"].filter((name) => !used.has(name));
+  // Each free name, so a shrink that drops a child keeps the names of the others.
+  for (const name of free) {
+    out.push([{ foreground: false, k: "spawn", names: [name] }, 3 / free.length]);
+    out.push([{ foreground: true, k: "spawn", names: [name] }, 2 / free.length]);
+  }
+  const pairs = free.flatMap((first, index) =>
+    free.slice(index + 1).map((second) => [first, second])
+  );
+  for (const names of pairs) out.push([{ foreground: false, k: "spawn", names }, 1 / pairs.length]);
+  for (const agent of model.agents.values()) {
+    if (agent.process !== model.process || agent.gone !== undefined) continue;
+    const run = agent.runs.at(-1);
+    const open = model.live(agent);
+    // A run a switch's cancel ended still gets its own aborted `agent_end`.
+    const cut = run?.cancelled === true && run.stop === undefined ? run : undefined;
+    const turn = open ?? cut;
+    if (!agent.launched && agent.job === "running") {
+      out.push([{ agent: agent.key, k: "launch" }, 5]);
+    }
+    if (agent.launched && !agent.bound && !agent.parked && open !== undefined && !open.cancelled) {
+      out.push([{ agent: agent.key, k: "bind" }, 6]);
+    }
+    if (open !== undefined && agent.bound && !open.hooked && !open.cancelled) {
+      out.push([{ agent: agent.key, k: "begin" }, 6]);
+    }
+    if (turn?.hooked && !turn.paused) {
+      if (!turn.cancelled) {
+        out.push([{ agent: agent.key, k: "work" }, 1]);
+        if (model.jobs.filter((job) => job.owner === agent.key).length < 2) {
+          out.push([{ k: "bash", owner: agent.key }, 1]);
+        }
+        // A foreground child that starts its own background work, then waits on it, is the
+        // shape a `/new` cuts; the weights make the fixed seed build it.
+        if (agent.depth === 1) {
+          for (const name of ["G", "H"]) {
+            const weight = agent.foreground ? 6 : 2;
+            if (!used.has(name)) out.push([{ k: "gspawn", name, parent: agent.key }, weight]);
+          }
+        }
+      }
+      const stops: readonly Stop[] = turn.cancelled ? ["aborted"] : ["stop", "error", "aborted"];
+      for (const stop of stops) out.push([{ agent: agent.key, k: "end", pause: false, stop }, 2]);
+      if (!turn.cancelled && model.busy(agent)) {
+        const weight = agent.foreground ? 8 : 2;
+        out.push([{ agent: agent.key, k: "end", pause: true, stop: "stop" }, weight]);
+      }
+    }
+    // A run its `agent_end` ended is finalized next; one the release cancelled before its
+    // `agent_start`, or stopped while it waited on its own work, ends with its frame alone
+    // (`task/executor.ts:2832-2882`, `:3229-3245`). The frame waits on the subagents its run's
+    // end reaped, which that end awaits (`:5417`, `async/job-manager.ts:970-980`), and a job
+    // cancelled before its launch sends one too.
+    const unjudged = run !== undefined && run.judged === undefined;
+    const stopped = run?.cancelled === true && (!run.hooked || run.paused);
+    const reaped = model.below(agent).every((each) => each.job !== "cancelled" || !unframed(each));
+    if (unjudged && (run.stop !== undefined || stopped) && reaped) {
+      for (const status of run.stop === undefined ? (["aborted"] as const) : JUDGMENTS[run.stop]) {
+        out.push([{ agent: agent.key, k: "frame", status }, 3]);
+      }
+    }
+    if (run === undefined && agent.job === "cancelled" && !agent.framed) {
+      out.push([{ agent: agent.key, k: "frame", status: "aborted" }, 2]);
+    }
+    if (agent.job === "settled" && run?.judged !== "aborted" && !agent.foreground) {
+      // A job's result goes to its owner: the session's own agent on the session it serves, or a
+      // subagent whose run takes it.
+      const spawner = agent.parent === undefined ? undefined : model.agent(agent.parent);
+      const takes =
+        spawner === undefined
+          ? agent.session === model.session
+          : model.live(spawner)?.hooked === true;
+      if (takes) out.push([{ agent: agent.key, k: "deliver" }, 2]);
+    }
+    const idle = run?.judged !== undefined && agent.depth === 1;
+    if (idle && agent.bound && !agent.parked) {
+      if (agent.session === model.session) out.push([{ agent: agent.key, k: "wake" }, 1]);
+      // The release parks an idle subagent whose own work has all ended, on its idle timer,
+      // whichever session the host is on (`task/settings.ts:552-555`).
+      const settled = model
+        .below(agent)
+        .every((each) =>
+          each.runs.length === 0 ? each.job === "cancelled" : each.runs.at(-1)?.judged !== undefined
+        );
+      if (!model.busy(agent) && settled) {
+        out.push([{ agent: agent.key, k: "park" }, agent.foreground ? 6 : 1]);
+      }
+    }
+    if (idle && agent.parked && agent.session === model.session) {
+      out.push([{ agent: agent.key, k: "revive" }, 1]);
+    }
+  }
+  const ownJobs = model.jobs.filter((job) => job.owner === "Main" && job.session === model.session);
+  if (ownJobs.length < 2) out.push([{ k: "bash", owner: "Main" }, 1]);
+  for (const job of model.jobs) {
+    if (job.end !== undefined || job.process !== model.process) continue;
+    const owner = job.owner === "Main" ? undefined : model.agent(job.owner);
+    // A subagent takes its job's result within a run; one handed to an idle subagent would run it.
+    const takes = owner === undefined ? job.session === model.session : model.live(owner)?.hooked;
+    if (takes) out.push([{ job: job.id, k: "settle" }, 2]);
+  }
+  if (model.turn) out.push([{ k: "abort" }, 1]);
+  // A child still running gives its call's progress at any time, also in a switch's window.
+  const progressing = model.here().filter((agent) => agent.job === "running" && agent.depth === 1);
+  const waiting = progressing.some((agent) => agent.foreground && agent.runs.at(-1)?.paused);
+  out.push([{ k: "switch", update: false }, 3]);
+  if (progressing.length > 0) out.push([{ k: "switch", update: true }, waiting ? 10 : 1]);
+  out.push(
+    [{ k: "reload" }, 2],
+    [{ clean: false, k: "restart" }, 1],
+    [{ clean: true, k: "restart" }, 1]
+  );
+  return out;
+}
+
+function pick<T>(next: () => number, weighted: readonly [T, number][]): T {
+  const total = weighted.reduce((sum, [, weight]) => sum + weight, 0);
+  let at = next() * total;
+  for (const [item, weight] of weighted) {
+    at -= weight;
+    if (at < 0) return item;
+  }
+  const last = weighted.at(-1);
+  if (last === undefined) throw new Error("no step to pick");
+  return last[0];
+}
+
+/** How long after their records the hooks of an event arrive. */
+const SKEWS = [0, 0, 0, 250] as const;
+
+/** A sequence of `length` events from `seed`, each one the release can take after those before. */
+function generate(seed: number, length: number): Event[] {
+  const next = random(seed);
+  const model = new Model();
+  const events: Event[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const step = pick(next, choices(model));
+    const skew = SKEWS[Math.floor(next() * SKEWS.length)] ?? 0;
+    // A gap past the viewer's watch before a switch lets the switch prune the session left.
+    const event = { ...step, idle: next() < (step.k === "switch" ? 0.4 : 0.1), skew };
+    events.push(event);
+    advance(model, event, 0);
+  }
+  return events;
+}
+
+/** A cancel that ends the run at the cancel itself, a switch's or a reap's: `recorded` where a
+ *  record dates it, the end of the run that reaped it. */
+type Cut = { readonly recorded: boolean };
+
+/** The release cancels the job of `agent` at `at`: an open run aborts, and a launch not made yet
+ *  never comes, its job ended. A first run that waited on its own work stops there, and its
+ *  cleanup reaps that work (`task/executor.ts:2832-2882`, `:5417`); a `cut` ends the run at `at`,
+ *  and so reaps it too. */
+function cancel(model: Model, agent: ModelAgent, at: number, cut?: Cut): void {
+  if (agent.job === "settled") agent.job = "cancelled";
+  if (agent.job !== "running") return;
+  agent.job = "cancelled";
+  const run = agent.runs.at(-1);
+  if (run === undefined) {
+    agent.cancelledAt = at;
+    agent.cancelRecorded = cut?.recorded === true;
+    return;
+  }
+  if (run.end === undefined) {
+    run.cancelled = true;
+    if (cut !== undefined) {
+      run.end = at;
+      run.recorded = cut.recorded;
+    }
+  }
+  if (run.first && run.stop === undefined && (cut !== undefined || run.paused)) {
+    reap(model, agent, at, cut?.recorded === true);
+  }
+}
+
+/** The end of the run its `task` call began cancels and reaps every job the subagent owns
+ *  (`task/executor.ts:5413-5425`, `:5453-5474`), at that end: each subagent below is cut, then
+ *  aborts by its own events, and each other job ends there. A later run reaps nothing. */
+function reap(model: Model, agent: ModelAgent, at: number, recorded: boolean): void {
+  for (const below of model.below(agent)) cancel(model, below, at, { recorded });
+  for (const job of model.jobs) {
+    if (job.owner !== agent.key || job.end !== undefined) continue;
+    job.end = at;
+    job.state = "incomplete";
+    job.recorded = recorded;
+  }
+}
+
+/** Whether no end frame of the agent's newest run came yet, or, for a job cancelled before its
+ *  launch, of the job. */
+function unframed(agent: ModelAgent): boolean {
+  const run = agent.runs.at(-1);
+  return run === undefined ? !agent.framed : run.judged === undefined;
+}
+
+/** The steps by which the release ends each foreground child of the session inside an abort of
+ *  the turn that waits on it, a switch's or a person's. The abort awaits the turn's loop
+ *  (`session/agent-session.ts:17807-17809`), which awaits the `task` call
+ *  (`packages/agent/src/agent-loop.ts:4783-4806`); the call aborts the child's session and awaits
+ *  it, reaps the jobs the child owns, then sends its end frame (`task/executor.ts:5384-5425`,
+ *  `:3231-3245`), within its cleanup grace (`:231`). Each step is applied before the next is
+ *  read. */
+function* foregroundAborts(model: Model, at: number): Generator<Step> {
+  for (const agent of model.here()) {
+    if (!agent.foreground || agent.process !== model.process || agent.gone !== undefined) continue;
+    if (agent.job !== "running") continue;
+    cancel(model, agent, at);
+    yield* aborts(model, agent);
+  }
+  model.turn = false;
+}
+
+/** The steps that end the cancelled `agent`: its `agent_end` where its run is in a turn, those of
+ *  each subagent that end reaped, then its end frame. */
+function* aborts(model: Model, agent: ModelAgent): Generator<Step> {
+  const run = agent.runs.at(-1);
+  if (run !== undefined && run.stop === undefined && run.hooked && !run.paused) {
+    yield { agent: agent.key, k: "end", pause: false, stop: "aborted" };
+  }
+  for (const below of model.below(agent)) {
+    if (below.job === "cancelled" && unframed(below)) yield* aborts(model, below);
+  }
+  if (unframed(agent)) yield { agent: agent.key, k: "frame", status: "aborted" };
+}
+
+/** What `event` makes the release hold, its records written at `at`; its effects on the extension
+ *  are `Trial.drive`'s. An end no record holds takes the time its hook arrived, the one time a
+ *  reader has of it. */
+function advance(model: Model, event: Event, at: number): void {
+  const step: Step = event;
+  const heard = at + event.skew;
+  switch (step.k) {
+    case "spawn":
+    case "gspawn": {
+      const parent = step.k === "gspawn" ? model.agent(step.parent) : undefined;
+      const foreground = step.k === "spawn" && step.foreground;
+      if (foreground) model.turn = true;
+      const call = `t${++model.calls}`;
+      for (const name of step.k === "spawn" ? step.names : [step.name]) {
+        const key = `${name}@${model.session}`;
+        model.agents.set(key, {
+          bound: false,
+          call,
+          calls: [],
+          depth: parent === undefined ? 1 : 2,
+          file: "",
+          foreground,
+          job: "running",
+          key,
+          launched: false,
+          name,
+          parked: false,
+          process: model.process,
+          runs: [],
+          session: model.session,
+          ...(parent !== undefined && { parent: parent.key }),
+        });
+        parent?.calls.push({ agent: key, kind: "task" });
+      }
+      model.wrote(at);
+      return;
+    }
+    case "launch": {
+      const agent = model.agent(step.agent);
+      agent.launched = true;
+      agent.runs.push({
+        cancelled: false,
+        first: true,
+        hooked: false,
+        paused: false,
+        start: at,
+      });
+      model.wrote(at, agent.session);
+      return;
+    }
+    case "bind":
+      model.agent(step.agent).bound = true;
+      return;
+    case "begin":
+    case "work": {
+      const agent = model.agent(step.agent);
+      const run = agent.runs.at(-1);
+      if (run !== undefined) run.hooked = true;
+      if (step.k === "work") agent.calls.push({ kind: "read" });
+      model.wrote(at, agent.session);
+      return;
+    }
+    case "bash": {
+      const owner = step.owner === "Main" ? undefined : model.agent(step.owner);
+      const session = owner?.session ?? model.session;
+      const job = {
+        call: `t${++model.calls}`,
+        id: `bg_${++model.numbered}`,
+        owner: step.owner,
+        process: model.process,
+        session,
+      };
+      model.jobs.push(job);
+      owner?.calls.push({ job: job.id, kind: "bash", process: job.process });
+      model.wrote(at, session);
+      return;
+    }
+    case "settle": {
+      const job = model.jobs.find((each) => each.id === step.job && each.process === model.process);
+      if (job === undefined) return;
+      job.end = at;
+      job.state = "completed";
+      job.recorded = true;
+      model.wrote(at, job.session);
+      if (job.owner !== "Main") {
+        const owner = model.agent(job.owner);
+        resume(owner);
+        // The job's `async-result` follows the owner's last reply in the owner's file.
+        const ownRun = owner.runs.at(-1);
+        if (ownRun !== undefined) ownRun.reply = undefined;
+      }
+      return;
+    }
+    case "end": {
+      const agent = model.agent(step.agent);
+      const run = agent.runs.at(-1);
+      model.wrote(at, agent.session);
+      if (run === undefined) return;
+      run.reply = { at, stop: step.stop };
+      if (step.pause) {
+        run.paused = true;
+        return;
+      }
+      if (run.end === undefined) {
+        run.end = at;
+        run.recorded = true;
+      }
+      run.stop = step.stop;
+      if (run.first) reap(model, agent, run.end ?? at, run.recorded === true);
+      return;
+    }
+    case "frame": {
+      const agent = model.agent(step.agent);
+      const run = agent.runs.at(-1);
+      // The foreground call's result follows the frame into the session's file, and records
+      // the end the frame gave.
+      if (agent.foreground) model.wrote(heard, agent.session);
+      if (run === undefined) {
+        agent.framed = true;
+        if (agent.foreground) agent.cancelRecorded = true;
+        return;
+      }
+      run.judged = step.status;
+      if (run.end === undefined) {
+        run.end = heard;
+        run.recorded = agent.foreground;
+      }
+      if (agent.job === "running") agent.job = "settled";
+      return;
+    }
+    case "deliver": {
+      const agent = model.agent(step.agent);
+      agent.job = "delivered";
+      model.wrote(at, agent.session);
+      if (agent.parent !== undefined) {
+        const parent = model.agent(agent.parent);
+        resume(parent);
+        const parentRun = parent.runs.at(-1);
+        if (parentRun !== undefined) parentRun.reply = undefined;
+      }
+      return;
+    }
+    case "wake":
+    case "revive": {
+      const agent = model.agent(step.agent);
+      agent.parked = false;
+      agent.bound = true;
+      agent.job = "running";
+      agent.runs.push({
+        cancelled: false,
+        first: false,
+        hooked: true,
+        paused: false,
+        start: at,
+      });
+      model.wrote(at, agent.session);
+      return;
+    }
+    case "park": {
+      const agent = model.agent(step.agent);
+      agent.parked = true;
+      agent.bound = false;
+      model.wrote(at, agent.session);
+      return;
+    }
+    case "abort":
+      for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
+      model.wrote(heard);
+      return;
+    case "switch": {
+      for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
+      for (const job of model.jobs) {
+        if (job.owner === "Main" && job.session === model.session && job.end === undefined) {
+          job.end = heard;
+          job.state = "incomplete";
+          job.recorded = false;
+        }
+      }
+      for (const agent of model.here()) {
+        if (agent.depth === 1 && agent.gone === undefined && agent.process === model.process) {
+          cancel(model, agent, heard, { recorded: false });
+        }
+      }
+      model.session = model.session === "a" ? "b" : "a";
+      model.visited.add(model.session);
+      return;
+    }
+    case "reload":
+      for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
+      return;
+    case "restart": {
+      // The exit records `session_exit` in the session the host is on and in each subagent's
+      // session it still runs.
+      const exits = new Set<SessionKey>();
+      if (step.clean) {
+        exits.add(model.session);
+        for (const agent of model.agents.values()) {
+          if (agent.process === model.process && agent.bound) exits.add(agent.session);
+        }
+        for (const session of exits) model.wrote(at, session);
+      }
+      // Every end no record holds moves at each restart to the newest record of its session
+      // written before it, every file and every process counted, never earlier (decision (i)):
+      // the end of work the ended process left open, which no later record marks, and an end a
+      // frame or a cancel gave. A `session_exit` that process wrote in the session is that
+      // record, after which the end is held by a record; an end a record holds never moves.
+      const newestOf = (session: SessionKey) => {
+        const times = [...model.newest].flatMap(([key, time]) =>
+          key.endsWith(`:${session}`) ? [time] : []
+        );
+        return times.length === 0 ? undefined : Math.max(...times);
+      };
+      for (const agent of model.agents.values()) {
+        const run = agent.runs.at(-1);
+        const fixed = exits.has(agent.session);
+        const newest = newestOf(agent.session);
+        const reply = run?.reply;
+        if (run?.recorded === false && run.end !== undefined) {
+          if (reply !== undefined) {
+            // A cut or a frame ended it before its own reply did: the reply holds its end now.
+            run.end = reply.at;
+            run.stop = reply.stop;
+            run.judged = undefined;
+            run.recorded = true;
+          } else {
+            run.end = newest ?? run.end;
+            run.judged = "aborted";
+            run.recorded = fixed ? true : run.recorded;
+          }
+        }
+        if (agent.cancelledAt !== undefined && agent.cancelRecorded !== true) {
+          agent.cancelledAt = newest ?? agent.cancelledAt;
+          agent.cancelRecorded = fixed;
+        }
+        if (agent.gone !== undefined && agent.goneFixed !== true) {
+          agent.gone = newest ?? agent.gone;
+          agent.goneFixed = fixed;
+        }
+        if (agent.process !== model.process) continue;
+        const open = run === undefined ? agent.job === "running" : run.end === undefined;
+        if (open && run?.paused === true && reply !== undefined) {
+          // A run paused on its own work leaves the records of one that ended at that reply.
+          run.end = reply.at;
+          run.stop = reply.stop;
+          run.recorded = true;
+          if (run.first) reap(model, agent, reply.at, true);
+        } else if (open) {
+          agent.gone = newest ?? run?.start;
+          agent.goneFixed = fixed;
+        } else if (run?.recorded === true && agent.job !== "delivered" && !agent.foreground) {
+          // An end frame's judgment reaches a record only through the spawner's `async-result`
+          // of the task job, or a foreground call's result; else the records hold the last
+          // reply's stop alone.
+          run.judged = undefined;
+        }
+        agent.bound = false;
+        if (agent.job === "running" || agent.job === "settled") agent.job = "cancelled";
+      }
+      for (const job of model.jobs) {
+        if (job.recorded === true || (job.end === undefined && job.process !== model.process)) {
+          continue;
+        }
+        job.end = newestOf(job.session) ?? job.end ?? 0;
+        job.recorded = exits.has(job.session);
+        job.state = "incomplete";
+      }
+      model.turn = false;
+      model.process += 1;
+      model.numbered = 0;
+      return;
+    }
+  }
+}
+
+/** A paused run goes on once the work it waited on hands it its result: the background result
+ *  wakes it within the same run (`session/agent-session.ts:3104-3118`). */
+function resume(agent: ModelAgent): void {
+  const run = agent.runs.at(-1);
+  if (run?.paused === true && run.end === undefined) run.paused = false;
+}
+
+interface View {
+  readonly subagents: readonly AgentStreamSubagent[];
+  /** Each call's newest result frame: its status and end. */
+  readonly results: ReadonlyMap<string, { readonly status?: string; readonly endedAt?: number }>;
+}
+
+function viewOf(frames: readonly AgentStreamFrame[]): View {
+  const frame = frames.findLast((each) => each.kind === "subagents");
+  const results = new Map<string, { readonly status?: string; readonly endedAt?: number }>();
+  for (const each of frames) {
+    if (each.kind !== "tool-result") continue;
+    const { endedAt, status, toolCallId } = each.result;
+    results.set(toolCallId, { endedAt, status });
+  }
+  return { results, subagents: frame?.kind === "subagents" ? frame.subagents : [] };
+}
+
+/** One generated sequence run against the extension, with the model kept beside it. */
+class Trial {
+  readonly model = new Model();
+  readonly disk: Disk;
+  readonly processes: OmpProcess[] = [];
+  readonly bindings = new Map<string, Binding>();
+  /** The viewer's newest replay of the session the host is on, and where the frames published
+   *  after it start: what it sees live is that replay with those frames applied. */
+  #base:
+    | {
+        readonly session: string;
+        readonly frames: readonly AgentStreamFrame[];
+        readonly from: number;
+      }
+    | undefined;
+  /** The end each run of a child showed first. */
+  readonly shown = new Map<string, number | undefined>();
+  /** The polls of the children no binding of this run reports (`watchChildSession`). */
+  readonly polls = new Set<() => void>();
+  /** Whether the host hears nothing of the turn of the session's agent: a switch disconnects it
+   *  before its abort (`session/agent-session.ts:17907`, `:20043`). */
+  #disconnected = false;
+
+  constructor(
+    readonly id: string,
+    storage: Storage
+  ) {
+    this.disk = new Disk(ROOT, storage === "rows" ? new RowSessionStorage() : undefined);
+  }
+
+  sessionId(key: SessionKey): string {
+    return `ses_lm${this.id}${key}`;
+  }
+
+  get process(): OmpProcess {
+    const process = this.processes.at(-1);
+    if (process === undefined) throw new Error("no process");
+    return process;
+  }
+
+  get current(): string {
+    return this.sessionId(this.model.session);
+  }
+
+  binding(key: string): Binding {
+    const found = this.bindings.get(key);
+    if (found === undefined) throw new Error(`no binding of ${key}`);
+    return found;
+  }
+
+  /** The binding whose bus carries the agent's frames and whose jobs hold its task job. */
+  spawnerOf(agent: ModelAgent): Binding {
+    return agent.parent === undefined ? this.process.main : this.binding(agent.parent);
+  }
+
+  async start(at: number): Promise<void> {
+    clockAt(at);
+    const process = await OmpProcess.start(0, this.disk, this.current);
+    this.processes.push(process);
+    await process.main.hook("session_start");
+  }
+
+  /** Runs `event` at `at`: the release's records carry `at`, and its hooks run on the clock
+   *  `event.skew` later. */
+  async drive(event: Event, at: number): Promise<void> {
+    await this.#drive(event, at);
+    if (event.k !== "restart") this.syncJobs(at + event.skew);
+  }
+
+  /** Lists each job the release cancelled as its owner's binding lists it: cancelled at once,
+   *  a bash job's run ending then, a task job's once its run settles
+   *  (`async/job-manager.ts:695-703`, `:589`). */
+  syncJobs(at: number): void {
+    const model = this.model;
+    for (const job of model.jobs) {
+      if (job.process !== model.process || job.state !== "incomplete") continue;
+      const binding = job.owner === "Main" ? this.process.main : this.bindings.get(job.owner);
+      if (!binding?.jobs.running.some((each) => each.id === job.id)) continue;
+      binding.jobs.cancel(job.id);
+      binding.jobs.settle(job.id, "cancelled", at);
+    }
+    for (const agent of model.agents.values()) {
+      if (agent.process !== model.process || agent.job !== "cancelled") continue;
+      const spawner =
+        agent.parent === undefined ? this.process.main : this.bindings.get(agent.parent);
+      spawner?.jobs.cancel(agent.name);
+    }
+  }
+
+  async #drive(event: Event, at: number): Promise<void> {
+    const model = this.model;
+    const hookAt = at + event.skew;
+    clockAt(hookAt);
+    switch (event.k) {
+      case "spawn":
+      case "gspawn": {
+        const spawner = event.k === "gspawn" ? this.binding(event.parent) : this.process.main;
+        const foreground = event.k === "spawn" && event.foreground;
+        const opening = foreground && !model.turn;
+        advance(model, event, at);
+        const names = event.k === "spawn" ? event.names : [event.name];
+        const agents = names.map((name) => model.agent(`${name}@${model.session}`));
+        const call = agents[0]?.call ?? "";
+        const progress = names.map((name, index) => ({
+          assignment: `Task ${name}`,
+          id: name,
+          index,
+          status: "pending",
+        }));
+        const owner = event.k === "gspawn" ? model.agent(event.parent) : undefined;
+        for (const agent of agents) {
+          const parentFile = owner?.file ?? this.disk.sessionFile(this.current);
+          agent.file = this.disk.childFile(parentFile, agent.name);
+        }
+        if (opening) await spawner.hook("agent_start");
+        // The release's arguments name each child (`name`): one task, or a batch under `tasks`
+        // (`task/types.ts:81-151`).
+        const items = names.map((name) => ({
+          agent: "task",
+          name,
+          solutionSpace: "Any.",
+          task: `Task ${name}`,
+        }));
+        const args = items.length === 1 ? items[0] : { context: "Work.", tasks: items };
+        await spawner.call(call, "task", args ?? {}, at);
+        await spawner.progress(call, names);
+        // A foreground call registers no job (`task/index.ts:2098`).
+        if (foreground) return;
+        for (const name of names) {
+          spawner.jobs.add(listedJob(name, "task", owner?.name ?? "Main", at));
+        }
+        await spawner.result(
+          call,
+          "task",
+          { async: { jobId: names[0], state: "running", type: "task" }, progress, results: [] },
+          at
+        );
+        return;
+      }
+      case "abort": {
+        await this.abortForeground(event, at, false);
+        advance(model, event, at);
+        // The turn's aborted reply follows the results of the calls the abort ended.
+        const reply = { content: [], role: "assistant", stopReason: "aborted" };
+        await this.process.main.message(reply, hookAt);
+        await this.process.main.hook("agent_end", {
+          messages: [{ ...reply, completedAt: hookAt, timestamp: hookAt }],
+        });
+        return;
+      }
+      case "launch": {
+        advance(model, event, at);
+        const agent = model.agent(event.agent);
+        // The session is made, and records its model before the start frame goes out
+        // (`sdk.ts:5574-5578`, `task/executor.ts:5122-5135`).
+        const journal = this.disk.journal(agent.file, agent.name);
+        journal.made(at);
+        journal.add({ modelId: "stand-in", provider: "stand-in", type: "model_change" }, at);
+        this.spawnerOf(agent).frame(agent.name, "started", agent.call, agent.file);
+        return;
+      }
+      case "bind": {
+        advance(model, event, at);
+        const agent = model.agent(event.agent);
+        const parent = agent.parent === undefined ? undefined : model.agent(agent.parent).name;
+        this.bindings.set(agent.key, await this.process.bind(agent.name, agent.file, parent));
+        return;
+      }
+      case "begin": {
+        advance(model, event, at);
+        const binding = this.binding(event.agent);
+        const prompt = `Task ${model.agent(event.agent).name}`;
+        await binding.hook("before_agent_start", { prompt, reason: "prompt", systemPrompt: [] });
+        await binding.hook("agent_start");
+        await binding.message({ content: prompt, role: "user" }, at);
+        return;
+      }
+      case "work": {
+        advance(model, event, at);
+        const binding = this.binding(event.agent);
+        const call = `w${++model.calls}`;
+        await binding.call(call, "read", { path: "README.md" }, at);
+        await binding.result(call, "read", {}, at);
+        return;
+      }
+      case "bash": {
+        advance(model, event, at);
+        const job = model.jobs.at(-1);
+        if (job === undefined) return;
+        const owner = job.owner === "Main" ? undefined : model.agent(job.owner);
+        const binding = owner === undefined ? this.process.main : this.binding(owner.key);
+        await binding.call(job.call, "bash", { command: "sleep 900" }, at);
+        binding.jobs.add(listedJob(job.id, "bash", owner?.name ?? "Main", at));
+        const details = { async: { jobId: job.id, state: "running", type: "bash" } };
+        await binding.result(job.call, "bash", details, at);
+        return;
+      }
+      case "settle": {
+        const job = model.jobs.find(
+          (each) => each.id === event.job && each.process === model.process
+        );
+        if (job === undefined) return;
+        const owner = job.owner === "Main" ? undefined : model.agent(job.owner);
+        const paused = owner?.runs.at(-1)?.paused === true;
+        advance(model, event, at);
+        const binding = owner === undefined ? this.process.main : this.binding(owner.key);
+        binding.jobs.settle(job.id, "completed", at);
+        const ended = {
+          durationMs: 1_000,
+          id: job.id,
+          jobId: job.id,
+          status: "completed",
+          type: "bash",
+        };
+        await binding.jobsEnded([ended], at);
+        if (paused) await this.goOn(binding);
+        return;
+      }
+      case "end": {
+        advance(model, event, at);
+        const binding = this.binding(event.agent);
+        const reply = {
+          content: [{ text: "Done.", type: "text" }],
+          role: "assistant",
+          stopReason: event.stop,
+        };
+        await binding.message(reply, at);
+        await binding.hook("agent_end", {
+          messages: [{ ...reply, completedAt: at, timestamp: at }],
+          ...(event.pause && { awaitingAsyncWork: true, willContinue: true }),
+        });
+        return;
+      }
+      case "frame": {
+        const agent = model.agent(event.agent);
+        advance(model, event, at);
+        const spawner = this.spawnerOf(agent);
+        spawner.jobs.settle(
+          agent.name,
+          event.status === "completed" ? "completed" : "failed",
+          hookAt
+        );
+        spawner.frame(agent.name, event.status, agent.call, agent.file);
+        if (!agent.foreground) return;
+        // The foreground call returns once its child's frame is out; a switch's turn, whose
+        // host is disconnected, keeps the result in the session left with no hook of it
+        // (`session/agent-session.ts:17814`).
+        const details = {
+          progress: [
+            { assignment: `Task ${agent.name}`, id: agent.name, index: 0, status: event.status },
+          ],
+          results: [],
+        };
+        if (!this.#disconnected) {
+          await spawner.result(agent.call, "task", details, hookAt);
+          return;
+        }
+        const content = [{ text: "", type: "text" }];
+        const message = { content, details, isError: false, role: "toolResult", timestamp: hookAt };
+        spawner
+          .journal()
+          .add(
+            { message: { ...message, toolCallId: agent.call, toolName: "task" }, type: "message" },
+            hookAt
+          );
+        return;
+      }
+      case "deliver": {
+        const agent = model.agent(event.agent);
+        const spawner = agent.parent === undefined ? undefined : model.agent(agent.parent);
+        const paused = spawner?.runs.at(-1)?.paused === true;
+        const status = agent.runs.at(-1)?.judged === "failed" ? "failed" : "completed";
+        advance(model, event, at);
+        const binding = this.spawnerOf(agent);
+        const ended = {
+          agentId: agent.name,
+          durationMs: 1_000,
+          jobId: agent.name,
+          label: agent.name,
+          status,
+          type: "task",
+        };
+        await binding.jobsEnded([ended], at);
+        if (paused) await this.goOn(binding);
+        return;
+      }
+      case "wake":
+      case "revive": {
+        const agent = model.agent(event.agent);
+        advance(model, event, at);
+        const main = this.process.main;
+        const write = `m${++model.calls}`;
+        await main.call(write, "write", { content: "Again", path: `agent://${agent.name}` }, at);
+        await main.result(write, "write", {}, at);
+        if (event.k === "revive") {
+          const binding = await this.process.bind(agent.name, agent.file);
+          this.bindings.set(agent.key, binding);
+          await binding.hook("before_agent_start", {
+            prompt: "",
+            reason: "revive",
+            systemPrompt: [],
+          });
+        }
+        main.jobs.add(listedJob(agent.name, "task", "Main", at));
+        main.frame(agent.name, "started", agent.call, agent.file);
+        const binding = this.binding(agent.key);
+        await binding.hook("before_agent_start", { prompt: "", reason: "wake", systemPrompt: [] });
+        await binding.hook("agent_start");
+        await binding.message({ content: "Again", role: "user" }, at);
+        return;
+      }
+      case "park": {
+        advance(model, event, at);
+        await dispose(this.binding(event.agent), at);
+        return;
+      }
+      case "switch":
+      case "reload": {
+        const from = this.current;
+        const main = this.process.main;
+        const reason =
+          event.k === "reload" || model.visited.has(model.session === "a" ? "b" : "a")
+            ? "resume"
+            : "new";
+        const target =
+          event.k === "reload" ? from : this.sessionId(model.session === "a" ? "b" : "a");
+        const targetSessionFile = this.disk.sessionFile(target);
+        const progressing =
+          event.k === "switch" && event.update
+            ? model
+                .here()
+                .filter((each) => each.job === "running" && each.depth === 1)
+                .sort((x, y) => Number(y.foreground) - Number(x.foreground))[0]
+            : undefined;
+        await main.hook(
+          "session_before_switch",
+          reason === "new" ? { reason } : { reason, targetSessionFile }
+        );
+        if (progressing !== undefined) await main.progress(progressing.call, [progressing.name]);
+        await this.abortForeground(event, at, true);
+        advance(model, event, at);
+        if (event.k === "switch") {
+          // Each job of the session's agent is cancelled, and each completed one evicted, before
+          // `session_switch` (`session/agent-session.ts:5302-5303`, `:20250`,
+          // `async/job-manager.ts:899-907`).
+          this.syncJobs(hookAt);
+          main.jobs.recent = main.jobs.recent.filter((job) => job.status === "cancelled");
+          this.process.current = this.current;
+        }
+        const previousSessionFile = this.disk.sessionFile(from);
+        await main.hook("session_switch", { previousSessionFile, reason });
+        return;
+      }
+      case "restart": {
+        if (event.clean) {
+          for (const [key, binding] of this.bindings) {
+            if (!binding.disposed) await dispose(binding, at);
+            this.bindings.delete(key);
+          }
+          this.process.main.journal().add(SESSION_EXIT, at);
+          await this.process.main.hook("session_shutdown");
+        }
+        advance(model, event, at);
+        this.process.crash();
+        this.bindings.clear();
+        const before = controlsOf(this.current);
+        const process = await OmpProcess.start(model.process - 1, this.disk, this.current);
+        this.processes.push(process);
+        await process.main.hook("session_start");
+        await until(
+          "the new process's control subscription",
+          () => controlsOf(this.current) > before
+        );
+        return;
+      }
+    }
+  }
+
+  /** Ends each foreground child inside the abort of the turn that waits on it, in the release's
+   *  order (`foregroundAborts`); `disconnected`, a switch's. */
+  async abortForeground(event: Event, at: number, disconnected: boolean): Promise<void> {
+    this.#disconnected = disconnected;
+    try {
+      for (const step of foregroundAborts(this.model, at + event.skew)) {
+        await this.drive({ ...event, ...step }, at);
+      }
+    } finally {
+      this.#disconnected = false;
+    }
+  }
+
+  /** The background result goes on with a paused run, within that run. */
+  async goOn(binding: Binding): Promise<void> {
+    await binding.hook("before_agent_start", { prompt: "", reason: "wake", systemPrompt: [] });
+    await binding.hook("agent_start");
+  }
+
+  /** What a viewer of the session the host is on sees: what it saw live since its last replay,
+   *  that replay with each frame published after it applied, and a fresh replay, read until both
+   *  stay put, since a child's own file is read in turns. Each read first lets every child polled
+   *  through the storage find its growth (`polls`). A viewer that comes back after its watch
+   *  lapsed, or follows the host to another session or process, replays first, as a
+   *  `replay-needed` frame asks it to. */
+  async views(reconnect: boolean): Promise<{ readonly live: View; readonly replayed: View }> {
+    if (reconnect || this.#base?.session !== this.current) this.#base = undefined;
+    let previous = "";
+    for (let read = 0; read < 20; read += 1) {
+      for (const poll of [...this.polls]) poll();
+      await settle();
+      const frames = await replay(this.current);
+      const from = natsState.published.length;
+      await settle();
+      const replayed = viewOf(frames);
+      const base = this.#base;
+      const live =
+        base === undefined
+          ? replayed
+          : viewOf([...base.frames, ...published(this.current, base.from)]);
+      const now = JSON.stringify([
+        live.subagents,
+        replayed.subagents,
+        [...live.results],
+        [...replayed.results],
+      ]);
+      if (now === previous) {
+        this.#base = { frames, from, session: this.current };
+        return { live, replayed };
+      }
+      previous = now;
+    }
+    throw new Error("the views never settled");
+  }
+
+  async stop(): Promise<void> {
+    for (const process of this.processes) await process.stop();
+  }
+}
+
+/** A broken invariant: which, of what, and what the viewer saw against what the release holds. */
+interface Violation {
+  readonly invariant: number;
+  readonly kind: string;
+  /** The child, job or call it is of. */
+  readonly subject: string;
+  readonly detail: string;
+}
+
+/** The status a call that started `agent` reads, by the agent's newest run. */
+function expectedOf(agent: ModelAgent): {
+  readonly state: "running" | Ended;
+  readonly end?: number;
+} {
+  const run = agent.runs.at(-1);
+  if (agent.gone !== undefined) return { end: agent.gone, state: "incomplete" };
+  if (run === undefined && agent.cancelledAt !== undefined) {
+    return { end: agent.cancelledAt, state: "incomplete" };
+  }
+  if (run === undefined || run.end === undefined) return { state: "running" };
+  return { end: run.end, state: shownEnd(run) };
+}
+
+/** The status the card lists for a subagent's own call. */
+function ownCallStatus(model: Model, call: OwnCall): string {
+  if (call.kind === "read") return "completed";
+  if (call.kind === "task") {
+    const { state } = expectedOf(model.agent(call.agent));
+    return state === "running" ? "in_progress" : state;
+  }
+  const job = model.jobs.find(
+    (each) => each.id === call.job && each.process === call.process && each.end !== undefined
+  );
+  return job === undefined ? "in_progress" : (job.state ?? "in_progress");
+}
+
+/** The invariants, read through what a viewer sees of the session the host is on. */
+function check(trial: Trial, views: { readonly live: View; readonly replayed: View }): Violation[] {
+  const model = trial.model;
+  const found: Violation[] = [];
+  const flag = (invariant: number, kind: string, subject: string, detail: string) =>
+    found.push({ detail, invariant, kind, subject });
+  for (const [name, view] of [
+    ["live", views.live],
+    ["replay", views.replayed],
+  ] as const) {
+    const cards = new Map(view.subagents.map((card) => [card.id, card]));
+    for (const card of view.subagents) {
+      const agent = model.here().find((each) => each.name === card.id);
+      // (1) An end lands only on a run of its own session and its own spawner's call.
+      if (agent === undefined) {
+        flag(1, "card of no child of the session", card.id, `${name}: ${card.id}`);
+      } else if (card.toolCallId !== agent.call) {
+        const detail = `${name}: ${agent.key} under ${card.toolCallId}, spawned by ${agent.call}`;
+        flag(1, "card under another call", agent.key, detail);
+      }
+    }
+    for (const agent of model.here()) {
+      const run = agent.runs.at(-1);
+      const card = cards.get(agent.name);
+      const tag = `${name}: ${agent.key}`;
+      const want = expectedOf(agent);
+      if (run === undefined) {
+        // A child its call named and the release never launched: waiting while its job runs,
+        // ended once the job was cancelled. A foreground one has no job, and once its process
+        // ended without its frame only its call's arguments name it: its progress never reaches
+        // the file (`task/index.ts:2098`), so a take-up need not list it.
+        if (card === undefined && agent.foreground && agent.gone !== undefined) continue;
+        const ended = card !== undefined && agentStreamSubagentEnded(card.state);
+        if (card === undefined || ended === (want.state === "running")) {
+          flag(
+            want.state === "running" ? 2 : 3,
+            `unlaunched child reads ${card?.state}`,
+            agent.key,
+            tag
+          );
+        } else if (ended && card.endedAt !== want.end) {
+          const detail = `${tag} ended at ${card.endedAt}, its job ended at ${want.end}`;
+          flag(5, "unlaunched end moved", agent.key, detail);
+        }
+        continue;
+      }
+      if (card === undefined) {
+        // (4) A reload or a switch to the same file loses no fact of a running child.
+        flag(want.state === "running" ? 4 : 3, "child not listed", agent.key, tag);
+        continue;
+      }
+      // (5) A run's start is the time of the event that started it, alike live, on replay and
+      // after any restore.
+      if (card.startedAt !== run.start) {
+        const detail = `${tag} started at ${card.startedAt}, the release started it at ${run.start}`;
+        flag(5, "start moved", agent.key, detail);
+      }
+      if (want.state === "running") {
+        // (2) A run the release still holds open reads running.
+        if (card.state !== "running") {
+          const detail = `${tag} reads ${card.state} at ${card.endedAt}`;
+          flag(2, `open run reads ${card.state}`, agent.key, detail);
+        }
+      } else if (card.state !== want.state) {
+        // (3) A run's shown end is the release's last judgment of it.
+        const detail = `${tag} reads ${card.state}, the release holds ${want.state}`;
+        flag(3, `${want.state} run reads ${card.state}`, agent.key, detail);
+      } else if (card.endedAt !== want.end) {
+        // (5) An end's time is the time of the event that ended it, within the stated limit for
+        // an end no record holds (above).
+        const detail = `${tag} ended at ${card.endedAt}, the release ended it at ${want.end}`;
+        const kind = agent.gone === undefined ? "end moved" : "take-up end moved";
+        flag(5, kind, agent.key, detail);
+      }
+      // (6) Nothing is ended twice: the end a run first showed keeps its time, but for an end no
+      // record holds within the process that shows it, since a restart may move it.
+      const unrecorded = (agent.gone !== undefined && agent.goneFixed !== true) || run.recorded === false;
+      const shownKey = `${agent.key}#${agent.runs.length}#${unrecorded ? model.process : 0}`;
+      const first = trial.shown.get(shownKey);
+      if (!trial.shown.has(shownKey) && agentStreamSubagentEnded(card.state)) {
+        trial.shown.set(shownKey, card.endedAt);
+      } else if (trial.shown.has(shownKey) && first !== card.endedAt) {
+        const detail = `${tag} ended at ${first}, then at ${card.endedAt}`;
+        flag(6, "end shown twice", agent.key, detail);
+      }
+      // A card lists the child's own last calls, each by the work it started.
+      const listed = card.recentCalls?.map(({ status }) => status) ?? [];
+      const own = agent.calls
+        .slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
+        .map((call) => ownCallStatus(model, call));
+      if (listed.length === own.length && JSON.stringify(listed) !== JSON.stringify(own)) {
+        const detail = `${tag} lists ${JSON.stringify(listed)}, the release holds ${JSON.stringify(own)}`;
+        flag(own.includes("in_progress") ? 2 : 3, "card calls", agent.key, detail);
+      }
+    }
+    for (const job of model.jobs) {
+      if (job.session !== model.session || job.owner !== "Main") continue;
+      const result = view.results.get(job.call);
+      if (result === undefined) continue;
+      const tag = `${name}: ${job.id} of process ${job.process} (${job.call})`;
+      if (job.end === undefined) {
+        // (6) No job id is matched across processes; (2) a running job reads running.
+        if (result.status !== "in_progress") {
+          const invariant = job.process < model.process ? 6 : 2;
+          flag(invariant, `running job reads ${result.status}`, job.call, tag);
+        }
+        continue;
+      }
+      if (result.status !== job.state) {
+        flag(3, `${job.state} job reads ${result.status}`, job.call, tag);
+      } else if (result.endedAt !== job.end) {
+        const detail = `${tag} ended at ${result.endedAt}, the release ended it at ${job.end}`;
+        flag(5, "job end moved", job.call, detail);
+      }
+    }
+    for (const agent of model.here()) {
+      if (agent.depth !== 1 || agent.runs.length === 0 || agent.foreground) continue;
+      const result = view.results.get(agent.call);
+      if (result === undefined) continue;
+      const siblings = model.here().filter((each) => each.call === agent.call);
+      // A call that started several children reads by the newest of them; one child alone is read.
+      if (siblings.length > 1) continue;
+      const { state } = expectedOf(agent);
+      const want = state === "running" ? "in_progress" : state;
+      if (result.status !== want) {
+        const detail = `${name}: ${agent.call} of ${agent.key} reads ${result.status}, the release holds ${want}`;
+        flag(state === "running" ? 2 : 3, `task call reads ${result.status}`, agent.call, detail);
+      }
+    }
+  }
+  return found;
+}
+
+/** A break, with the event after which it first showed. */
+type Found = Violation & { readonly step: number; readonly after: Step["k"] };
+
+/** What a sequence broke, each kind once; invalid where an event cannot follow those before it,
+ *  as a shrunk sequence can make it. */
+type Outcome = "invalid" | readonly Found[];
+
+/** The signature a shrunk sequence keeps: the invariant, the kind of the break, and the event
+ *  after which it first showed. */
+function signature(found: Found): string {
+  return `(${found.invariant}) ${found.kind} after ${found.after}`;
+}
+
+const BASE = Date.UTC(2026, 11, 20, 12);
+let trials = 0;
+
+/** Runs `events` against a fresh process and model, and reads every invariant after each. A break
+ *  counts at the event after which it first showed, not at those after it that it outlives. */
+async function trial(events: readonly Event[], storage: Storage): Promise<Outcome> {
+  advanceRowGeneration();
+  resetNatsStandIn();
+  testAgentRoster().splice(0);
+  resetEnvoySessionsForTests();
+  resetEnvoyPluginInterfaceForTests();
+  const run = new Trial(`${++trials}`, storage);
+  // The polls of the children no binding of this process reports (`watchChildSession`), which
+  // the release's storage gives no change event for, run once before every read of the views, so
+  // a sequence reads alike however long its events take. The spy is the run's own, since a spy
+  // keeps every call it took, and with it every process of the run.
+  const watch = spyOn(ompSessionFile, "watchChildSession").mockImplementation(
+    (_storage, _path, changed) => {
+      run.polls.add(changed);
+      return () => run.polls.delete(changed);
+    }
+  );
+  const seen: Found[] = [];
+  let before = new Set<string>();
+  try {
+    let at = BASE;
+    await run.start(at);
+    for (const [index, event] of events.entries()) {
+      at += event.idle ? 31_000 : 1_000;
+      if (!choices(run.model).some(([step]) => sameStep(step, event))) return "invalid";
+      await run.drive(event, at);
+      const now = new Set<string>();
+      const reconnect = event.idle || event.k === "switch" || event.k === "restart";
+      for (const violation of check(run, await run.views(reconnect))) {
+        const id = `${violation.invariant} ${violation.kind} ${violation.subject}`;
+        now.add(id);
+        if (before.has(id)) continue;
+        const found = { ...violation, after: event.k, step: index };
+        if (!seen.some((each) => signature(each) === signature(found))) seen.push(found);
+      }
+      before = now;
+    }
+    return seen;
+  } finally {
+    await run.stop();
+    watch.mockRestore();
+    advanceRowGeneration();
+  }
+}
+
+function sameStep(step: Step, event: Event): boolean {
+  const { idle: _idle, skew: _skew, ...rest } = event;
+  const keyed = (value: object) => JSON.stringify(value, Object.keys(value).sort());
+  return keyed(step) === keyed(rest);
+}
+
+/** `event` with each subagent it names moved to the other session file. */
+function swapped(event: Event): Event {
+  const swap = (key: string) => key.replace(/@([ab])$/, (_, side) => (side === "a" ? "@b" : "@a"));
+  const fields = { ...event } as Record<string, unknown>;
+  for (const field of ["agent", "owner", "parent"]) {
+    if (typeof fields[field] === "string") fields[field] = swap(fields[field] as string);
+  }
+  return fields as Event;
+}
+
+/** Whether `event` names the subagent `key`. */
+function mentions(event: Event, key: string): boolean {
+  return [
+    "agent" in event && event.agent,
+    "owner" in event && event.owner,
+    "parent" in event && event.parent,
+  ].includes(key);
+}
+
+/** The smaller sequences a shrink tries in place of `events`: one without a switch, the events
+ *  after it moved to the other file; and one where a call that started two children starts one,
+ *  without the events of the other. */
+function* lighterOrders(events: readonly Event[]): Generator<Event[]> {
+  let side: SessionKey = "a";
+  for (const [index, event] of events.entries()) {
+    if (event.k === "switch") {
+      yield [...events.slice(0, index), ...events.slice(index + 1).map(swapped)];
+      side = side === "a" ? "b" : "a";
+    }
+    if (event.k !== "spawn" || event.names.length < 2) continue;
+    for (const kept of event.names) {
+      const dropped = event.names.filter((name) => name !== kept).map((name) => `${name}@${side}`);
+      const rest = events
+        .slice(index + 1)
+        .filter((each) => !dropped.some((key) => mentions(each, key)));
+      yield [...events.slice(0, index), { ...event, names: [kept] }, ...rest];
+    }
+  }
+}
+
+/** The shortest sequence found that still breaks `wanted`: events deleted while it fails so, a
+ *  switch or a second child dropped where it is not needed, and each event's idle gap and hook
+ *  lag dropped where it still fails without them. */
+async function shrink(
+  events: readonly Event[],
+  wanted: string,
+  storage: Storage
+): Promise<Event[]> {
+  const fails = async (candidate: readonly Event[]) => {
+    const outcome = await trial(candidate, storage);
+    return outcome !== "invalid" && outcome.some((found) => signature(found) === wanted);
+  };
+  let best = [...events];
+  const first = await trial(best, storage);
+  const at =
+    first === "invalid" ? undefined : first.find((found) => signature(found) === wanted)?.step;
+  if (at !== undefined) best = best.slice(0, at + 1);
+  for (let shorter = true; shorter; ) {
+    shorter = false;
+    for (
+      let size = Math.max(1, Math.floor(best.length / 2));
+      size >= 1;
+      size = Math.floor(size / 2)
+    ) {
+      let start = 0;
+      while (start < best.length) {
+        const candidate = [...best.slice(0, start), ...best.slice(start + size)];
+        if (candidate.length > 0 && (await fails(candidate))) best = candidate;
+        else start += size;
+      }
+    }
+    for (const candidate of lighterOrders(best)) {
+      if (await fails(candidate)) {
+        best = candidate;
+        shorter = true;
+        break;
+      }
+    }
+  }
+  for (let index = 0; index < best.length; index += 1) {
+    const update = best[index]?.k === "switch" ? [{ update: false }] : [];
+    for (const lighter of [{ idle: false }, { skew: 0 }, ...update]) {
+      const event = best[index];
+      if (event === undefined) continue;
+      const candidate = best.map((each, place) =>
+        place === index ? { ...each, ...lighter } : each
+      );
+      if (JSON.stringify(candidate[index]) !== JSON.stringify(event) && (await fails(candidate))) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
+function describeEvents(events: readonly Event[]): string {
+  return events
+    .map((event, index) => {
+      const { idle, k, skew, ...rest } = event;
+      const args = Object.entries(rest)
+        .map(([name, value]) => `${name}=${Array.isArray(value) ? value.join(",") : value}`)
+        .join(" ");
+      const gap = idle ? " (31 s after the event before)" : "";
+      const lag = skew > 0 ? ` (hooks ${skew} ms after its records)` : "";
+      return `  ${index + 1}. ${k}${args ? ` ${args}` : ""}${gap}${lag}`;
+    })
+    .join("\n");
+}
+
+const SEED = Number(process.env.LIFECYCLE_SEED ?? 20261220);
+const RUNS = Number(process.env.LIFECYCLE_RUNS ?? 600);
+const LENGTH = 20;
+
+/** The storages a sequence runs under: a take-up reads the earlier process's records through the
+ *  session's storage, so a sequence with a restart runs under file storage and SQL storage alike. */
+function storagesOf(events: readonly Event[]): Storage[] {
+  return events.some((event) => event.k === "restart") ? ["files", "rows"] : ["files"];
+}
+
+describe("Oh My Pi's subagent lifecycle, under generated interleavings", () => {
+  test(`${RUNS} sequences from seed ${SEED} keep every invariant after every event`, () =>
+    everySequence());
+});
+
+/** A fixed row's event: `step` with no idle gap and no hook lag, unless `timing` gives them. */
+function row(step: Step, timing: Partial<Pick<Event, "idle" | "skew">> = {}): Event {
+  return { idle: false, skew: 0, ...step, ...timing };
+}
+
+/** The shortest sequences the generator found breaking an invariant at 85f52678, each kept. */
+const KEPT: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a same-file reload keeps a running child's end",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "reload" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "error" }),
+    ],
+  ],
+  [
+    "a same-file reload keeps a child's start",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "reload" }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+    ],
+  ],
+  [
+    "a late end frame of a session left lands on no child of the session the host is on",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@b", k: "launch" }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "an aborted end frame after a completed reply ends the child incomplete",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+    ],
+  ],
+  [
+    "a restore keeps the end a child's reply recorded",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ clean: true, k: "restart" }),
+    ],
+  ],
+  [
+    "a launch whose hooks come late keeps the start its session was made at",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }, { skew: 250 }),
+    ],
+  ],
+  [
+    "a same-file reload before a child's agent_start keeps its aborted end",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ k: "reload" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ agent: "B@a", k: "end", pause: false, stop: "aborted" }),
+    ],
+  ],
+  [
+    "a same-file reload keeps the judgment a child's later frame gives",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "reload" }),
+      row({ agent: "B@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "B@a", k: "frame", status: "failed" }),
+    ],
+  ],
+  [
+    "a same-file reload keeps the end of a child's own job its run's end reaped",
+    [
+      row({ k: "bash", owner: "Main" }),
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ k: "bash", owner: "Main" }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ k: "reload" }),
+      row({ agent: "B@a", k: "begin" }),
+      row({ k: "bash", owner: "B@a" }),
+      row({ agent: "B@a", k: "end", pause: false, stop: "stop" }),
+    ],
+  ],
+  [
+    "a same-file reload, then a switch away and back, keeps a grandchild its child started after the reload",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@b", k: "launch" }),
+      row({ agent: "C@b", k: "bind" }),
+      row({ k: "reload" }),
+      row({ agent: "C@b", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "C@b" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "a same-file reload's abort of a foreground child ends the grandchild it reaps",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "gspawn", name: "G", parent: "A@a" }),
+      row({ k: "reload" }),
+    ],
+  ],
+  [
+    "a same-file reload's abort of a foreground child that replied ends it incomplete",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ foreground: true, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ agent: "B@a", k: "bind" }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ k: "reload" }),
+    ],
+  ],
+  [
+    "a same-file reload in the other session keeps a never-launched child of the first",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ k: "reload" }),
+      row({ agent: "A@b", k: "launch" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "an aborted end frame after a completed reply, sent while the host is on another session, ends the child incomplete",
+    [
+      row({ foreground: false, k: "spawn", names: ["C"] }),
+      row({ agent: "C@a", k: "launch" }),
+      row({ agent: "C@a", k: "bind" }),
+      row({ agent: "C@a", k: "begin" }),
+      row({ agent: "C@a", k: "end", pause: false, stop: "stop" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "C@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it at 85f52678", () => {
+  for (const [name, events] of KEPT) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** Runs `RUNS` sequences from `SEED`, then shrinks, for each signature, the sequence that broke it
+ *  soonest, and reports it with its seed, and whether SQL storage broke it too. */
+async function everySequence(): Promise<void> {
+  const failing = new Map<
+    string,
+    {
+      readonly seed: number;
+      readonly events: readonly Event[];
+      readonly storage: Storage;
+      readonly step: number;
+      readonly under: Set<Storage>;
+    }
+  >();
+  for (let index = 0; index < RUNS; index += 1) {
+    const seed = SEED + index;
+    const events = generate(seed, LENGTH);
+    const storages = storagesOf(events);
+    for (const storage of storages) {
+      const outcome = await trial(events, storage);
+      if (outcome === "invalid") throw new Error(`seed ${seed} made an order the model refuses`);
+      for (const found of outcome) {
+        const wanted = signature(found);
+        const known = failing.get(wanted);
+        if (known === undefined || found.step < known.step) {
+          failing.set(wanted, {
+            events,
+            seed,
+            step: found.step,
+            storage,
+            under: new Set([storage]),
+          });
+        } else if (known.seed === seed) {
+          known.under.add(storage);
+        }
+      }
+    }
+  }
+  const reports: string[] = [];
+  for (const [wanted, { events, seed, storage, under }] of failing) {
+    const shortest = await shrink(events, wanted, storage);
+    const outcome = await trial(shortest, storage);
+    const saw =
+      outcome === "invalid" ? "" : outcome.find((found) => signature(found) === wanted)?.detail;
+    const steps = describeEvents(shortest);
+    const storages = [...under].map((each) => (each === "rows" ? "SQL" : "file")).join(" and ");
+    reports.push(
+      `${wanted}; seed ${seed}, ${storages} storage, ${shortest.length} events:\n${steps}\n  saw ${saw}`
+    );
+  }
+  expect(reports).toEqual([]);
+}

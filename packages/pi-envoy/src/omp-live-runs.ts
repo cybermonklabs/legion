@@ -10,6 +10,7 @@
 // subagent of one name.
 import type { AgentWorkEnd, AgentWorkOwned } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
+import path from "node:path";
 import { type CallResult, callResult, type OmpLiveRun } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
@@ -167,11 +168,16 @@ export interface OmpLiveBinding {
     agent: OmpLiveAgent | undefined,
     event: {
       readonly willContinue?: unknown;
-      readonly messages?: readonly { readonly role?: unknown; readonly stopReason?: unknown }[];
+      readonly messages?: readonly {
+        readonly role?: unknown;
+        readonly stopReason?: unknown;
+        readonly completedAt?: unknown;
+      }[];
     }
   ): void;
-  /** A frame on the binding's own bus (`TASK_SUBAGENT_LIFECYCLE`), at `at`. */
-  frame(data: unknown, at: number): void;
+  /** A frame on the binding's own bus (`TASK_SUBAGENT_LIFECYCLE`), at `at`, while the host is on
+   *  the session file `hostFile`. */
+  frame(data: unknown, at: number, hostFile?: string): void;
   /** Its `message_end` of `message`. The host queues a call's result for the session's journal
    *  behind that session's earlier writes before the extensions hear its `message_end`
    *  (`session/agent-session.ts:7148-7153`, then `:7205`), so the branch may not hold it yet when
@@ -181,6 +187,15 @@ export interface OmpLiveBinding {
   /** Its view of `session` was let go of while the host no longer serves that session: the
    *  session's facts go, with its subagents'. */
   dropped(session: string): void;
+  /** The host left `session` at `at` with a move that cancelled every job it owns, which `jobs`,
+   *  the host's list at the move's event, give as cancelled: each such job was that session's,
+   *  and its work ended at that cut in this process, kept for the take-ups after it
+   *  (`OmpLiveSource.cutOf`). */
+  cut(
+    session: string,
+    at: number,
+    jobs: readonly { readonly id: string; readonly status: string; readonly startTime?: number }[]
+  ): void;
   /** The binding stopped: every serving it began goes, with its subagents' facts. */
   stop(): void;
 }
@@ -215,24 +230,37 @@ export interface OmpLiveSource {
    *  subagent below it, and no later fact of it is kept, one that comes before any other
    *  included. */
   readonly forgotten: (id: string) => void;
-  /** The first take-up of the session in its serving, where a reader made one: when the host
+  /** The first take-up of the session in this process, where a reader made one: when the host
    *  listed its jobs, and when the newest record its branch held then was written. A reader made
-   *  later, under a new id after a heal or after its view was let go of, starts from it
-   *  (`AgentWorkOptions.takenUp`), so the work that take-up ended keeps its end. */
+   *  later, under a new id after a heal, after its view was let go of or in a later serving,
+   *  starts from it (`AgentWorkOptions.takenUp`), so the work that take-up ended keeps its end. */
   readonly takenUp: () => { readonly at: number; readonly lastAt?: number } | undefined;
   /** A reader took the session up at `at`, the newest record of the processes before it written
-   *  at `lastAt`, or a record it read later moved that on: kept as the serving's first take-up,
-   *  its time the first one's. */
+   *  at `lastAt`, or a record it read later moved that on: kept as the first take-up, its time the
+   *  first one's. */
   readonly tookUp: (at: number, lastAt: number | undefined) => void;
+  /** The cut that ended the job `id` the host's list gives with `startTime`, made by a move of
+   *  this process away from the session that job was of (`OmpLiveBinding.cut`): when, and whether
+   *  that session is this one. The host lists the jobs of every session the process served under
+   *  its one agent (`session/async-job-views.ts:32-44`), whose ids name work within one session,
+   *  so a job another session's move cut is none of this session's work. Undefined for a job no
+   *  move cut here. */
+  readonly cutOf: (
+    id: string,
+    startTime: number | undefined
+  ) => { readonly at: number; readonly here: boolean } | undefined;
 }
 
 /** A lifecycle frame's own fields, where it has them; any other value is no frame. The release's
  *  frame carries no time of its own (`SubagentLifecyclePayload`,
  *  `session-observer-registry.ts:23-40`), so a frame is dated as it arrives. */
-function lifecycleFrame(
-  data: unknown
-):
-  | { readonly id: string; readonly status: string; readonly parentToolCallId?: string }
+function lifecycleFrame(data: unknown):
+  | {
+      readonly id: string;
+      readonly status: string;
+      readonly parentToolCallId?: string;
+      readonly sessionFile?: string;
+    }
   | undefined {
   const frame = fields(data);
   const id = text(frame?.id);
@@ -240,7 +268,13 @@ function lifecycleFrame(
   if (id === undefined || status === undefined) return undefined;
   if (status !== "started" && !Object.hasOwn(FRAME_ENDS, status)) return undefined;
   const parentToolCallId = text(frame?.parentToolCallId);
-  return { id, status, ...(parentToolCallId && { parentToolCallId }) };
+  const sessionFile = text(frame?.sessionFile);
+  return {
+    id,
+    status,
+    ...(parentToolCallId && { parentToolCallId }),
+    ...(sessionFile && { sessionFile }),
+  };
 }
 
 /** How a run's `agent_end` says it ended, by its last reply's stop, where no end frame judges
@@ -270,6 +304,14 @@ export class OmpLiveRuns {
   /** The session each top-level agent serves, by its registry id. */
   readonly #mains = new Map<string, string>();
   readonly #listeners = new Set<(session: string, agent: string) => void>();
+  /** Each job a move of this process away from a session cut, by its id and start: that session
+   *  and the cut's time, the newest `REMEMBERED` (`OmpLiveBinding.cut`). */
+  readonly #cuts = new Map<string, { readonly session: string; readonly at: number }>();
+  /** The first take-up of each session in this process, the newest `REMEMBERED`, which outlives
+   *  the serving it was made in (`OmpLiveSource.takenUp`). */
+  readonly #firstTakeUps = new Map<string, { readonly at: number; readonly lastAt?: number }>();
+  /** The sessions each binding began a serving of, whose cuts and first take-up go as it stops. */
+  readonly #begunBy = new WeakMap<object, Set<string>>();
 
   /** A handle for one binding's hooks; `changed` hears of each new fact of a subagent's run or
    *  calls until the binding stops. */
@@ -295,12 +337,29 @@ export class OmpLiveRuns {
     /** Whose binding this is, once its `session_start` came: frames before it are of no run this
      *  binding can place. */
     let role: "main" | "sub" | undefined;
+    /** The top-level agent this binding serves, once its `session_start` came. */
+    let mainId: string | undefined;
+    /** The subagent that spawned the one this binding runs; none for the session's own. */
+    let subSpawner: string | undefined;
+    let ownOpenedAt: (() => number | undefined) | undefined;
     this.#listeners.add(changed);
-    /** The subagent with the id its session is served under now, while it is served. */
-    const served = (): { readonly id: string; readonly session: string } | undefined =>
-      sub !== undefined && this.#sessions.get(sub.serving.key) === sub.serving
-        ? { id: sub.id, session: sub.serving.key }
-        : undefined;
+    /** The subagent with the id its session is served under now, while it is served. A later
+     *  serving of that session, the host back on it, holds the subagent from then: the release
+     *  keeps the subagent alive across the host's moves, and its binding reports to the session
+     *  it belongs to. */
+    const served = (): { readonly id: string; readonly session: string } | undefined => {
+      if (sub === undefined) return undefined;
+      const now = this.#sessions.get(sub.serving.key);
+      if (now === undefined || now.number < sub.serving.number) return undefined;
+      if (now !== sub.serving) {
+        const facts = this.#agent(now.key, sub.id, subSpawner);
+        if (facts === undefined) return undefined;
+        facts.entries = ownEntries;
+        if (ownOpenedAt !== undefined) facts.openedAt = ownOpenedAt;
+        sub = { id: sub.id, serving: now };
+      }
+      return { id: sub.id, session: sub.serving.key };
+    };
     const subFacts = (): Agent | undefined =>
       sub !== undefined && served() !== undefined ? sub.serving.agents.get(sub.id) : undefined;
     /** The host moved its top-level agent to `session`, which a new serving begins, but for a
@@ -342,8 +401,11 @@ export class OmpLiveRuns {
       agentEnded: (agent, event) => {
         const own = served();
         if (own === undefined || mainOf(agent) !== undefined) return;
-        const stopReason = event.messages?.findLast((message) => message.role === "assistant");
-        this.#settled(own.session, own.id, Date.now(), event.willContinue, stopReason?.stopReason);
+        const reply = event.messages?.findLast((message) => message.role === "assistant");
+        // The run ended with its last reply, which the release stamps at that reply's
+        // `message_end` (`session/agent-session.ts:7144-7146`), before this hook comes.
+        const at = Number.isFinite(reply?.completedAt) ? Number(reply?.completedAt) : Date.now();
+        this.#settled(own.session, own.id, at, event.willContinue, reply?.stopReason);
       },
       agentStarted: (agent, session) => {
         const main = mainOf(agent);
@@ -369,10 +431,20 @@ export class OmpLiveRuns {
         branching = branch;
       },
       branched: (agent, session) => moved(agent, session, true),
-      frame: (data, at) => {
-        if (role === "main") this.#frame(undefined, data, at);
+      frame: (data, at, hostFile) => {
+        if (role === "main") {
+          const current = mainId === undefined ? undefined : this.#mains.get(mainId);
+          this.#frame(undefined, data, at, { current, hostFile });
+        }
         const own = served();
         if (role === "sub" && own !== undefined) this.#frame(own, data, at);
+      },
+      cut: (session, at, jobs) => {
+        for (const job of jobs) {
+          const key = JSON.stringify([job.id, job.startTime ?? null]);
+          if (job.status !== "cancelled" || this.#cuts.has(key)) continue;
+          rememberBoundedEntry(this.#cuts, key, { at, session }, REMEMBERED);
+        }
       },
       dropped: (session) => this.#drop(session),
       messageEnded: (agent, message) => {
@@ -397,12 +469,15 @@ export class OmpLiveRuns {
         role = subagent ? "sub" : "main";
         if (!subagent) {
           const main = mainOf(agent);
+          mainId = main;
           if (main !== undefined) this.#begin(session, main, owner);
           return;
         }
         if (agent?.kind !== "sub" || agent.id === undefined) return;
         ownEntries = entries;
+        ownOpenedAt = openedAt;
         sub = this.#bound(agent.id, agent.parentId, entries, openedAt);
+        subSpawner = sub === undefined ? undefined : this.#spawnerOf(sub);
       },
       stop: () => {
         this.#listeners.delete(changed);
@@ -426,6 +501,12 @@ export class OmpLiveRuns {
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
         }
+        // The process's cuts and first take-ups of the sessions this binding served go with it.
+        for (const session of this.#begunBy.get(owner) ?? []) {
+          this.#firstTakeUps.delete(session);
+          for (const [key, cut] of this.#cuts) if (cut.session === session) this.#cuts.delete(key);
+        }
+        this.#begunBy.delete(owner);
       },
       switched: (agent, session, reason) =>
         reason === undefined
@@ -521,12 +602,17 @@ export class OmpLiveRuns {
           ...(run.stopped === true && { stopped: true }),
         }));
       },
-      takenUp: () => this.#sessions.get(session)?.takenUp,
+      takenUp: () => this.#sessions.get(session)?.takenUp ?? this.#firstTakeUps.get(session),
       tookUp: (at, lastAt) => {
         const serving = this.#sessions.get(session);
-        if (serving === undefined) return;
-        const first = serving.takenUp ?? { at };
-        serving.takenUp = { at: first.at, ...(lastAt !== undefined && { lastAt }) };
+        const first = serving?.takenUp ?? this.#firstTakeUps.get(session) ?? { at };
+        const kept = { at: first.at, ...(lastAt !== undefined && { lastAt }) };
+        if (serving !== undefined) serving.takenUp = kept;
+        rememberBoundedEntry(this.#firstTakeUps, session, kept, REMEMBERED);
+      },
+      cutOf: (id, startTime) => {
+        const cut = this.#cuts.get(JSON.stringify([id, startTime ?? null]));
+        return cut === undefined ? undefined : { at: cut.at, here: cut.session === session };
       },
     };
   }
@@ -561,7 +647,18 @@ export class OmpLiveRuns {
     };
     this.#sessions.set(session, serving);
     this.#mains.set(main, session);
+    this.#servedBy(owner).add(session);
     return serving;
+  }
+
+  /** The sessions the binding `owner` began a serving of, under every id a heal gave them. */
+  #servedBy(owner: object): Set<string> {
+    let served = this.#begunBy.get(owner);
+    if (served === undefined) {
+      served = new Set();
+      this.#begunBy.set(owner, served);
+    }
+    return served;
   }
 
   /** The serving of `session` by `main`. With none, the serving `main` had goes on under this id,
@@ -577,6 +674,7 @@ export class OmpLiveRuns {
       this.#sessions.delete(previous ?? "");
       this.#sessions.set(session, moved);
       moved.key = session;
+      this.#servedBy(moved.owner).add(session);
     }
     const serving = this.#sessions.get(session) ?? this.#begin(session, main, owner);
     this.#mains.set(main, session);
@@ -661,22 +759,34 @@ export class OmpLiveRuns {
    * its end keeping the hook's time. A frame of a subagent the record does not know makes its
    * facts only where its `task` call is one the frame's binding started in this serving, so a late
    * frame of an earlier serving's subagent lands nowhere; one of no known shape changes nothing.
-   * The run a `task` call of the spawner began is the first.
+   * A frame on the session's own bus whose call no serving holds is of the session the host is on
+   * (`host.current`) where its `sessionFile`, the subagent's own file, lies beside that session's
+   * file (`host.hostFile`), as the release finds a session's parent (`session/session-manager.ts:
+   * 673-675`): a wake or revive turn's frame names the call that first spawned the subagent
+   * (`task/executor.ts:3615-3626`), which a later serving of that session never saw start. The
+   * run a `task` call of the spawner began is the first.
    */
   #frame(
     sub: { readonly id: string; readonly session: string } | undefined,
     data: unknown,
-    at: number
+    at: number,
+    host: { readonly current?: string; readonly hostFile?: string } = {}
   ): void {
     const frame = lifecycleFrame(data);
     if (frame === undefined) return;
-    const session = sub?.session ?? this.#framedSession(frame);
+    const byCall = sub?.session ?? this.#framedSession(frame);
+    const besideHost =
+      frame.sessionFile !== undefined &&
+      `${path.dirname(frame.sessionFile)}.jsonl` === host.hostFile;
+    const byFile = byCall === undefined && besideHost ? host.current : undefined;
+    const session = byCall ?? byFile;
     const serving = session === undefined ? undefined : this.#sessions.get(session);
     if (session === undefined || serving === undefined) return;
     const calls = sub === undefined ? serving.calls : serving.agents.get(sub.id)?.calls;
     const named = frame.parentToolCallId !== undefined && calls?.has(frame.parentToolCallId);
     const known = serving.agents.get(frame.id);
-    const facts = known ?? (named === true ? this.#agent(session, frame.id, sub?.id) : undefined);
+    const makes = named === true || byFile !== undefined;
+    const facts = known ?? (makes ? this.#agent(session, frame.id, sub?.id) : undefined);
     if (facts === undefined) return;
     const open = this.#open(facts, serving);
     const last = facts.runs.at(-1);
@@ -752,6 +862,11 @@ export class OmpLiveRuns {
       }
     }
     return made;
+  }
+
+  /** The subagent that spawned the bound subagent `sub`; none for one of the session's own. */
+  #spawnerOf(sub: { readonly id: string; readonly serving: Serving }): string | undefined {
+    return sub.serving.agents.get(sub.id)?.spawner;
   }
 
   /** Lets go of the facts of the subagent `id` of `serving` and of every subagent below it. */

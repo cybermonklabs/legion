@@ -33,6 +33,8 @@ import {
   noteRuns,
   noteWork,
   type OmpJob,
+  type OpenTaskCall,
+  openTaskCalls,
   type RunsNoted,
   TOOL_EXECUTION_START,
   workEnded,
@@ -43,6 +45,7 @@ import {
   readSessionBranch,
   SessionFileCalls,
   type SessionSource,
+  sessionStored,
 } from "./omp-session-file";
 import {
   callView,
@@ -276,6 +279,8 @@ export class OmpAgentStreamTools {
   >();
   /** Moves on at each `stop`, so a read begun before it changes nothing. */
   #generation = 0;
+  /** Each open `task` call and name a child was looked for under (`#claimRequested`). */
+  readonly #claimed = new Set<string>();
   /** Whether `stop` came after the last event of the records: no file is watched until the next
    *  one, since only those come while the host serves the session. */
   #stopped = false;
@@ -331,6 +336,7 @@ export class OmpAgentStreamTools {
   restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
     this.stop();
     this.#calls.clear();
+    this.#claimed.clear();
     this.#work.clear();
     this.#plan = EMPTY_PLAN;
     this.#newestReply = undefined;
@@ -361,13 +367,78 @@ export class OmpAgentStreamTools {
       const earlier = branch.findLast((entry) => (entryTime(entry) ?? at) <= this.#host.loadedAt);
       noteWork(
         this.#work,
-        { at, jobs, kind: "listed", lastAt: entryTime(earlier), owned: this.#host.live.owned },
+        {
+          at,
+          cutOf: this.#host.live.cutOf,
+          jobs,
+          kind: "listed",
+          lastAt: entryTime(earlier),
+          owned: this.#host.live.owned,
+        },
         this.#sessionKeeper
       );
     }
     this.#stopped = false;
     this.#syncWatches();
     this.#moved.clear();
+    this.#claimRequested(
+      [],
+      this.#host.sessionFile(),
+      this.#sessionKeeper,
+      openTaskCalls(branch.slice(liveStart))
+    );
+  }
+
+  /**
+   * Keeps each child an open `task` call of the file of `scope` requests and no record names: a
+   * foreground child, whose call registers no job and whose progress no file keeps
+   * (`task/index.ts:2098`, `session/agent-session.ts:6271-6274` at the pinned release), so once
+   * its process ended only the call's arguments and the child's own file name it. That file lies
+   * beside `parentFile`, at the first id the release gives the name that no other child of the
+   * session holds: the name, then `-2`, `-3`, after the spawner's id and a dot for a child's own
+   * call (`task/output-manager.ts:130-147`). A stored file makes the child, which the file's read
+   * starts and the take-up ends (`AgentWork.child`); a name with no file never ran. A call whose
+   * work the records give already is left as they give it.
+   */
+  #claimRequested(
+    scope: readonly string[],
+    parentFile: string | undefined,
+    keeper: ChildKeeper<Child>,
+    calls: readonly OpenTaskCall[]
+  ): void {
+    const storage = this.#host.storage();
+    if (storage === undefined || parentFile === undefined) return;
+    const asks = calls
+      .filter((call) => this.#work.callStatus(call.toolCallId) === undefined)
+      .flatMap((call) => call.names.map((name) => ({ call, key: JSON.stringify([call.toolCallId, name]), name })))
+      .filter(({ key }) => !this.#claimed.has(key));
+    if (asks.length === 0) return;
+    for (const { key } of asks) this.#claimed.add(key);
+    const generation = this.#generation;
+    void (async () => {
+      let found = false;
+      for (const { call, name } of asks) {
+        const base = scope.length === 0 ? name : `${scope.at(-1)}.${name}`;
+        for (let suffix = 1; ; suffix += 1) {
+          const id = suffix === 1 ? base : `${base}-${suffix}`;
+          const key = childSessionKey(parentFile, id);
+          if (key === undefined || !(await sessionStored(storage, key))) break;
+          if (generation !== this.#generation) return;
+          if (this.#work.state(id) !== undefined) continue;
+          this.#work.child(id, call.toolCallId, () => keeper.make(id, {}, call.at), {
+            at: call.at,
+            scope,
+            startKnown: false,
+            state: "pending",
+          });
+          found = true;
+          break;
+        }
+      }
+      if (!found || generation !== this.#generation) return;
+      this.#syncWatches();
+      this.#host.changed();
+    })();
   }
 
   /** One journal entry the session appended after those read. */
@@ -463,8 +534,8 @@ export class OmpAgentStreamTools {
    * The host left the session for another with `/new`, `/resume` or a branch, each of which
    * cancels every job the session owns (`#cancelOwnAsyncJobs`, `session/agent-session.ts:
    * 5296-5309`, at `:17910`, `:20250`, `:20736` and `:20881`): each of the session's own jobs
-   * that is no child ends at `at`, no cancelled job writing a result, and each subagent run such a
-   * job holds ends by its own events, the cancel cutting it (`task/executor.ts:1583-1594`).
+   * ends at `at`, no cancelled job writing a result, and each subagent run such a job holds is
+   * cut there with the work below it (`AgentWork.jobsCancelled`).
    */
   cancelled(at: number): void {
     this.#work.jobsCancelled(at);
@@ -930,6 +1001,12 @@ export class OmpAgentStreamTools {
         if (changed && current()) {
           this.#syncWatches();
           this.#host.changed();
+          this.#claimRequested(
+            [...child.scope, id],
+            child.path,
+            this.#childKeeper(id, child),
+            calls.openTasks()
+          );
         } else if (child.readAgain && this.#following.has(child)) {
           this.#readCalls(id, child, true);
         }

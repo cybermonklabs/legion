@@ -66,6 +66,9 @@ export interface Work {
   later?:
     | { readonly at: number; readonly state: AgentWorkEnd; readonly message?: string }
     | undefined;
+  /** Its own session's last record, where that is a reply that ended a turn (`AgentWork.replied`):
+   *  when, and how it stopped. */
+  lastReply?: { readonly at: number; readonly state: AgentWorkEnd } | undefined;
 }
 
 /** 1 for a state with no end, else 0: what a piece of work in `state` adds to a count of those
