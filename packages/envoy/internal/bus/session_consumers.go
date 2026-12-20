@@ -293,8 +293,9 @@ type SessionConsumers struct {
 	// of the stream trails the consumers' answers. Only tests set them (setTrailingReads).
 	trailUntil time.Time
 	trailBy    uint64
-	// pastEndWait is pastStreamEnd's pause window, the time its pauses between reads may total
-	// (pastEndWaitWithin): the constant pastEndWait where zero, and a test's own where it sets one.
+	// pastEndWait is pastStreamEnd's window (pastEndWaitWithin): time on the client's clock from the
+	// first reread, after which no pause starts, though a read already in flight finishes within its
+	// own bound. It is the constant pastEndWait where zero, and a test's own where it sets one.
 	pastEndWait time.Duration
 
 	// fresh is the fresh mode (session_fresh.go), set when the client was connected with
