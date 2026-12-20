@@ -30,6 +30,7 @@ func verifyingOtherDoorsRig(t *testing.T) *waitRig {
 }
 
 func TestVerifyingOtherDoorsOwnerStopOfDoneTask(t *testing.T) {
+	t.Parallel()
 	t.Run("done while another task verifies", func(t *testing.T) {
 		rig := verifyingOtherDoorsRig(t)
 		root := rig.issue(waitRoot)
@@ -51,6 +52,7 @@ func TestVerifyingOtherDoorsOwnerStopOfDoneTask(t *testing.T) {
 }
 
 func TestVerifyingOtherDoorsPlanVersionOfDoneTask(t *testing.T) {
+	t.Parallel()
 	t.Run("changed done task while another task verifies", func(t *testing.T) {
 		rig := verifyingOtherDoorsRig(t)
 		root := rig.issue(waitRoot)

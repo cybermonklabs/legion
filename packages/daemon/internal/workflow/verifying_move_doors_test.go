@@ -44,6 +44,7 @@ func verifyingMoveDoors(t *testing.T) (*pgxpool.Pool, *Engine, string) {
 }
 
 func TestVerifyingMoveDoorsBackward(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		requester claim.Role
@@ -91,6 +92,7 @@ func TestVerifyingMoveDoorsBackward(t *testing.T) {
 }
 
 func TestVerifyingMoveDoorsRetry(t *testing.T) {
+	t.Parallel()
 	t.Run("done task", func(t *testing.T) {
 		pool, engine, key := verifyingMoveDoors(t)
 		result := applyFactsRaw(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: key, Task: "a", Decision: intake.RetryDecision, Reason: "try again"})
@@ -122,6 +124,7 @@ func TestVerifyingMoveDoorsRetry(t *testing.T) {
 }
 
 func TestVerifyingMoveDoorsRestart(t *testing.T) {
+	t.Parallel()
 	t.Run("verifying", func(t *testing.T) {
 		pool, engine, key := verifyingMoveDoors(t)
 		result := applyFactsRaw(t, pool, engine)("restart", intake.RestartPhase{Issue: key, Role: claim.RoleReviewer, Claim: agentClaim(t, key, "reviewer")})
