@@ -5041,48 +5041,46 @@ describe("cliRefusals", () => {
   // Older checkout notices on one line may name a space or a quote and still read as no refusal,
   // and a path may hold the other form's words before its own form's. The refusal after them is
   // the command's for a chosen file in that checkout that turns Dispatch off, which starts with
-  // the same path.
-  test("legacy checkout notices on one line preserve a following refusal", async () => {
-    const root = makeDirectory();
-    for (const name of [
-      "x y",
-      "sq'x",
-      "q?x",
-      "a b/it's here",
-      "a is not read, and is on another filesystem than b",
-      "a is not read: mkdir -p b",
-    ]) {
-      const cwd = join(root, name);
-      const oldDirectory = join(cwd, ".opencode");
-      mkdirSync(oldDirectory, { recursive: true });
-      writeFileSync(join(oldDirectory, "envoy.json"), "{}");
-      const notices: string[] = [];
-      for (const otherFilesystem of [false, true]) {
-        const config = await readEnvoyConfig(
-          join(cwd, "chosen.json"),
-          { HOME: cwd },
-          { cwd, deviceOf: devices(oldDirectory, otherFilesystem) }
-        );
-        if (config.kind !== "read") throw new Error(config.error);
-        expect(config.warnings, name).toHaveLength(1);
-        notices.push(...config.warnings.map((warning) => `dispatch: ${warning}`));
-      }
-      const [notice, across] = notices;
-      expect(across, name).not.toBe(notice);
-      expect(cliRefusals(`${notice}\n${across}\n`)).toEqual([]);
-      const file = join(cwd, "envoy.json");
-      writeFileSync(file, JSON.stringify({ dispatch: { enabled: false } }));
-      const off = await hostedDispatch(
-        { path: file, error: null },
+  // the same path. Each name runs as a case of its own, so a name with no space tests the
+  // cross-filesystem notice's comma apart from the space.
+  test.each([
+    "x y",
+    "sq'x",
+    "q?x",
+    "a b/it's here",
+    "a is not read, and is on another filesystem than b",
+    "a is not read: mkdir -p b",
+  ])("legacy checkout notices on one line preserve a following refusal: %s", async (name) => {
+    const cwd = join(makeDirectory(), name);
+    const oldDirectory = join(cwd, ".opencode");
+    mkdirSync(oldDirectory, { recursive: true });
+    writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+    const notices: string[] = [];
+    for (const otherFilesystem of [false, true]) {
+      const config = await readEnvoyConfig(
+        join(cwd, "chosen.json"),
         { HOME: cwd },
-        { cwd, session: "ses-1" }
+        { cwd, deviceOf: devices(oldDirectory, otherFilesystem) }
       );
-      if (!("problem" in off)) throw new Error(`${name}: ${file} left Dispatch on`);
-      expect(off.problem, name).toStartWith(`dispatch: ${file} `);
-      expect(cliRefusals(`${notice}\n${off.problem}\n`), name).toEqual([
-        { line: off.problem, command: null },
-      ]);
+      if (config.kind !== "read") throw new Error(config.error);
+      expect(config.warnings).toHaveLength(1);
+      notices.push(...config.warnings.map((warning) => `dispatch: ${warning}`));
     }
+    const [notice, across] = notices;
+    expect(across).not.toBe(notice);
+    expect(cliRefusals(`${notice}\n${across}\n`)).toEqual([]);
+    const file = join(cwd, "envoy.json");
+    writeFileSync(file, JSON.stringify({ dispatch: { enabled: false } }));
+    const off = await hostedDispatch(
+      { path: file, error: null },
+      { HOME: cwd },
+      { cwd, session: "ses-1" }
+    );
+    if (!("problem" in off)) throw new Error(`${file} left Dispatch on`);
+    expect(off.problem).toStartWith(`dispatch: ${file} `);
+    expect(cliRefusals(`${notice}\n${off.problem}\n`)).toEqual([
+      { line: off.problem, command: null },
+    ]);
   });
 
   test("each produced move notice preserves genuine refusals", async () => {
