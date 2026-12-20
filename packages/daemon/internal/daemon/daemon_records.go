@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -70,6 +69,10 @@ import (
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
+// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
+// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
+// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
+// a row, so no other issue write wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -81,12 +84,20 @@ import (
 // commits (live, the workflow's wakeLive, which holds one request at most), so the repository
 // caches and legion state follow the records without a timer. live is nil where no refresher
 // runs.
+//
+// With publishGates, PutStanding also queues the issue's design-gate publication with its tree's
+// evaluated gate (record.QueueGatePublication) when the record is new, moves to another tree or
+// comes back from done, and a new root's publication for each unfinished member already recorded
+// under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
+// it. gateSteps is the deployment's gated steps that verdict is evaluated over.
 type projectRecords struct {
 	record.Store
-	project  string
-	wake     func(issue string, kind record.OutboxKind)
-	live     func()
-	catchUps *catchUpPacing
+	project      string
+	wake         func(issue string, kind record.OutboxKind)
+	live         func()
+	catchUps     *catchUpPacing
+	gateSteps    []record.DesignStep
+	publishGates bool
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -101,11 +112,49 @@ func ProjectRecords(project string) record.Store {
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
-	if err := s.Store.PutStanding(ctx, tx, issue, stands); err != nil {
-		return err
+	_, err := s.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	return err
+}
+
+// PutStandingNotingGatewayClass writes issue through the records it wraps and, once tx commits,
+// wakes the lane of the gateway_class row the write queued, where it queued one, and asks for a
+// read of the live records. PutStanding writes through it, so a caller of either method runs both.
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+	var before *record.Issue
+	if s.publishGates {
+		var err error
+		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
+			return "", err
+		}
+	}
+	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	if err != nil {
+		return "", err
+	}
+	if gatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
+	}
+	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
+		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
+		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
+			return "", err
+		}
+	}
+	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
+		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		for _, member := range members {
+			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
+				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
+					return "", err
+				}
+			}
+		}
 	}
 	s.liveOnCommit(ctx)
-	return nil
+	return gatewayKey, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
