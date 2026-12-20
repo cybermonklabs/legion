@@ -243,8 +243,8 @@ import (
 ${(Object.keys(LISTS) as FanoutClosedListName[]).map(renderList).join("\n\n")}
 
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
-// contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
-// which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
+// contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
+// kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
 var FanoutMarkerKinds = ${goStrings(FANOUT_MARKER_KINDS)}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each

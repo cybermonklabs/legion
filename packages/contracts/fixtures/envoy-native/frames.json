@@ -1236,6 +1236,80 @@
       }
     },
     {
+      "name": "a republished term marker",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "term"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_session": "ses_a",
+        "mailbox_context": "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1765492620123400000",
+        "last_sequence": "42",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "item": {
+          "type": "marker",
+          "marker": "term"
+        }
+      }
+    },
+    {
+      "name": "a term marker carrying a gap kind",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "term"],
+        ["Envoy-Gap-Kind", "retention"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Gap-Kind"
+      }
+    },
+    {
+      "name": "a term marker carrying a source",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Marker", "term"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "40"],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Source-Stream-Id"
+      }
+    },
+    {
       "name": "a republished stream_replaced gap marker",
       "headers": [
         ["Nats-TTL", "72h"],
@@ -4975,6 +5049,58 @@
       }
     },
     {
+      "name": "a term marker",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff"
+      },
+      "id": "3c1e7e61f5555509eb3cb014beae309fa52facafc99b07071ee9672fc4feef1f",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:3c1e7e61f5555509eb3cb014beae309fa52facafc99b07071ee9672fc4feef1f:00112233445566778899aabbccddeeff"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "4480"],
+        [
+          "Nats-Expected-Last-Subject-Sequence-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+        ["Envoy-Marker", "term"]
+      ],
+      "republish": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "43"],
+        ["Nats-Time-Stamp", "2026-12-12T04:00:00.123456789Z"],
+        ["Nats-Last-Sequence", "42"]
+      ],
+      "frame": {
+        "kind": "republished",
+        "mailbox": "session",
+        "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_session": "ses_a",
+        "mailbox_context": "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "sequence": "43",
+        "stored_at_ns": "1797048000123456789",
+        "last_sequence": "42",
+        "mailbox_stream_id": "mbx-2026a",
+        "item": {
+          "type": "marker",
+          "marker": "term"
+        }
+      }
+    },
+    {
       "name": "a retention gap marker",
       "input": {
         "kind": "retention",
@@ -5798,6 +5924,45 @@
         "fence_seq": "4481"
       },
       "id": "050f520e6e7f78a8d2d778df2ab47ae7617acbf79369a8fee9ff3fda822e7251"
+    },
+    {
+      "name": "a term marker",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff"
+      },
+      "id": "3c1e7e61f5555509eb3cb014beae309fa52facafc99b07071ee9672fc4feef1f"
+    },
+    {
+      "name": "a term marker at another expected sequence, under another nonce and mailbox stream identity, which keeps its id",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026b",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "0",
+        "nonce": "ffeeddccbbaa99887766554433221100"
+      },
+      "id": "3c1e7e61f5555509eb3cb014beae309fa52facafc99b07071ee9672fc4feef1f"
+    },
+    {
+      "name": "a term marker in another mailbox",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff"
+      },
+      "id": "a884472a563ad57e70d6eac51b9911a7c1cd638c2848a8906457bdb90d97b940"
     }
   ],
   "fanout_marker_refusals": [
@@ -6378,6 +6543,80 @@
         "fence_partition": "3",
         "fence_seq": "4481"
       }
+    },
+    {
+      "name": "a term marker with no nonce",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480"
+      }
+    },
+    {
+      "name": "a term marker naming a fence partition",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "3",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff"
+      }
+    },
+    {
+      "name": "a term marker naming a fence sequence",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "4481",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff"
+      }
+    },
+    {
+      "name": "a term marker naming a gap's stream identity",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff",
+        "gap_stream_id": "src-1",
+        "gap_first_seq": "17"
+      }
+    },
+    {
+      "name": "a term marker naming a recovery",
+      "input": {
+        "kind": "term",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "fence_partition": "0",
+        "fence_seq": "0",
+        "expected_seq": "4480",
+        "nonce": "00112233445566778899aabbccddeeff",
+        "recovery_id": "restore-2026-12-01T08:00Z"
+      }
+    },
+    {
+      "name": "a rebuild_complete marker naming an expected sequence",
+      "input": {
+        "kind": "rebuild_complete",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "recovery_id": "restore-2026-12-01T08:00Z",
+        "fence_partition": "3",
+        "fence_seq": "4481",
+        "expected_seq": "4480"
+      }
     }
   ],
   "fanout_marker_frame_refusals": [
@@ -6464,6 +6703,106 @@
         "reason": "forbidden_header",
         "header": "Envoy-Source-Seq"
       }
+    }
+  ],
+  "mailbox_predecessors": [
+    {
+      "name": "a sequence and a write time",
+      "value": "4481 1797048000123",
+      "seq": "4481",
+      "unix_ms": "1797048000123"
+    },
+    {
+      "name": "the largest sequence at the latest write time",
+      "value": "18446744073709551615 9223372036854",
+      "seq": "18446744073709551615",
+      "unix_ms": "9223372036854"
+    },
+    {
+      "name": "sequence 1 written at the Unix epoch",
+      "value": "1 0",
+      "seq": "1",
+      "unix_ms": "0"
+    },
+    {
+      "name": "an empty value",
+      "value": "",
+      "refused": true
+    },
+    {
+      "name": "a sequence with no write time",
+      "value": "4481",
+      "refused": true
+    },
+    {
+      "name": "two spaces between the fields",
+      "value": "4481  1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a space before the sequence",
+      "value": " 4481 1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a space after the write time",
+      "value": "4481 1797048000123 ",
+      "refused": true
+    },
+    {
+      "name": "a tab between the fields",
+      "value": "4481\t1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a third field",
+      "value": "4481 1797048000123 7",
+      "refused": true
+    },
+    {
+      "name": "a sequence of 0",
+      "value": "0 1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a sequence with a leading zero",
+      "value": "04481 1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a write time with a leading zero",
+      "value": "4481 01797048000123",
+      "refused": true
+    },
+    {
+      "name": "a sequence with a plus sign",
+      "value": "+4481 1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a negative write time",
+      "value": "4481 -1",
+      "refused": true
+    },
+    {
+      "name": "a sequence past the largest sequence",
+      "value": "18446744073709551616 1797048000123",
+      "refused": true
+    },
+    {
+      "name": "a write time past the latest stored time",
+      "value": "4481 9223372036855",
+      "refused": true
+    },
+    {
+      "name": "a write time in exponent form",
+      "value": "4481 1.797e12",
+      "refused": true
+    },
+    {
+      "name": "digits that are not ASCII",
+      "value": "٤٤٨١ 1797048000123",
+      "refused": true
     }
   ]
 }

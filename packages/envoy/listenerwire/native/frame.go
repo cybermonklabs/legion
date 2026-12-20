@@ -304,8 +304,8 @@ func (r *frameReader) item(f *Frame) (FrameItem, error) {
 	if !isMarker {
 		return r.copyItem(f)
 	}
-	// A role mailbox holds role copies and the role service's gap markers; registration and
-	// rebuild markers are fan-out's, in session mailboxes.
+	// A role mailbox holds role copies and the role service's gap markers; registration, rebuild
+	// and term markers are fan-out's, in session mailboxes.
 	if !slices.Contains(markerKinds, marker) || (f.Mailbox == MailboxKindRole && marker != MarkerGap) {
 		return FrameItem{}, refusal(RefusalInvalidHeader, HeaderMarker)
 	}

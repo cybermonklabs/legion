@@ -53,6 +53,9 @@ func markerOfKind(kind, mailbox string) native.FanoutMarker {
 		marker.SourceStreamID, marker.SourceSeq = "src-1", 40
 	case native.MarkerRebuildComplete:
 		marker.RecoveryID = "restore-2026-12-01T08:00Z"
+	case native.MarkerTerm:
+		marker.FencePartition, marker.FenceSeq = 0, 0
+		marker.ExpectedSeq, marker.Nonce = 4480, "00112233445566778899aabbccddeeff"
 	default:
 		marker.GapStreamID, marker.GapFirstSeq = "src-1", 17
 	}
@@ -142,11 +145,15 @@ func TestEveryFanoutMarkerDecodesWithTheContractsDecoder(t *testing.T) {
 				t.Fatalf("FanoutMarkerID: %v", err)
 			}
 			lines := headers.Map()
+			msgID, conditionSeq, conditionSubject := native.FanoutMsgIDPrefix+id, "4481", native.MailboxFenceSubject(3)
+			if kind == native.MarkerTerm {
+				msgID, conditionSeq, conditionSubject = msgID+":"+marker.Nonce, "4480", mailbox
+			}
 			for name, want := range map[string]string{
 				native.HeaderNatsTTL:                                native.FanoutCopyTTL,
-				native.HeaderNatsMsgID:                              native.FanoutMsgIDPrefix + id,
-				native.HeaderNatsExpectedLastSubjectSequence:        "4481",
-				native.HeaderNatsExpectedLastSubjectSequenceSubject: native.MailboxFenceSubject(3),
+				native.HeaderNatsMsgID:                              msgID,
+				native.HeaderNatsExpectedLastSubjectSequence:        conditionSeq,
+				native.HeaderNatsExpectedLastSubjectSequenceSubject: conditionSubject,
 				native.HeaderMailboxStreamID:                        "mbx-2026a",
 			} {
 				if got := lines[name]; len(got) != 1 || got[0] != want {
@@ -244,9 +251,9 @@ func requireFanoutMarkerItem(t *testing.T, frame native.Frame, marker native.Fan
 		if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRegistration || item.MarkerSource == nil || *item.MarkerSource != want {
 			t.Errorf("the registration marker decodes to %+v (source %+v), want a registration marker of %+v", item, item.MarkerSource, want)
 		}
-	case native.MarkerRebuildComplete:
-		if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRebuildComplete || item.MarkerSource != nil {
-			t.Errorf("the rebuild_complete marker decodes to %+v, want a rebuild_complete marker naming no source", item)
+	case native.MarkerRebuildComplete, native.MarkerTerm:
+		if item.Type != native.ItemTypeMarker || item.Marker != marker.Kind || item.MarkerSource != nil {
+			t.Errorf("the %s marker decodes to %+v, want a marker of that kind naming no source", marker.Kind, item)
 		}
 	default:
 		if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Digest != "" {
@@ -293,6 +300,8 @@ func TestEachFanoutMarkerIDIsAFunctionOfItsKindsInputsAndItsMailbox(t *testing.T
 			case native.MarkerRebuildComplete:
 				base.RecoveryID = "restore-1"
 				changes["another recovery"] = func(m *native.FanoutMarker) { m.RecoveryID = "restore-2" }
+			case native.MarkerTerm:
+				base.FencePartition, base.FenceSeq, base.ExpectedSeq = 0, 0, 4480
 			default:
 				base.GapStreamID, base.GapFirstSeq = "src-1", 17
 				changes["another first sequence"] = func(m *native.FanoutMarker) { m.GapFirstSeq = 18 }
@@ -300,7 +309,12 @@ func TestEachFanoutMarkerIDIsAFunctionOfItsKindsInputsAndItsMailbox(t *testing.T
 			}
 			id := idOf(base)
 			again := base
-			again.FenceSeq, again.FencePartition, again.MailboxStreamID = 9, 1, "mbx-2026b"
+			again.MailboxStreamID = "mbx-2026b"
+			if kind == native.MarkerTerm {
+				again.ExpectedSeq = 9
+			} else {
+				again.FenceSeq, again.FencePartition = 9, 1
+			}
 			if got := idOf(again); got != id {
 				t.Errorf("another fence and mailbox identity give id %s, want %s", got, id)
 			}

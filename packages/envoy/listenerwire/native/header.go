@@ -188,6 +188,48 @@ func ParseSequence(value string) (uint64, bool) {
 	return seq, err == nil
 }
 
+// MailboxPredecessor is an Envoy-Mailbox-Predecessor value: the sequence of the message stored
+// before a write on its mailbox subject, and that message's write time in milliseconds since the
+// Unix epoch.
+type MailboxPredecessor struct {
+	Seq    uint64
+	UnixMs int64
+}
+
+// FormatMailboxPredecessor is p's Envoy-Mailbox-Predecessor value, "<sequence> <unix
+// milliseconds>". It refuses a sequence of 0 and a write time below 0 or past
+// MailboxPredecessorTimeMaxMs. The TypeScript twin is formatMailboxPredecessor.
+func FormatMailboxPredecessor(p MailboxPredecessor) (string, error) {
+	if p.Seq == 0 {
+		return "", errors.New("native: a predecessor's sequence is above 0")
+	}
+	if p.UnixMs < 0 || p.UnixMs > MailboxPredecessorTimeMaxMs {
+		return "", fmt.Errorf("native: %d ms is no stored time", p.UnixMs)
+	}
+	return FormatSequence(p.Seq) + " " + strconv.FormatInt(p.UnixMs, 10), nil
+}
+
+// ParseMailboxPredecessor is the predecessor an Envoy-Mailbox-Predecessor value names, and false
+// for any text FormatMailboxPredecessor does not write: another separator or more than one, a
+// sign, a leading zero, a sequence of 0, or a number past its range
+// (mailboxPredecessorPattern). A reader answers unavailable for a value it refuses. The
+// TypeScript twin is parseMailboxPredecessor.
+func ParseMailboxPredecessor(value string) (MailboxPredecessor, bool) {
+	match := mailboxPredecessorPattern.FindStringSubmatch(value)
+	if match == nil {
+		return MailboxPredecessor{}, false
+	}
+	seq, err := strconv.ParseUint(match[1], 10, 64)
+	if err != nil {
+		return MailboxPredecessor{}, false
+	}
+	ms, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil || ms > MailboxPredecessorTimeMaxMs {
+		return MailboxPredecessor{}, false
+	}
+	return MailboxPredecessor{Seq: seq, UnixMs: ms}, true
+}
+
 var (
 	unixEpoch   = time.Unix(0, 0)
 	latestStore = time.Unix(0, math.MaxInt64)
@@ -398,7 +440,8 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 // from. Each kind reads its own inputs and refuses those of another kind; an empty text or a 0
 // sequence names no input.
 type FanoutMarker struct {
-	// Kind is MarkerRegistration, MarkerRebuildComplete, or a session gap kind (GapKindRetention,
+	// Kind is MarkerRegistration, MarkerRebuildComplete, MarkerTerm, the content-free marker of an
+	// owner term's first write to the mailbox, or a session gap kind (GapKindRetention,
 	// GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown), which a gap marker
 	// carries in Envoy-Gap-Kind under Envoy-Marker MarkerGap.
 	Kind            string
@@ -427,11 +470,15 @@ type FanoutMarker struct {
 	// carries in Envoy-Gap-Context and Envoy-Gap-Loss.
 	GapContext string
 	GapLoss    string
-	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq.
+	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq, for
+	// every kind but MarkerTerm, which names neither.
 	FencePartition uint64
 	FenceSeq       uint64
-	// Nonce is the retry nonce fan-out recorded before a re-store under the marker's id: 32
-	// lowercase hex characters, or "" for none.
+	// ExpectedSeq is a term marker's condition: the last sequence of its own mailbox subject that
+	// its writer read, which the publish expects there, 0 for a subject that holds none.
+	ExpectedSeq uint64
+	// Nonce is the retry nonce fan-out recorded before a re-store under the marker's id, or, on a
+	// term marker, the fresh nonce of each publish: 32 lowercase hex characters, or "" for none.
 	Nonce string
 }
 
@@ -445,6 +492,15 @@ func checkFanoutMarker(m FanoutMarker) error {
 	rebuild := m.RecoveryID != ""
 	gap := m.GapStreamID != "" || m.GapFirstSeq != 0
 	loss := m.GapContext != "" || m.GapLoss != ""
+	if m.Kind == MarkerTerm {
+		if registration || rebuild || gap || loss || m.FencePartition != 0 || m.FenceSeq != 0 {
+			return errors.New("native: a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence")
+		}
+		return nil
+	}
+	if m.ExpectedSeq != 0 {
+		return errors.New("native: only a term marker names an expected sequence of its own mailbox subject")
+	}
 	switch {
 	case m.Kind == MarkerRegistration:
 		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
@@ -478,11 +534,12 @@ func checkFanoutMarker(m FanoutMarker) error {
 // that pair and its mailbox subject. Every other marker's is SHA-256 over FanoutMarkerIDTag, the
 // marker's kind, the inputs of its kind and its mailbox subject: a rebuild_complete marker's
 // recovery id, a context_unknown marker's loss identity, as its 32 bytes in one length-prefixed
-// field, as CopyID takes a publication digest, and any other gap marker's stream identity and
-// first sequence. Each is framed as every native digest is. So a retried registration, rebuild or
-// gap writes the same id into the same mailbox, and the duplicate window stores it once, while each
-// mailbox's marker has an id of its own, a change of a registration's pair or a later loss of one
-// context another. Fan-out stores the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
+// field, as CopyID takes a publication digest, any other gap marker's stream identity and first
+// sequence, and none for a term marker. Each is framed as every native digest is. So a retried
+// registration, rebuild or gap writes the same id into the same mailbox, and the duplicate window
+// stores it once, while each mailbox's marker has an id of its own, a change of a registration's
+// pair or a later loss of one context another; each publish of a term marker takes a nonce of its
+// own. Fan-out stores the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
 func FanoutMarkerID(m FanoutMarker) (string, error) {
 	if err := checkFanoutMarker(m); err != nil {
 		return "", err
@@ -500,6 +557,7 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 	w := newDigestWriter(FanoutMarkerIDTag)
 	w.text(m.Kind)
 	switch m.Kind {
+	case MarkerTerm:
 	case MarkerRebuildComplete:
 		w.text(m.RecoveryID)
 	case GapKindContextUnknown:
@@ -520,10 +578,12 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 // Nats-Expected-Last-Subject-Sequence-Subject), then Envoy-Mailbox-Stream-Id, Envoy-Marker, and a
 // registration marker's Envoy-Source-Stream-Id and Envoy-Source-Seq or a gap marker's
 // Envoy-Gap-Kind, which a context_unknown marker follows with Envoy-Gap-Context and Envoy-Gap-Loss.
-// It carries no Envoy-Publication-Digest, origin or Envoy-Session-Contexts line, so
-// DecodeFrame takes it as the marker it is, republished or in a service frame, and its block keeps
-// CopyHeaderMaxBytes of every context cap. It refuses a marker checkFanoutMarker refuses, a
-// mailbox stream id that is no stream id and a nonce that is no random id before it writes a line.
+// A term marker carries its nonce on every publish, and its condition is its own mailbox subject's
+// last sequence, ExpectedSeq, in place of the fence's. It carries no Envoy-Publication-Digest,
+// origin or Envoy-Session-Contexts line, so DecodeFrame takes it as the marker it is, republished
+// or in a service frame, and its block keeps CopyHeaderMaxBytes of every context cap. It refuses a
+// marker checkFanoutMarker refuses, a mailbox stream id that is no stream id, a nonce that is no
+// random id and a term marker with no nonce before it writes a line.
 func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	id, err := FanoutMarkerID(m)
 	if err != nil {
@@ -535,11 +595,18 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	if m.Nonce != "" && !isRandomID(m.Nonce) {
 		return nil, errors.New("native: a retry nonce is 32 lowercase hex characters")
 	}
+	if m.Kind == MarkerTerm && m.Nonce == "" {
+		return nil, errors.New("native: each publish of a term marker carries a nonce of its own")
+	}
 	marker := m.Kind
 	if slices.Contains(sessionGapKinds, m.Kind) {
 		marker = MarkerGap
 	}
 	headers := appendFanoutWriterHeaders(make(Headers, 0, 9), id, m.Nonce, m.FencePartition, m.FenceSeq)
+	if m.Kind == MarkerTerm {
+		headers[2] = HeaderField{HeaderNatsExpectedLastSubjectSequence, FormatSequence(m.ExpectedSeq)}
+		headers[3] = HeaderField{HeaderNatsExpectedLastSubjectSequenceSubject, m.MailboxSubject}
+	}
 	headers = append(headers,
 		HeaderField{HeaderMailboxStreamID, m.MailboxStreamID},
 		HeaderField{HeaderMarker, marker},
