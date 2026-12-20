@@ -277,7 +277,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 		if b.Turn <= 0 {
 			return 0, false, fmt.Errorf("%w: turn %d is not positive", ErrWriter, b.Turn)
 		}
-		if ev.Kind == event.KindTurnEnded && !slices.Contains(event.TurnCodes, b.Code) {
+		if ev.Kind == event.KindTurnEnded && !b.Code.Valid() {
 			return 0, false, fmt.Errorf("%w: a turn does not end with %q", ErrWriter, b.Code)
 		}
 		seq, err := h.insert(ctx, tx, ev)

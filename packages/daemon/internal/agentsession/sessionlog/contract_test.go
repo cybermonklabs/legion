@@ -570,7 +570,12 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	epoch := acquire(t, l, sid, "driver")
-	for i, code := range event.TurnCodes {
+	codes := event.TurnCodes()
+	codes[0] = "changed by a caller"
+	if event.TurnCodes()[0] != event.CodeDone || event.TurnCode("changed by a caller").Valid() {
+		t.Fatal("a caller's change to its copy reached the turn codes")
+	}
+	for i, code := range event.TurnCodes() {
 		turn := i + 1
 		seqs := mustWrite(t, l, sid, epoch,
 			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),

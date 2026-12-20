@@ -2,6 +2,7 @@ package event
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/google/uuid"
 )
@@ -245,11 +246,18 @@ const (
 	CodeClosed TurnCode = "closed"
 )
 
-// TurnCodes are the codes a turn_ended may carry; the log refuses any other.
-var TurnCodes = []TurnCode{
+// turnCodes are the codes a turn_ended may carry.
+var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeBusy, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
 	CodeRefusedLoop,
 }
+
+// TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.
+func TurnCodes() []TurnCode { return slices.Clone(turnCodes) }
+
+// Valid reports whether a turn_ended may carry c: closed, a session's code, and an empty code may
+// not.
+func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
 // State at CoversToSeq, WindowItems are the items that open the next context window, and
@@ -265,6 +273,13 @@ type Checkpoint struct {
 	Provider    *ProviderRef `json:"provider,omitempty"`
 	// Attempts are the methods that fell through before the one that wrote this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
+	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
+	// what it spent so far, compaction included.
+	Turn *CheckpointTurn `json:"turn,omitempty"`
+	// Totals are the session's sums up to CoversToSeq.
+	Totals CheckpointTotals `json:"totals"`
+	// Usage is what the method that wrote this checkpoint spent.
+	Usage Usage `json:"usage"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -280,6 +295,20 @@ type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema"`
+}
+
+// CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
+type CheckpointTurn struct {
+	Turn  int    `json:"turn"`
+	Model string `json:"model"`
+	Usage Usage  `json:"usage"`
+}
+
+// CheckpointTotals are a session's sums up to a checkpoint: tokens, cost and the files it changed.
+type CheckpointTotals struct {
+	Tokens       int64    `json:"tokens"`
+	CostUSD      float64  `json:"cost_usd"`
+	ChangedFiles []string `json:"changed_files"`
 }
 
 // ProviderRef is the provider call a remote compaction came from, so its item is replayed only
