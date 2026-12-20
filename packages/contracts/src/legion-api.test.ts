@@ -5680,6 +5680,34 @@ test("a state change carries the step role and a claim of a role the deployment 
   ).toBeFalse();
 });
 
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
+});
+
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one
 // as a gap, so the events of one message run from `firstSeq` to `seq` with none missing. The
 // project is the Dispatch project key, never the deployment's token.
