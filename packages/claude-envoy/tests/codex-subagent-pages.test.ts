@@ -339,9 +339,9 @@ test("reads a task's own write_stdin a person's stop cut as incomplete alike on 
 // An output close to Codex's words for a stopped call is the call's own, on the task's card as
 // on its page.
 test.each(NEAR_STOPPED_OUTPUTS)(
-  "reads a task's own write_stdin whose whole output is %p, close to but not Codex's words for a stopped call, as completed alike on its page and its card",
-  async (output) => {
-    expect(await taskWriteStdin(interruptWith(output))).toEqual({
+  "reads a task's own %s whose whole output is %p, close to but not Codex's words for a stopped call, as completed alike on its page and its card",
+  async (toolName, output) => {
+    expect(await taskWriteStdin(interruptWith(output, toolName), toolName)).toEqual({
       card: "completed",
       page: "completed",
     })

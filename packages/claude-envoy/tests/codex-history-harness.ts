@@ -252,13 +252,17 @@ export const ENDED_POLL = "call_75cCV4VK0CstipqJkZHBPZI8"
 export const CUT_COMMAND = "call_OXGynW24ASmD6xNOVaR70dCj"
 export const CUT_POLL = "call_VSy2cRmVByMg2wHf7fk1GtQo"
 
-/** Words close to the output Codex writes for a call a stop cut, but not those words: other
- *  words, no decimal, a capital, and those words with more after them; each a row of a table. */
+/** Outputs close to those Codex writes for a call a stop cut, but not them, each with the tool
+ *  whose form it is close to: other words, no decimal, a capital, those words with more after
+ *  them, an `exec_command`'s wall time with no decimal, and a full stop after `aborted before
+ *  dispatch`. */
 export const NEAR_STOPPED_OUTPUTS = [
-  ["aborted by the user after 45.0s"],
-  ["aborted by user after 45s"],
-  ["Aborted by user after 45.0s"],
-  ["aborted by user after 45.0s, then resumed"],
+  ["write_stdin", "aborted by the user after 45.0s"],
+  ["write_stdin", "aborted by user after 45s"],
+  ["write_stdin", "Aborted by user after 45.0s"],
+  ["write_stdin", "aborted by user after 45.0s, then resumed"],
+  ["exec_command", "Wall time: 45 seconds\naborted by user"],
+  ["write_stdin", "aborted before dispatch."],
 ] as const
 
 /** `INTERRUPT` with the cut call's output (line 35) written as `output` and its tool named

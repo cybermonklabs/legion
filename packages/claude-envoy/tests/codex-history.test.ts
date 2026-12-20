@@ -716,11 +716,11 @@ test("reads a write_stdin whose command printed Codex's words for a stopped call
 // Codex writes those words in one exact form: an output close to them, in the turn the stop
 // ended, is the call's own and says nothing of a stop.
 test.each(NEAR_STOPPED_OUTPUTS)(
-  "reads a write_stdin whose whole output is %p, close to but not Codex's words for a stopped call, as completed",
-  async (output) => {
+  "reads %s's whole output %p, close to but not Codex's words for a stopped call, as completed",
+  async (toolName, output) => {
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
-    await writeFile(path, rollout(interruptWith(output)))
+    await writeFile(path, rollout(interruptWith(output, toolName)))
     const host = viewer()
     try {
       await host.watch()

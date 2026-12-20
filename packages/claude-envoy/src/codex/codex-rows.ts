@@ -333,21 +333,17 @@ function* childEvents(
   }
 }
 
-/** Where the row `key` of the subagent's rollout `body` is, where that row lists pictures. Only
- *  that row is drawn: a row's key needs no other row, and a result names its tool by its call. */
+/** Where the row `key` of the subagent's rollout `body` is, where that row lists pictures. No
+ *  picture row needs the rows before it drawn: a result names its tool by its call alone. */
 export function codexChildPicture(body: Uint8Array, key: string): FileLine | undefined {
   const names = new Map<string, string>()
   const context: CodexRowContext = { model: undefined, paths: [] }
   for (const { event, line } of childEvents(body)) {
     if (event.kind === "tool-call") names.set(event.callId, event.name)
     if (event.kind !== "user" && event.kind !== "tool-result") continue
-    const identity =
-      event.kind === "user"
-        ? { role: "user", streamId: event.id, timestamp: 0 }
-        : { role: "toolResult", timestamp: 0, toolCallId: event.callId }
-    if (agentStreamKey(identity) !== key) continue
     const toolName = event.kind === "tool-result" ? names.get(event.callId) : undefined
     const row = codexRow(event, event.at, context, toolName === undefined ? {} : { toolName })
+    if (agentStreamKey(row.message) !== key) continue
     return row.pictured === true ? fileLineAt(line.body, line.start) : undefined
   }
   return undefined
