@@ -50,9 +50,10 @@ func joinOf(task string) func(Effect) bool {
 	return func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == task }
 }
 
+// endOf matches the stopped end of task's run of generation 3, the issue's.
 func endOf(task string) func(Effect) bool {
 	return func(e Effect) bool {
-		return e.Kind == EffectEndStep && e.Step.Task == task && e.Step.Result == ResultStopped
+		return e.Kind == EffectEndStep && e.Step.Task == task && e.Step.Result == ResultStopped && e.Step.Generation == 3
 	}
 }
 
@@ -103,6 +104,15 @@ func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 		{name: "a wait the core does not own", edit: func(s *State) { s.AgentWaiters[0].Episode = 0 }},
 		{name: "a wait of another generation", edit: func(s *State) { s.AgentWaiters[0].Generation = 2 }},
 		{name: "a wait the issue's children hold", edit: func(s *State) { s.AgentWaiters[0].ChildrenHeld = true }},
+		// w's own pull request merged to main, as the settle's own rejoin leaves an attester it joins
+		// again (merged_stands_table_test.go, site1_stale_join_running_merged): it is released as an
+		// attester whose work is open is, and on another agent it keeps its run.
+		{name: "attester on main", edit: func(s *State) { s.Tasks[1].PullState = PullRequestMerged }, wantRelease: true, starts: 1},
+		{name: "attester on main on another agent", edit: func(s *State) {
+			s.Tasks[1].PullState = PullRequestMerged
+			s.Tasks[0].Line[0].Agent = "other"
+			s.AgentWaiters[0].Agent = "other"
+		}, starts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := attesterAgentCycle()

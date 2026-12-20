@@ -85,17 +85,17 @@ func (st *stepping) releaseBlockingAttesters() {
 
 // rejoinBlockingAttesters rejoins each attester of the task input that holds the agent identity in
 // an open run: a task other than input that runs at a step waiting for nothing, held by none of the
-// issue's children, that implements nothing, whose work is not on main (work on main counts no new
-// pass, R7, outside the attestation settle's own rejoin, LEGION 2026-12-18 20:16Z), whose step there
-// holds an agent (no owner's step, no merge) and attests input (attestedInputs), whose agent there
-// (startIdentity) matches identity, and that has an open run of the issue's generation at that place
-// and role. It is rejoined (rejoinAttester), as the attestation settle rejoins a task. An attester of
-// another input, or on another agent, keeps its run.
+// issue's children, that implements nothing, whose step there holds an agent (no owner's step, no
+// merge) and attests input (attestedInputs), whose agent there (startIdentity) matches identity, and
+// that has an open run of the issue's generation at that place and role. It is rejoined
+// (rejoinAttester), as the attestation settle rejoins a task, whether or not its own work is on main
+// (LEGION 2026-12-18 20:16Z: the rejoin sends none of its merged work back, since it implements
+// nothing). An attester of another input, or on another agent, keeps its run.
 func (st *stepping) rejoinBlockingAttesters(input string, identity agentIdentity) {
 	for i, t := range st.s.Tasks {
 		step, ok := stepAt(t, t.At)
 		if !ok || t.ID == input || t.State != TaskRunning || t.Wait != "" || t.AgentHeldByChildren || implements(t) ||
-			onMain(t) || step.Owner || step.Phase == Merging || !slices.Contains(attestedInputs(st.s, t, t.At), input) ||
+			step.Owner || step.Phase == Merging || !slices.Contains(attestedInputs(st.s, t, t.At), input) ||
 			!agentsMatch(identity, startIdentity(st.s, t, step, claimOf(st.s, t, t.At))) ||
 			!slices.ContainsFunc(st.s.OpenRuns, func(r OpenRun) bool {
 				return r.Generation == st.s.Generation && r.Task == t.ID && r.Place == t.At && r.Role == step.Role
