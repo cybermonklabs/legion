@@ -4662,24 +4662,30 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
+      // A listing that read nothing passes no reading: the control and the file each list every
+      // row of their registry, and at least 70 models (73 and 80 at the pin).
+      for (const reading of [control, gpt]) {
+        expect({
+          listed: reading.read.listed.length >= 70,
+          rows: reading.read.rows.length,
+        }).toEqual({ listed: true, rows: reading.read.listed.length });
+      }
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's Responses models at the pin are 73.
-      // The pinned build lists for the file's block only the models of the apis its declared
-      // models name, all under the gateway's root; the control, the api on the provider, also lists
-      // the catalog's models of the other apis, on the vendor's host. So the file holds exactly the
-      // control's rows under the gateway's root, and none off it.
-      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
+      // list names them (listedOnlySeedIds, catalog discovery/own-prefix.ts at the pin), and the
+      // stand-in lists none. With the api on the provider, only the seeds of that api are held to
+      // the list and the others stay on the vendor's host; with the api on each model, as the file
+      // has it, every seed is. So the file holds exactly the control's rows under the gateway's
+      // root, and none off it.
       const offIds = new Set(control.off.map((entry) => entry.id));
       expect({
         rows: gpt.read.rows.map((entry) => entry.id).sort(),
-        listed: gpt.read.listed.length,
         off: gpt.off,
       }).toEqual({
         rows: control.read.rows
           .filter((entry) => !offIds.has(entry.id))
           .map((entry) => entry.id)
           .sort(),
-        listed: gpt.read.rows.length,
         off: [],
       });
       // The runs' model keeps the Responses API at the gateway's /v1.
