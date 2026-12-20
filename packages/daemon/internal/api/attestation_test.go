@@ -301,7 +301,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 // 14c compares entries only where both are above 0, so the completion is taken rather than refused
 // at every try. Its control is the same state with the open run on entry 2, where the entry the
 // claim serves stands for no entry of it and the completion is refused.
-func TestAnUncountedRunsCompletionIsTakenWhileAnEarlierGenerationRaisedTheClaimsEntry(t *testing.T) {
+func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		entry   int64
