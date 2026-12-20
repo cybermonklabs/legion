@@ -66,8 +66,11 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":fault"],
-    # The boundary inventory's tags, which fault_boundary_inventory_test inherits: its tests run the
-    # host go in the checkout (testcheckout), with the runner's module cache.
+    # External, for two reasons: the boundary inventory's tests, which fault_boundary_inventory_test
+    # inherits these tags for, run the host go in the checkout (testcheckout), with the runner's
+    # module cache; and the live PostgreSQL case of postgres_test.go opens a database on the job's
+    # server (testdb.PlainDatabase), whose LEGION_TEST_PG_DSN only an external test inherits, and it
+    # skips without one.
     tags = [
         "no-sandbox",
         "requires-network",

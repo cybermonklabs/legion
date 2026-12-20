@@ -24,8 +24,10 @@ import (
 )
 
 // The daemon's trees that TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans, each
-// relative to packages/. dispatch_approval_scan_test supplies the Go files of both, all it reads,
-// through //packages/daemon:go_source_files in its data.
+// relative to packages/. dispatch_approval_scan_test supplies the Go files of both through
+// //packages/daemon:go_source_files in its data, which also holds every daemon file an anchor of the
+// inventory names while each is a production Go file: an anchor on a daemon test file or a non-Go
+// file needs that file added to the target's data.
 const (
 	approvalScanInternal = "daemon/internal"
 	approvalScanCmd      = "daemon/cmd"

@@ -213,8 +213,8 @@ PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 # The walk of every comparison of a contract number in the daemon's code
 # (contract_comparisons_test.go): it reads every Go file of packages/daemon that is not a test,
 # from the directory of the module's go.mod. It runs in api_contract_walk_test, whose data is
-# //packages/daemon:go_source_files; api_test skips it, so a change to the daemon outside this
-# package's data reaches that part alone.
+# //packages/daemon:go_source_files; api_test skips it, so a change to the daemon's production Go
+# files outside this package's data reaches that part alone.
 CONTRACT_COMPARISON_WALK = ["TestEveryContractComparisonHasARow"]
 
 go_test(

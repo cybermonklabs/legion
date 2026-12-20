@@ -483,7 +483,7 @@ go_test_part(
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's data and tags. No
 # test of the group reads the daemon or Envoy module trees or runs go list, so its data holds
-# neither, and a change to them outside daemon_test's data leaves it cached.
+# neither, and a change to them outside daemon_test's data does not select it.
 # keep
 go_test_part(
     name = "daemon_group1_test",
