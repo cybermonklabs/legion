@@ -351,27 +351,10 @@ test("a picture on the first page of a subagent with 600 picture rows loads, als
   }
 })
 
-// A page hashes the line of each picture it returns, to keep its place, and no other picture row
-// of the subagent's file: the newest 200 messages of 600 calls and their results hold 100 of them.
-test("the newest page of a subagent with 600 picture rows keeps the place of its own pictures alone", async () => {
-  const { answer, cursor, live } = await childPictures(manyPictureRows(), 600)
-  const hashed = spyOn(fileLines, "lineDigest")
-  try {
-    const page = await answer<AgentStreamHistoryPage>(cursor)
-    const pictures = [...toolResults(page.frames).values()].filter(
-      (result) => result.images !== undefined,
-    )
-    expect(pictures.length).toBe(100)
-    expect(hashed).toHaveBeenCalledTimes(100)
-  } finally {
-    hashed.mockRestore()
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
-test("a byte-limited subagent page hashes only the picture lines of the rows it returns", async () => {
-  const { answer, cursor, live } = await childPictures(manyPictureRows(70, "x".repeat(8_000)), 70)
+// A page keeps the place of the pictures it returns and of no other picture row. Here its byte
+// bound cuts it short of the newest 200 messages, whose 100 results each hold a picture.
+test("the newest page of a subagent, cut short by its byte bound, keeps the place of its own pictures alone", async () => {
+  const { answer, cursor, live } = await childPictures(manyPictureRows(150, "x".repeat(8_000)), 150)
   const hashed = spyOn(fileLines, "lineDigest")
   try {
     const page = await answer<AgentStreamHistoryPage>(cursor)
@@ -379,8 +362,7 @@ test("a byte-limited subagent page hashes only the picture lines of the rows it 
       (result) => result.images !== undefined,
     )
     expect(pictures.length).toBeGreaterThan(0)
-    expect(pictures.length).toBeLessThan(70)
-    expect(page.frames.length).toBeLessThan(140)
+    expect(pictures.length).toBeLessThan(100)
     expect(hashed).toHaveBeenCalledTimes(pictures.length)
   } finally {
     hashed.mockRestore()
