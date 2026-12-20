@@ -158,8 +158,9 @@ func TestAHealthyRunPassesEveryVerdictWithItsFigures(t *testing.T) {
 }
 
 // A missing input reads UNKNOWN (exit 2) and never passes: no sample, a phase with a gap above 30 s,
-// a counter absent from a sample, a histogram absent, a lag gauge absent, no live snapshot in the
-// rebind. Mutant: a missing counter read as 0 (the phase passes; fails).
+// a counter absent from a phase's first or last sample, a histogram absent, a lag gauge absent, no
+// live snapshot in the rebind. Mutant: a missing counter read as 0 (absent from the first sample,
+// the phase's rate is its last count over the phase, and it passes; fails).
 func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 	rows := []struct {
 		name   string
@@ -177,8 +178,12 @@ func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 			}
 			w.samples = kept
 		}, "gap above 30 s"},
-		{"a counter absent", func(t *testing.T, w *reportWorld) {
+		{"a counter absent from a phase's last sample", func(t *testing.T, w *reportWorld) {
 			s := w.sample(t, "10x", 200)
+			s["metrics"] = strings.ReplaceAll(s["metrics"].(string), "envoy_dispatch_ci_intake_applied_total", "something_else")
+		}, "envoy_dispatch_ci_intake_applied_total is missing or went back"},
+		{"a counter absent from a phase's first sample", func(t *testing.T, w *reportWorld) {
+			s := w.sample(t, "10x", 100)
 			s["metrics"] = strings.ReplaceAll(s["metrics"].(string), "envoy_dispatch_ci_intake_applied_total", "something_else")
 		}, "envoy_dispatch_ci_intake_applied_total is missing or went back"},
 		{"the histogram absent", func(t *testing.T, w *reportWorld) {
