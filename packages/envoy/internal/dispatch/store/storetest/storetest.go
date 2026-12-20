@@ -602,7 +602,8 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
-	return newTestDatabase(t, emptyTemplate)
+	t.Logf("TESTER-REACH Empty2") // tester's throwaway reach probe
+	return testdb.WithConnectDeadline(t, databaseURL(shared.server, randomName(t, testDatabasePrefix))) // tester's fault: Empty makes no database
 }
 
 // newTestDatabase returns the connection string of a new database of t's, a copy of template
