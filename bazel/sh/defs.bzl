@@ -484,11 +484,15 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       cacheable: opt out of automatic external tagging for this target only.
       **kwargs: passed to sh_test.
     """
+    deadline_test(src = "//bazel/sh:checkout.sh", **step_attributes(name, command, directory, data, tags, deadline, cacheable, **kwargs))
+
+def step_attributes(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
+    """step_test's attributes but the program it runs, checkout.sh: deadline_test's src, or
+    with_tools_test's test for tool_step_test (bazel/tools/defs.bzl). Its arguments are step_test's."""
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    deadline_test(
+    return dict(
         name = name,
-        src = "//bazel/sh:checkout.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],

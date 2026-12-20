@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test and tool_step_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -10,6 +10,9 @@ complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS a
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there) under with-tools.sh, for a harness that runs tools.
+tool_step_test is step_test (bazel/sh/defs.bzl: checkout.sh runs a job's step in the checkout)
+under with-tools.sh, for a step that runs tools: a step that runs Bun or Playwright over the
+workspace names bun_checkout, which publishes the declared install into that checkout first.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test.
 
@@ -33,7 +36,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_attributes", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -283,6 +286,11 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         cacheable = cacheable,
         **kwargs
     )
+
+def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
+    """step_test (bazel/sh/defs.bzl) under with-tools.sh, which readies tools before checkout.sh
+    runs command in the checkout. Its arguments are step_test's, and tools, the names of TOOLS."""
+    with_tools_test(test = "//bazel/sh:checkout.sh", tools = tools, **step_attributes(name, command, directory, data, tags, deadline, cacheable, **kwargs))
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk

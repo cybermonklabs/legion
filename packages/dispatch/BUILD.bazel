@@ -1,8 +1,7 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_step_test", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -1020,8 +1019,11 @@ test_suite(
 ]
 
 # The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
+# This target and each step below run Playwright from this package in the checkout, which reads the
+# checkout's node_modules: they take the bun and bun_checkout tools (tool_step_test), so
+# with-tools.sh publishes the declared Bun install there first, as for the group targets above.
 [
-    step_test(
+    tool_step_test(
         name = "e2e_" + project.replace("-", "_"),
         # why: .github/ci-notes/dispatch-browser.md#alone-budget
         timeout = "long" if project == "chromium-alone" else "moderate",
@@ -1050,6 +1052,10 @@ test_suite(
             "exclusive",
             "no-sandbox",
         ],
+        tools = [
+            "bun",
+            "bun_checkout",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -1070,7 +1076,7 @@ test_suite(
 # before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
 # and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's dispatch_host fact,
 # which .github/scripts/ci-targets/targets.py reads from the tag).
-step_test(
+tool_step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
@@ -1095,6 +1101,10 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
@@ -1108,7 +1118,7 @@ step_test(
 # other target's results when it starts. It carries neither slow nor
 # merge-group-placement, so a pull request whose change reaches it runs it, as it runs
 # :e2e_multiprocess.
-step_test(
+tool_step_test(
     name = "e2e_verified_github",
     timeout = "long",
     command = [_RUN_IDENTITY] + _VERIFIED_GITHUB_BUILT + [
@@ -1151,6 +1161,10 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # Job test-x86_64: its two browser targets, which run cross-build.multiprocess against an earlier
@@ -1166,7 +1180,7 @@ step_test(
 # Playwright resolves from this package, the target's working directory). The
 # merge-group-placement tag keeps these comparisons in the merge group rather than pull requests.
 [
-    step_test(
+    tool_step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
         timeout = "long",
         command = [_RUN_IDENTITY] + _BUILT + [
@@ -1195,6 +1209,10 @@ step_test(
             "requires-network",
             "x86_64",
         ],
+        tools = [
+            "bun",
+            "bun_checkout",
+        ],
     )
     for build, inherit in [
         ("first-rollout", []),
@@ -1213,7 +1231,7 @@ step_test(
 # :e2e_multiprocess leaves it out. "eternal", not "long": its rows can take long enough that their
 # run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
 # job back from them.
-step_test(
+tool_step_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
     command = [_RUN_IDENTITY] + _BUILT + [
@@ -1244,11 +1262,15 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
-step_test(
+tool_step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = [_RUN_IDENTITY] + _BUILT + [
@@ -1279,12 +1301,16 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # Job test-x86_64: the ask-card suite. Its run writes under
 # e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
 # merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
-step_test(
+tool_step_test(
     name = "e2e_ask_card",
     timeout = "moderate",
     command = _BUILT + [
@@ -1315,11 +1341,15 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 # The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
 # Playwright in the pinned container (e2e/visual-run.sh).
-step_test(
+tool_step_test(
     name = "e2e_visual",
     timeout = "moderate",
     command = [_RUN_IDENTITY] + _BUILT + [
@@ -1345,6 +1375,10 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
 )
 
 _LAYOUT_PROJECT = "chromium-layout"
@@ -1357,7 +1391,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # under. exclusive runs it alone in its leg.
 # slow: its one attempt measured above 600 s, so pull requests leave it out.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
-step_test(
+tool_step_test(
     name = "e2e_layout",
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
@@ -1386,6 +1420,10 @@ step_test(
         "exclusive",
         "no-sandbox",
         "slow",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
