@@ -140,7 +140,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
 		if err != nil {
-			return malformed(err)
+			return windowSource{}, fmt.Errorf("%w: %w", errWindowMalformed, err) // PLANTED FAULT: the view's failure loses the source
 		}
 		p = windowPullRequestFields(event)
 	case "pull_request_review":
