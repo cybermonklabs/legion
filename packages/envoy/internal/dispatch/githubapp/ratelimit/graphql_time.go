@@ -56,7 +56,7 @@ func (s *Store) TakeGraphQLTime(ctx context.Context, scope string, now time.Time
 		}); err != nil {
 			return err
 		}
-		if spent+longest <= GraphQLBudget {
+		if spent <= GraphQLBudget { // PLANTED FAULT: no room kept for the new query
 			return tx.QueryRow(ctx, `insert into github_graphql_time (scope, sent_at, took) values ($1, $2, $3) returning id`,
 				scope, now, longest).Scan(&id)
 		}
