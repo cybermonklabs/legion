@@ -559,9 +559,6 @@ const heldElsewhere = "dispatch delivery: NATS consumer held by another process;
 // the hold's clock (holdClock). An idle-transaction timeout is logged as a warning, and an
 // unsettled take is recorded for retry at the next try or the stop.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
-	if !d.lapseUnansweredTake() {
-		return 0
-	}
 	holdName := intakeHoldName(d.name)
 	bounded, cancel := d.holdClock.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
