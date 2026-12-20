@@ -10,10 +10,9 @@ body: >-
   checkout path holding a space or a line separator made the notice a refusal,
   and so did the cross-filesystem notice on every path, since the old pattern
   did not accept the comma after `is not read`. Older one-line notices are still
-  recognized, by their absolute path and by their form's fixed ending, which
-  chooses the form before the path is read: a path holding the other form's
-  words no longer makes such a notice a refusal, and a refusal that starts with
-  a path stays a refusal.
+  recognized, by their absolute path and by their form's fixed ending: a path
+  holding the other form's words no longer makes such a notice a refusal, and a
+  refusal that starts with a path stays a refusal.
 time: 2026-12-09T05:42:52Z
 custom:
   Issue: pr8074

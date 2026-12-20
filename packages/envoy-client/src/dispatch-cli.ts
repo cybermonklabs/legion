@@ -67,6 +67,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
+import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -167,30 +168,21 @@ function stateWriteFailed(problem: string): string {
  *  `dispatch login`'s answers at the broker (`dispatch login: …`) are of neither form. The CLI's
  *  other `dispatch: ` lines refuse nothing: a warning (`dispatch: warning: `, including every
  *  physical line of a file-not-read notice), the note that the session's state was not written
- *  (STATE_WRITE_FAILED), older file-not-read notices matched by their anchored legacy form, and
- *  the line that says how many pictures of a result are not written to a file where no host runs
- *  the command (`unwrittenPicturesText`). File-not-read notices can precede a result or a refusal. */
+ *  (STATE_WRITE_FAILED), older file-not-read notices matched by their form's start and fixed
+ *  ending, and the line that says how many pictures of a result are not written to a file where
+ *  no host runs the command (`unwrittenPicturesText`). File-not-read notices can precede a result
+ *  or a refusal. */
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
-  "dispatch: warning: ",
+  DISPATCH_WARNING_PREFIX,
   STATE_WRITE_FAILED,
+  // An older checkout notice on one line, of either form. A path-led refusal also starts with
+  // `dispatch: /`, and a path can hold the other form's words, so each form is held to its own
+  // fixed ending.
+  /^dispatch: \/.+? is not read: mkdir -p .*\/\.envoy\/envoy\.json'?$/,
+  /^dispatch: \/.+? is not read, and is on another filesystem than .* on the machine that owns it$/,
   /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
 ];
-
-// An older checkout notice on one line, of either form. A path-led refusal also starts with
-// `dispatch: /`, and a path can hold the other form's words, so the fixed ending chooses the
-// form's own pattern before any path is scanned.
-const LEGACY_MOVE = /^dispatch: \/.+? is not read: mkdir -p /;
-const LEGACY_ACROSS = /^dispatch: \/.+? is not read, and is on another filesystem than /;
-
-function legacyNotice(line: string): boolean {
-  const legacy = line.endsWith(" on the machine that owns it")
-    ? LEGACY_ACROSS
-    : line.endsWith("/.envoy/envoy.json") || line.endsWith("/.envoy/envoy.json'")
-      ? LEGACY_MOVE
-      : undefined;
-  return legacy?.test(line) === true;
-}
 
 export interface CliRefusal {
   /** The refusal's first line. */
@@ -213,10 +205,7 @@ export function cliRefusals(text: string): CliRefusal[] {
       continue;
     }
     if (!line.startsWith("dispatch: ")) continue;
-    if (
-      NOT_A_REFUSAL.some((ok) => (typeof ok === "string" ? line.startsWith(ok) : ok.test(line))) ||
-      legacyNotice(line)
-    )
+    if (NOT_A_REFUSAL.some((ok) => (typeof ok === "string" ? line.startsWith(ok) : ok.test(line))))
       continue;
     found.push({ line, command: null });
   }
@@ -417,8 +406,7 @@ async function runProxyCommand(
  *
  * Calls that no host session runs: a CI job's `dispatch result --project` (`jobResultCommand`,
  * dispatch-commands/job-result.ts), `dispatch login`, and, where no host is found, each command
- * that `DispatchCommand.hostless` marks (table.ts): `read`, `search`, `whoami` and `api` as any
- * session or none, and `artifact` and `doc-edit` only as the session `DISPATCH_SESSION_ID` names.
+ * that `DispatchCommand.hostless` marks (table.ts).
  */
 export async function runDispatchCli(
   argv: readonly string[],

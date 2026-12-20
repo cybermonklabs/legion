@@ -843,15 +843,10 @@ server, which reads the same files, refuses to start on a checkout's `envoy` sec
 OpenCode-era `.opencode/envoy.json` is never read.
 While the checkout has `.opencode/envoy.json` and no `.envoy/envoy.json`, the raw `warnings` array holds `<old file> is not read: mkdir -p <cwd>/.envoy && mv <old file> <cwd>/.envoy/envoy.json`, or, where the two directories are on different filesystems, `<old file> is not read, and is on another filesystem than <cwd>/.envoy/envoy.json (a mount): create <cwd>/.envoy/envoy.json, and move <old file> on the machine that owns it`.
 The start notice uses that raw warning.
-The `dispatch` command, the three Dispatch census scripts, and the operator-dispatch helper prefix every physical warning line with `dispatch: warning: `.
+The `dispatch` command, the three Dispatch census scripts, and the operator-dispatch helper print every physical warning line as `dispatch: warning: <line>`.
 They treat CRLF as one boundary and also recognize LF, lone CR, U+2028 (LINE SEPARATOR), and U+2029 (PARAGRAPH SEPARATOR).
 Formatting leaves the raw `warnings` unchanged and preserves every separator and path character.
-The stdout/stderr routing is unchanged.
-Ordinary command notices precede text on stdout.
-Pure-JSON command notices, remote-checking dry-run notices, proxy notices, and census/operator-dispatch notices go to stderr.
-`dispatch api` writes notices to stderr beside a raw response body, and before a JSON answer on stdout, as every command does.
-When a checkout path contains a line separator (such as LF, CR, U+2028, or U+2029), the `dispatch: warning: ` prefix inserted after the line break sits inside the printed command's path, so the command cannot be pasted verbatim as printed.
-Deployed line readers already recognize the warning category; the CLI also recognizes older one-line checkout notices by their anchored legacy form and each form's fixed ending (`/.envoy/envoy.json`, optionally followed by `'`, for `mkdir -p`, and ` on the machine that owns it` for the cross-filesystem form).
+Deployed line readers recognize the warning category; the CLI also recognizes older one-line checkout notices by their anchored legacy form and each form's fixed ending (`/.envoy/envoy.json`, optionally followed by `'`, for `mkdir -p`, and `on the machine that owns it` for the cross-filesystem form).
 
 Each section is resolved on its own: `dispatchSettings(env, config)` reads the chosen file's
 `dispatch` section and, while `DISPATCH_URL` is unset, the checkout's, and `envoySettings(env,
