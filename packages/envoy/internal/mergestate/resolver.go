@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // Installation is one installation of the GitHub App: its ID and the login of the account it is
@@ -94,7 +95,14 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("merge-state topic %s/%s resolves to no installed repository", p.Owner, p.Repo)
+		return nil, fmt.Errorf("merge-state topic %s resolves to no installed repository", shownRepository(p))
 	}
 	return matches, nil
+}
+
+// shownRepository is p's owner and repository as a diagnostic shows them. A topic record's tokens
+// come from a session's stored interest topic, which can hold a lone carriage return, and a
+// diagnostic shows such an identifier only as lonecr.LoneCRWords.
+func shownRepository(p PullRequest) string {
+	return lonecr.Diagnostic(p.Owner) + "/" + lonecr.Diagnostic(p.Repo)
 }
