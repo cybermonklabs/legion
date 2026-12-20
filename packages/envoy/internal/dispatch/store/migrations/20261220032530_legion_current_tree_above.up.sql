@@ -7,12 +7,17 @@
 -- (project, issue_key, field) answers the step up, an issue's own `tree`, and issues_parent_key
 -- (0032_refs_provenance) answers the step down by the parent link; nothing answered "which issues
 -- does the daemon report under this one" but a read of every row of the project. With this index the
--- walk reads one index range for each issue of the scope, the rows it answers alone.
+-- walk probes the index once for each issue of the scope and reads the rows it answers alone.
 --
--- The key is the project and the text of the `tree` value, `value #>> '{}'`, the expression the
--- walk's step down compares with the issue it stands on. The predicate is the walk's own literal
--- `field = 'tree'`, which the planner proves under the generic plan as under the plan for the
--- walk's values. A change to either owes a migration that builds the index again with it.
+-- The key is the text of the `tree` value, `value #>> '{}'`, the expression the walk's step down
+-- compares with the issue it stands on, and the walk checks the project of each row it finds. It
+-- is a hash index and not a B-tree because the daemon's `tree` is any string it sends: a B-tree
+-- entry holds the text itself and refuses one longer than about 2,700 bytes, and that refusal
+-- would fail the trigger's upsert and with it the intake's write of the whole observation. A hash
+-- entry holds four bytes of the text's hash, whatever its length, and answers the walk's one
+-- question, equality. The predicate is the walk's own literal `field = 'tree'`, which the planner
+-- proves under the generic plan as under the plan for the walk's values. A change to either owes
+-- a migration that builds the index again with it.
 --
 -- Cost: one entry for each `tree` row of legion_current, one row for each issue the daemon ever
 -- reported a tree for, and none for a row of any other field. legion_current's upsert (its trigger
@@ -26,5 +31,5 @@
 -- legion_current. A failed build leaves an INVALID index of this name, which the runner drops with
 -- DROP INDEX CONCURRENTLY and builds again on the next attempt.
 create index concurrently if not exists legion_current_tree_above
-    on legion_current (project, (value #>> '{}'))
+    on legion_current using hash ((value #>> '{}'))
     where field = 'tree';
