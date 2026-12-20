@@ -460,6 +460,14 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 		if strings.Contains(letter.Payload, "dispatch://") || strings.Contains(letter.Payload, in.postID) {
 			t.Fatalf("a post whose copied parts pass the cap is named by its reference:\n%s", letter.Payload)
 		}
+		// The line that names the message is the one a Dispatch message of no post gets, which
+		// names it by its event id alone.
+		other := in.notice(rolenotice.Drop{Reason: rolenotice.Expired})
+		other.Copy.Payload = `{"type":"issue.updated","issue_key":"INFRA-12","payload":{}}`
+		want := strings.Split(rolenotice.ServiceDeadLetter(other, in.noticeID).Payload, "\n")[2]
+		if got := strings.Split(letter.Payload, "\n")[2]; got != want {
+			t.Fatalf("a post whose copied parts pass the cap is named as %q, want %q, the line of a Dispatch message the letter names by its event id alone", got, want)
+		}
 		if !strings.Contains(letter.Payload, "The event ID of the message is "+in.eventID+".\n") {
 			t.Fatalf("the letter does not name the message by its event id:\n%s", letter.Payload)
 		}

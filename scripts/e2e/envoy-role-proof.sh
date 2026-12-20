@@ -38,9 +38,12 @@
 #
 # It needs a clone whose history holds the commits it names (a shallow CI checkout holds none but
 # its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar,
-# tee and date on PATH: go builds the inventory from this checkout's lib/role-proof/*.go, runs go list in
-# the head's modules (which reads the module proxy or cache for the head's dependencies) and runs
-# the head's architecture-check, and builds the capture's binaries from the head's packages/envoy.
+# tee, date, jq and patch(1) on PATH: go builds the inventory from this checkout's
+# lib/role-proof/*.go, runs go list in the head's modules (which reads the module proxy or cache
+# for the head's dependencies) and runs the head's architecture-check, and builds the capture's
+# binaries from the head's packages/envoy; jq and patch(1) are what
+# packages/envoy/scripts/forced-order-prepare.sh runs to prepare the workspace the odatrace builds
+# load in, at the head and at the base.
 # The capture also needs curl, jq, sha256sum and od, two free loopback ports the kernel chooses,
 # and starts its own natsd and listener, with no Postgres, no deployed service, no role service
 # and no lease; the notice-meaning check needs jq and sha256sum and starts nothing. The
