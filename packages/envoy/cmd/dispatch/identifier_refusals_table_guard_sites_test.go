@@ -1005,7 +1005,7 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 // send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
 // every send whose answer comes back through it, but such a send never reaches the listener, and a
 // listener reports a session's agent wake only from its own send route, off its own answer
-// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1202 at B 8e79a101, :1203 at H), so
+// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1207 at B e8e1d26b, :1208 at H), so
 // no build owes a wake for it.
 var (
 	r4InPlaceSendsMu sync.Mutex
@@ -1450,10 +1450,10 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // H), which the maintenance sweep runs once a day on a comparing stack
 // (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
 // fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
-// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3613): the
+// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3612): the
 // setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
 // harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
-// :3601 at B and H).
+// :3600 at B and H).
 var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
@@ -1479,7 +1479,7 @@ func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 // have picked its terms first: the related check starts the refresh of a project with no
 // search_term_totals row from its pick (pickRelatedTerms, api/related_terms.go:721-729 at B
 // 9021eea7), which a check that searched always ran with lexemes, since a pick with none answers
-// not made, blank_text (api/suggestions.go:588-590), and which a check that timed out, was
+// not made, blank_text (api/suggestions.go:587-589), and which a check that timed out, was
 // cancelled or failed its search may or may not have reached.
 var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "search_failed"}
 
@@ -1489,7 +1489,7 @@ var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "se
 // that the serving process recorded, at or after its registration ($1, identifierRoleStack's
 // servingSince). The refresh writes its stats and its totals row in one transaction
 // (refreshSearchTermStats, api/related_terms.go:315-352 at B), on the lifetime of the process whose
-// check started it (ensureSearchTermStats, :434-450), so a check an earlier process recorded
+// check started it (ensureSearchTermStats, :433-449), so a check an earlier process recorded
 // started a refresh that process's stop lost, and nothing running commits it.
 var identifierTermStatsOwedSQL = `(c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
 	and c.created_at >= $1

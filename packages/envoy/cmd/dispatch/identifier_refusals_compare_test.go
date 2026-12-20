@@ -1709,11 +1709,11 @@ type identifierGETFraming struct {
 
 // identifierFramedRoutes are the GET routes whose answer's framing is derived from its own bytes,
 // each with the handler line that writes its answer at this head. Every one, refusals included
-// (writeError and writeHandlerError, api/server.go:2962-2980 at B and :2965-2983 at H, and
+// (writeError and writeHandlerError, api/server.go:2973-2991 at B and :2976-2994 at H, and
 // api/handler_errors.go:141-181), writes its whole answer once, through WriteJSON's json.Encoder
-// (api/server.go:2936-2946 at B, :2939-2949 at H), and sets no Content-Length of its own. No layer
+// (api/server.go:2947-2957 at B, :2950-2960 at H), and sets no Content-Length of its own. No layer
 // routeHandler puts between it and net/http (api/server.go:1289-1332, and the routeLayers it
-// calls, :1343-1489) flushes or sets one on a GET whose query names no as_of: typedWriter
+// calls, :1343-1490) flushes or sets one on a GET whose query names no as_of: typedWriter
 // passes each write on (api/response_compression.go:289-297) and compressingWriter compresses it
 // and drops any Content-Length (:206-222); taggingWriter holds a tagged read's JSON whole and
 // writes it once, before the handler net/http called returns (api/conditional_reads.go:251-264,
@@ -12320,7 +12320,7 @@ func (c *identifierEffectContext) bindReadHold(root, table string, lBefore, rBef
 // identifierEffectDurations names the columns that hold a time the server measured between two
 // samples of its own clock inside the request, the same at W, B and H: api duplicateGate's read_ms,
 // the milliseconds from the near-copy gate's start to its read's end, truncated
-// (internal/dispatch/api/duplicates.go:420-426, suggestions.go milliseconds), stored by
+// (internal/dispatch/api/duplicates.go:420-426 at W, :421-427 at B and H, suggestions.go milliseconds), stored by
 // writeNearCopyCheck (near_copy_checks.go:186); and a related check's keyword_ms, meaning_ms and
 // total_ms (store/migrations/0139_related_checks.up.sql:50-52), its stages' and its own time on
 // s.clock() (api/suggestions.go:394, :614-632 and :651-657 at B and H, :604-622 and :641-647 at W),
@@ -12352,12 +12352,12 @@ func identifierDurationInside(v any, win identifierTimeWindow) bool {
 // side's own history (B stores forms H refuses). The writers are the same lines at W 6cece6d2, B
 // 9021eea7 and H unless noted:
 //   - search_coverage_counts.items: foldDeltas adds the folded deltas (embedqueue/counts.go:121 at
-//     W, :122 at B and H);
+//     W, B and H);
 //   - search_term_totals.items: the queue pass adds the items it counts (api/related_terms.go:251);
 //   - search_term_stats.ndoc: the queue pass writes the stored ndoc plus the change
 //     (api/related_terms.go:235);
-//   - projects.next_number: an issue create adds one (api/issue_create.go:535 at W, :514 at B,
-//     :517 at H);
+//   - projects.next_number: an issue create adds one (api/issue_create.go:535 at W, :547 at B,
+//     :550 at H);
 //   - comment_watermarks.seq: comment_watermark_bump adds one
 //     (store/migrations/20261106020619_comment_watermarks.up.sql:48, :52);
 //   - user_threads.version: a reply adds one
@@ -13656,9 +13656,9 @@ func (c *identifierEffectContext) bindTransactionValues(root, table string, lBef
 // search_coverage_issue_inputs (store/migrations/20261124011834_search_coverage_counts.up.sql:
 // 195-199) writes the issue's created_at as seconds since the epoch, extract(epoch from
 // created_at), a time on the database's clock, then its embeddings row's id and xmin, then
-// issueSource (embedqueue/coverage.go:191, the migration's :257): the spec version's id and xmin,
-// the embedding's content hash and the title, which may hold a colon. Each id and xmin is '-' where
-// there is no row.
+// issueSource (embedqueue/coverage.go:191 at W, :190 at B and H, the migration's :257): the
+// spec version's id and xmin, the embedding's content hash and the title, which may hold a colon.
+// Each id and xmin is '-' where there is no row.
 type identifierCoverageInputs struct {
 	createdAt, embeddingID, embeddingXmin, specID, specXmin, contentHash, title string
 }
@@ -14335,8 +14335,8 @@ const identifierAnnouncementSubject = "notifications.dispatch.server.started"
 // report by, cmd/listener/wake.go:476 and :617 at B and H); sixteen bytes in lowercase hex
 // (identifierEnvelopeDraw) is otherwise the listener's, which its send and publish routes draw
 // (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
-// cmd/listener/api.go:1068 and :1773 at W, :1109 and :1877 at B, :1110 and :1878 at H) and its
-// GitHub webhook route draws (internal/webhook/github.go:203 at W, :239 at B and H); and, on the
+// cmd/listener/api.go:1068 and :1773 at W, :1114 and :1882 at B, :1115 and :1883 at H) and its
+// GitHub webhook route draws (internal/webhook/github.go:203 at W, :251 at B and H); and, on the
 // announcement subject alone, dispatch-server-started-<commit>-<seq> the announcer's (started.go
 // Envelope, :337 at W, :365 at B and H), only where its window published the row of
 // server_build_announcements it names (announced, identifierAnnouncementsPublished). Any other form
@@ -14751,7 +14751,7 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 }
 
 // identifierMergedWindowPattern is the merged: window of the merged search's query, each bound UTC
-// RFC3339 seconds (delivery/github_prs.go:607 mergedPullRequestQuery, at B 9021eea7 and H).
+// RFC3339 seconds (delivery/github_prs.go:608 mergedPullRequestQuery, at B e8e1d26b and H).
 var identifierMergedWindowPattern = regexp.MustCompile(` merged:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\.\.(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)`)
 
 // identifierPassCallWindow is the window a reconcile pass's GitHub call asks for: a workflow runs
@@ -16005,7 +16005,7 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 //     20261116085957_project_access_changes.up.sql:23, 20261118115645_block_index_event_cursors.up.sql:45,50,
 //     20261119050003_word_questions.up.sql:44,76, 20261120021308_search_text_versions.up.sql:118,135,
 //     20261124134448_outbox_role_copy_expiries.up.sql:67,92 and 20261207134734_event_write_ids.up.sql:48,
-//     and role.undelivered's payload (model/model.go:2176 at W, :2374 at B and H);
+//     and role.undelivered's payload (model/model.go:2176 at W, :2373 at B and H);
 //   - source_event: 20261109013400_graph_store.up.sql:46,61, 20261112024320_priority_nodes.up.sql:53,66 and
 //     20261116235202_workflow_nodes.up.sql:43,56;
 //   - source_seq, the global events.id and not the owner's events.seq (0032_refs_provenance.up.sql:3-12,
@@ -16016,7 +16016,7 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 //     20261206012053_answer_agreements.up.sql:38) or of the person's order the merge bot journals
 //     (merge_bot_person_order_journal, 20261213191810_merge_bot_person_order_journal.up.sql:4), in
 //     each a key column (:43, :12; W has neither table);
-//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, B and H; model/model.go:2427 at W, :2704 at
+//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, B and H; model/model.go:2427 at W, :2703 at
 //     B and H).
 //
 // last_seq, event_seq and found_seq hold an owner's own event sequence, events.seq, and no
@@ -16727,9 +16727,9 @@ const identifierGrantReadKind = "mint-race-grant-read"
 
 // identifierGrantReadOwn is "" where a grant read (identifierConcurrentCalls.Grant) of installation
 // is one its side's own calls explain, and otherwise why it is not. A mint reads its
-// installation's grant first where the client holds no live grant (githubapp/client.go:1262-1281
-// at B 9021eea7 and H, :1149-1168 at W 6cece6d2), and each refused mint forgets the grant
-// (:1356-1358 at B and H, :1225-1227 at W), so a refused mint of one goroutine makes the other's
+// installation's grant first where the client holds no live grant (githubapp/client.go:1273-1292
+// at B e8e1d26b and H, :1149-1168 at W 6cece6d2), and each refused mint forgets the grant
+// (:1367-1369 at B and H, :1225-1227 at W), so a refused mint of one goroutine makes the other's
 // next mint of the installation read it. The read must be of the installation every stand-in names
 // (idRefGitHubInstallationID), answered 200 with that installation's grant (answered_grant,
 // githubProxyCall.Granted), one of no more than the refused mints of the installation before it
@@ -16756,7 +16756,7 @@ func identifierGrantReadOwn(call map[string]any, installation int64, refused, co
 // identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
 // identifierOrderConcurrent ordered them, of one window the spec applies to on both, and answers
 // the two logs with the mints past the fewer side's count taken out. Token minting collapses no
-// concurrent callers (githubapp/client.go:1184-1256 at W 6cece6d2, :1297-1382 at B 9021eea7 and
+// concurrent callers (githubapp/client.go:1184-1256 at W 6cece6d2, :1308-1393 at B e8e1d26b and
 // H): each goroutine that finds no live token mints one, carries that fresh token on the call that
 // asked for it, and writes it over the cached token every later call reads, so a side holds at
 // least one mint and at most one for each goroutine that carried an installation token, the
@@ -17803,40 +17803,40 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 
 // identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
 // one Dispatch process the window launched, which reads GitHub on a goroutine of its own beside the
-// pass the window holds. The process starts it as it starts (startup_github_loops.go:223, go
+// pass the window holds. The process starts it as it starts (startup_github_loops.go:239, go
 // runRateReading; ratereading.go:52 and :64), and its first pass runs at once (run, :140-:143),
 // sending, in this order and each as that path sends it: the App's installation list (pass, :168;
 // githubapp/client.go:916 ReadInstallations, :931 GET /app/installations, whose query the page
 // walk writes, githubapp/pages.go:43-50), the App where the list names no App id and slug (:172,
 // app, :345; client.go:968 AppIdentity, :976 GET /app), then, for the one installation each
-// stand-in lists and with its token (read, :366, client.go:1285 Token), its first repository
+// stand-in lists and with its token (read, :366, client.go:1296 Token), its first repository
 // (core, :370; repository, :428 and :461 GET /installation/repositories?per_page=1), the core
 // counter on that repository (:437-:438 GET /repos/<owner>/<repo>/actions/workflows?per_page=1)
-// and the GraphQL counter (:377 GET /rate_limit), each read through client.go:1555 ReadPastHold;
-// every line is the same at B 9021eea7 and H.
+// and the GraphQL counter (:377 GET /rate_limit), each read through client.go:1566 ReadPastHold;
+// every line is the same at B e8e1d26b and H.
 //
 // A pass sends two of those identities too, which no front tells from the reading's: its own
 // installation list, through ListInstallations, whose cache a launched process holds cold
-// (client.go:904-909, :924-931), from delivery/github_prs.go:446 and cireconcile/apps.go:52, and
+// (client.go:904-909, :924-931), from delivery/github_prs.go:447 and cireconcile/apps.go:52, and
 // its App read (client.go:968-976) from prclose/records.go:214. So the list and the App read are
 // Shared: their calls leave both sequences and compare as a group, by count and content. The
 // reading's own calls from its repository on compare in the start path's order, each once, and
 // each after a call of both. The installation's repository list those passes read next
-// (delivery/github_prs.go:495, cireconcile/apps.go:66; client.go:1047-1063 GET
+// (delivery/github_prs.go:496, cireconcile/apps.go:66; client.go:1047-1074 GET
 // /installation/repositories) is the pass's alone. Every other call is the pass's, but for a call
 // on one of the named paths with another method or query, which is of neither. Each line is the
-// same at B 9021eea7 and H. The page walk writes the two lists' queries in key order,
+// same at B e8e1d26b and H. The page walk writes the two lists' queries in key order,
 // page=1&per_page=100, where W writes per_page=100&page=1 itself (githubapp/client.go:828 and
 // :964 at W 6cece6d2), so each identity names W's query apart (identifierCallIdentity.WQuery).
 //
-// The token mint (client.go:1324, POST /app/installations/<id>/access_tokens), which the reading
+// The token mint (client.go:1335, POST /app/installations/<id>/access_tokens), which the reading
 // or the pass may send, is a group of its own (identifierInstallationMint): token minting collapses
 // no concurrent callers, so either goroutine that finds no live token mints, and each side's mints
 // are held as identifierPairMints holds them. Each call carrying an installation token must carry
 // one that a mint of its side answered before it, of the installation every stand-in names and
 // live at the call (identifierTokenOwn), and then compares with its token as one placeholder on both
-// sides (identifierWithOwnToken). A refused mint forgets the installation's grant (client.go:1356-
-// 1358), so the other goroutine's next mint reads it first (client.go:1262-1281, GET
+// sides (identifierWithOwnToken). A refused mint forgets the installation's grant (client.go:1367-
+// 1369), so the other goroutine's next mint reads it first (client.go:1273-1292, GET
 // /app/installations/<id>) where the first did not read it again in between: whether a side sends
 // that read depends on how its two goroutines interleave, so each grant read the side's refused
 // mints explain leaves its log (identifierInstallationGrant, identifierGrantReadOwn). A window that
@@ -17857,15 +17857,15 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	Pass:   []identifierCallIdentity{{Method: http.MethodGet, Path: "/installation/repositories", Query: "page=1&per_page=100", WQuery: "per_page=100&page=1"}},
 	Mint:   identifierInstallationMint,
 	Grant:  identifierInstallationGrant,
-	Source: "cmd/dispatch/startup_github_loops.go:223 starts the launched process's rate reading (ratereading.go:168, :345, :366, :461, :438, :377) beside the window's pass, which shares its installation list (delivery/github_prs.go:446, cireconcile/apps.go:52) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1356-1358, :1262-1281), at B 9021eea7 and H",
+	Source: "cmd/dispatch/startup_github_loops.go:239 starts the launched process's rate reading (ratereading.go:168, :345, :366, :461, :438, :377) beside the window's pass, which shares its installation list (delivery/github_prs.go:447, cireconcile/apps.go:52) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1367-1369, :1273-1292), at B e8e1d26b and H",
 }
 
-// identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1324
-// at B 9021eea7 and H), whose answer's token a GitHub front logs beside it (answered_token).
+// identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1335
+// at B e8e1d26b and H), whose answer's token a GitHub front logs beside it (answered_token).
 var identifierInstallationMint = identifierCallIdentity{Method: http.MethodPost, Path: "/app/installations/*/access_tokens"}
 
 // identifierInstallationGrant is the read of an installation's grant a mint sends first where its
-// client holds no live grant (githubapp/client.go:1262-1281, GET at :1267, at B 9021eea7 and H;
+// client holds no live grant (githubapp/client.go:1273-1292, GET at :1278, at B e8e1d26b and H;
 // :1149-1168 at W 6cece6d2), whose answer's installation a GitHub front logs beside it
 // (answered_grant).
 var identifierInstallationGrant = identifierCallIdentity{Method: http.MethodGet, Path: "/app/installations/*"}
@@ -17883,7 +17883,7 @@ var identifierInstallationGrant = identifierCallIdentity{Method: http.MethodGet,
 // reads GET /repos/<repo>/pulls/<number> (github_prs.go:187 at B and H, :174 at W) and, once that
 // answers, GET /repos/<repo>/pulls/<number>/commits?per_page=1 (:140 at B and H, :128 at W); and a
 // merged pull request's completePullRequest pages GET /repos/<repo>/pulls/<number>/commits with
-// per_page=100 (delivery/intake.go:1142 fetchCommitMessages and githubapp/pages.go:445
+// per_page=100 (delivery/intake.go:1142 fetchCommitMessages and githubapp/pages.go:454
 // PullRequestCommitMessages at B and H, delivery/intake.go:995 at W). Its write of the row,
 // MarkPullRequestUnfetchable (delivery/store.go:607-614 at H, :589-596 at B, :522-529 at W) or
 // UpsertPullRequest, logs one delivery_changes row of kind pull_request naming the row's repository
@@ -18319,7 +18319,7 @@ func identifierOwnAttemptBinding(why error) func(path string, left, right any, p
 // identifierStoredErrorConfig is cfg with each side's stored copy of its answer judged under cfg's
 // R4 permission at $.error, where cfg holds one: a refusal whose text the case lets the two sides
 // word differently (api/results.go:1462,1470 at B 9021eea7, :1465,1473 at H) is stored by its
-// keyed write as the handler wrote it (api/request_keys.go:1757 at B, :1774 at H). So in the
+// keyed write as the handler wrote it (api/request_keys.go:1759 at B, :1776 at H). So in the
 // request_keys row the left side's request stored, after.response.json.error must be each side's
 // own answer's error and after.response.raw each side's own answer's bytes, and the two errors
 // must pass that permission. A permission the comparison already holds at either path
@@ -19537,7 +19537,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			t.Errorf("a-call-carrying-the-other-side's-token: must fail as a call carrying a token no mint of its side answered: %v", res.Differences)
 		}
 		// The client's mints have no single flight (githubapp/client.go:1184-1256 at W 6cece6d2,
-		// :1297-1382 at B 9021eea7 and H): a goroutine carries the token it minted on the call that
+		// :1308-1393 at B e8e1d26b and H): a goroutine carries the token it minted on the call that
 		// asked and the other the token cached last, so one goroutine's calls can carry each of two
 		// tokens, in whatever order the two raced on that side.
 		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_8")), cfg) {

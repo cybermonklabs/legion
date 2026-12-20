@@ -1081,7 +1081,7 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 // arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect
 // assertions run against B, and each boundary the section names must fail there on its own. The
 // guard-removal mutant this family kills is H without the actor.id lone-CR refusal in
-// bearerSessionActor's unbound branch (server.go:2083, where main only warns), which subscriptionRemover
+// bearerSessionActor's unbound branch (server.go:2088, where main only warns), which subscriptionRemover
 // reaches through sessionOrPersonActor (subscribers.go:413, ask_followers.go:180): its fresh H case
 // then reads the listener and answers 404.
 
@@ -1558,7 +1558,7 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 		}
 	}
 	cached := read.status == http.StatusOK
-	t.Logf("state %s %s cached-interest: established=%v (subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v); source: unsubscribeSession reads the interest (subscribers.go:620), which the listener answers from its cache or its bucket (cmd/listener/api.go:2599, internal/store/interest_reads.go:186-195)",
+	t.Logf("state %s %s cached-interest: established=%v (subscribe=%d interest_read=%d listed_raw=%v listed_trimmed=%v); source: unsubscribeSession reads the interest (subscribers.go:620), which the listener answers from its cache or its bucket (cmd/listener/api.go:2604, internal/store/interest_reads.go:186-195)",
 		stack.Role, form, cached, sub.status, read.status, listedRaw, listedTrimmed)
 
 	path := "/api/v1/issues/" + issue.Key + "/subscribers/" + url.PathEscape(val)
@@ -1604,14 +1604,14 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 // 6cece6d2 lines.
 const (
 	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:619-620 at B, :381 at W) " +
-		"through the listener's adminInterestsHandler, which reads the path id untrimmed (cmd/listener/api.go:2557,2599 at B; :2428,2470 at W), " +
+		"through the listener's adminInterestsHandler, which reads the path id untrimmed (cmd/listener/api.go:2562,2604 at B; :2428,2470 at W), " +
 		"from its cache first, and the cache does not check the key (internal/store/interest_reads.go:186-195 at B, :188 at W); a watcher delivery is also stored without a key check " +
 		"(internal/store/interest_cache.go:76). So the bound rests on writers: every native Envoy bucket write and read runs KeyValue.check, whose validSubject refuses \" \\t\\r\\n\" " +
-		"(internal/bus/kv.go:512-519 at B, :365-372 at W; internal/bus/nats.go:3713-3715 at B, :3538-3540 at W); every cache write other than a watcher delivery follows such a successful " +
+		"(internal/bus/kv.go:513-520 at B, :365-372 at W; internal/bus/nats.go:3713-3715 at B, :3538-3540 at W); every cache write other than a watcher delivery follows such a successful " +
 		"bucket call, and a watcher delivery carries only keys a write stored, so no native writer stores a key holding a CR, and on a miss the bucket read is refused and the listener " +
-		"answers 400. Subscribe trims a leading or trailing CR (cmd/listener/api.go:4229 at B, :3968 at W), so the interest is stored under the trimmed id, and a lookup of the CR-bearing id " +
+		"answers 400. Subscribe trims a leading or trailing CR (cmd/listener/api.go:4234 at B, :3968 at W), so the interest is stored under the trimmed id, and a lookup of the CR-bearing id " +
 		"never reads it because the cache matches the exact key (internal/kvwatch/copy.go:76 at B, :73 at W); an interior CR is refused at registration admission (503, " +
-		"cmd/listener/api.go:4293-4299 at B) or at the interest plan read (400), so nothing reaches the bucket or the cache. Excluded: a key a direct bucket write stored, the case " +
+		"cmd/listener/api.go:4298-4304 at B) or at the interest plan read (400), so nothing reaches the bucket or the cache. Excluded: a key a direct bucket write stored, the case " +
 		"internal/dispatch/envoy/client.go:812-817 names, which v9 forbids manufacturing (\"Do not manufacture native acceptance with synthetic SQL, cache or pending-removal rows.\")."
 	actorOwnSessPendingBound = "the only writer of subscription.remove_requested is unsubscribeSession (internal/dispatch/api/subscribers.go:664 at B, :426 at W), which writes it only after " +
 		"Envoy.Interest returned topics matching this owner, under any base its route passes (at B an issue's are issueSubscriberBases; subscribers.go:620-657 at B, :381-419 at W), " +

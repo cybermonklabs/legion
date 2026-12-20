@@ -2412,7 +2412,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
 		// The issue's coverage inputs carry the id of its spec's latest version row
 		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:198,
-		// issueSource, embedqueue/coverage.go:191, the same at B 9021eea7 and H), which each fixture
+		// issueSource, embedqueue/coverage.go:190, the same at B e8e1d26b and H), which each fixture
 		// drew itself, so each version row's id binds by the document and number it is.
 		r4PreparedObserveRows(t, obs, "versions|artifact_versions", []string{"artifact_id", "number"}, head, `
 			select row_to_json(v)::text from (select id, artifact_id, number from artifact_versions where artifact_id = $1) v

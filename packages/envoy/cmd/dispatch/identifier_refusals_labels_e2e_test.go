@@ -128,8 +128,8 @@ var (
 	// The stamp of the task count that a write of an issue's primary document records, in the
 	// statement that writes the count (docs' recordTaskProgressStatement and stampTaskProgress,
 	// docs/task_progress.go:57-73 at B 9021eea7 and H, migration 20261209152803): the issue's
-	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:526 at B,
-	// :529 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3495 at B, :3496
+	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:522 at B,
+	// :525 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3495 at B, :3496
 	// at H). W's count (docs/task_progress.go:33-41 at W 6cece6d2) stamps nothing, and W has no
 	// such table.
 	identifierTaskProgressWrites = []string{"issue_task_progress_rules"}
@@ -216,8 +216,8 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/issues/{key}/risks":                      {identifierDisplayTreeWrites},
 	"POST /api/v1/artifacts/{id}/reviews":                  {identifierDisplayTreeWrites},
 	// The status write records the event id it appended (its route's insert into event_write_ids,
-	// queueWriteID: api/route_api_v2_issues_{key}_status-writes+post.go:118 at W 6cece6d2, :113 at B
-	// 9021eea7, :114 at H). One route row serves both versions.
+	// queueWriteID: api/route_api_v2_issues_{key}_status-writes+post.go:118 at W 6cece6d2, :112 at B
+	// e8e1d26b, :113 at H). One route row serves both versions.
 	"POST /api/v1/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
 	"POST /api/v2/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
 	// The v2 retry runs v1's (api's retryMessageDelivery, api/message_delivery.go:59 at W 6cece6d2,

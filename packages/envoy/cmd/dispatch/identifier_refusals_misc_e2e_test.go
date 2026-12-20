@@ -942,7 +942,7 @@ func famMiscBOnHDatabase(ownObs, sharedObs identifierObservedAnswer, ownReq, sha
 // the {key} slot that follows issues in pattern, where the two differ and each names an issues row
 // of its own side's database, and declares each answer member that holds its side's key as that
 // pair (famMiscBindIssueKeys). A builder that creates its issue on the stack it builds on draws the
-// key from its project's next_number (api/issue_create.go:551-556 at B 7e7470c1, :554-559 at H),
+// key from its project's next_number (api/issue_create.go:547-552 at B e8e1d26b, :550-555 at H),
 // and runEntry builds H's request first on the database B shares with H, so in a project H's
 // builder also writes to, B's key there is the one after B-own's on the copy.
 func famMiscBindPathIssueKeys(t *testing.T, pattern string, own, shared *identifierRoleStack, ownReq identifierBuiltRequest, sharedReq *identifierBuiltRequest, ownAns, sharedAns httpAnswer, binder *identifierIDBinder) {
@@ -1041,7 +1041,7 @@ type famMiscTokenRow struct {
 // serve, and the copy of W's database that B-own migrates, hold one token of each fixture name for
 // each stack that started there, which bindFixtureTokenRows leaves unbound; the token a request
 // presented is the one whose id its act records as token_id (personalTokenActor,
-// api/agent_tokens.go:452 at B 7e7470c1 and H, the row minted at :150).
+// api/agent_tokens.go:447 at B e8e1d26b and H, the row minted at :149).
 func famMiscBindPresentedTokens(t *testing.T, own, shared *identifierRoleStack, ownReq, sharedReq identifierBuiltRequest, binder *identifierIDBinder) {
 	t.Helper()
 	rows := func(s *identifierRoleStack) []famMiscTokenRow {

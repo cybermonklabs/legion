@@ -467,7 +467,7 @@ func wtobFxStreams(w, b map[string][]r4LogEntry, base string) []string {
 // POST /api/v2/projects/{key}/architecture-syncs makes for its stored architecture.sync_failed
 // event (refreshWriteRecipients, api/write_recipients.go:507-536 at B), under replayStoredAnswer's
 // own conditions: a stored object's recipients are read on every repeat, a stored 204 or array's
-// only where the repeat carries the preference (api/request_keys.go:1532-1536 at B).
+// only where the repeat carries the preference (api/request_keys.go:1534-1538 at B).
 func wtobWB6eAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !strings.HasPrefix(c.CaseID, "r4/architecture-failure/keyed") ||
 		!identifierWToBRoute(c, http.MethodPost, "/api/v2/projects/{key}/architecture-syncs") || c.Origin != wtobReplayBCreated {
@@ -1080,7 +1080,7 @@ type wtobFxRefusedWrite struct {
 // written document's question-map revisions (fold), or as a restore's settled pending row
 // (settledRestore), and any other deletion stays a difference. The
 // request_keys row is bound by the request's key instead, since settleRequestKey stores the answer
-// in a statement of its own after the write commits (api/request_keys.go:1795-1798 at B). The entry
+// in a statement of its own after the write commits (api/request_keys.go:1779-1782 at B). The entry
 // holds for the object writes and the refusals under either preference, and for the 204 removals
 // and deletes without it: with it, B answers those with an envelope
 // (api/write_recipients.go:210-216,476-492 at B), a cell no entry covers. It holds only for the
@@ -1190,11 +1190,11 @@ func (r *wtobFxRefusedWrite) item() error {
 // resolveActor is the actor B records for the write, every member of it: for a removal the
 // removing session (subscriptionRemover, api/subscribers.go:435-452 at B); for the other writes
 // correctionActor's, the person behind a personal token that holds the person scope, proves no
-// session and whose body names no writer (actingPerson, api/server.go:2598-2643), acting for the
+// session and whose body names no writer (actingPerson, api/server.go:2608-2653), acting for the
 // session its session parameter names with the white space at either end trimmed, and for none
-// where nothing is left (:2618-2631), else the session the body names, its id as sent: no
+// where nothing is left (:2628-2641), else the session the body names, its id as sent: no
 // credential the entry holds for proves a session, so bearerSessionActor trims the id only to
-// refuse one that is empty (:2080-2087). A session actor carries the body actor's origin, the
+// refuse one that is empty (:2085-2092). A session actor carries the body actor's origin, the
 // credential's owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1262,7 +1262,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2102-2117 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2107-2122 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -2340,7 +2340,7 @@ func (r *wtobFxRefusedWrite) deletionMarks() error {
 // requestKey takes out the new request_keys row of a keyed write, holding B's answer as its stored
 // status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
 // header beside them where the answer is a 204, which B stores through writeRecipientWriter
-// (api/write_recipients.go:132-135, api/request_keys.go:1780-1789 at B). It also permits the answer's
+// (api/write_recipients.go:132-135, api/request_keys.go:1764-1773 at B). It also permits the answer's
 // echo of the request's key. List v2 marks a keyed document delete's stored row and answer as a gap:
 // the row stays a difference, while the delete's other effects keep the entry.
 func (r *wtobFxRefusedWrite) requestKey() error {
@@ -2381,7 +2381,7 @@ func (r *wtobFxRefusedWrite) requestKey() error {
 // wtobFxStoredHeaders holds a stored request_keys row's headers to WB-4a's copied members, with the
 // answer's own Content-Type where it has one, and on a 204 WB-4c's merged Vary and the private
 // recipients header, one line holding the recipient snapshot of the positive value contract
-// (api/write_recipients.go:197-198, api/request_keys.go:1771 at B). The only 204 it meets is
+// (api/write_recipients.go:197-198, api/request_keys.go:1772 at B). The only 204 it meets is
 // WB-12b's own removal, since requestKey leaves a delete's row a gap, so the snapshot is the
 // own-removal pattern (wtobOwnRemoval), which never names the removal's unpublished
 // subscription.remove_requested (wtobContractWant). A kept refusal stores no private header.
@@ -2763,7 +2763,7 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2664-2668 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2675-2679 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
@@ -3314,9 +3314,9 @@ func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" 
 // /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
 // within the gone horizon that no Legion daemon took (W 6cece6d2 cmd/listener/api.go:1142-1194, B
 // 9021eea7 :1200-1253), and answer such a send in one of two shapes: the 404 "no live session"
-// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1257), and otherwise
+// where no known-session record stands (contracts.NoLiveSession; W :1194, B :1262), and otherwise
 // the 200 that stores the message, with state stopped and recipient_state gone (W :1236,1265, B
-// :1300,1346). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
+// :1305,1351). A send handed to a Legion daemon is a 200 with no state (handedOffSendResponse,
 // cmd/listener/legion_handoff.go:270 at W, :277 at B), and owes none here. A 200 or 404 whose body
 // reads as neither listener shape is an error; any other status owes none.
 func identifierSendOwesWake(status int, answer []byte) (bool, error) {
@@ -3621,7 +3621,7 @@ func (s wtobFxStamped) observation(c *identifierWToBObservationCase, out *identi
 	return nil
 }
 
-// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1026,1147 at
+// wtobWB16Answer permits B's needs, beside blocked_by on every issue (model/model.go:1025,1146 at
 // B), at each surface the entry lists; a value other than [] fails.
 func wtobWB16Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return wtobFxNeeds.answer(c, out)
@@ -3631,7 +3631,7 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxNeeds.observation(c, out)
 }
 
-// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:575,1067,1174
+// wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:574,1066,1173
 // at B) and in the payload of issue.* and project.* events its broker stamps
 // (events/broker.go:253-261 at B); a value other than 0 fails.
 func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -3868,7 +3868,7 @@ var wtobFxRepairKinds = []string{"issue", "document_block", "comment_block", "me
 // (meaning_vectors_sync_owner and its callers, store/migrations/20261212052520_meaning_vectors.up.sql
 // at B): its kind one of the five sources, queued inside the window, and seen by no repair pass or
 // by one, whose one writer runs inside B's window (observeMeaningVectorOwnerRepairs,
-// store/meaning_vectors_owner_repair.go:171-175), so seen_at lies between the window's opening and
+// store/meaning_vectors_owner_repair.go:172-176), so seen_at lies between the window's opening and
 // closing snapshot times, the delta's Window.
 func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 	touched := map[string]bool{}

@@ -2502,7 +2502,7 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	if writer != "W" {
 		want["needs"] = blockedBy
 		// The create reads the revision after its blocked_by links, the one rank input it writes
-		// (issue_create.go:593, :639, store.IssueRankRevisionOf), and an issue with no revision row
+		// (issue_create.go:629, :675, store.IssueRankRevisionOf), and an issue with no revision row
 		// is at revision 0 (migration 20261212070412). W's schema has no such table.
 		var revision int64
 		if err := pool.QueryRow(ctx, `SELECT coalesce((SELECT revision FROM delivery_rank_issue_revisions WHERE issue_key = $1), 0)`, key).Scan(&revision); err != nil {
@@ -4511,8 +4511,8 @@ const recoveryPruneInterval = time.Minute
 //     (startup_database.go:100-105, :103-109 at H);
 //   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
-//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :124-127, :241-258,
-//     :416-469 and :1329 at H; identifierCheckStatesOwedBusy).
+//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :125-128, :242-259,
+//     :417-470 and :1330 at H; identifierCheckStatesOwedBusy).
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
