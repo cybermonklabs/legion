@@ -7,11 +7,13 @@ import (
 	"testing"
 )
 
-// servingOf is the generation a report of claim serves, as the completion route reads it from the
-// claim's open run (the route's claimServes): s's generation where s holds an open run of claim of
-// that generation, 0 where it holds none.
+// servingOf is the generation a report of claim serves, as the completion route reads it (api's
+// claimServes, the claim's ServingRun): the generation of the run whose task the claim's worker took,
+// which stays after the core ends that run, so s's generation where s holds an open run of claim of
+// that generation or a given run of claim, 0 where it holds neither.
 func servingOf(s State, claim string) int64 {
-	if slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool { return u.Claim == claim && u.Generation == s.Generation }) {
+	if slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool { return u.Claim == claim && u.Generation == s.Generation }) ||
+		slices.ContainsFunc(s.Runs, func(u Run) bool { return u.Claim == claim && u.Given }) {
 		return s.Generation
 	}
 	return 0
@@ -113,20 +115,25 @@ func TestEveryMemberRunEndsAtTheSettleOnceItsGroupIsHeld(t *testing.T) {
 }
 
 // A member's report sent again once its group's decision is held, and the settle ended its run,
-// serves no run: it is refused, its key unspent, and it changes no task. The control is the same
-// report before the group decides, which the group takes as its member's.
+// serves no run: it is refused, its key unspent, and it changes no task, whether the report names
+// no run or, as the route gives it for a claim whose worker took its task (servingOf), the
+// generation of the run the settle ended. The control is the same report before the group decides,
+// which the group takes as its member's.
 func TestAResentMemberReportOfAHeldGroupIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	settled, _ := Step(mergingGroupPassed(t), NewSettle(400))
-	again := mergingTesterPass(settled)
-	again.Key = "m-pass-again"
-	after, effects := Step(settled, NewReport(500, again))
-	refused := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse && f.Refuse.Code == "HANDOFF_NO_RUN" })
-	if !refused || !reflect.DeepEqual(after.Tasks, settled.Tasks) {
-		t.Fatalf("the tester's report sent again at the held group = effects %s, tasks %+v; want HANDOFF_NO_RUN and no task changed", encoded(effects), after.Tasks)
-	}
-	if slices.ContainsFunc(after.Applied, func(a Applied) bool { return a.Key == "m-pass-again" }) {
-		t.Fatalf("the refused report's key was spent: %+v", after.Applied)
+	for _, serving := range []int64{0, settled.Generation} {
+		again := mergingTesterPass(settled)
+		again.Key, again.Serving = "m-pass-again", serving
+		after, effects := Step(settled, NewReport(500, again))
+		refused := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse && f.Refuse.Code == "HANDOFF_NO_RUN" })
+		if !refused || !reflect.DeepEqual(after.Tasks, settled.Tasks) {
+			t.Fatalf("the tester's report sent again at the held group, serving %d = effects %s, tasks %+v; want HANDOFF_NO_RUN and no task changed",
+				serving, encoded(effects), after.Tasks)
+		}
+		if slices.ContainsFunc(after.Applied, func(a Applied) bool { return a.Key == "m-pass-again" }) {
+			t.Fatalf("the refused report's key was spent, serving %d: %+v", serving, after.Applied)
+		}
 	}
 
 	before := mergingGroup()
