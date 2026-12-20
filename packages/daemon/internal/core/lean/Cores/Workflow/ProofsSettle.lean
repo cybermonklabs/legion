@@ -1110,7 +1110,7 @@ do.
 `plan_tasks` rows of `State.generation` only (`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`,
 `infra-3570/co-composed` at `c693bf2499b7`); the State type alone does not enforce that.
 `register_plan` reads plans through
-`plan.FromBlocks` (`packages/daemon/internal/api/plan.go:468`), which refuses a repeated id across
+`plan.FromBlocks` (`packages/daemon/internal/api/plan.go:484`), which refuses a repeated id across
 task or role blocks (`packages/daemon/internal/plan/blocks.go:46-53,66-69`; tested in
 `packages/daemon/internal/plan/plan_test.go:404-413`). The store also keys `plan_tasks` by
 `(issue, generation, task)` (`packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95`).

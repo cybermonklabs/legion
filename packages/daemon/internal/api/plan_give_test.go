@@ -641,8 +641,9 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 // later version given through register_plan, which the daemon's workflow decides, is judged
 // against it (plan.UnattestedSince): one that leaves a as it was is taken, stored by the workflow
 // as version 2, and logged once at Warn, event plan_would_refuse, naming a; one that changes a's
-// steps and leaves it unattested is refused naming a, and the workflow stores nothing. The control
-// is a version that attests a, taken and stored with no such line.
+// steps and leaves it unattested is refused naming a, logged once, event plan_refused_unattested,
+// and the workflow stores nothing. The control is a version that attests a, taken and stored with
+// no line of either.
 func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
@@ -672,6 +673,13 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
 			lines := w.h.serverLog.lines("event="+unattestedEvent, "issue=LEGION-209")
+			refusedLines := w.h.serverLog.lines("event="+unattestedRefusedEvent, "issue=LEGION-209")
+			switch {
+			case tc.refused && (len(refusedLines) != 1 || !strings.Contains(refusedLines[0], "version=2") || !strings.Contains(refusedLines[0], reason.Reason)):
+				t.Fatalf("the refused give logged %q, want one %s line for version 2 with the reason %q", refusedLines, unattestedRefusedEvent, reason.Reason)
+			case !tc.refused && len(refusedLines) != 0:
+				t.Fatalf("the taken give logged %q, want no %s line", refusedLines, unattestedRefusedEvent)
+			}
 			want := []versionRow{ownersVersion(1, w.root), ownersVersion(2, w.root)}
 			if tc.refused {
 				assertPlanRefused(t, answer, reason)
@@ -692,7 +700,7 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 	}
 }
 
-// warnUnattested logs the tasks a version leaves unattested as the plan in force held them and
+// logUnattested logs the tasks a version leaves unattested as the plan in force held them and
 // their reasons, the first plan.MostReasons of them, and gives the reason that counts the rest as
 // left_out, never as a task's reason. The plan is a chain of 25 tasks with the one step
 // implementer, each needing the next, held unchanged.
@@ -711,7 +719,7 @@ func TestTheWarningNamesTheFirstTasksAndGivesTheCountOfTheRestApart(t *testing.T
 	}
 	var logged bytes.Buffer
 	s := &server{log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	s.warnUnattested("LEGION-209", 1, childDoc, 2, warned)
+	s.logUnattested(slog.LevelWarn, unattestedEvent, "the warning", "LEGION-209", 1, childDoc, 2, warned)
 	var line struct {
 		Tasks, Reasons []string
 		LeftOut        string `json:"left_out"`

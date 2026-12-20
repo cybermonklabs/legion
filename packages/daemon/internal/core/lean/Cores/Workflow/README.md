@@ -206,7 +206,7 @@ No line step in phase `Merging` carries `Implements`. A merging step marked as i
 A task's place holds one step: no plan the daemon registers runs two steps together. `plan.Refusals`, which every
 caller that takes or refuses a plan reads (`packages/daemon/internal/plan/validate.go:23-30`: `register_plan`, the
 configuration loader's check of a project's default steps, and `CanMoveBack`), refuses every join of steps
-(`validate_steps.go:264-268`, the cause `joinOff`, "joins of steps", `validate.go:114,152`, raised for each join
+(`validate_steps.go:265-269`, the cause `joinOff`, "joins of steps", `validate.go:114,152`, raised for each join
 `joins(t.Steps)` finds, whatever its roles), so `record.PlanStep.Together` is false on every stored step and the
 engine's `Walk.joinAt` (`packages/daemon/internal/workflow/join.go:38-49`) answers the one place. The copy reads the
 agent of the step at the task's place alone (`agentBusy`, `Step.lean`, and the Go core's `agentBusy`, `step.go`),

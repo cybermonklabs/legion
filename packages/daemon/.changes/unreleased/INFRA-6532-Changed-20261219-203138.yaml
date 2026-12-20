@@ -10,7 +10,9 @@ body: |-
   checked an existing task. The reason names the task and how to fix the plan: `task <id> has no
   step that attests its work (R24): add a tester or reviewer step after its last step of the type
   implementation, <role> at step <n>, or a task that needs <id> with a tester or reviewer step and
-  no step of the type implementation.` Where the issue's owner changes between register_plan's
+  no step of the type implementation.` The daemon logs one line of each such refusal, event
+  `plan_refused_unattested`, naming the issue, its run, the document, the version, each such task
+  and its reason. Where the issue's owner changes between register_plan's
   read of the plan in force and the moment Legion records the version, so that the issue's first
   step now passes over the plan the version was judged against, the version is refused
   (`PLAN_REFUSED`, `the owner of <issue> changed while register_plan read its plan in force …`)

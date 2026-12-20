@@ -266,13 +266,14 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 // new registration with one, a give over a plan in force only an earlier owner gave before the
 // issue's work (which the workflow judges as the run's first plan), a later version that adds one,
 // and a later version that takes off the tester of a task that had one, are refused 409
-// PLAN_REFUSED naming the task, and log nothing; a give again of the version in force, and a later
-// version that leaves such a task of the plan in force as it was, are taken (200) and log one Warn
-// line, event plan_would_refuse, with the reason a refusal would give (warnUnattested). The control
-// is a later version that attests the task, taken with no such line. The plan in force is version
-// 4 of planDoc, in the record and in Dispatch, before the give, given by LEGION-208's architect,
-// or by an architect of another tree where the row says so; LEGION-208 stands admitted, before its
-// work.
+// PLAN_REFUSED naming the task, record nothing, and log one line, event plan_refused_unattested,
+// naming the version and each refused task's reason (logUnattested); a give again of the version
+// in force, and a later version that leaves such a task of the plan in force as it was, are taken
+// (200) and log one Warn line, event plan_would_refuse, with the reason a refusal would give. The
+// control is a later version that attests the task, taken with no line of either. The plan in
+// force is version 4 of planDoc, in the record and in Dispatch, before the give, given by
+// LEGION-208's architect, or by an architect of another tree where the row says so; LEGION-208
+// stands admitted, before its work.
 func TestRegisterPlanRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing.T) {
 	reason := func(task string) PlanReason {
 		return PlanReason{Task: task, Reason: "task " + task + " has no step that attests its work (R24): add a tester or reviewer step after its last step of the type implementation, " +
@@ -353,6 +354,7 @@ func TestRegisterPlanRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing
 			}
 			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, tc.version)
 			lines := h.serverLog.lines("event="+unattestedEvent, "issue=LEGION-208")
+			refusedLines := h.serverLog.lines("event="+unattestedRefusedEvent, "issue=LEGION-208")
 			var given []intake.PlanGiven
 			for _, fact := range facts.recorded() {
 				if fact, ok := fact.(intake.PlanGiven); ok {
@@ -364,7 +366,14 @@ func TestRegisterPlanRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *testing
 				if len(lines) != 0 || len(given) != 0 {
 					t.Fatalf("the refused give logged %q and recorded %+v, want no %s line and no fact", lines, given, unattestedEvent)
 				}
+				if len(refusedLines) != 1 || !strings.Contains(refusedLines[0], fmt.Sprintf("version=%d", tc.version)) ||
+					slices.ContainsFunc(tc.refused, func(r PlanReason) bool { return !strings.Contains(refusedLines[0], r.Reason) }) {
+					t.Fatalf("the refused give logged %q, want one %s line for version %d with the reasons %+v", refusedLines, unattestedRefusedEvent, tc.version, tc.refused)
+				}
 				return
+			}
+			if len(refusedLines) != 0 {
+				t.Fatalf("the taken give logged %q, want no %s line", refusedLines, unattestedRefusedEvent)
 			}
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register version %d = %d %s, want 200", tc.version, answer.Code, answer.Body)

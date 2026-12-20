@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -145,12 +146,14 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // refuses with one reason for each cause of a plan this release does not carry out or no release
 // can (plan.Refusals), and for each task no step attests that the plan in force does not hold
 // unchanged (plan.UnattestedSince), last, the first plan.MostReasons of each kind named and the
-// rest of it counted; each of those answers records nothing. A plan these checks take is recorded
-// as intake.PlanGiven, its needs as task ids, whose rules of a later version are the workflow's,
-// and answered with each task's needs, the tasks the version added (RegisteredPlan.Added) and the
-// act each running task stands at (RunningStep), the last two of which the route reads from the
-// store once the fact is taken (takenAt). Each task no step attests that the plan in force holds
-// unchanged is logged once the fact is taken (warnUnattested).
+// rest of it counted; each of those answers records nothing, and a refusal that names a task no
+// step attests logs one line of it (logUnattested, event plan_refused_unattested). A plan these
+// checks take is recorded as intake.PlanGiven, its needs as task ids, whose rules of a later
+// version are the workflow's, and answered with each task's needs, the tasks the version added
+// (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two of
+// which the route reads from the store once the fact is taken (takenAt). Each task no step attests
+// that the plan in force holds unchanged is logged once the fact is taken (logUnattested, event
+// plan_would_refuse).
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
@@ -221,6 +224,8 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	refused, warned := plan.UnattestedSince(given, prior, s.deployment)
 	if refusals := append(plan.Refusals(given, s.deployment), refused...); len(refusals) > 0 {
+		s.logUnattested(slog.LevelInfo, unattestedRefusedEvent,
+			"api: register_plan refused a plan in which no step attests the work of a task (R24)", req.Issue, generation, artifactID, req.Version, refused)
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -228,7 +233,9 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held}) {
 		return
 	}
-	s.warnUnattested(req.Issue, generation, artifactID, req.Version, warned)
+	s.logUnattested(slog.LevelWarn, unattestedEvent,
+		"api: register_plan took a plan whose plan in force left the work of a task unattested as it leaves it; a later release refuses such a plan (R24)",
+		req.Issue, generation, artifactID, req.Version, warned)
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
@@ -238,33 +245,34 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
 }
 
-// unattestedEvent is the event of the line warnUnattested logs: the record of a plan register_plan
-// took and a release that refuses every task no step attests would refuse.
-const unattestedEvent = "plan_would_refuse"
+// unattestedEvent and unattestedRefusedEvent are the events of the lines logUnattested logs: a
+// plan register_plan took that a release refusing every task no step attests would refuse, and a
+// plan it refused for such a task, each the record that counts them.
+const (
+	unattestedEvent        = "plan_would_refuse"
+	unattestedRefusedEvent = "plan_refused_unattested"
+)
 
-// warnUnattested logs, at Warn, the version of issue's plan register_plan took at generation, of
-// document artifactID, when it holds warned, each task no step attests that the plan in force held
-// unchanged (plan.UnattestedSince), with each such task and each reason, the reason a refusal
-// would give. warned names the first plan.MostReasons such tasks and then counts the rest in a
-// reason of no task, which the line gives as left_out, never as a task's reason. Each line, event
-// unattestedEvent, is the record that counts what a release that refuses them too would refuse. A
-// give again of the version logs it again, so a count reads each issue, generation and version
-// once.
-func (s *server) warnUnattested(issue string, generation uint64, artifactID string, version int, warned []plan.Refusal) {
-	if len(warned) == 0 {
+// logUnattested logs, at level, under event and msg, the version of issue's plan register_plan
+// judged at generation, of document artifactID, when found holds a task no step attests
+// (plan.UnattestedSince): one line, with each such task and its reason. found names the first
+// plan.MostReasons such tasks and then counts the rest in a reason of no task, which the line gives
+// as left_out, never as a task's reason. A give again of the version logs it again, so a count
+// reads each issue, generation and version once.
+func (s *server) logUnattested(level slog.Level, event, msg, issue string, generation uint64, artifactID string, version int, found []plan.Refusal) {
+	if len(found) == 0 {
 		return
 	}
 	var tasks, reasons []string
-	attrs := []any{"event", unattestedEvent, "issue", issue, "generation", generation, "document", artifactID, "version", version}
-	for _, refusal := range warned {
+	attrs := []any{"event", event, "issue", issue, "generation", generation, "document", artifactID, "version", version}
+	for _, refusal := range found {
 		if refusal.Task == "" {
 			attrs = append(attrs, "left_out", refusal.Reason)
 			continue
 		}
 		tasks, reasons = append(tasks, refusal.Task), append(reasons, refusal.Reason)
 	}
-	s.log.Warn("api: register_plan took a plan whose plan in force left the work of a task unattested as it leaves it; a later release refuses such a plan (R24)",
-		append(attrs, "tasks", tasks, "reasons", reasons)...)
+	s.log.Log(context.Background(), level, msg, append(attrs, "tasks", tasks, "reasons", reasons)...)
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
