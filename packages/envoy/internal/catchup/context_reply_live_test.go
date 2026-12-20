@@ -116,14 +116,17 @@ func contextRefusedAs(t *testing.T, what, word string, result *native.ContextCom
 	return refusal
 }
 
-// A session's unfollow crosses the session account's import, so the service takes it with a reply
-// nats-server mapped under the import's reply family, _R_., and not under the session's own inbox
-// prefix: it commits, and the operator, which hears the store account's answers under _R_., sees
-// the commit answer there.
+// A session's registration and unfollow cross the session account's import, so the service takes
+// each with a reply nats-server mapped under the import's reply family, _R_., and not under the
+// session's own inbox prefix: the unfollow commits, and the operator, which hears the store
+// account's answers under _R_., sees the commit answer there.
 func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndCommits(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	logs := &logLines{}
+	r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	c := r.contextOf(1, rigSession, 0)
+	first := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic, betaTopic)))
+	challenged(t, "the first registration through the import", answeredOrDropped(t, logs, c.subject(listenerwire.CatchupVerbRegister), first))
 	c.registered(alphaTopic, betaTopic)
 	answers := make(chan *nats.Msg, 16)
 	if _, err := r.operator.ChanSubscribe(listenerwire.CatchupImportReplyPrefix+">", answers); err != nil {
@@ -133,8 +136,11 @@ func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndComm
 		t.Fatalf("flush the operator's subscription: %v", err)
 	}
 	change := newChangeID()
-	result, refusal := c.unfollowAs(change, alphaTopic)
-	seq := stored(t, "the unfollow through the import", result, refusal)
+	unfollow := listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: change, Topics: []string{alphaTopic}}
+	answer := answeredOrDropped(t, logs, c.subject(listenerwire.CatchupVerbUnfollow),
+		askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow)))
+	c.changed(listenerwire.CatchupVerbUnfollow, change, answer)
+	seq := stored(t, "the unfollow through the import", answer.Result, answer.Refusal)
 	for {
 		msg := testwait.Receive(t, "the unfollow's answer under "+listenerwire.CatchupImportReplyPrefix, answers)
 		committed, err := native.DecodeContextCommitAnswer(msg.Data)
@@ -149,6 +155,33 @@ func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndComm
 	if h := r.writer.Head(rigSession, c.ctx); h.Value == nil || !slices.Equal(h.Value.Follows, topicDigests(t, []string{betaTopic})) {
 		t.Errorf("after the unfollow the head is %+v, want it to follow %s alone", h.Value, betaTopic)
 	}
+}
+
+// answeredOrDropped is the answer answers delivers to the session's request on subject. A request
+// the replica drops as outside the session kind's reply family is never answered, so it fails t as
+// soon as the replica logs the drop, rather than when the wait for the answer gives up.
+func answeredOrDropped[Ans any](t *testing.T, logs *logLines, subject string, answers <-chan asked[Ans]) Ans {
+	t.Helper()
+	var got *asked[Ans]
+	var reply string
+	testwait.Until(t, "the request on "+subject+" to be answered, or its drop to be logged", func() (string, bool) {
+		select {
+		case answer := <-answers:
+			got = &answer
+			return "answered", true
+		default:
+		}
+		var dropped bool
+		reply, dropped = logs.droppedOn("session", subject)
+		return "no answer and no drop logged", dropped
+	})
+	if got == nil {
+		t.Fatalf("the replica dropped the session's request on %s, whose reply %q nats-server mapped under the import's reply family %s", subject, reply, listenerwire.CatchupImportReplyPrefix)
+	}
+	if got.err != nil {
+		t.Fatalf("send the request on %s: %v", subject, got.err)
+	}
+	return got.answer
 }
 
 // No session-kind endpoint acts on a request whose reply is outside the import's reply family. A
@@ -220,8 +253,15 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	}
 	keys := "$KV." + native.ContextRecordsBucket + "." + ckey + "."
 	headKey := catchuptest.HeadKey(t, rigSession, c.ctx)
+	replies := map[string]bool{}
+	for _, d := range drops {
+		if d.reply != "" {
+			replies[d.reply] = true
+		}
+	}
 	requireDropped(t, logs, a, mark, func(subject string) bool {
-		return subject == headKey || strings.HasPrefix(subject, keys) ||
+		// A read writes nothing, so a served read shows only as its answer on the delivery's reply.
+		return replies[subject] || subject == headKey || strings.HasPrefix(subject, keys) ||
 			strings.HasPrefix(subject, topology.CatchupRequestsSubjectPrefix) ||
 			strings.HasPrefix(subject, "$KV."+native.PositionsBucket+".") ||
 			strings.HasPrefix(subject, "$KV."+topology.SenderBudgetBucket+".") ||
@@ -352,6 +392,22 @@ func (l *logLines) dropped(d sent) bool {
 		}
 	}
 	return false
+}
+
+// droppedOn is the reply of the first request of caller kind kind on subject whose drop the log
+// holds as dropped does, whatever its reply, and whether the log holds one.
+func (l *logLines) droppedOn(kind, subject string) (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for line := range strings.Lines(l.buf.String()) {
+		var fields map[string]any
+		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == "WARN" && fields["endpoint"] != nil &&
+			fields["kind"] == kind && fields["subject"] == subject {
+			reply, _ := fields["reply"].(string)
+			return reply, true
+		}
+	}
+	return "", false
 }
 
 // requireDropped waits until logs holds the refusal of each of drops, or until replica a has sent,

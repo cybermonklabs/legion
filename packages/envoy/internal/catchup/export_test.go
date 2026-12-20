@@ -95,6 +95,12 @@ func SetHooks(cfg *Config, h Hooks) {
 // HandlersRunning is how many of s's endpoint handlers run now.
 func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
 
+// SetResponseThresholdForTest gives s the response threshold R of a test whose cluster export
+// shortens R below what New allows. Call it before Start: nothing reads the settings until then.
+func SetResponseThresholdForTest(s *Service, threshold time.Duration) {
+	s.settings.ResponseThreshold = threshold
+}
+
 // FlushForTest flushes s's answering and storage connections: each flush returns once the server has
 // read every operation the connection sent before it, so a proxy between them has passed them all.
 func FlushForTest(ctx context.Context, s *Service) error {

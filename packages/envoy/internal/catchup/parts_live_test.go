@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -204,5 +205,81 @@ func TestMultipartRegistrationReplaysBeforeReadingCollectedParts(t *testing.T) {
 	retry = admitted(t, "old manifest after a later registration", askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifest))
 	if !sameCommit(first.Commit, retry.Commit) || r.writer.Head(c.sid, c.ctx).Value.Registration.ID != later.Commit.Change {
 		t.Fatalf("old manifest returned %+v and changed the newer registration; want original %+v and latest %s", retry.Commit, first.Commit, later.Commit.Change)
+	}
+}
+
+func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	c, parts := wideContext(t, r)
+	topics := make([]string, 256)
+	for i := range topics {
+		prefix := fmt.Sprintf("notifications.%03d", i)
+		topics[i] = prefix + strings.Repeat(`"`, native.SubjectMaxBytes-len(prefix))
+	}
+	stage := func(change string) {
+		t.Helper()
+		for from := 0; from < len(topics); from += 120 {
+			items := make([]native.ContextPartItem, 0, 120)
+			for _, topic := range topics[from:min(from+120, len(topics))] {
+				text, err := listenerwire.EncodeCatchupTopicText(topic)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(text) != 4032 {
+					t.Fatalf("a maximum topic text holds %d bytes, want 4032", len(text))
+				}
+				items = append(items, native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: text})
+			}
+			body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: change, Items: items})
+			if err != nil || len(body) > 524288 {
+				t.Fatalf("a topic part request holds %d bytes, %v; want at most 524288", len(body), err)
+			}
+			sendContextPart(c, listenerwire.CatchupVerbRegister, change, items...)
+		}
+		for n, part := range parts {
+			sendContextPart(c, listenerwire.CatchupVerbRegister, change,
+				native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Index: uint64(n), Bytes: part})
+		}
+	}
+	change := newChangeID()
+	stage(change)
+	created := r.writer.Head(c.sid, c.ctx)
+	if created.Creation == nil || created.Value != nil {
+		t.Fatalf("the staged registration left %+v, want only its creation record", created)
+	}
+	challenge := challenged(t, "the largest manifest without acknowledges",
+		askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+			manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), topics...)))
+	if challenge.Challenge.Revision != created.Revision {
+		t.Fatalf("the manifest challenged revision %d, want its creation record at %d", challenge.Challenge.Revision, created.Revision)
+	}
+	acknowledged := newChangeID()
+	stage(acknowledged)
+	result := admitted(t, "the largest acknowledged manifest",
+		askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
+			acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, topics...)))
+	current := r.writer.Head(c.sid, c.ctx)
+	if current.Value == nil || current.Value.Parts != 3 || len(current.Value.Registration.Accepted) != 256 ||
+		!slices.Equal(r.headTopics(c.sid, c.ctx, current.Value.Follows), topics) {
+		t.Fatalf("the largest registration answered %+v and left %+v; want all 256 topics and three authority parts", result.Commit, current)
+	}
+	body, err := listenerwire.EncodeCatchup(*current.Value)
+	if err != nil || len(body) > 83154 {
+		t.Fatalf("the committed head holds %d bytes, %v; want at most 83154", len(body), err)
+	}
+	for n, want := range parts {
+		key, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, uint64(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+		if err != nil || !slices.Equal(part.Data, want) {
+			t.Errorf("authority part %d holds %d bytes, %v; want its %d staged bytes", n, len(part.Data), err, len(want))
+		}
+	}
+	tail := c.tailCheck()
+	if tail.Result == nil || tail.Result.Registration.Change != acknowledged || tail.Result.Registration.Seq != result.Commit.RegistrationSeq {
+		t.Fatalf("the tail check answered %+v, want the largest committed registration %+v", tail, result.Commit)
 	}
 }

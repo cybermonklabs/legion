@@ -475,6 +475,19 @@ var gateRows = []gateRow{
 		c, answer := g.register(0, nil)
 		g.activation(c, answer, key)
 	}},
+	{name: "moved again after an earlier transfer's activation", key: native.TransferOpen, run: func(g *gate) {
+		earlier := id.New()
+		g.histories.Set(g.sid, moved(g.t, earlier))
+		first := g.put(g.key(native.TransferOpen, earlier, ""))
+		c, answer := g.register(0, nil)
+		g.activation(c, answer, first)
+		again := id.New()
+		move := transition(catchup.ProfileNative, 9, moveReason(g.t, again))
+		g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
+		newest := g.put(g.key(native.TransferOpen, again, ""))
+		c, answer = g.register(1, nil)
+		g.activation(c, answer, newest)
+	}},
 	{name: "aborted", key: native.TransferAborted, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, movedBack(g.t, transferID))

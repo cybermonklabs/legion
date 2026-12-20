@@ -287,13 +287,20 @@ func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *cat
 func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	service := NewWith(t, cluster, configure, extra...)
+	StartService(t, cluster, service)
+	return service
+}
+
+// StartService starts service, one NewWith made, and returns once it serves its endpoints and every
+// member of cluster holds the interest of each.
+func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service) {
+	t.Helper()
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
 	}
 	for _, subject := range EndpointSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
-	return service
 }
 
 // Histories is a test reader of the sessions' verified transition histories

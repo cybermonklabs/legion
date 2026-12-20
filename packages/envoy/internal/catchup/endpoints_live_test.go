@@ -257,8 +257,10 @@ func TestEveryCatchupEndpointRefusesABodyOfAnotherType(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", store.Name(), err)
 		}
-		if held := stream.CachedInfo().State.Msgs; held != want {
-			t.Errorf("%s holds %d messages after the refused bodies, want %d", store.Name(), held, want)
+		// A body the queue stored and the replica then pulled and dropped leaves no message there,
+		// only the sequence it was stored at.
+		if state := stream.CachedInfo().State; state.Msgs != want || state.LastSeq != want {
+			t.Errorf("%s holds %d messages up to sequence %d after the refused bodies, want %d up to %d", store.Name(), state.Msgs, state.LastSeq, want, want)
 		}
 	}
 }
