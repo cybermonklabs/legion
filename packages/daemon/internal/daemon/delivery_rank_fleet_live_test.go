@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,16 +41,19 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // rankEarlierDispatchDefault selects the earlier Dispatch release when
 // DELIVERY_RANK_EARLIER_DISPATCH_COMMIT is unset. The selected commit must be an ancestor of HEAD
 // and carry the reader's per-project rank route, project_rank_orders and the merge window's
-// stand-down on an unreadable setting. Each migration file it holds must be HEAD's file of that
-// version, byte-for-byte, since a release refuses a database whose migration it holds in another
-// text (internal/pgmigrate/doc.go, "Limits of identity checking and the versions command"). A
-// migration HEAD adds after it, this change's own and main's later ones
-// (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does not
-// hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
-// build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
-// c508a7cd, a main this branch merged: main edited 20261105121325_text_trees after 2a5eadb3, so
-// that earlier default no longer holds HEAD's text and refuses the branch's database.
-const rankEarlierDispatchDefault = "c508a7cd4444f8ebd6a666c30af3f7dc941b4723"
+// stand-down on an unreadable setting. For each migration file it holds, the text HEAD's runner
+// records as applied for that version must be that file's text or one its replaces lines name,
+// since a release refuses a database that records, for a version, a text the release neither holds
+// nor names; HEAD's runner records, for a file edited after it shipped, an earlier text of the
+// version with the same statements (pgmigrate.Migration.AppliedChecksum), so a comment edit keeps
+// this true. HEAD's file of the version must also accept that file's text, its own or one a
+// replaces line names, for the steps whose earlier release migrates the database first
+// (internal/pgmigrate/doc.go, "Recording versions and identities" and "Limits of identity checking
+// and the versions command"). A migration HEAD adds after it, this change's own and main's later
+// ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does
+// not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
+// build-dispatch-build.sh also requires a commit no older than rankFloorTag.
+const rankEarlierDispatchDefault = "18d523222b3c71b95ad8f762eb41b08d54f19fa0"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
@@ -356,9 +360,20 @@ func (p *deliveryRankProof) earlierBoard() *rankBoardRig {
 func (b *rankBoardRig) replace(binary string, env ...string) {
 	b.t.Helper()
 	b.server.stop()
-	b.server.binary, b.server.env = binary, env
+	b.server.binary, b.server.env = binary, b.processEnv(env)
 	b.server.start()
 	b.note("replaced the step's Dispatch at %s by %s on the same database", b.server.base, binary)
+}
+
+// processEnv is env with what each process of the board's Dispatch reads beside it: the package's
+// broker, where a daemon on dispatch_token_broker trades for its token (sharedScratchBroker), and
+// the origins of the step's proxies it takes a proof for (acceptProofsAt).
+func (b *rankBoardRig) processEnv(env []string) []string {
+	all := append(sharedScratchBroker().dispatchEnv(), env...)
+	if len(b.server.proofOrigins) > 0 {
+		all = append(all, "DISPATCH_PROOF_ORIGINS="+strings.Join(b.server.proofOrigins, ","))
+	}
+	return all
 }
 
 // beside starts another Dispatch process from binary on the board's database, its NATS and its
@@ -369,8 +384,8 @@ func (b *rankBoardRig) beside(binary string, env ...string) *scratchDispatch {
 	first := b.server
 	d := &scratchDispatch{
 		t: t, binary: binary, dir: first.dir, webDist: first.webDist, database: first.database, natsURL: first.natsURL,
-		token: first.token, home: filepath.Join(t.TempDir(), "home"), log: first.log, env: append([]string{rankSigningKey}, env...),
-		github: first.github,
+		token: first.token, home: filepath.Join(t.TempDir(), "home"), log: first.log, env: b.processEnv(append([]string{rankSigningKey}, env...)),
+		github: first.github, proofOrigins: slices.Clone(first.proofOrigins),
 	}
 	if d.github != "" {
 		d.env = append([]string{"DISPATCH_GITHUB_API_BASE=" + d.github, "DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64=" + scratchAppKey(t)}, d.env...)

@@ -87,7 +87,7 @@ func TestPausedCancelReadsEachTasksStepsAgent(t *testing.T) {
 			}
 
 			runner := &outbox{pool: pool, records: projectRecords{Store: records, project: "LEGION"}, project: "legion",
-				backstop: time.Hour, now: func() time.Time { return givenAt }, log: quietLogger()}
+				backstop: time.Hour, now: func() time.Time { return givenAt }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return givenAt }}
 			openWorkers := runner.pausedCancel().OpenWorkers
 			var got []claim.Token
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

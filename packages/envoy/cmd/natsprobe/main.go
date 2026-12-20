@@ -9,9 +9,13 @@
 // With no credential flag it connects as a session: it trades this machine's identity for one of
 // the broker's access tokens, as every Go client of the broker does (AGENT_SECRETS_URL,
 // AGENT_SECRETS_MACHINE_IDENTITY and its variables, AGENT_SECRETS_SESSION, AGENT_SECRETS_PROJECTS;
-// internal/cipherclient), under a key it makes for this run, and presents it with
-// natscred.Session. With a service flag it presents that platform token with natscred.Service, and
-// with --no-credential nothing, as a client holding no credential does.
+// internal/cipherclient). With AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and AGENT_SECRETS_KEY_DIR
+// set, it proves key.pem in that directory and stops before the trade when that file cannot be
+// read or is not a PKCS#8 P-256 key (cipherclient.MachineKey); otherwise it proves a fresh key. A
+// dev-stack.sh banner shell exports AGENT_SECRETS_KEY_DIR for a directory with no key.pem, so a
+// hand run there unsets it or runs under env -i with only the variables a trade reads, as
+// scripts/callout-check.sh does. It presents the token with natscred.Session. With a service flag
+// it presents that platform token with natscred.Service, and with --no-credential nothing.
 //
 // It prints `connected as <name>`, the name the hub reports the connection by for a session
 // (session/<id>) and the account its token names for a service, then one of: `served <subject>`,
@@ -36,7 +40,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
@@ -208,7 +211,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 	if err != nil {
 		return nil, "", err
 	}
-	key, err := proof.NewKey()
+	key, err := cipherclient.MachineKey(getenv)
 	if err != nil {
 		return nil, "", err
 	}
