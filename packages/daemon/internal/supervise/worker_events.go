@@ -154,10 +154,13 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt workerevent.Eve
 // first for every such result, whatever the decision then makes of it. It names the send the
 // result's request id names, never a guess from the delivery: the shim forwards one send of a
 // delivery and holds every later one while the first is unanswered, so the send that ran need not
-// be the newest. A recorded send is confirmed only when written but unanswered and not yet
-// confirmed or refused; one this machine holds no record of (an earlier daemon's,
-// or one older than maxRecordedSends) is confirmed as it is named: this machine cannot tell what
-// result the lane holds for it, and a confirmation of a send whose result was sent changes no reading.
+// be the newest. A result the shim replays from its record of a turn names the later send it
+// answers (shimwire.Dedupe), so a confirmation names a send of a delivery whose prompt ran, and the
+// delivery's reading, not the send's, says the task was taken. A recorded send is confirmed only
+// when written but unanswered and not yet confirmed or refused; one this machine holds no record
+// of (an earlier daemon's, or one older than maxRecordedSends) is confirmed as it is named: this
+// machine cannot tell what result the lane holds for it, and a confirmation of a send whose result
+// was sent changes no reading.
 func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
 	if !m.recordsWorkerEvents() || sendID == "" {
 		return

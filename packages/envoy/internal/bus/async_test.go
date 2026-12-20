@@ -391,3 +391,14 @@ func TestARequestSettlesOnlyOnTheNotificationStreamsAcknowledgement(t *testing.T
 		})
 	}
 }
+
+// Two daemon outbox messages under one key whose summary and payload join to the same bytes are
+// two messages: the summary's length goes into the hash first (MsgIDKey).
+func TestMsgIDKeyTellsTheSummaryFromThePayload(t *testing.T) {
+	t.Parallel()
+	a := contracts.Envelope{DedupeKey: "legion-outbox:1", PayloadSummary: "ab", Payload: "c"}
+	b := contracts.Envelope{DedupeKey: "legion-outbox:1", PayloadSummary: "a", Payload: "bc"}
+	if bus.MsgIDKey(a) == bus.MsgIDKey(b) {
+		t.Fatalf("MsgIDKey(%q|%q) = MsgIDKey(%q|%q) = %s: two messages under one key", a.PayloadSummary, a.Payload, b.PayloadSummary, b.Payload, bus.MsgIDKey(a))
+	}
+}

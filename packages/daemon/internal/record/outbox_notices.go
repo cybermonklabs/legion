@@ -113,10 +113,13 @@ type Notice struct {
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
 	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
-	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
-	// reaches the holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
+	// whichever copy failed (exceptionNotice). The listener names a copy by its own bytes
+	// (bus.MsgIDKey hashes the payload, which carries the copy's own Resends), so it does not take
+	// a copy for a repeat of the original; a listener of this release answers no receipt_timeout,
+	// so a copy goes only where the original's forward was not stored, but a copy the daemon queued
+	// on an older listener's receipt_timeout and published after the listener's roll can reach a
+	// holder the original reached. The stream and the hosts treat the key as no dedupe key
+	// (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
 	// bookkeeping: the executor publishes the notice without it.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.

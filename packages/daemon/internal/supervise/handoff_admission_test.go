@@ -420,6 +420,54 @@ func TestARefusalOfAnEarlierSendOfTheHeldDeliveryLeavesTheHeldPrompt(t *testing.
 	}
 }
 
+// A task whose earlier send was acknowledged and whose later send the handoff held past its wait:
+// the task keeps its one delivery id, so prompts.acked still names the earlier send (notePrompt
+// starts over only for a new delivery). The held send's own refusal is the agent's refusal of the
+// task's prompt (refusesHeldSend), not a refusal of another send than the one acknowledged last
+// (answersAnotherSend): the task goes back unread at once. The test sets prompts.acked by hand, as
+// early_refusal_test.go sets MarkedBy; the state comes of an acknowledged first send, Oh My Pi's
+// busy refusal of it and the turn's end, after which the resend is the one the handoff holds.
+func TestTheHeldSendsRefusalAfterAnEarlierAcknowledgedSendTakesTheTaskBackAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome runtime.Outcome
+		later   uint64
+	}{
+		{name: "refused, on the connection that sent it", outcome: runtime.OutcomePromptRefused},
+		{name: "busy, replayed on a later connection", outcome: runtime.OutcomeAgentBusy, later: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
+			sendRunsOutUnderTheHandoff(t, h, gated, sent)
+			release()
+			if err := <-compacted; err != nil {
+				t.Fatalf("compact: %v", err)
+			}
+			h.m.Wait()
+			before := h.claim().Budgets
+			heldSend := gated.lastSend().ID
+			earlierAcked := sent + runtime.SendSeparator + "an-earlier-acknowledged-send"
+			h.m.mu.Lock()
+			h.m.prompts.read[earlierAcked] = true
+			h.m.prompts.acked = earlierAcked
+			h.m.mu.Unlock()
+
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: heldSend, Error: "refused",
+				Outcome: tc.outcome, Unawaited: true, ConnSequence: gated.Sequence() + tc.later})
+			h.m.Wait()
+			c := h.claim()
+			if _, held := h.m.heldPrompt(); held {
+				t.Fatalf("after the held send's own refusal the held prompt still stands")
+			}
+			if c.Pending == nil || c.Pending.ID != sent || !c.Pending.DeliveredAt.IsZero() {
+				t.Fatalf("after the held send's refusal the claim holds %+v, want the task taken back unread under its own id %s", c.Pending, sent)
+			}
+			wantTakenBack(t, c, before, tc.outcome == runtime.OutcomeAgentBusy)
+		})
+	}
+}
+
 // heldPhasePrompt holds a phase task's send past its wait under the handoff and lets the
 // compaction end, so the task's prompt is held and the wait for its turn is armed. It answers the
 // harness, the gated connection, the delivery id the send carried, and whether another claim of

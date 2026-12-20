@@ -111,9 +111,11 @@ type StreamAnswered struct {
 // (providerErrored, classifyProviderError); Retryable and the provider are logged, and the model
 // is named in the notice at providerErrorRunTold.
 //
-// SendID is the request id the result names, the send whose frame the agent ran (stream.PromptResult):
-// a confirmation the worker lane records of a result whose agent ran a turn names exactly that send
-// (recordPromptConfirmed).
+// SendID is the request id the result names (stream.PromptResult): the send whose frame the agent
+// ran, or a later send of the same delivery that the shim answered from its record of that turn,
+// under whose id it replays the turn's result (shimwire.Dedupe). A confirmation the worker lane
+// records of a result whose agent ran a turn names that send (recordPromptConfirmed), so it names a
+// send of a delivery whose prompt ran.
 //
 // Outcome is what the stream minted for a prompt that ran no turn (stream.PromptResult):
 // runtime.OutcomeAgentBusy where the result's code said the agent is in a turn of its own, else
