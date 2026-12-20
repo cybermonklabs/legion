@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -1156,10 +1157,57 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 	t.Helper()
 	s.Process.Terminate(t)
 	s.Process.WaitExit(t, "restart "+s.Role)
+	s.relaunch(t, env)
+}
+
+// restartForPass is restart for the pass at start of a loop whose lease the stack holds
+// (holdIdleDuties). The lease is given back only once the stopped process has exited, so no tick
+// of that process can serve the pass's period, and the launched process's pass at start takes it;
+// the case takes it back once that pass has ended (takeLeaseBack).
+func (s *r4PreparedStack) restartForPass(t *testing.T, lease string, env map[string]string) {
+	t.Helper()
+	s.Process.Terminate(t)
+	s.Process.WaitExit(t, "restart "+s.Role)
+	s.giveLeaseBack(t, lease)
+	s.relaunch(t, env)
+}
+
+// relaunch starts the stack's build again with env merged over its settings.
+func (s *r4PreparedStack) relaunch(t *testing.T, env map[string]string) {
+	t.Helper()
 	merged := maps.Clone(s.env)
 	maps.Copy(merged, env)
 	s.env = merged
 	s.launch(t)
+}
+
+// giveLeaseBack gives the stack's hold of lease back (r4GiveLeaseBack), for a process the case
+// launches next to run its pass of the loop.
+func (s *r4PreparedStack) giveLeaseBack(t *testing.T, lease string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	if err := r4GiveLeaseBack(ctx, s.dutyLeaseConn, lease); err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+}
+
+// takeLeaseBack has the stack hold lease again once the pass the stack's process was given it for
+// has ended (r4HoldLeaseAfterPass), so the rest of the case meets no later pass of the loop.
+func (s *r4PreparedStack) takeLeaseBack(t *testing.T, lease string) {
+	t.Helper()
+	if err := r4HoldLeaseAfterPass(s.dutyLeaseConn, s.Process.Output.String, lease, r4WindowSettleBound, 200*time.Millisecond); err != nil {
+		t.Fatalf("%s (pid %d): %v", s.Role, s.Process.Cmd.Process.Pid, err)
+	}
+}
+
+// forgetServedPeriod deletes the periods duty_passes records lease's passes served, since a pass
+// at start skips a served period without running.
+func (s *r4PreparedStack) forgetServedPeriod(t *testing.T, lease string) {
+	t.Helper()
+	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like $1`, lease+"%"); err != nil {
+		t.Fatalf("%s forget the served %s period: %v", s.Role, lease, err)
+	}
 }
 
 // r4PreparedWindowSettings records on delta, a window read on s, each setting of
@@ -1284,6 +1332,60 @@ func r4PreparedLogCount(s *r4PreparedStack, parts ...string) int {
 	return len(s.Process.logLines(parts...))
 }
 
+// r4GiveLeaseBack gives back conn's session hold of the duty lease named lease, taken as
+// holdIdleDuties takes it, and fails where conn does not hold it.
+func r4GiveLeaseBack(ctx context.Context, conn *pgx.Conn, lease string) error {
+	var released bool
+	if err := conn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, int32(r4LeaseNamespace), lease).Scan(&released); err != nil {
+		return fmt.Errorf("give the %s lease back: %w", lease, err)
+	}
+	if !released {
+		return fmt.Errorf("give the %s lease back: the stack's lease holder does not hold it", lease)
+	}
+	return nil
+}
+
+// r4LeaseLines counts the lines duty.Exclusive wrote for lease in output, a process's log: passes
+// that ran, passes the process's shutdown cut short, and skipped ticks, whether another session
+// held the lease or the period was served.
+func r4LeaseLines(output, lease string) string {
+	counts := map[string]int{}
+	for line := range strings.SplitSeq(output, "\n") {
+		if fields := parseSlogTextLine(strings.TrimSpace(line)); fields["lease"] == lease {
+			counts[fields["msg"]]++
+		}
+	}
+	return fmt.Sprintf("%s passes ran=%d cut_short=%d skipped=%d", lease,
+		counts["dispatch duty: leased pass ran"],
+		counts["dispatch duty: leased pass cut short by shutdown; its period is left unserved"],
+		counts["dispatch duty: leased pass skipped"])
+}
+
+// r4HoldLeaseAfterPass waits until output, the log of the process restartForPass launched for a
+// pass of lease, records that pass's end, requires it to record that one pass alone (r4OnePassIn),
+// and takes the lease back on conn, the stack's lease holder. The take waits on the pass's own
+// hold until the pass gives it up, and Postgres grants a waiting take ahead of any later tick's
+// try. Every step ends by bound, counted from the call; the log is read every poll; a step that
+// does not end fails naming what it waited for.
+func r4HoldLeaseAfterPass(conn *pgx.Conn, output func() string, lease string, bound, poll time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	for r4LeasedPassesIn(output(), lease) == 0 {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("no pass of the %s lease ended in the launched process within %s: %s", lease, bound, r4LeaseLines(output(), lease))
+		case <-time.After(poll):
+		}
+	}
+	if err := r4OnePassIn(output(), lease); err != nil {
+		return fmt.Errorf("%w: %s", err, r4LeaseLines(output(), lease))
+	}
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, int32(r4LeaseNamespace), lease); err != nil {
+		return fmt.Errorf("take the %s lease back after its pass within %s: %w", lease, bound, err)
+	}
+	return nil
+}
+
 // storeOf is the stack's database as the store package opens it. W's database is made empty and
 // migrated by W itself, so a store is opened on it here rather than cloned from the head template.
 func (s *r4PreparedStack) storeOf(t *testing.T) *store.Store {
@@ -1324,4 +1426,77 @@ func r4PreparedDeliveryReadPath(t *testing.T, path string) string {
 	}
 	target.RawQuery = query.Encode()
 	return target.String()
+}
+
+// TestR4HoldLeaseAfterPassTakesTheLeaseBackAfterItsOnePass holds the hand-back of a loop's lease
+// around a restart's pass at start (r4GiveLeaseBack before it, r4HoldLeaseAfterPass after it) to
+// failing by name: a give-back of a lease the holder does not hold fails, and so does a take-back
+// past its bound where the log records only a skipped tick, where it records two passes, and where
+// another session never gives the lease up. A log with one pass and a free lease ends with the
+// holder holding the lease, so another session's try is refused, until the holder gives it back.
+func TestR4HoldLeaseAfterPassTakesTheLeaseBackAfterItsOnePass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	const lease = "architecture-import"
+	const bound, poll = 300 * time.Millisecond, 50 * time.Millisecond
+	logOf := func(messages ...string) func() string {
+		var log strings.Builder
+		for _, msg := range messages {
+			fmt.Fprintf(&log, "time=2026-12-20T08:09:33.317Z level=INFO msg=%q lease=%s\n", msg, lease)
+		}
+		return log.String
+	}
+	const ran, skipped = "dispatch duty: leased pass ran", "dispatch duty: leased pass skipped"
+
+	err := r4GiveLeaseBack(ctx, connect(), lease)
+	if err == nil || !strings.Contains(err.Error(), "give the architecture-import lease back: the stack's lease holder does not hold it") {
+		t.Errorf("giving back a lease the holder does not hold must fail naming it, got %v", err)
+	}
+	t.Logf("a lease the holder does not hold: %v", err)
+	for name, c := range map[string]struct {
+		log  func() string
+		want string
+	}{
+		"a skipped tick alone": {logOf(skipped), "no pass of the architecture-import lease ended in the launched process within 300ms: architecture-import passes ran=0 cut_short=0 skipped=1"},
+		"two passes":           {logOf(ran, ran), "the process logged 2 architecture-import passes in the window, want exactly one: architecture-import passes ran=2"},
+	} {
+		err := r4HoldLeaseAfterPass(connect(), c.log, lease, bound, poll)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the take-back must fail naming %q, got %v", name, c.want, err)
+		}
+		t.Logf("%s: %v", name, err)
+	}
+	other := connect()
+	if _, err := other.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, int32(r4LeaseNamespace), lease); err != nil {
+		t.Fatalf("hold the lease in another session: %v", err)
+	}
+	err = r4HoldLeaseAfterPass(connect(), logOf(skipped, ran), lease, bound, poll)
+	if err == nil || !strings.Contains(err.Error(), "take the architecture-import lease back after its pass within 300ms") {
+		t.Errorf("a lease another session never gives up must fail the take-back naming it, got %v", err)
+	}
+	t.Logf("a lease another session never gives up: %v", err)
+	if err := r4GiveLeaseBack(ctx, other, lease); err != nil {
+		t.Fatal(err)
+	}
+	holder := connect()
+	if err := r4HoldLeaseAfterPass(holder, logOf(skipped, ran), lease, bound, poll); err != nil {
+		t.Fatalf("one pass and a free lease must end the take-back with the lease held, got %v", err)
+	}
+	var took bool
+	if err := other.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, int32(r4LeaseNamespace), lease).Scan(&took); err != nil || took {
+		t.Errorf("another session took the lease the holder took back: took=%t %v", took, err)
+	}
+	if err := r4GiveLeaseBack(ctx, holder, lease); err != nil {
+		t.Errorf("the holder must give back the lease it took back: %v", err)
+	}
 }

@@ -290,10 +290,31 @@ func r4PreparedGraphQLErrorBody(message string) []byte {
 	return body
 }
 
+// r4PreparedDeliveryLease is the lease a delivery reconcile pass runs under (delivery's
+// deliveryReconcileLease).
+const r4PreparedDeliveryLease = "delivery-reconcile"
+
 // r4PreparedStartDeliveryStack starts a process whose delivery reconcile reads the stand-in every
-// interval and once at start. A case that counts one pass's reads gives an interval no case
-// outlasts, and restarts the process for each pass.
+// interval and once at start, on the loop's own schedule: the stack leaves the reconcile's lease
+// free (r4PreparedStackOptions.Background).
 func r4PreparedStartDeliveryStack(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string) *r4PreparedStack {
+	t.Helper()
+	return r4PreparedStartDeliveryStackDriving(t, h, role, gh, label, interval, []string{r4PreparedDeliveryLease})
+}
+
+// r4PreparedStartHeldDeliveryStack is r4PreparedStartDeliveryStack whose stack holds the delivery
+// reconcile's lease (holdIdleDuties), since the loop ticks first at any moment within one interval
+// of its process's start (duty.RunJittered). A case that counts one pass's reads gives an interval
+// no case outlasts, and restarts the process for each pass (r4PreparedRestartReconcile), giving the
+// lease to that pass alone.
+func r4PreparedStartHeldDeliveryStack(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string) *r4PreparedStack {
+	t.Helper()
+	return r4PreparedStartDeliveryStackDriving(t, h, role, gh, label, interval, nil)
+}
+
+// r4PreparedStartDeliveryStackDriving is r4PreparedStartDeliveryStack whose case drives the idle
+// duties background names (r4PreparedStackOptions.Background).
+func r4PreparedStartDeliveryStackDriving(t *testing.T, h *identifierRefusalsHarness, role r4PreparedRole, gh *r4PreparedReconcileGitHub, label, interval string, background []string) *r4PreparedStack {
 	t.Helper()
 	gh.mark(identifierReadHarnessClock())
 	stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
@@ -306,7 +327,7 @@ func r4PreparedStartDeliveryStack(t *testing.T, h *identifierRefusalsHarness, ro
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
 		},
 		Label:      label,
-		Background: []string{"delivery-reconcile"},
+		Background: background,
 	})
 	if _, err := stack.Pool.Exec(context.Background(), `
 		insert into delivery_settings (
@@ -333,25 +354,40 @@ func r4PreparedReadDeliveryFreshness(t *testing.T, s *r4PreparedStack) (lastReco
 }
 
 // r4PreparedRestartReconcile restarts the process so its delivery reconcile runs its at-start pass
-// again, and answers that pass's record. That pass records its lease period served, and a restarted
-// process's at-start pass skips a served period without reading GitHub, so the served period is
-// forgotten first.
+// again, and answers that pass's record once the stack holds the reconcile's lease again after it
+// (takeLeaseBack). That pass records its lease period served, and a restarted process's at-start
+// pass skips a served period without reading GitHub, so the served period is forgotten first.
 func r4PreparedRestartReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) *identifierPassRecord {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
-	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedPassScopes)
+	pass := r4PreparedLaunchReconcile(t, s, gh, r4PreparedPassScopes)
+	s.takeLeaseBack(t, r4PreparedDeliveryLease)
+	return pass
 }
 
 // r4PreparedRestartReconcileWindowed is r4PreparedRestartReconcile with the pass's R4 window opened
-// once the served period is forgotten, for the case to close once it has waited for the pass. The
-// pass observes its runs backfills, whose windows and throughs its window's calls and rows print
-// (identifierEffectContext.bindPassCall, bindPassRow), and is read once its process exits
-// (r4PreparedForgetReconcile, or the stack's stop).
+// once the served period is forgotten, for the case to close once it has waited for the pass
+// (r4PreparedEndReconcileWindow). The pass observes its runs backfills, whose windows and throughs
+// its window's calls and rows print (identifierEffectContext.bindPassCall, bindPassRow), and is
+// read once its process exits (r4PreparedForgetReconcile, or the stack's stop).
 func r4PreparedRestartReconcileWindowed(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub) (*identifierPassRecord, *identifierR4Window) {
 	t.Helper()
 	r4PreparedForgetReconcile(t, s)
 	window := beginR4Window(t, s.Pool, s.Role+" delivery reconcile pass")
 	return r4PreparedLaunchReconcile(t, s, gh, r4PreparedBackfillPassScopes), window
+}
+
+// r4PreparedEndReconcileWindow closes window, the R4 window of the pass
+// r4PreparedRestartReconcileWindowed launched, once the stack holds the reconcile's lease again
+// after that pass (takeLeaseBack), a pass the process's shutdown cut short included, and logs the
+// process that ran the pass, named pass, and its window (r4PreparedLogCausePass). It answers the
+// window's delta.
+func r4PreparedEndReconcileWindow(t *testing.T, s *r4PreparedStack, window *identifierR4Window, pass string) *identifierRequestEffectDelta {
+	t.Helper()
+	s.takeLeaseBack(t, r4PreparedDeliveryLease)
+	delta := window.end(t)
+	r4PreparedLogCausePass(t, s, githubreads.DeliveryReconcile, pass, "", delta.Window)
+	return delta
 }
 
 // r4PreparedForgetReconcile stops s's process and forgets the delivery reconcile's served period.
@@ -370,16 +406,16 @@ func r4PreparedForgetReconcile(t *testing.T, s *r4PreparedStack) {
 			record.settle()
 		}
 	}
-	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like 'delivery-reconcile%'`); err != nil {
-		t.Fatalf("%s forget the served delivery-reconcile period: %v", s.Role, err)
-	}
+	s.forgetServedPeriod(t, r4PreparedDeliveryLease)
 }
 
 // r4PreparedLaunchReconcile starts s's process, whose at-start pass the answered record follows,
-// its steps named as scopes names them.
+// its steps named as scopes names them, and gives that pass the reconcile's lease, which s holds
+// (r4PreparedStartHeldDeliveryStack), its stopped process having exited (r4PreparedForgetReconcile).
 func r4PreparedLaunchReconcile(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, scopes identifierPassScopes) *identifierPassRecord {
 	t.Helper()
 	pass := identifierReconcilePassStart(t, s.identifierRoleStack, scopes, gh)
+	s.giveLeaseBack(t, r4PreparedDeliveryLease)
 	s.launch(t)
 	pass.launched(s.identifierRoleStack)
 	return pass
@@ -651,7 +687,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 	collect := func(role r4PreparedRole, variants []r4PreparedContributorVariant) (*r4Observation, map[string]r4PreparedContributorPass) {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
+		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
 		prior := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
@@ -664,7 +700,7 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 			pass, window := r4PreparedRestartReconcileWindowed(t, stack, gh)
 			lastError, cause := r4PreparedAwaitFailedPass(t, stack, marker)
 			prefix := v.name + "|"
-			r4ObserveWindow(obs, prefix+"pass", window.end(t))
+			r4ObserveWindow(obs, prefix+"pass", r4PreparedEndReconcileWindow(t, stack, window, prefix+"pass"))
 			identifierObservePass(t, obs, prefix, pass)
 			identifierObservePassWindow(t, obs, "window:"+prefix+"pass", pass, map[string]*identifierPassRecord{"": prior})
 			prior = pass
@@ -1056,13 +1092,13 @@ func r4PreparedLastErrorSubs(label string) []r4PreparedLastErrorSub {
 	return nil
 }
 
-// r4PreparedReconcilePass runs the one delivery reconcile pass a fresh process of s runs at start
-// and waits for its attempt, which the pass records after its every other write (githubreads.Finish
-// is deferred in the pass, delivery/reconcile.go). whileUp reads what the process serves; the
-// process is then stopped, so its output holds every line the pass logged, and it is answered with
-// the attempt's time, the pass's record and the rows of its R4 window, from the forgotten period to
-// the attempt.
-func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, after time.Time, whileUp func()) (time.Time, *dispatchProcess, *identifierPassRecord, *identifierRequestEffectDelta) {
+// r4PreparedReconcilePass runs the one delivery reconcile pass a fresh process of s runs at start,
+// named name, and waits for its attempt, which the pass records after its every other write
+// (githubreads.Finish is deferred in the pass, delivery/reconcile.go). whileUp reads what the
+// process serves; the process is then stopped, so its output holds every line the pass logged, and
+// it is answered with the attempt's time, the pass's record and the rows of its R4 window, from the
+// forgotten period to the attempt and the pass's end (r4PreparedEndReconcileWindow).
+func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedReconcileGitHub, name string, after time.Time, whileUp func()) (time.Time, *dispatchProcess, *identifierPassRecord, *identifierRequestEffectDelta) {
 	t.Helper()
 	pass, window := r4PreparedRestartReconcileWindowed(t, s, gh)
 	var at time.Time
@@ -1074,7 +1110,7 @@ func r4PreparedReconcilePass(t *testing.T, s *r4PreparedStack, gh *r4PreparedRec
 		at = *recorded
 		return fmt.Sprintf("at=%s after=%s", at.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano)), at.After(after)
 	})
-	effects := window.end(t)
+	effects := r4PreparedEndReconcileWindow(t, s, window, name)
 	if whileUp != nil {
 		whileUp()
 	}
@@ -1106,7 +1142,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		expected[role.Name] = map[string]string{}
 		refused[role.Name] = map[string]bool{}
 		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
+		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
 		prior := map[string]*identifierPassRecord{"": r4PreparedRestartReconcile(t, stack, gh)}
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
@@ -1122,7 +1158,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			}
 			var calibration *identifierPassRecord
 			var calibrationEffects *identifierRequestEffectDelta
-			previous, _, calibration, calibrationEffects = r4PreparedReconcilePass(t, stack, gh, previous, nil)
+			previous, _, calibration, calibrationEffects = r4PreparedReconcilePass(t, stack, gh, prefix+"calibration pass", previous, nil)
 			r4ObserveWindow(obs, prefix+"calibration pass", calibrationEffects)
 			identifierObservePassWindow(t, obs, "window:"+prefix+"calibration pass", calibration, prior)
 			_, calibrated := r4PreparedReadDeliveryFreshness(t, stack)
@@ -1161,7 +1197,7 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			watch := r4PreparedWatchFreshnessOnly(t, stack)
 			var stored, cause, health string
 			var reconciledAt *time.Time
-			at, process, pass, passEffects := r4PreparedReconcilePass(t, stack, gh, previous, func() {
+			at, process, pass, passEffects := r4PreparedReconcilePass(t, stack, gh, prefix+"pass", previous, func() {
 				r4PreparedPoll(t, role.Name+" /healthz serving the pass's cause", r4PreparedWait, func() (string, bool) {
 					_, succeeded, recorded, _ := r4PreparedReadDeliveryCause(t, stack)
 					entry, ok := stack.Process.readHealthz(t, context.Background()).reads[string(githubreads.DeliveryReconcile)]
@@ -1326,7 +1362,7 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		gh.clearOverrides()
 		// Each pass runs alone in a restarted process, so the pass that wrote the prior last_error
 		// is known (identifierPassRecord).
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "sql-fail", "1h")
+		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "sql-fail", "1h")
 		defer stack.stop(t)
 		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
@@ -1337,7 +1373,7 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		identifierObservePass(t, obs, "", priorPass)
 		identifierObservePassWindow(t, obs, "window:prior pass", priorPass, map[string]*identifierPassRecord{"": clean})
 		prior := r4PreparedAwaitLastErrorContaining(t, stack, priorMarker)
-		r4ObserveWindow(obs, "prior pass", priorWindow.end(t))
+		r4ObserveWindow(obs, "prior pass", r4PreparedEndReconcileWindow(t, stack, priorWindow, "prior pass"))
 
 		if _, err := stack.Pool.Exec(context.Background(), `
 			create or replace function r4p10_refuse_marker() returns trigger language plpgsql as $$
@@ -1359,7 +1395,7 @@ func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
 		failingPass, failingWindow := r4PreparedRestartReconcileWindowed(t, stack, gh)
 		identifierObservePassWindow(t, obs, "window:failing pass", failingPass, map[string]*identifierPassRecord{"": priorPass})
 		_, rejected := r4PreparedAwaitLastErrorOrReject(t, stack, "R4P10SQLFAIL", 0)
-		r4ObserveWindow(obs, "failing pass", failingWindow.end(t))
+		r4ObserveWindow(obs, "failing pass", r4PreparedEndReconcileWindow(t, stack, failingWindow, "failing pass"))
 		identifierObservePass(t, obs, "failing|", failingPass)
 		_, _, cause, _ := r4PreparedReadDeliveryCause(t, stack)
 		r4PreparedObserveRow(obs, "failing|github_read_attempts", "read=delivery_reconcile", map[string]any{"cause": cause})

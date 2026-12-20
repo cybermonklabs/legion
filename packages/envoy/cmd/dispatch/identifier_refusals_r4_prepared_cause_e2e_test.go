@@ -176,7 +176,7 @@ func r4PreparedObserveCauseLog(obs *r4Observation, prefix string, process *dispa
 // cireconcile's and redeliver's own constants).
 var r4PreparedCauseLease = map[githubreads.Read]string{
 	githubreads.WebhookRedelivery:  "webhook-redelivery",
-	githubreads.DeliveryReconcile:  "delivery-reconcile",
+	githubreads.DeliveryReconcile:  r4PreparedDeliveryLease,
 	githubreads.ArchitectureImport: "architecture-import",
 	githubreads.CIReconcile:        "ci-reconcile",
 }
@@ -190,34 +190,77 @@ var r4PreparedCauseAtStart = map[githubreads.Read]string{
 }
 
 // r4PreparedCauseRestart adds to obs, under prefix, the lines family's loop wrote in the stack's
-// process, and starts the process again so the loop runs one pass as it starts and none after it
-// within the case (r4PreparedCauseEnv's hour-long intervals). A pass records its lease period
-// served, and a pass at start skips a served period without reading GitHub, so the served period
-// is forgotten first. It answers the pass's R4 window, opened once the period is forgotten, for the
-// case to close once it has waited for the pass.
+// process, and starts the process again so the loop runs one pass as it starts. A pass records its
+// lease period served, and a pass at start skips a served period without reading GitHub, so the
+// served period is forgotten first. The stack holds the loop's lease meanwhile (holdIdleDuties), so
+// no tick of the stopped process serves that period again, and gives it to the launched process
+// only once the stopped one has exited (restartForPass). It answers the pass's R4 window, opened
+// once the period is forgotten, for the case to close once the stack holds the lease again
+// (takeLeaseBack).
 func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack, family githubreads.Read) *identifierR4Window {
 	t.Helper()
 	r4PreparedObserveCauseLog(obs, prefix, stack.Process, family)
-	if _, err := stack.Pool.Exec(context.Background(), `delete from duty_passes where lease like $1`, r4PreparedCauseLease[family]+"%"); err != nil {
-		t.Fatalf("%s forget the served %s period: %v", stack.Role, family, err)
-	}
+	stack.forgetServedPeriod(t, r4PreparedCauseLease[family])
 	var env map[string]string
 	if setting := r4PreparedCauseAtStart[family]; setting != "" {
 		env = map[string]string{setting: "1"}
 	}
 	window := beginR4Window(t, stack.Pool, stack.Role+" "+string(family)+" pass")
-	stack.restart(t, env)
+	stack.restartForPass(t, r4PreparedCauseLease[family], env)
 	return window
 }
 
 // r4PreparedAwaitCauseLine waits until the stack's process has written family's line holding
 // mode's token: a pass logs it before it records its attempt, and the line reaches the harness
-// through the process's pipe.
+// through the process's pipe. The reading names the process and its loop's lease lines.
 func r4PreparedAwaitCauseLine(t *testing.T, stack *r4PreparedStack, family githubreads.Read, mode r4PreparedCauseBodyMode) {
 	t.Helper()
 	r4PreparedPoll(t, fmt.Sprintf("%s %s line of mode %s", stack.Role, family, mode), r4PreparedWait, func() (string, bool) {
-		return "no line", r4PreparedLogCount(stack, "level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode]) > 0
+		reading := fmt.Sprintf("no line in pid %d (%s)", stack.Process.Cmd.Process.Pid, r4LeaseLines(stack.Process.Output.String(), r4PreparedCauseLease[family]))
+		return reading, r4PreparedLogCount(stack, "level=", r4PreparedCauseLogMessage[family], r4PreparedCauseLogToken[mode]) > 0
 	})
+}
+
+// r4PreparedCausePassIn is the evidence that output, the whole log of the process a restart
+// launched for family's pass, is the log of the process launched inside window, the pass's R4
+// window: its registration, and, where token is set, its first line of family's pass holding token
+// both fall in the window. It fails naming what falls outside.
+func r4PreparedCausePassIn(output string, family githubreads.Read, token string, window identifierTimeWindow) (string, error) {
+	start := window.Start.Truncate(time.Millisecond)
+	in := func(at time.Time) bool { return !at.IsZero() && !at.Before(start) && !at.After(window.End) }
+	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
+	span := stamp(window.Start) + ".." + stamp(window.End)
+	process := identifierStackProcessOf(output)
+	if process.Instance == "" || !in(process.Registered) {
+		return "", fmt.Errorf("the process (instance %q) registered at %s, outside the pass's window %s", process.Instance, stamp(process.Registered), span)
+	}
+	evidence := fmt.Sprintf("instance=%s registered=%s window=%s %s", process.Instance, stamp(process.Registered), span, r4LeaseLines(output, r4PreparedCauseLease[family]))
+	if token == "" {
+		return evidence, nil
+	}
+	for line := range strings.Lines(output) {
+		if !holdsAll(line, "level=", r4PreparedCauseLogMessage[family], token) {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, parseSlogTextLine(line)["time"])
+		if !in(at) {
+			return "", fmt.Errorf("the process (instance %s) wrote its %s line at %s, outside the pass's window %s", process.Instance, family, stamp(at), span)
+		}
+		return evidence + " line_at=" + stamp(at), nil
+	}
+	return "", fmt.Errorf("the process (instance %s) wrote no %s line holding the pass's token", process.Instance, family)
+}
+
+// r4PreparedLogCausePass logs which process ran family's pass and the window it ran in
+// (r4PreparedCausePassIn), and fails where its log is not that window's.
+func r4PreparedLogCausePass(t *testing.T, s *r4PreparedStack, family githubreads.Read, pass, token string, window identifierTimeWindow) {
+	t.Helper()
+	evidence, err := r4PreparedCausePassIn(s.Process.Output.String(), family, token, window)
+	if err != nil {
+		t.Errorf("%s %s %s pass (pid %d): %v", s.Role, family, pass, s.Process.Cmd.Process.Pid, err)
+		return
+	}
+	t.Logf("cause-pass: role=%s case=%s family=%s pass=%s pid=%d %s", s.Role, t.Name(), family, pass, s.Process.Cmd.Process.Pid, evidence)
 }
 
 type r4PreparedCauseGitHub struct {
@@ -426,10 +469,11 @@ func r4PreparedSeedWarningCIHead(t *testing.T, s *r4PreparedStack) {
 	}
 }
 
-// r4PreparedCauseEnv gives family's loop an interval no case outlasts, so the pass a restart runs
-// at start (r4PreparedCauseRestart) is the process's one pass and each line the loop writes is that
-// pass's. The architecture importer's first tick comes more than 0.9 of its five minutes after its
-// process starts (architecture.Run), which no process of a case outlasts.
+// r4PreparedCauseEnv gives family's loop an interval no case outlasts. The architecture importer,
+// whose five minutes no setting changes, and the delivery reconcile still tick first at any moment
+// within one interval of their process's start (duty.RunJittered), so the stack holds the loop's
+// lease in every process (holdIdleDuties) but for the pass a restart runs at start
+// (r4PreparedCauseRestart), which is then the loop's one pass in the case.
 func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string {
 	t.Helper()
 	env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
@@ -605,16 +649,16 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		}
 		gh.setMode(runModes[0])
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
-			GitHubURL:  gh.server.URL,
-			Env:        r4PreparedCauseEnv(t, family),
-			Label:      string(family) + "-" + branch,
-			NoNATS:     family == githubreads.WebhookRedelivery,
-			Background: []string{r4PreparedCauseLease[family]},
+			GitHubURL: gh.server.URL,
+			Env:       r4PreparedCauseEnv(t, family),
+			Label:     string(family) + "-" + branch,
+			NoNATS:    family == githubreads.WebhookRedelivery,
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
 		// Each mode's pass runs in a process of its own, started once the mode is set, and that
-		// process's lines are taken as the next one starts. The process that boots runs no pass.
+		// process's lines are taken as the next one starts. The process that boots runs no pass:
+		// the stack holds the loop's lease but for the pass each restart gives it to.
 		outgoing := string(runModes[0]) + "|boot|"
 		var observeCursor func(string)
 		var window *identifierR4Window
@@ -637,7 +681,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			dbCause, healthCause, raw, at := r4PreparedAwaitCause(t, stack, gh, family, prevAt)
 			prevAt = at
 			r4PreparedAwaitCauseLine(t, stack, family, mode)
-			r4ObserveWindow(obs, prefix+"pass", window.end(t))
+			stack.takeLeaseBack(t, r4PreparedCauseLease[family])
+			delta := window.end(t)
+			r4PreparedLogCausePass(t, stack, family, string(mode), r4PreparedCauseLogToken[mode], delta.Window)
+			r4ObserveWindow(obs, prefix+"pass", delta)
 			stored := r4PreparedCauseLastError(t, stack, family)
 			if stored != nil && (prior == nil || *stored != *prior) {
 				written[mode] = true
@@ -817,11 +864,12 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 	run := func(role r4PreparedRole) (*r4Observation, outcome) {
 		obs := r4PreparedNewObservation(role.Name)
 		gh.clearOverrides()
-		stack := r4PreparedStartDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
+		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
 		defer stack.stop(t)
 		// The pass the case drives is the third process's, and its lines are the case's: the
-		// first process's pass at start can run before r4PreparedStartDeliveryStack stores the
-		// settings or after, and the second's reads from the progress that pass left.
+		// first process's pass at start runs only where it takes the reconcile's lease before the
+		// stack does, before r4PreparedStartDeliveryStackDriving stores the settings or after, and
+		// the second's reads from the progress that pass left.
 		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
@@ -868,7 +916,7 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 			})
 			r4PreparedObserveDeliveryPassLog(t, obs, "", stack)
 		}
-		r4ObserveWindow(obs, "pass", window.end(t))
+		r4ObserveWindow(obs, "pass", r4PreparedEndReconcileWindow(t, stack, window, kind))
 		identifierObservePassWindow(t, obs, "window:pass", pass, map[string]*identifierPassRecord{"": clean})
 		_, got.lastError = r4PreparedReadDeliveryFreshness(t, stack)
 		_, _, got.cause, _ = r4PreparedReadDeliveryCause(t, stack)
@@ -964,13 +1012,14 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		gh.setMode(r4PreparedCauseShortLoneCR)
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
 			GitHubURL: gh.server.URL, Env: r4PreparedCauseEnv(t, family), Label: string(family) + "-shutdown",
-			NoNATS: family == githubreads.WebhookRedelivery, Background: []string{r4PreparedCauseLease[family]},
+			NoNATS: family == githubreads.WebhookRedelivery,
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
-		// The process that boots runs no pass. The failed pass before the cut one, where the case
-		// runs one, and the cut pass each run at the start of a process of their own, and each
-		// process's lines are taken as the next one starts.
+		// The process that boots runs no pass: the stack holds the loop's lease but for the pass
+		// each restart gives it to. The failed pass before the cut one, where the case runs one,
+		// and the cut pass each run at the start of a process of their own, and each process's
+		// lines are taken as the next one starts.
 		outgoing := "boot|"
 		var observeCursor func(string)
 		var failedWindow *identifierR4Window
@@ -987,7 +1036,10 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		if outgoing == "failed|" {
 			r4PreparedAwaitCause(t, stack, gh, family, time.Time{})
 			r4PreparedAwaitCauseLine(t, stack, family, r4PreparedCauseShortLoneCR)
-			r4ObserveWindow(obs, "failed pass", failedWindow.end(t))
+			stack.takeLeaseBack(t, r4PreparedCauseLease[family])
+			delta := failedWindow.end(t)
+			r4PreparedLogCausePass(t, stack, family, "failed", r4PreparedCauseLogToken[r4PreparedCauseShortLoneCR], delta.Window)
+			r4ObserveWindow(obs, "failed pass", delta)
 		}
 		gh.setBlock(r4PreparedCauseReadPaths[family])
 		cutWindow := r4PreparedCauseRestart(t, obs, outgoing, stack, family)
@@ -1003,7 +1055,9 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		r4PreparedObserveCauseLog(obs, "cut|", stack.Process, family)
 		stack.Process.Terminate(t)
 		stack.Process.WaitExit(t, "stop "+role.Name+" during its "+string(family)+" read")
-		r4ObserveWindow(obs, "cut pass", cutWindow.end(t))
+		cutDelta := cutWindow.end(t)
+		r4PreparedLogCausePass(t, stack, family, "cut", "", cutDelta.Window)
+		r4ObserveWindow(obs, "cut pass", cutDelta)
 		at, succeeded, cause, found := r4PreparedReadCause(t, stack, string(family))
 		if found != beforeFound || !at.Equal(beforeAt) || succeeded != beforeSucceeded || cause != beforeCause {
 			t.Errorf("%s cause/%s/shutdown: a pass this process's shutdown cut short recorded an attempt (found %t -> %t, at %s -> %s, succeeded %t -> %t)",
@@ -1054,8 +1108,9 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 }
 
 // r4PreparedSeedRedeliveryCursor writes the native redelivery cursor and starts the process again
-// with NATS, whose sweep runs at start. It answers the read of the cursor the case makes after each
-// pass, and the R4 window of that first sweep, opened before the restart.
+// with NATS, whose sweep runs at start under the lease the stack gives it (restartForPass). It
+// answers the read of the cursor the case makes after each pass, and the R4 window of that first
+// sweep, opened before the restart.
 func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4PreparedStack, at time.Time) (func(string), *identifierR4Window) {
 	t.Helper()
 	if !stack.noNATS {
@@ -1094,7 +1149,7 @@ func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4P
 	stack.noNATS = false
 	stack.releaseNoNATS()
 	window := beginR4Window(t, stack.Pool, stack.Role+" redelivery sweep")
-	stack.restart(t, nil)
+	stack.restartForPass(t, r4PreparedCauseLease[githubreads.WebhookRedelivery], nil)
 	return observe, window
 }
 
@@ -1569,5 +1624,49 @@ func TestPreparedSafetyCopiesHoldTheNextWindowsImageToEachSidesReconstruction(t 
 		if result := compare(observe("B", bStored, images[0]), observe("H", hStored, images[1]), next); !r4PreparedDiffersAt(result, image) {
 			t.Errorf("%s: no difference at %s: %v", name, image, result.Differences)
 		}
+	}
+}
+
+// TestPreparedCausePassInHoldsThePassToTheProcessItsWindowLaunched holds the evidence of a cause
+// case's pass (r4PreparedCausePassIn) to the process a restart launched inside the pass's window: a
+// log whose process registered and wrote its mode's line in the window passes, the line before the
+// registration included, as a pass at start writes it; a log whose process registered before the
+// window, one with no line holding the token, and one whose line falls past the window's close
+// each fail naming it; a cut pass, which writes no line, is held to its registration alone.
+func TestPreparedCausePassInHoldsThePassToTheProcessItsWindowLaunched(t *testing.T) {
+	t.Parallel()
+	open := time.Date(2026, 12, 20, 8, 9, 32, 0, time.UTC)
+	window := identifierTimeWindow{Start: open, End: open.Add(5 * time.Second)}
+	at := func(offset time.Duration) string { return open.Add(offset).Format("2006-01-02T15:04:05.000Z07:00") }
+	registered := func(offset time.Duration) string {
+		return "time=" + at(offset) + ` level=INFO msg="dispatch: registered this server process" instance=0195d1a0-3242-7000-8000-00000000c0de` + "\n"
+	}
+	failed := func(offset time.Duration) string {
+		return "time=" + at(offset) + ` level=WARN msg="dispatch architecture: sync failed" project=R4ARCH repo=acme/r4arch error="GET http://127.0.0.1:1/repos/acme/r4arch/installation: status 503: R4P09CAUSEA\rR4P09CAUSEB"` + "\n"
+	}
+	ran := "time=" + at(1500*time.Millisecond) + ` level=INFO msg="dispatch duty: leased pass ran" lease=architecture-import` + "\n"
+	token := r4PreparedCauseLogToken[r4PreparedCauseShortLoneCR]
+
+	evidence, err := r4PreparedCausePassIn(failed(time.Second)+ran+registered(2*time.Second), githubreads.ArchitectureImport, token, window)
+	if err != nil || !strings.Contains(evidence, "instance=0195d1a0-3242-7000-8000-00000000c0de") || !strings.Contains(evidence, "line_at="+open.Add(time.Second).Format(time.RFC3339Nano)) ||
+		!strings.Contains(evidence, "architecture-import passes ran=1 cut_short=0 skipped=0") {
+		t.Errorf("a pass of the process the window launched must pass naming its instance, line and lease lines, got %q (%v)", evidence, err)
+	}
+	if evidence, err := r4PreparedCausePassIn(registered(2*time.Second), githubreads.ArchitectureImport, "", window); err != nil || strings.Contains(evidence, "line_at=") {
+		t.Errorf("a cut pass must be held to its process's registration alone, got %q (%v)", evidence, err)
+	}
+	for name, c := range map[string]struct {
+		output string
+		want   string
+	}{
+		"registered before the window": {registered(-time.Second) + failed(time.Second), "registered at 2026-12-20T08:09:31Z, outside the pass's window"},
+		"no line holding the token":    {registered(2*time.Second) + ran, "wrote no architecture_import line holding the pass's token"},
+		"a line past the window":       {registered(2*time.Second) + failed(6*time.Second), "wrote its architecture_import line at 2026-12-20T08:09:38Z, outside the pass's window"},
+	} {
+		_, err := r4PreparedCausePassIn(c.output, githubreads.ArchitectureImport, token, window)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the reading must fail naming %q, got %v", name, c.want, err)
+		}
+		t.Logf("%s: %v", name, err)
 	}
 }

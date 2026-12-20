@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -581,9 +582,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name, Listener: true}
 		if name == "leased-loop" {
 			// The leased loop's pass at start is turned on only where the case restarts the
-			// process, once the sources are stored, so that pass is the loop's one pass.
+			// process, once the sources are stored, and the stack holds the importer's lease but
+			// for that pass, so that pass is the loop's one pass.
 			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1"}
-			opts.Background = []string{"architecture-import"}
 		}
 		s := r4PreparedStart(t, h, role, opts)
 		defer s.stop(t)
@@ -705,8 +706,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			}
 		case "leased-loop":
 			r4PreparedObserveArchLog(obs, s)
+			s.forgetServedPeriod(t, r4PreparedCauseLease[githubreads.ArchitectureImport])
 			window := beginR4Window(t, s.Pool, role.Name+" leased import")
-			s.restart(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"})
+			s.restartForPass(t, r4PreparedCauseLease[githubreads.ArchitectureImport], map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"})
 			// The loop logs a failed sync before its pass records the attempt (architecture's
 			// syncAllLeased), and the line reaches the harness through the process's pipe.
 			r4PreparedPoll(t, role.Name+" leased import's failed attempt and its line", r4PreparedWait, func() (string, bool) {
@@ -714,7 +716,10 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				logged := r4PreparedLogCount(s, `msg="dispatch architecture: sync failed"`)
 				return fmt.Sprintf("found=%t cause=%s lines=%d", found, r4PreparedShape(cause), logged), found && cause != "" && logged > 0
 			})
-			r4ObserveWindow(obs, "leased-import", window.end(t))
+			s.takeLeaseBack(t, r4PreparedCauseLease[githubreads.ArchitectureImport])
+			delta := window.end(t)
+			r4PreparedLogCausePass(t, s, githubreads.ArchitectureImport, name, "repo="+r4PreparedArchFailRepoA, delta.Window)
+			r4ObserveWindow(obs, "leased-import", delta)
 			at, succeeded, cause, _ := r4PreparedReadCause(t, s, "architecture_import")
 			r4PreparedObserveRow(obs, "github_read_attempts", "read=architecture_import", map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": succeeded, "cause": cause,
