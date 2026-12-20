@@ -124,6 +124,69 @@ func TestAnEntryGoesOnFromAnEarlierReleasesRow(t *testing.T) {
 	}
 }
 
+// Each start of a role raises its entry one above every entry the record holds for that role on
+// the issue (workflow's enter, record.RoleEntryRun), and the core owes the same number, so no two
+// runs of one role share an entry. The planner's report starts the implementer at entry 1, the
+// implementer's report starts the tester, and the tester's fail starts the implementer again: at
+// entry 2, on a run of its own, never at entry 1 a second time.
+func TestTwoStartsOfOneRoleInAnIssueRaiseTwoEntries(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	// implementerStart is the entry of the implementer's start the outbox holds, 0 for none. A start
+	// takes out the start the issue still owed (record.Store.EnqueueStart), so it is read after each
+	// apply that starts the implementer.
+	implementerStart := func() int64 {
+		t.Helper()
+		var entry int64
+		for _, start := range r.starts() {
+			if start.Role == claim.RoleImplementer {
+				entry = start.Entry
+			}
+		}
+		return entry
+	}
+	first := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)
+	if len(first) == 0 || first[0].Kind != workflow.EffectOweTask || first[0].Owe.Role != string(claim.RoleImplementer) {
+		t.Fatalf("the planner's report emitted %+v, want the implementer's owed start first", first)
+	}
+	firstStart := implementerStart()
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
+	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: first[0].Owe.Claim,
+		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: first[0].Owe.Entry, Commit: "c2",
+		Body: `{"head":"c2"}`, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
+	tested := workflowEffects(r.apply(implemented.Key, workflow.NewReport(0, implemented)).Effects)
+	if len(tested) == 0 || tested[0].Kind != workflow.EffectOweTask || tested[0].Owe.Role != string(claim.RoleTester) {
+		t.Fatalf("the implementer's report emitted %+v, want the tester's owed start first", tested)
+	}
+	failed := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c2:fail", Claim: tested[0].Owe.Claim,
+		Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: tested[0].Owe.Entry, Commit: "c2",
+		Verdict: workflow.VerdictFail, Summary: "two tests fail", Body: `{"head":"c2"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
+	back := workflowEffects(r.apply(failed.Key, workflow.NewReport(0, failed)).Effects)
+	if len(back) == 0 || back[0].Kind != workflow.EffectOweTask || back[0].Owe.Role != string(claim.RoleImplementer) {
+		t.Fatalf("the tester's fail emitted %+v, want the implementer's owed start again first", back)
+	}
+	secondStart := implementerStart()
+	if first[0].Owe.Entry != 1 || firstStart != 1 || back[0].Owe.Entry != 2 || secondStart != 2 {
+		t.Fatalf("the implementer's two starts were owed entries %d and %d and carry %d and %d, want entry 1, then 2",
+			first[0].Owe.Entry, back[0].Owe.Entry, firstStart, secondStart)
+	}
+	rows, err := r.pool.Query(t.Context(), `select entry from step_starts where issue = $1 and role = 'implementer' order by place, starts`, issueKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(runs, []int64{1, 2}) {
+		t.Fatalf("the implementer's runs hold entries %v, want one run at entry 1 and the next at entry 2", runs)
+	}
+	if n := r.count(`select count(*) from (select role, entry from step_starts where issue = $1 and entry > 0
+		group by role, entry having count(*) > 1) shared`, issueKey); n != 0 {
+		t.Fatalf("entries that two runs of one role share = %d, want none", n)
+	}
+}
+
 // Where the engine's start raises another entry than the one the core owes, the apply fails and
 // leaves nothing: no start, no run, no kept effect and the key unspent, so no wait names a run the
 // record does not hold.

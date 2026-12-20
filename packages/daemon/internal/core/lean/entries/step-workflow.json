@@ -7987,6 +7987,51 @@
       "name": "Workflow.RunsCurrentFindings.cx4_breaks",
       "module": "Cores.Workflow.RunsCurrentFindings",
       "test": "TestLean_RunsCurrentFindings_cx4_breaks"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.cycle_no_move",
+      "module": "Cores.Workflow.Witnesses.AgentInputCycle",
+      "test": "TestLean_AgentInputCycle_cycle_no_move"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.w_refused",
+      "module": "Cores.Workflow.Witnesses.AgentInputCycle",
+      "test": "TestLean_AgentInputCycle_w_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.control",
+      "module": "Cores.Workflow.Witnesses.AgentInputCycle",
+      "test": "TestLean_AgentInputCycle_control"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.attestSettled",
+      "module": "Cores.Workflow.Witnesses.CycleExcluded",
+      "test": "TestLean_AgentInputCycle_attestSettled"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.not_excluded",
+      "module": "Cores.Workflow.Witnesses.CycleExcluded",
+      "test": "TestLean_AgentInputCycle_not_excluded"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.attestingInput_fails",
+      "module": "Cores.Workflow.Witnesses.CycleExcluded",
+      "test": "TestLean_AgentInputCycle_attestingInput_fails"
+    },
+    {
+      "name": "Workflow.Witnesses.AgentInputCycle.close_fixed",
+      "module": "Cores.Workflow.Witnesses.CycleExcluded",
+      "test": "TestLean_AgentInputCycle_close_fixed"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Headless.refused",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Headless_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.Headless.stuck",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_Headless_stuck"
     }
   ],
   "faults": [
