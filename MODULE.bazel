@@ -357,6 +357,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "bazelisk_linux_amd64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk",
+)
+
+ci_tools_archive(
+    name = "bazelisk_linux_arm64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk-aarch64",
+)
+
+ci_tools_archive(
     name = "crane_linux_amd64",
     build_file_content = 'exports_files(["crane"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -486,6 +502,14 @@ go_module_proxy_repository(
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
     ],
+)
+
+# Registry and archive inputs for the nested Bazel downloader configuration test.
+downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
+
+downloader_registry(
+    name = "downloader_config_registry",
+    bazel_version = "//:.bazelversion",
 )
 
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
