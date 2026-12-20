@@ -118,7 +118,7 @@
 #   --runtime-class <name>          the pods' runtimeClassName (default gvisor).
 #   --cpu <quantity>                the container's CPU request (default 4).
 #   --cpu-limit <quantity>          its CPU limit (default 8).
-#   --memory <quantity>             its memory, request and limit (default 12Gi).
+#   --memory <quantity>             its memory, request and limit (default 8Gi).
 #   --deadline <seconds>            activeDeadlineSeconds of each Job and of its pod template
 #                                   (default 10800, over 600 and at most 43200).
 #   --queue-wait <seconds>          how long a Job may wait in the queue before it starts (default
@@ -135,7 +135,7 @@
 #
 # Fixed here: one container of the image, /bin/bash running the in-Job script; no service account
 # token; uid, gid and fsGroup 1000, no privilege escalation, every capability dropped and the
-# RuntimeDefault seccomp profile; an 18Gi emptyDir at /work, inside 20Gi of ephemeral storage;
+# RuntimeDefault seccomp profile; an 11Gi emptyDir at /work, inside 12Gi of ephemeral storage;
 # a new pod only after the cluster stops one (a pod condition DisruptionTarget, such as a Spot
 # reclaim on --node-selector's Spot class), at most 3 times, with podReplacementPolicy Failed; the
 # Job fails at once when the check container exits nonzero, so a check that fails by itself never
@@ -276,8 +276,8 @@ set -euo pipefail
 poll=30                   # how often the wait reads the Jobs' conditions
 margin=900                # past a Job's deadline, for its last status to reach the manager
 job_ttl=86400             # after it finishes; docs/kubernetes.md allows 86400
-work_volume=18Gi          # the emptyDir at /work: both checkouts, both builds, caches, records
-ephemeral_storage=20Gi    # the container's disk, which holds that volume
+work_volume=11Gi          # the emptyDir at /work: both checkouts, both builds, caches, records
+ephemeral_storage=12Gi    # the container's disk, which holds that volume
 prefix=structural-witness-
 run_label_key=structural-witness-run
 part_label_key=structural-witness-part
@@ -298,7 +298,7 @@ managed_by=""
 runtime_class=gvisor
 cpu=4
 cpu_limit=8
-memory=12Gi
+memory=8Gi
 deadline=10800
 queue_wait=10800
 shards_one=3
@@ -345,7 +345,7 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
   --runtime-class  the pods' runtimeClassName (default gvisor).
   --cpu            the container's CPU request (default 4).
   --cpu-limit      its CPU limit (default 8).
-  --memory         its memory, request and limit (default 12Gi).
+  --memory         its memory, request and limit (default 8Gi).
   --deadline       activeDeadlineSeconds of each Job and its pod, over 600 and at most 43200
                    (default 10800); each step's budget ends 600 seconds before it.
   --queue-wait     how long a Job may wait to start, at most 43200 (default 10800).
