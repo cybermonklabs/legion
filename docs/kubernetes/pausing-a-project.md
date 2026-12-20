@@ -108,8 +108,9 @@ These rules pass over a held pod:
   The release of a pod no claim owns also leaves a held pod alone while an update round is open over it.
   The daemon writes each of the three names to its hold records ([Idle release](idle-release.md#idle-release)).
   After the resume, the release of a pod no claim owns takes a held pod that nothing needs, with that rule's quiet period and its delivery and suspension checks, and starts none of its roles.
-  A Sandbox that keeps a volume the issue's next pod mounts keeps it, suspended, and the release reads no disk.
-  A pod-owned disk goes only after the launcher's all-heads read finds nothing on it that origin lacks (`workspace.ReadAllWork`).
+  A Sandbox that keeps a volume the issue's next pod mounts keeps it, suspended, and the release reads no disk;
+
+- a pod-owned disk goes only after the launcher's all-heads read finds nothing on it that origin lacks (`workspace.ReadAllWork`).
   That read counts every visible jj commit, a side head that no working copy and no bookmark reaches among them.
   It counts every commit Git reaches from a ref outside jj's own `refs/jj/*` as well: a ref that jj never imported, each Git worktree's `HEAD`, and each entry of the `refs/stash` reflog.
   It counts no commit that origin's branches or tags reach, and no commit with no change and no description.
