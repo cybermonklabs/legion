@@ -95,7 +95,8 @@ func eventPageCursors(r *http.Request, query eventPagesV2Query) ([]int64, error)
 }
 
 func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[eventPagesV2Query](r)
@@ -109,12 +110,19 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for index := range pages {
+		for event := range pages[index].Events {
+			actor := &pages[index].Events[event].Actor
+			*actor = visibleActor(viewer, *actor)
+		}
+	}
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The requesting reader affects only payload hydration (attachAskEventFields) in
-// readOwnerEventsV2, not event membership or these four fields. This projection therefore
-// performs no reader-dependent payload or graph reads.
+// The requesting reader affects payload hydration (attachAskEventFields) in readOwnerEventsV2,
+// which this projection leaves out, and each actor (visibleActor), which listEventPagesV2 applies
+// to what this reads; it affects no event's membership. This projection therefore performs no
+// reader-dependent payload or graph reads.
 // The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -142,6 +143,24 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 
 func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
+}
+
+// hiddenDaemonText is what each route that answers an actor through visibleActor says of it, after
+// naming the actor ("A writer ", "An actor ").
+const hiddenDaemonText = "that is the session legion-daemon:P of a project P the reader cannot see is answered " +
+	"as the session legion-daemon, with no other member."
+
+// visibleActor is actor as one reader, viewer, is answered it. The session legion-daemon:<P> of
+// project P's Legion daemon names P, and so do the members recorded beside it (its project, owner
+// and act), so a reader who cannot see P is answered the session legion-daemon alone. Every other
+// actor, and every actor for a reader who sees P, is answered as it is. A route applies it to the
+// answer it writes for one reader, never to a stored row or to an answer kept for other readers.
+func visibleActor(viewer model.Viewer, actor model.Actor) model.Actor {
+	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
+	if !daemon || project == "" || viewerReads(viewer, project) {
+		return actor
+	}
+	return model.Actor{Kind: actor.Kind, ID: strings.TrimSuffix(legionDaemonSessionPrefix, ":")}
 }
 
 // callerViewer is the projects the caller of a request a gate already admitted may read now

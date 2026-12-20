@@ -234,9 +234,11 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total, each issue event's
+// actor as the caller may see it (visibleIssueEventActors).
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[eventLogV2Query](r)
@@ -271,6 +273,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
+	visibleIssueEventActors(viewer, events)
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -375,13 +378,14 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's.
+// (listIssueEvents), keyed apart from that feed's, each actor as the caller may see it.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
+	lastSeq, createdAt, project, held, err := s.issueEventSequence(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -397,7 +401,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	if answerNotModified(w, r, readerFeedETag(etag, viewer)) {
 		return
 	}
 	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
@@ -412,12 +416,14 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	alike := readAlike(events.Items, project)
+	visibleIssueEventActors(viewer, events.Items)
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, true)
+	s.writeListAnswer(w, kept, encoded, alike)
 }
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's

@@ -47,8 +47,15 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // the issue row this is the feed of, that column, the paging query that chooses the page and the
 // variant lines both lists' ETags carry are the whole of what decides the page. The feed's
 // validator is therefore read before the page is: a reader holding the ETag is answered 304 for
-// one short statement, and one that is not is answered from the kept bytes when the cache holds
-// them, having built, encoded and compressed nothing (list_answers.go).
+// one short statement beside the read of the projects it can see, and one that is not is answered
+// from the kept bytes when the cache holds them, having built, encoded and compressed nothing
+// (list_answers.go).
+//
+// Each event's actor is answered as the reader may see it (visibleActor), so the answer goes out
+// under an ETag that also names the projects the reader can see (readerFeedETag), and only a page
+// every reader of the issue is answered alike is kept (readAlike): the kept bytes are written to
+// the next reader, whatever that reader may see. A page that names another project's daemon is
+// read again for each reader that has no ETag for it.
 //
 // What the validator does not cover is the handful of fields an ask event's payload is given at
 // read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
@@ -98,7 +105,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -110,22 +117,22 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key listAnswerKey
-	issueHeld := false
+	issueHeld, project := false, ""
 	if !atCut {
-		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
+		lastSeq, createdAt, issueProject, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		if answerNotModified(w, r, etag) {
+		if answerNotModified(w, r, readerFeedETag(etag, viewer)) {
 			return
 		}
 		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		issueHeld = held
+		issueHeld, project = held, issueProject
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
@@ -141,6 +148,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events, reader)
 	reader.resolve()
+	kept := issueHeld && readAlike(events, project)
+	visibleIssueEventActors(viewer, events)
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -150,7 +159,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, issueHeld)
+	s.writeListAnswer(w, key, encoded, kept)
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
@@ -183,25 +192,63 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	return s.listETag(hash, trees)
 }
 
-// issueEventSequence is the newest event sequence of the issue key names and the created_at that
-// tells that issue from the next one to take its key, with whether any issue holds that key at
-// all. A key no issue holds reads zero for both, and its feed is the empty page readEvents
-// answers rather than a refusal; the server keeps that page under no key, since the key is the
-// path the caller spelled (writeListAnswer). Every append to the issue advances the column in
-// the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
-// statement is the whole of what the feed's validator reads.
-func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
+// readerFeedETag is an issue feed's ETag for one reader: etag, the validator of the page
+// (eventFeedETag, eventFeedV2ETag), and the projects the reader can see, which decide how each
+// event's actor is answered (visibleActor). A reader who gains or loses a project is answered the
+// page again rather than 304 to the actors it was answered before.
+func readerFeedETag(etag string, viewer model.Viewer) string {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "page=%s\nall=%t\n", etag, viewer.All)
+	for _, project := range viewer.Sees {
+		_, _ = fmt.Fprintf(hash, "sees=%s\n", project)
+	}
+	return fmt.Sprintf(`"%x"`, hash.Sum(nil))
+}
+
+// readAlike reports whether every reader of the issue of project is answered events alike, so
+// the page may be kept for the next of them. Each reader of the issue sees its project, and
+// visibleActor changes only the actor that is the daemon of a project the reader cannot see, so
+// the page is alike unless an actor is the daemon of another project.
+func readAlike(events []model.Event, project string) bool {
+	narrowest := model.Viewer{Sees: []string{project}}
+	for _, event := range events {
+		if visibleActor(narrowest, event.Actor) != event.Actor {
+			return false
+		}
+	}
+	return true
+}
+
+// visibleIssueEventActors answers the actor of each issue event of events as viewer may see it
+// (visibleActor). An event of a document, a project or nothing keeps its actor.
+func visibleIssueEventActors(viewer model.Viewer, events []model.Event) {
+	for index := range events {
+		if events[index].IssueKey != nil {
+			events[index].Actor = visibleActor(viewer, events[index].Actor)
+		}
+	}
+}
+
+// issueEventSequence is the newest event sequence of the issue key names, the created_at that
+// tells that issue from the next one to take its key and the issue's project, with whether any
+// issue holds that key at all. A key no issue holds reads zero for each, and its feed is the empty
+// page readEvents answers rather than a refusal; the server keeps that page under no key, since
+// the key is the path the caller spelled (writeListAnswer). Every append to the issue advances the
+// column in the append's own transaction (events/broker.go), and nothing moves the stamp, so this
+// one statement is the whole of what the feed's validator reads.
+func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, string, bool, error) {
 	var lastSeq int
 	var createdAt time.Time
+	var project string
 	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select last_seq, created_at from issues where key = $1`, key).Scan(&lastSeq, &createdAt)
+		`select last_seq, created_at, project_key from issues where key = $1`, key).Scan(&lastSeq, &createdAt, &project)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, time.Time{}, false, nil
+		return 0, time.Time{}, "", false, nil
 	}
 	if err != nil {
-		return 0, time.Time{}, false, fmt.Errorf("read the issue's event sequence: %w", err)
+		return 0, time.Time{}, "", false, fmt.Errorf("read the issue's event sequence: %w", err)
 	}
-	return lastSeq, createdAt, true, nil
+	return lastSeq, createdAt, project, true, nil
 }
 
 // listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
@@ -219,7 +266,7 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
 // its observation would be refused.
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -262,6 +309,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
+	visibleIssueEventActors(viewer, events)
 	WriteJSON(w, http.StatusOK, events)
 }
 

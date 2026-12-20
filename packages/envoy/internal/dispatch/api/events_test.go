@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -486,4 +488,189 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 		t.Fatalf("live replay sent ask.answered %d first, want %d", replayed.ID, changedID)
 	}
 	requireBothSelectedEmpty("live replay", replayed.Payload)
+}
+
+// An issue event's actor is answered as the caller may see it (visibleActor) on each route that
+// answers issue events. A reader of the issue's project who cannot see the private project whose
+// daemon wrote an event reads the session legion-daemon, and a reader who sees that project reads
+// the daemon as stored; the issue's own daemon and a person are answered as stored to both. An
+// issue feed keeps no page whose readers are answered apart, whichever reader reads it first and
+// whatever coding it takes, and its ETag moves with the projects its reader can see; a page every
+// reader is answered alike is kept as before.
+func TestAnIssueEventActorIsAnsweredAsTheCallerMaySeeIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.makePrivate(t)
+	const privateDaemon, issueDaemon = "the private project's daemon", "the issue's daemon"
+	rig.broker.Says(privateDaemon, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
+	rig.broker.Says(issueDaemon, liveDaemonTokenOf(rig.caller.jkt, brokerTestProject))
+	foreignDaemon := legionDaemonSessionPrefix + privateTestProject
+	ownDaemon := legionDaemonSessionPrefix + brokerTestProject
+	hiddenDaemon := model.Actor{Kind: "session", ID: "legion-daemon"}
+	// retitle writes an issue.updated on issue as token's daemon, or as the person for no token.
+	retitle := func(issue, token string) {
+		t.Helper()
+		path := "/api/v1/issues/" + issue
+		var response *httptest.ResponseRecorder
+		if token == "" {
+			response = rig.asPerson(t, http.MethodPatch, path, map[string]any{"title": "Retitled by a person"})
+		} else {
+			response = rig.send(t, token, http.MethodPatch, path, map[string]any{"title": "Retitled by " + token})
+		}
+		if response.Code != http.StatusOK {
+			t.Fatalf("retitle %s as %q: status=%d body=%s, want 200", issue, token, response.Code, response.Body.String())
+		}
+	}
+	crossed := rig.issue(t, brokerTestProject, "Retitled across projects", nil)
+	retitle(crossed, privateDaemon)
+	retitle(crossed, issueDaemon)
+	retitle(crossed, "")
+	own := rig.issue(t, brokerTestProject, "Retitled by its own daemon", nil)
+	retitle(own, issueDaemon)
+
+	get := func(t *testing.T, token, path string, header map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.caller.presenting(t, http.MethodGet, path, token, nil)
+		for name, value := range header {
+			request.Header.Set(name, value)
+		}
+		return rig.serve(request)
+	}
+	decodeAs := func(t *testing.T, response *httptest.ResponseRecorder, value any) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s, want 200", response.Code, response.Body.String())
+		}
+		body := response.Body.Bytes()
+		if response.Header().Get("Content-Encoding") == compressedEncoding {
+			body = gunzip(t, body)
+		}
+		if err := json.Unmarshal(body, value); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+	}
+	type route struct {
+		name, path string
+		feed       bool
+		events     func(t *testing.T, response *httptest.ResponseRecorder) []model.Event
+	}
+	bare := func(t *testing.T, response *httptest.ResponseRecorder) []model.Event {
+		var events []model.Event
+		decodeAs(t, response, &events)
+		return events
+	}
+	routes := []route{
+		{"GET /api/v1/issues/{key}/events", "/api/v1/issues/{key}/events", true, bare},
+		{"GET /api/v2/issues/{key}/events", "/api/v2/issues/{key}/events", true, func(t *testing.T, response *httptest.ResponseRecorder) []model.Event {
+			var answer page[model.Event]
+			decodeAs(t, response, &answer)
+			return answer.Items
+		}},
+		{"GET /api/v1/events/log", "/api/v1/events/log", false, bare},
+		{"GET /api/v2/events", "/api/v2/events", false, func(t *testing.T, response *httptest.ResponseRecorder) []model.Event {
+			var answer logPage[model.Event]
+			decodeAs(t, response, &answer)
+			return answer.Items
+		}},
+		{"GET /api/v2/events/pages", "/api/v2/events/pages?issue={key}", false, func(t *testing.T, response *httptest.ResponseRecorder) []model.Event {
+			var answer eventPagesV2
+			decodeAs(t, response, &answer)
+			var events []model.Event
+			for _, issuePage := range answer.Pages {
+				for _, event := range issuePage.Events {
+					events = append(events, model.Event{IssueKey: &issuePage.IssueKey, Seq: event.Seq, Type: event.Type, CreatedAt: event.CreatedAt, Actor: event.Actor})
+				}
+			}
+			return events
+		}},
+	}
+	// read is the events of issue that token reads on the route, and the answer they came in.
+	read := func(t *testing.T, on route, issue, token string, header map[string]string) ([]model.Event, *httptest.ResponseRecorder) {
+		t.Helper()
+		response := get(t, token, strings.ReplaceAll(on.path, "{key}", issue), header)
+		events := slices.DeleteFunc(on.events(t, response), func(event model.Event) bool {
+			return event.IssueKey == nil || *event.IssueKey != issue
+		})
+		return events, response
+	}
+	// requireAnswered fails t unless hidden is seen with the private project's daemon answered as
+	// the session legion-daemon and every other actor as it is, and seen holds an event of each
+	// of the three writers.
+	requireAnswered := func(t *testing.T, what string, seen, hidden []model.Event) {
+		t.Helper()
+		writers := map[string]bool{}
+		want := slices.Clone(seen)
+		for index := range want {
+			writers[want[index].Actor.Kind+" "+want[index].Actor.ID] = true
+			if want[index].Actor.ID == foreignDaemon {
+				want[index].Actor = hiddenDaemon
+			}
+		}
+		for _, writer := range []string{"session " + foreignDaemon, "session " + ownDaemon, "user " + brokerTestPerson} {
+			if !writers[writer] {
+				t.Fatalf("%s: the reader who sees the private project reads no event of %s: %s", what, writer, asJSON(t, seen))
+			}
+		}
+		if !reflect.DeepEqual(hidden, want) {
+			t.Errorf("%s: the reader who cannot see the private project reads %s, want %s", what, asJSON(t, hidden), asJSON(t, want))
+		}
+	}
+
+	for _, on := range routes {
+		t.Run(on.name, func(t *testing.T) {
+			for _, coding := range []string{"identity", compressedEncoding} {
+				header := map[string]string{"Accept-Encoding": coding}
+				answered := rig.served.listAnswers.answered()
+				// The reader who cannot see the private project reads first, then the reader who
+				// sees it, then the first again: what either read kept would answer the next.
+				hidden, hiddenResponse := read(t, on, crossed, scopedToken, header)
+				seen, seenResponse := read(t, on, crossed, namingToken, header)
+				again, _ := read(t, on, crossed, scopedToken, header)
+				requireAnswered(t, coding+" first read", seen, hidden)
+				requireAnswered(t, coding+" second read", seen, again)
+				if !on.feed {
+					continue
+				}
+				if written := rig.served.listAnswers.answered() - answered; written != 0 {
+					t.Errorf("%s: the feed wrote %d kept answers, want none for a page its readers are answered apart", coding, written)
+				}
+				if hiddenTag, seenTag := hiddenResponse.Header().Get("ETag"), seenResponse.Header().Get("ETag"); hiddenTag == "" || hiddenTag == seenTag {
+					t.Errorf("%s: the two readers' answers carry the ETags %q and %q, want two", coding, hiddenTag, seenTag)
+				}
+			}
+		})
+	}
+
+	t.Run("a feed's ETag moves with the projects its reader can see", func(t *testing.T) {
+		setVisibility := func(visibility string) {
+			seedExec(t, rig.database, "make "+privateTestProject+" "+visibility,
+				`update projects set visibility = $1 where key = $2`, visibility, privateTestProject)
+		}
+		for _, on := range routes[:2] {
+			private, privateResponse := read(t, on, crossed, scopedToken, nil)
+			setVisibility("public")
+			public, publicResponse := read(t, on, crossed, scopedToken, map[string]string{"If-None-Match": listETagOf(t, privateResponse, on.name)})
+			setVisibility("private")
+			again, _ := read(t, on, crossed, scopedToken, map[string]string{"If-None-Match": listETagOf(t, publicResponse, on.name)})
+			requireAnswered(t, on.name+" once the private project is public", public, private)
+			requireAnswered(t, on.name+" once it is private again", public, again)
+		}
+	})
+
+	t.Run("a feed keeps a page every reader is answered alike", func(t *testing.T) {
+		for _, on := range routes[:2] {
+			first, firstResponse := read(t, on, own, scopedToken, nil)
+			answered := rig.served.listAnswers.answered()
+			second, secondResponse := read(t, on, own, namingToken, nil)
+			if written := rig.served.listAnswers.answered() - answered; written != 1 {
+				t.Errorf("%s: the second reader was written %d kept answers, want the page the first read kept", on.name, written)
+			}
+			if !bytes.Equal(firstResponse.Body.Bytes(), secondResponse.Body.Bytes()) || !reflect.DeepEqual(first, second) {
+				t.Errorf("%s: the two readers read %s and %s, want one page", on.name, asJSON(t, first), asJSON(t, second))
+			}
+			if !slices.ContainsFunc(first, func(event model.Event) bool { return event.Actor.ID == ownDaemon }) {
+				t.Errorf("%s: the page %s holds no event of the issue's own daemon %s", on.name, asJSON(t, first), ownDaemon)
+			}
+		}
+	})
 }

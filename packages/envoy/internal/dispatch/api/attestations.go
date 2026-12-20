@@ -81,7 +81,8 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 // the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to its daemon
 // (requireIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
 // attestation as it stands after it. A write whose attempt and entry are below the ones the
-// attestation holds answers it as it stands and writes nothing.
+// attestation holds answers it as it stands and writes nothing. Its writer is answered as the
+// caller may see it (visibleActor): an older write can answer another project's daemon.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -94,6 +95,11 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	write, err := input.write(r)
 	if err != nil {
 		writeError(w, r, apicode.StepInput, err.Error())
+		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -120,15 +126,22 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, written.Record())
+	record := written.Record()
+	record.Writer = visibleActor(viewer, record.Writer)
+	WriteJSON(w, http.StatusOK, record)
 }
 
 // listIssueAttestations answers GET /issues/{key}/attestations: every attestation of the issue, of
 // every generation (workflowstore.IssueAttestations), [] for an issue no daemon attested, and 404
-// ISSUE_NOT_FOUND for a key no issue carries.
+// ISSUE_NOT_FOUND for a key no issue carries, each writer as the caller may see it (visibleActor).
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	attestations, err := workflowstore.IssueAttestations(r.Context(), s.deps.Store.Pool, key)
@@ -139,6 +152,7 @@ func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	records := make([]model.AttestationRecord, len(attestations))
 	for index, attestation := range attestations {
 		records[index] = attestation.Record()
+		records[index].Writer = visibleActor(viewer, records[index].Writer)
 	}
 	WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
 }

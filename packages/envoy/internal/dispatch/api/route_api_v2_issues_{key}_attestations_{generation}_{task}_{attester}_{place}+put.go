@@ -25,8 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"too, and no write appends an issue event. Answers 200 the attestation as it stands after the write: " +
 			"{issue, generation, task, attester, place, step, entry, attempt, source_head, read_head, verdict, report, " +
 			"writer, written_at}, report null for none and writer and written_at those of the write that last set it. " +
-			"A member left out but report, a place of the path or a value outside its form is 400 STEP_INPUT naming it, " +
-			"and an issue that does not exist 404 ISSUE_NOT_FOUND.",
+			"A writer " + hiddenDaemonText + " A member left out but report, a place of the path or a value outside " +
+			"its form is 400 STEP_INPUT naming it, and an issue that does not exist 404 ISSUE_NOT_FOUND.",
 		Handler:  s.putIssueAttestation,
 		Resource: "attestations", Kind: kindItem, Key: "{generation}/{task}/{attester}/{place}",
 		Body:  requestBody{Kind: bodyJSON, Type: attestationInput{}},

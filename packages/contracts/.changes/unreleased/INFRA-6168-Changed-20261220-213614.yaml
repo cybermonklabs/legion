@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents say that an attestation's writer and an issue event's actor that is
+  the daemon of a project the reader cannot see read as the session legion-daemon, and that an issue
+  event feed's ETag also covers the projects the reader can see.
+time: 2026-12-20T21:36:14Z
+custom:
+  Issue: INFRA-6168

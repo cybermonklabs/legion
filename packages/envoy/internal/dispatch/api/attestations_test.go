@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +105,70 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", attestationBody(daemonSessionOf("LEG"), v1Step, "pass"))
 	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+}
+
+// An attestation's writer is answered as the caller may see it (visibleActor), by the GET and the
+// PUT of /api/v1 and /api/v2 alike. A reader of the issue's project who cannot see the private
+// project whose daemon wrote an attestation reads the session legion-daemon, and a reader who sees
+// that project reads the daemon as stored. The issue's own daemon, which every reader of the issue
+// sees, is answered as stored to both; no writer but a daemon writes an attestation.
+func TestAnAttestationWriterIsAnsweredAsTheCallerMaySeeIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "Attested across projects", nil)
+	rig.makePrivate(t)
+	const privateDaemon, issueDaemon = "the private project's daemon", "the issue's daemon"
+	rig.broker.Says(privateDaemon, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
+	rig.broker.Says(issueDaemon, liveDaemonTokenOf(rig.caller.jkt, brokerTestProject))
+	put := func(t *testing.T, token, version, key string, body map[string]any) model.AttestationRecord {
+		t.Helper()
+		response := rig.send(t, token, http.MethodPut, "/api/"+version+"/issues/"+issue+"/attestations/"+key, body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s writes %s at %s: status=%d body=%s, want 200", token, key, version, response.Code, response.Body.String())
+		}
+		return decodeBody[model.AttestationRecord](t, response)
+	}
+
+	step := uuid.NewString()
+	foreign := put(t, privateDaemon, "v1", "1/a/c/1", attestationBody(nil, step, "pass"))
+	own := put(t, issueDaemon, "v1", "1/a/b/2", attestationBody(nil, uuid.NewString(), "read"))
+	if foreign.Writer.ID != legionDaemonSessionPrefix+privateTestProject || own.Writer.ID != legionDaemonSessionPrefix+brokerTestProject {
+		t.Fatalf("each daemon's own write answers the writers %s and %s, want each daemon's own session",
+			asJSON(t, foreign.Writer), asJSON(t, own.Writer))
+	}
+	hidden := foreign
+	hidden.Writer = model.Actor{Kind: "session", ID: "legion-daemon"}
+	stale := attestationBody(nil, step, "pass")
+	stale["attempt"] = 0
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			for _, reader := range []struct {
+				name, token string
+				want        []model.AttestationRecord
+			}{
+				{"a reader who cannot see the private project", scopedToken, []model.AttestationRecord{own, hidden}},
+				{"a reader who sees the private project", namingToken, []model.AttestationRecord{own, foreign}},
+			} {
+				response := rig.send(t, reader.token, http.MethodGet, "/api/"+version+"/issues/"+issue+"/attestations", nil)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s lists the attestations: status=%d body=%s, want 200", reader.name, response.Code, response.Body.String())
+				}
+				if got := decodeBody[model.IssueAttestations](t, response).Attestations; !reflect.DeepEqual(got, reader.want) {
+					t.Errorf("%s lists %s, want %s", reader.name, asJSON(t, got), asJSON(t, reader.want))
+				}
+			}
+			// A write below the attestation's attempt answers the attestation as it stands, which
+			// the private project's daemon wrote: the issue's daemon cannot see that project, and
+			// the private project's daemon can.
+			if got := put(t, issueDaemon, version, "1/a/c/1", stale); !reflect.DeepEqual(got, hidden) {
+				t.Errorf("the issue's daemon's older write answers %s, want %s", asJSON(t, got), asJSON(t, hidden))
+			}
+			if got := put(t, privateDaemon, version, "1/a/c/1", stale); !reflect.DeepEqual(got, foreign) {
+				t.Errorf("the private project's daemon's older write answers %s, want %s", asJSON(t, got), asJSON(t, foreign))
+			}
+		})
 	}
 }
 

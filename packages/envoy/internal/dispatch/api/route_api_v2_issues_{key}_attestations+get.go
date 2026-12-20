@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/" +
 			"{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting " +
 			"task and place; [] for an issue no Legion daemon attested. A closed issue's read too. 404 " +
-			"ISSUE_NOT_FOUND for an issue that does not exist.",
+			"ISSUE_NOT_FOUND for an issue that does not exist. A writer " + hiddenDaemonText,
 		Handler:  s.listIssueAttestations,
 		Resource: "attestations", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: model.IssueAttestations{}},

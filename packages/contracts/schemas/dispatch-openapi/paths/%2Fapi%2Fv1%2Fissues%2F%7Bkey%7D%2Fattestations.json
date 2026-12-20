@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read every attestation of the issue, one declaration that /api/v1 and /api/v2 serve and answer alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting task and place; [] for an issue no Legion daemon attested. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "Read every attestation of the issue, one declaration that /api/v1 and /api/v2 serve and answer alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting task and place; [] for an issue no Legion daemon attested. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist. A writer that is the session legion-daemon:P of a project P the reader cannot see is answered as the session legion-daemon, with no other member.",
     "operationId": "getApiV1IssuesByKeyAttestations",
     "parameters": [
       {
