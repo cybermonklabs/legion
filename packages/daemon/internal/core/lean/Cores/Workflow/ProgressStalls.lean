@@ -32,6 +32,7 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
 | A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them | `readmit_stalls`, `readmit_agent_stalls` |
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
+| Nothing to merge: a task with no pull request of its own whose work is on main; its merger's report is refused every time (rule 16a). No sorry: guarantee 1 holds here only because M3 counts an owed report as a next move even when every report the run can send is refused. Main has it; its fix is plan task t-g1-mr's rule 1(a) | the engine test `TestAMergeWithNothingToMerge*` in `merge_nothing_to_merge_test.go` on branch `infra-6532/mnp-nothing-to-merge-wip` 4a77078a (main, the sign-off fix and this rule; fails by design) |
 -/
 
 namespace Workflow

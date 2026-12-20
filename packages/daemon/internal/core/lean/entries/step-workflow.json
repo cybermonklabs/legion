@@ -138,7 +138,8 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Witnesses.MergeOwnPullRoutes"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -7979,6 +7980,61 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_misnamed_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.misnamed_control",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_misnamed_control"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_ownRun_names_own"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_ownRun_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_ownRun_premise"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_control",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_ownRun_control"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.ownRunLeft_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_ownRunLeft_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.otherRole_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_otherRole_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.draft_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_draft_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.engineMove_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_engineMove_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergeOwnPullRoutes.readmit_stalls",
+      "module": "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+      "test": "TestLean_Witnesses_MergeOwnPullRoutes_readmit_stalls"
     },
     {
       "name": "Workflow.MergerNoPullRules.merger_no_pull_refused",

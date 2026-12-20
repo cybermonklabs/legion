@@ -1664,3 +1664,60 @@ func TestLean_Witnesses_ReachMergeMissing_answer_closes(t *testing.T) {
 func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_own_head_only")
 }
+
+var progressModWitnessesMergeOwnPullRoutes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
+	"Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.misnamed_control",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRun_control",
+	"Workflow.Witnesses.MergeOwnPullRoutes.ownRunLeft_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.otherRole_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.draft_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.engineMove_stalls",
+	"Workflow.Witnesses.MergeOwnPullRoutes.readmit_stalls")
+
+func TestLean_Witnesses_MergeOwnPullRoutes_misnamed_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.misnamed_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_misnamed_control(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.misnamed_control")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_names_own(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_names_own")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_premise(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_premise")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRun_control(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRun_control")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_ownRunLeft_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.ownRunLeft_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_otherRole_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.otherRole_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_draft_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.draft_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_engineMove_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.engineMove_stalls")
+}
+
+func TestLean_Witnesses_MergeOwnPullRoutes_readmit_stalls(t *testing.T) {
+	progressModWitnessesMergeOwnPullRoutes.Check(t, "Workflow.Witnesses.MergeOwnPullRoutes.readmit_stalls")
+}

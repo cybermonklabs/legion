@@ -1606,6 +1606,9 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Witnesses.MergeOwnPullRoutes": [
+        "Cores.Workflow.ProgressStalls",
+    ],
     "Cores.Workflow.Witnesses.MergedForwardReview": [
         "Cores.Workflow.Proofs",
     ],
@@ -1854,6 +1857,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
             "Cores.Workflow.Witnesses.DoneUnattested",
+            "Cores.Workflow.Witnesses.MergeOwnPullRoutes",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.WorkStandsGap",
