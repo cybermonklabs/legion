@@ -633,15 +633,15 @@ check "names the job, the name it is given and the if: beside it" \
 
 echo "case: private-names.yaml's job, whose name and if: share one condition"
 # names_file <root> <the name's condition> [<if: line>]: private-names.yaml as main has it, its job
-# named private-names where that condition holds and private-names (fork) elsewhere.
-same_repo="github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
+# named private-names where that condition holds and private-names (not run) elsewhere.
+same_repo="github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)"
 names_file() {
   cat > "$1/.github/workflows/private-names.yaml" <<YAML
 name: Private names
 on: pull_request_target
 jobs:
   private-names:
-    name: \${{ $2 && 'private-names' || 'private-names (fork)' }}
+    name: \${{ $2 && 'private-names' || 'private-names (not run)' }}
 ${3:-}    runs-on: ubuntu-latest
     steps:
       - run: echo names
@@ -674,7 +674,7 @@ for drift in other-if no-if other-name; do
 done
 root=$(fixture names-plain-if)
 names_file "$root" "$same_repo" "    if: $same_repo"$'\n'
-replace_text "$root/.github/workflows/private-names.yaml" "\${{ $same_repo && 'private-names' || 'private-names (fork)' }}" "private-names"
+replace_text "$root/.github/workflows/private-names.yaml" "\${{ $same_repo && 'private-names' || 'private-names (not run)' }}" "private-names"
 run_check "$root"
 check "the plain name private-names beside its if:: exits 1" "$(is "$status" 1)"
 check "names the plain word and the if: beside it" \
