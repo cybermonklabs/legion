@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
@@ -19,7 +20,7 @@ type RefFile struct {
 }
 
 // FileAtRef is the file one candidate of FileAtRefs names: which candidate it is (Candidate, its
-// index), the commit the candidate's ref names (40 lower-case hexadecimal digits), and the file's
+// index), the commit the candidate's ref names (a whole commit id, commitid.Valid), and the file's
 // text in that commit, as GitHub's answer holds it, so no copy of it is made. Repository is what
 // the same answer said of the repository, its numeric id and its visibility.
 type FileAtRef struct {
@@ -233,7 +234,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 				return FileAtRef{}, fmt.Errorf("decode file candidate: %w", ShownErr(err))
 			}
 		}
-		if named == nil || !commitSHA.MatchString(named.OID) {
+		if named == nil || !commitid.Valid(named.OID) {
 			continue
 		}
 		if named.File == nil || named.File.Object == nil || named.File.Object.ByteSize == nil {

@@ -4011,7 +4011,6 @@ GROUPS = [
         "TestTheCheckRowsAgreeWithDeployInput",
         "TestTheCheckRowsAgreeWithDeployProgram",
         "TestTheCheckRowsAgreeWithParseIssuePriority",
-        "TestTheCheckRowsAgreeWithResultCommitSHA",
         "TestTheCheckRowsAgreeWithValidDelivery",
         "TestTheCheckRowsAgreeWithValidMessageUrgency",
         "TestTheCheckRowsAgreeWithValidSpecCheckResultInput",
