@@ -89,8 +89,9 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 // mergewindow.CompareRank orders by, so a reader that rebuilds two ranks from the answer orders them
 // as Dispatch did: #3's own board rank is below #2's, but #3 inherits PUB-1's effective rank and so
 // stands above #2. Without those inputs the two rebuilt ranks compare Equal. The inputs follow the
-// rest of the rank: a caller who does not see the rank's project is answered none, and so is one who
-// does not see the project of the issue that lends the effective rank (#4's, lent by PRIV-1).
+// rest of the rank: a caller who does not see the rank's own project is answered none, even where
+// it sees the lender's (#5, PRIV-5's rank lent by PUB-1), and so is one who does not see the project
+// of the issue that lends the effective rank (#4's, lent by PRIV-1).
 func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -109,6 +110,7 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 			{Number: 2, Head: "head-2", Rank: rank(second, second)},
 			{Number: 3, Head: "head-3", Rank: rank(third, lender)},
 			{Number: 4, Head: "head-4", Rank: rank(fourth, privateLender)},
+			{Number: 5, Head: "head-5", Rank: rank(deliveryrank.Base{Issue: "PRIV-5", Project: "PRIV", Board: "a8", CreatedAt: created, Private: true}, lender)},
 		},
 		Size: 10, Mode: mergebot.ModePrint,
 	}
@@ -157,8 +159,8 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	}
 	sees := model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 	ranks := read(sees)
-	if len(ranks) != 3 {
-		t.Fatalf("read %d members; want 3", len(ranks))
+	if len(ranks) != 4 {
+		t.Fatalf("read %d members; want 4", len(ranks))
 	}
 	if order := mergewindow.CompareRank(ranks[1], ranks[0]); order != mergewindow.Above {
 		t.Errorf("#3 rebuilt from the answer stands %v against #2; want Above (%v), as CompareRank orders Dispatch's own ranks: %v",
@@ -167,6 +169,9 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	if answer.Members[0].Rank.Ranked == nil || answer.Members[2].Rank.Ranked != nil {
 		t.Errorf("a caller who sees PUB and not PRIV read ranked %+v for #2 and %+v for #4; want #2's, and none for #4, whose effective rank PRIV-1 lends",
 			answer.Members[0].Rank.Ranked, answer.Members[2].Rank.Ranked)
+	}
+	if five := answer.Members[3].Rank; !five.Known || !five.HasIssue || five.IssueKey != "" || five.Ranked != nil {
+		t.Errorf("a caller who sees PUB and not PRIV read #5's rank %+v; want known and has_issue alone, no issue key and no ranked, though PUB-1 lends its effective rank", five)
 	}
 	if all := read(*model.ServerViewer); answer.Members[2].Rank.Ranked == nil || mergewindow.CompareRank(all[2], all[0]) != mergewindow.Above {
 		t.Errorf("the server's own viewer read #4's ranked as %+v; want PRIV-1's effective rank, above #2", answer.Members[2].Rank.Ranked)

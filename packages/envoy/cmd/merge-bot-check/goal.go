@@ -680,7 +680,7 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 		case onHistory && number == 0:
 			// goalCheckHistory names the commit whose pull request cannot be read.
 		case onHistory && number != pr.Number && (pr.Base == goalMainBranch || pr.Base == ""):
-			// A merge into main by its facts must own its commit; decision (b)'s listing is for a
+			// A merge into main by its facts must own its commit; the listing below is for a
 			// fast-forward into another base.
 			out.unread("#%d merged at %s in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, pr.MergeCommitSHA, number)
 		case onHistory && number != pr.Number:

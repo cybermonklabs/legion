@@ -253,7 +253,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
-	if command.name == "private-names" && len(r.failures) > 0 {
+	if (command.name == "private-names" || command.name == "goal") && len(r.failures) > 0 {
 		return 1
 	}
 	if len(r.unknown) > 0 {

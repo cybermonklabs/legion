@@ -20,9 +20,9 @@ import (
 // (GroupAtOrBefore's judgement, then pass_at, then id), the highest of the groups whose pass_at is
 // at or before T (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can
 // disagree. Where no staging in flight holds it and that group leaves it out without reading a
-// fact of it, without judging it, or for a reason the bot gives before it judges readiness (the
-// queue cap, or a stack not proved), the group made no readiness judgement of it, so its readiness
-// at T is unknown.
+// fact of it, without judging it, or as a stacked layer whose stack is not proved (given before any
+// readiness fact is judged), the group made no readiness judgement of it, so its readiness at T is
+// unknown.
 type goalReadiness struct {
 	// groups are the groups that are the latest at some time, by pass time: each is above every
 	// group whose pass_at is at or before its own in judgement order. The others are never the
@@ -43,10 +43,10 @@ const (
 	goalNotReady goalState = iota
 	goalIsReady
 	// goalReadyUnknown is the readiness of a pull request the latest group left out for a fact it
-	// did not read (fact_not_read), without judging it (not_judged), or for a reason given before
-	// readiness is judged (waits_for_cap, stack_not_proven), which no staging in flight holds. That
-	// group made no readiness judgement of the pull request, so it is unknown whether the pull
-	// request was ready then, never "not ready".
+	// did not read (fact_not_read), without judging it (not_judged), or as a stacked layer whose
+	// stack is not proved (stack_not_proven, given before any readiness fact is judged), which no
+	// staging in flight holds. That group made no readiness judgement of the pull request, so it is
+	// unknown whether the pull request was ready then, never "not ready".
 	goalReadyUnknown
 )
 
@@ -67,15 +67,15 @@ type goalSighting struct {
 // goalLeftOutState is the readiness of a pull request a group leaves out for reason: ready where
 // the group is full (beyond_size), the one reason mergebot.Build gives after it judges readiness;
 // unknown where the group did not read one of its facts (fact_not_read), did not judge it
-// (not_judged), or gave a reason before it judged readiness: the window's queue cap
-// (waits_for_cap), which mergebot.Ready returns before it reads the other facts and the window
-// also gives heads that are not ready, or a stacked layer whose stack is not proved
-// (stack_not_proven); not ready for every other reason.
+// (not_judged), or left it out as a stacked layer whose stack is not proved (stack_not_proven),
+// which Build gives before it judges any readiness fact and which is no readiness fact itself; not
+// ready for every other reason, a window wait (waits_for_cap, waits_for_layer) among them, since
+// a window verdict other than free fails a readiness fact.
 func goalLeftOutState(reason string) goalState {
 	switch mergebot.LeftOutReason(reason) {
 	case mergebot.LeftOutBeyondSize:
 		return goalIsReady
-	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged, mergebot.LeftOutWaitsForCap, mergebot.LeftOutStackNotProven:
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged, mergebot.LeftOutStackNotProven:
 		return goalReadyUnknown
 	}
 	return goalNotReady
@@ -368,7 +368,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 			out.unread("#%d's rank is redacted: use a Dispatch token that sees every project", number)
 			continue
 		case rank.HasIssue && rank.Ranked == nil:
-			out.unread("#%d's rank (%s) carries no delivery order: its record has no ranked", number, rank.IssueKey)
+			out.unread("#%d's rank (%s) carries no delivery order: Dispatch answered no ranked, because the record predates ranks keeping their ordering inputs or the issue that lends its effective rank is in a project this token does not see: use a Dispatch token that sees every project", number, rank.IssueKey)
 			continue
 		}
 		stop := end
@@ -494,9 +494,8 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		}
 	}
 	// The floor is the smaller of the week before's merges a day and the window's newly ready a day,
-	// as R10, c-goal and t-check-goal write it, so after a week before with no merges it is 0 and
-	// cannot fail. Below the smaller of the two is below both: merged/days < before/7 and
-	// merged/days < newly/days.
+	// so after a week before with no merges it is 0 and cannot fail. Below the smaller of the two is
+	// below both: merged/days < before/7 and merged/days < newly/days.
 	days := float64(r.Days)
 	mergesADay, beforeADay, newlyADay := float64(merged)/days, float64(before)/7, float64(newly)/days
 	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))

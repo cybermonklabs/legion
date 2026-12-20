@@ -113,10 +113,9 @@ func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 	}
 }
 
-// After the cutover the bot's group runs are ci.yaml's push runs on its staging refs, as
-// INFRA-7964/land-direct starts them (mergebot.StagingRunEvent "push", ci.yaml's push trigger on
-// automation/merge-bot/**), with no merge group. A window of those runs alone is judged for
-// cancellations; a push of another branch is no group run.
+// The bot's group runs are ci.yaml's push runs on its staging refs (mergebot.StagingRunEvent
+// "push", ci.yaml's push trigger on automation/merge-bot/**), with no merge group. A window of
+// those runs alone is judged for cancellations; a push of another branch is no group run.
 func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 	t.Parallel()
 	at := goalAt(time.Hour)

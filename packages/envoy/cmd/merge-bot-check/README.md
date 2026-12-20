@@ -100,10 +100,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   order Dispatch's own lookup orders groups, the highest of the groups whose `pass_at` is at or
   before it: the highest `judgement`, then the latest `pass_at` and the highest id, since `pass_at`
   is a pod's clock; a group with no judgement gives UNKNOWN. Where no staging in flight holds a pull
-  request and the latest group leaves it out `fact_not_read`, `not_judged`, `waits_for_cap` or
-  `stack_not_proven` (the last two given before the bot judges readiness), that group made no
-  readiness judgement of the
-  pull request, so its readiness then is unknown, never "not ready". A
+  request and the latest group leaves it out `fact_not_read`, `not_judged` or `stack_not_proven`
+  (given before the bot judges any readiness fact), that group made no readiness judgement of the
+  pull request, so its readiness then is unknown, never "not ready". Every other reason, a window
+  wait such as `waits_for_cap` among them, makes it not ready. A
   pull request ready at no time in the window whose readiness is unknown at one gives UNKNOWN, and
   so does one with a record of unknown readiness before its first ready record. An hourly reading
   is UNKNOWN when one of the
@@ -146,7 +146,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   request (a direct push committed in the week before or the window), several, one whose merge
   commit is another commit or that carries no `merge_commit_sha`, or a read that failed gives
   UNKNOWN naming the commit, and the floor is not judged; the waits and the backlog, which do not
-  read the count, are judged still, and the run exits 3. History that cannot be read (no such ref,
+  read the count, are judged still, and the run exits 1 when one of them fails, else 3. A FAIL of
+  any rule goal judged outranks an UNKNOWN in the exit status. History that cannot be read (no such ref,
   git fails), whose tip is older than the window's end, or with no boundary, as a shallow
   clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file` replays
   them.

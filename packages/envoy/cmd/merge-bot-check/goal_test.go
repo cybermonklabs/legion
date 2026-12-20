@@ -140,8 +140,8 @@ func TestGoalFromFile(t *testing.T) {
 		}, 1, "top-ranked 10% median wait 4h30m0s exceeds 2h"},
 		{"known-failure", goalWeekRecord, goalKnownFailure, 0, ""},
 		{"known-target-other-key", goalWeekRecord, goalEdits(goalFailedTest, goalFailingOnMain(strings.Repeat("2", 64))), 1, "//tests:new"},
-		{"incomplete-record", goalWeekRecord, goalMainRecord(func(m *mergebotgithub.MainRecord) { m.Complete = false }), 3, "record"},
-		{"failed-target-no-key", goalWeekRecord, goalFailedJob(goalFailedTargets()), 3, "key"},
+		{"incomplete-record", goalWeekRecord, goalMainRecord(func(m *mergebotgithub.MainRecord) { m.Complete = false }), 3, "main record is incomplete"},
+		{"failed-target-no-key", goalWeekRecord, goalFailedJob(goalFailedTargets()), 3, "has no failed input key"},
 		// A later run that passes never replaces the exact-tree evidence of the staging run.
 		{"added-then-fixed", goalWeekRecord, goalEdits(goalFailedTest, func(r *goalRecord) {
 			r.Landed[0].Descendants = []runEvidence{{
@@ -149,8 +149,8 @@ func TestGoalFromFile(t *testing.T) {
 				Jobs:          []job{{ID: 31, Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
 				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
 			}}
-		}), 1, "landed-c"},
-		{"before-records", goalWeekRecord, func(r *goalRecord) { r.PullRequests[0].CreatedAt = goalAt(-53 * h) }, 3, "created"},
+		}), 1, "landed commit landed-c, the last merge of staging 019b0234-1234-7000-8000-000000000001 (#1, #2, #3), added failed target //tests:new at input key " + strings.Repeat("1", 64)},
+		{"before-records", goalWeekRecord, func(r *goalRecord) { r.PullRequests[0].CreatedAt = goalAt(-53 * h) }, 3, "#1 was created before the first recorded group"},
 		{"merged-before-window", goalWeekRecord, goalEdits(goalLandsTwo, func(r *goalRecord) { r.PullRequests[2].MergedAt = new(goalAt(-h)) }), 3, "#3 merge time is unreadable"},
 		{"merged-not-searched", goalWeekRecord, func(r *goalRecord) { r.Merged = []int{1, 2} }, 3, "#3 merged at 2026-12-09T07:00:00Z"},
 		// #4 is left out beyond_size by judgement 4 at 07:00:01, after an empty judgement 3 at
@@ -265,14 +265,14 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 		{"merged-no-merge-commit-key", noMergeCommit, func(m map[string]any) { delete(goalJSONRow(m, "pull_requests", 3), "merge_commit_sha") }, 3, "no merge_commit_sha"},
 		{"main-history-null", goalEdits(noLanding, func(r *goalRecord) { r.MainHistory = nil }), nil, 3, "main's first-parent history was not read"},
 		{"main-history-absent", noLanding, func(m map[string]any) { delete(m, "main_history") }, 3, "main's first-parent history was not read"},
-		{"ranked-null", func(r *goalRecord) { r.Groups[1].Members[0].Rank.Ranked = nil }, nil, 3, "#1's rank (ACME-1) carries no delivery order: its record has no ranked"},
+		{"ranked-null", func(r *goalRecord) { r.Groups[1].Members[0].Rank.Ranked = nil }, nil, 3, "#1's rank (ACME-1) carries no delivery order: Dispatch answered no ranked, because the record predates ranks keeping their ordering inputs or the issue that lends its effective rank is in a project this token does not see: use a Dispatch token that sees every project"},
 		{"ranked-absent", nil, func(m map[string]any) {
 			delete(goalJSONRow(goalJSONRow(m, "groups", 1), "members", 0)["rank"].(map[string]any), "ranked")
-		}, 3, "#1's rank (ACME-1) carries no delivery order: its record has no ranked"},
+		}, 3, "#1's rank (ACME-1) carries no delivery order: Dispatch answered no ranked, because the record predates ranks keeping their ordering inputs or the issue that lends its effective rank is in a project this token does not see: use a Dispatch token that sees every project"},
 		{"left-out-rank-null", goalLeftOutUnranked, func(m map[string]any) { goalJSONRow(goalJSONRow(m, "groups", 1), "left_out", 0)["rank"] = nil },
 			0, "1 take their rank from another"},
-		{"evidence-unreadable", goalFailedJob(nil), nil, 3, "evidence"},
-		{"evidence-unreadable-file-absent", goalEdits(goalFailedJob(nil), func(r *goalRecord) { delete(r.Landed[0].Evidence.FailedTargets, "31") }), nil, 3, "evidence"},
+		{"evidence-unreadable", goalFailedJob(nil), nil, 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"},
+		{"evidence-unreadable-file-absent", goalEdits(goalFailedJob(nil), func(r *goalRecord) { delete(r.Landed[0].Evidence.FailedTargets, "31") }), nil, 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"},
 		{"main-record-data-null", func(r *goalRecord) { r.Landed[0].Publications[0].Data = nil }, nil, 3, "landed commit landed-c record: main record has no read_through"},
 		{"main-record-data-absent", nil, func(m map[string]any) { delete(goalJSONRow(goalJSONRow(m, "landed", 0), "publications", 0), "data") },
 			3, "landed commit landed-c record: read main record artifact 701: artifact 701 has no recorded bytes"},
@@ -329,9 +329,9 @@ func TestGoalRefusesAMergeIntoMainWhoseCommitGitHubGivesToAnother(t *testing.T) 
 }
 
 // median-2h06m plus one direct push in the window. The push leaves the count of merges unplaced,
-// so merges a day and the floor are UNKNOWN and the week exits 3; the median, the hourly readings
-// and the backlog, which do not depend on the count, are judged still, so the median's FAIL is
-// reported.
+// so merges a day and the floor are UNKNOWN; the median, the hourly readings and the backlog, which
+// do not depend on the count, are judged still, and the median's FAIL decides the week: exit 1,
+// with the UNKNOWN reported beside it.
 func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)
@@ -349,8 +349,8 @@ func TestGoalJudgesTheWaitsWhenOnlyTheCountIsUnplaced(t *testing.T) {
 			t.Errorf("the report omits %q:\n%s", want, report)
 		}
 	}
-	if g.code != 3 || strings.Contains(report, "the population is UNKNOWN") || strings.Contains(report, "fall below the floor") {
-		t.Errorf("exit %d; want 3, the population judged and no floor judged:\n%s", g.code, report)
+	if g.code != 1 || strings.Contains(report, "the population is UNKNOWN") || strings.Contains(report, "fall below the floor") {
+		t.Errorf("exit %d; want 1, the population judged and no floor judged:\n%s", g.code, report)
 	}
 }
 
@@ -420,7 +420,7 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 		}, "#1 has no recorded rank", ""},
 		{"a rank not read", func(r *goalRecord) { r.Groups[1].Members[0].Rank = &goalRank{Unread: "the Dispatch issue of #1"} }, "#1's rank was not read", ""},
 		{"a redacted rank", func(r *goalRecord) { r.Groups[1].Members[0].Rank = &goalRank{Known: true, HasIssue: true} }, "#1's rank is redacted", ""},
-		{"a rank with an issue and no ranked", func(r *goalRecord) { r.Groups[1].Members[0].Rank.Ranked = nil }, "#1's rank (ACME-1) carries no delivery order: its record has no ranked", ""},
+		{"a rank with an issue and no ranked", func(r *goalRecord) { r.Groups[1].Members[0].Rank.Ranked = nil }, "#1's rank (ACME-1) carries no delivery order: Dispatch answered no ranked", ""},
 		{"ranked by delivery rank, not number or board rank alone", func(r *goalRecord) {
 			three := goalRankOf(3, 1, "a9")
 			three.Ranked.Effective = goalRankBase{Issue: "ACME-9", Project: "ACME", Board: "0", CreatedAt: goalIssueCreated}
@@ -458,18 +458,18 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 
 // A group leaves a pull request out and it stays ready only for beyond_size: #4, left out at the
 // window's last group (goalWaiting), is ready and not merged at the end, and for check_not_passed
-// it is not ready, so nothing is waiting at the end. Left out fact_not_read, not_judged,
-// waits_for_cap or stack_not_proven, the last two given before the bot judges readiness, its
-// readiness is unknown, since the group made no readiness judgement of it: never "not ready". #4
-// is in no other record, so whether it is in the population at all is unknown, and the check is
-// UNKNOWN naming it.
+// or a window wait (waits_for_cap, waits_for_layer) it is not ready, so nothing is waiting at the
+// end. Left out fact_not_read, not_judged or stack_not_proven, the last given before the bot judges
+// any readiness fact, its readiness is unknown, since the group made no readiness judgement of it:
+// never "not ready". #4 is in no other record, so whether it is in the population at all is
+// unknown, and the check is UNKNOWN naming it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		reason, state string
 	}{
 		{"beyond_size", "ready"},
-		{"waits_for_cap", "unknown"},
+		{"waits_for_cap", "not ready"},
 		{"stack_not_proven", "unknown"},
 		{"check_not_passed", "not ready"},
 		{"waits_for_layer", "not ready"},
