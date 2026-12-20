@@ -2558,10 +2558,11 @@ GitHub under such a name, the proxy reads the repository or the account the requ
 never the placeholder it carries: the `Cipher-Repository: OWNER/REPO` header (which it strips),
 then the path (`/repos/{owner}/{repo}/…`, `/orgs/{owner}`, `/users/{owner}`, `/repositories/{id}/…`
 on an API host, and git's `/{owner}/{repo}` on `github.com`), then the owners and repositories a
-GraphQL document and its variables name, and the `repo:`, `org:` and `user:` qualifiers of a
-search, and beside them the node ids the request holds of the types GitHub keeps inside one
-repository (a pull request, an issue, their reviews and comments), whose repository's owner it
-asks GitHub once for each token and keeps for that token. It then uses the one name of the grant
+GraphQL document and the variables it uses name (a variable the document does not name is one
+GitHub ignores, and names nothing), and the `repo:`, `org:` and `user:` qualifiers of a search,
+and beside them the node ids the request holds of the types GitHub keeps inside one repository (a
+pull request, an issue, their reviews and comments), whose repository's owner it asks GitHub once
+for each token and keeps for that token for an hour. It then uses the one name of the grant
 whose `serves` covers that repository (a name of no `serves` covers each account it holds a
 placeholder for), with the installation token of that account. A request it cannot place is
 refused, and nothing reaches GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no
@@ -2578,13 +2579,25 @@ reaches, so for it writes are the boundary and reads are not. A read (a `GET` or
 GraphQL document of no mutation) goes under it as routed above, by the header or a repository it
 names, and reads what the token reads. Any other REST call must name a repository its `serves`
 covers in its path (`/repos/{owner}/{repo}/…`, or git's `/{owner}/{repo}` on `github.com`),
-never by the header alone and never on an account's route; a GraphQL mutation must be its
-document's one operation, name a repository other than by the header, and hold no node id whose
-repository the broker does not read (a project's, a user's, an organization's, a team's); and a
-GraphQL body the broker does not read is refused, since it cannot tell a read from a write. Each
-is `403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none
-of this: GitHub refuses it on another installation's repository. The profile's `allow` holds
-either as it holds every call. GitHub's Event Streams (`gh event`)
+never by the header alone and never on an account's route; and on the API host its JSON body must
+name no account in `organization`, `owner` or `new_owner` (a fork, a generated repository, a
+transfer) whose every repository the `serves` does not cover, and be no larger than the 1 MiB the
+proxy reads. A GraphQL mutation must be its document's one operation, and each of its root fields
+a mutation of one repository's object named by a node id in its `input` (`addComment`'s
+`subjectId`, `createIssue`'s and `createPullRequest`'s `repositoryId`, the `pullRequestId` of a
+review, a merge or a queue, and the like: gh's writes); a fragment at its root, any other root
+field (`changeUserStatus`, `createRepository`, `createCommitOnBranch`, a project's), and a node id
+whose repository the broker does not read (a project's, a user's, an organization's, a team's)
+are refused. GitHub reads a node id by the object it names and ignores the repository id written
+in it, so the proxy asks GitHub under the token, in one `nodes(ids:)` read that writes its own
+`owner_lookup` line, which repository each target is in, and refuses a target GitHub shows the
+token none of, or one in a repository the `serves` does not cover. A GraphQL body the broker does
+not read is refused, since it cannot tell a read from a write. Each is
+`403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none of
+this: GitHub refuses it on another installation's repository. The App's chooser still reads a node
+id's repository from the id itself, so a forged id sends a call under the wrong installation,
+whose token GitHub then refuses. The profile's `allow` holds either as it holds every call.
+GitHub's Event Streams (`gh event`)
 go the same way: a create (`POST /event-subscriptions`) names its repository by its body's
 `resource_url`, a pull request's URL, and the broker records which name, slot and installation
 made the subscription, in the store every broker pod reads; a later call by the subscription's id
