@@ -3373,7 +3373,7 @@ func TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup(t *testing.T) {
 
 // A stale round on a claim fresh_session starts again. The controller's recovery suspends the
 // claim as the operator, forgets the session it recorded and resumes it (internal/api's
-// freshSession: suspendForFreshSession, forgetRecordedSession, then the resume), and none of the
+// freshSessionEffect: suspendFreshEffect, forgetRecordedSession, then the resume), and none of the
 // three touches the round: the new session comes up in the pod in the dead pod's place still in
 // the round over the pod that went, as INFRA-1583's implementer claim read at 01:56:43Z on
 // 2026-11-13, and the task its phase hands it is held behind that round. The next sweep ends the

@@ -91,7 +91,7 @@ func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan
 
 // A suspension cancels a start in flight before it takes the lock (Handle), and a request refused
 // for its standing cut none. A fresh session's first act on a live agent is such a suspension
-// (api's suspendForFreshSession), and the start is a launch that began after the route read the
+// (api's suspendFreshEffect), and the start is a launch that began after the route read the
 // claim.
 //
 //   - The step left before the suspension arrived: it is refused with ErrStepLeft while the start

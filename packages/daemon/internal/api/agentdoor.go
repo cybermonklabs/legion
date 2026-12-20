@@ -49,18 +49,18 @@ type ClaimRequest struct {
 // suspension at the door rather than refused there (agentDoor, supervise.Claim.HeldAgainst):
 // the compaction's alone, which stops, takes over and lifts no suspension, so an agent the
 // operator's suspension holds is answered by the compaction's own refusals of its claim as it
-// stands, which name the operator's resume as what starts it (refuseHeldSuspension,
-// refuseState, holdSentences).
+// stands, which name the operator's resume as what starts it (makeHeldSuspensionRefusal,
+// compactStateRefusal, holdSentences).
 //
 // cutsTheTurn is what the refusal of an agent whose claim is stored working says the action would
-// do to that agent's running turn (refuseInATurn), and reaches is the states the action does
-// reach, which every refusal of a claim's state that ends in askAgainLater gives as a
+// do to that agent's running turn (recoveryWorkingRefusal), and reaches is the states the action
+// does reach, which every refusal of a claim's state that ends in askAgainLater gives as a
 // sentence of its own: it is the one thing a refused caller can act on, since the claim's state
 // is published and this says which door that state belongs to (askAgainLater).
 //
 // liveStates is the live half of reaches on its own — the states of a claim in which the action
 // reaches a running agent — for the one refusal that writes its own sentence around it, the
-// held suspension's (refuseHeldSuspension). The two recoveries take different sets there, so
+// held suspension's (makeHeldSuspensionRefusal). The two recoveries take different sets there, so
 // each carries its own: a registered agent is one the fresh session suspends and the
 // compaction has no session to ask yet (agentRunning, supervise's onCompact rows), and a
 // sentence that named one set for both doors would be short by `registered` at one of them.
@@ -72,9 +72,9 @@ type ClaimRequest struct {
 // agent action is posted to its machine (refusedWhilePaused), as the operator's doors do. The
 // resume refuses it in its own event builder (resumeAgent), as the operator's resume does
 // (resumeEvent), the retry before its read of the claim's state (retryAgent), and the two
-// recoveries in the paths they share with the operator's door (freshSession, compact). No agent
-// action undoes the pause, which the project's resume alone lifts. The stop and the suspension
-// start nothing and are let through, as the operator's are.
+// recoveries in the paths they share with the operator's door (freshSessionEffect, compactEffect).
+// No agent action undoes the pause, which the project's resume alone lifts. The stop and the
+// suspension start nothing and are let through, as the operator's are.
 //
 // startsTheAgent is whether the action's event starts the agent's session, the resume's alone:
 // its answer is given once the start is under way, never once it ended (agentEventAction,
@@ -123,14 +123,14 @@ type claimTarget struct {
 // An agent the operator's suspension holds, held for a turn or landed, is refused here before the
 // action asks anything (supervise.Claim.HeldAgainst, refuseHold: SUSPENDED_BY_OPERATOR). So a held
 // suspension and a landed one take one code at every action, where the action's own refusals
-// would give a held one the code of the claim's state (refuseHeldSuspension, refuseClaimInATurn).
-// An operator's suspension that lands after this read is still the machine's to refuse, and each
-// action that names its caller to the machine answers that refusal as the hold it is
-// (refuseAgentAction, freshSession). The compaction never meets that refusal: the machine's
-// compaction carries no caller (supervise.RequestCompact), so an agent such a suspension holds is
-// answered by the compaction's own refusals of its claim's state, which name the holder's resume
-// as what starts it (refuseState, holdSentences). The compaction is the one request let past such
-// a suspension at this door (agentAction.controllerPassesHold).
+// would give a held one the code of the claim's state (makeHeldSuspensionRefusal,
+// refuseClaimInATurn). An operator's suspension that lands after this read is still the machine's
+// to refuse, and each action that names its caller to the machine answers that refusal as the hold
+// it is (refuseAgentAction, freshSessionEffect). The compaction never meets that refusal: the
+// machine's compaction carries no caller (supervise.RequestCompact), so an agent such a suspension
+// holds is answered by the compaction's own refusals of its claim's state, which name the holder's
+// resume as what starts it (compactStateRefusal, holdSentences). The compaction is the one request
+// let past such a suspension at this door (agentAction.controllerPassesHold).
 //
 // The controller is refused its own agent here and nowhere else: the token is the claim of the
 // agent that works the role's step of the issue (workerToken), which the issue's role names, or

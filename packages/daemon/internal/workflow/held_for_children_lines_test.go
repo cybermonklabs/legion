@@ -501,8 +501,8 @@ func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnS
 // it answers and each fact the route handed the workflow. A claim whose role works a step of the
 // issue where it stands (api's worksPhase) has the issue's held phase retried, which the workflow
 // refuses for a parent held for its children, and every other claim is its machine's to relaunch
-// on the fake runtime (api's restartWorkedPhase, machineRetry). The refusal's text is no part of
-// it: it names what the held parent waits before, which names the phase its hold is from
+// on the fake runtime (api's restartWorkedPhase, retryStartEffect). The refusal's text is no part
+// of it: it names what the held parent waits before, which names the phase its hold is from
 // (intake.HeldParentWaitsBefore), the one difference of the lines. It commits what it writes, the
 // claims and a relaunch's start, so its row runs it in a rig of its own.
 func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {

@@ -12,7 +12,7 @@ import (
 // A claim whose session a provider keeps refusing is compacted rather than started again: the
 // session, its workspace and everything it knows stay, and what goes is the length of the
 // transcript the provider is being asked to read (dispatch://INFRA-956 R3). `legion claims
-// compact` and the controller's own compact both run it (api's compact), and this file is the
+// compact` and the controller's own compact both run it (api's compactEffect), and this file is the
 // machine's half: taking the claim, asking Oh My Pi for a handoff (runtime.Conn's Compact), and
 // giving the claim back with its owed task sent again. Oh My Pi's `compact` is never asked for:
 // Anthropic refuses its summary request for a long Claude session (dispatch://INFRA-5798).
@@ -36,7 +36,7 @@ var ErrCompactNotTaken = errors.New("the claim was not taken for a compaction, s
 // ErrCompactNotEnded is a compaction whose end did not finish: Oh My Pi answered and a step of
 // the hand-back failed, so the task the claim owes is unsent. It is the daemon's own failure
 // and not a compaction that did not run, whose answer promises the claim is back and its task
-// has gone again (api's compact).
+// has gone again (api's compactEffect).
 //
 // Two shapes reach it, and the claim is in a different place in each. The write that gives the
 // claim back failed, and the claim is left working, which is where the compaction took it. Or
@@ -94,7 +94,7 @@ var ErrCompactProcessGone = errors.New("the claim lost its process while its ses
 //
 // It is the end's answer rather than a failure of it, as ErrSuspendHeld is the answer of a
 // suspension the machine holds: nothing of the claim is left half written, and the caller is
-// told what the claim is rather than that the compaction worked (api's compact).
+// told what the claim is rather than that the compaction worked (api's compactEffect).
 var ErrCompactSuspended = errors.New("a suspension held over the claim ended its compaction, so the claim was not given back and the task it owes was not sent")
 
 // compacting is the compaction a claim is in: the connection it runs over and the generation it
@@ -169,7 +169,7 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 	switch err := m.Handle(ctx, RequestCompact{Claim: token}); {
 	case errors.As(err, &refused):
 		// The claim is in no state to be compacted, and the refusal names that state: its
-		// caller reads which refusal it is from there (api's refuseState).
+		// caller reads which refusal it is from there (api's compactStateRefusal).
 		return err
 	case err != nil:
 		return errors.Join(ErrCompactNotTaken, err)
@@ -256,7 +256,7 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // left for the rest of the daemon to read: a claim the park leaves working over the dead process
 // would otherwise report itself being compacted until the wake's turn, and a second compaction
 // asked for in that window would be refused as one already running, after Machine.Compact had
-// already answered the first caller that its compaction was over (api's refuseState).
+// already answered the first caller that its compaction was over (api's compactStateRefusal).
 //
 // It is kept on the machine (Machine.lostCompaction) for three readers. The first is endState,
 // which reads it, as it reads compacting, to tell the working the compaction left from a turn's
@@ -379,8 +379,8 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // Working is the state every one of those readers already asks about — sendPending hands a claim
 // that is not ready or idle nothing, so the ladder's re-send and any newer task wait; the idle
 // rule holds the pod (workflow's idleStateReleasable); a fresh session is refused in a turn (api's
-// freshSession); and this row is an ignore in working, so a second compaction is refused — and
-// the claim is in no turn, so nothing is lost by saying the agent is busy in the one word the
+// freshSessionEffect); and this row is an ignore in working, so a second compaction is refused —
+// and the claim is in no turn, so nothing is lost by saying the agent is busy in the one word the
 // daemon already has for it. The one reader that must not take that word for a turn is the
 // record of what a let-go of the process cut off, which reads the compaction instead (endState).
 //
@@ -412,7 +412,7 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // is answered as the shim that is not connected above is, a take that did not happen
 // (ErrCompactNotTaken): the claim is left exactly where the request found it, nothing is asked
 // and nothing is sent, and its caller answers 409 COMPACTION_FAILED carrying the sentence this
-// returns (api's compact).
+// returns (api's compactEffect).
 //
 // A claim a suspension is held over is taken for nothing either, whatever state the hold found
 // it in. The take reaches a ready or idle claim, and either can carry a hold: a stop the
@@ -425,14 +425,14 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // refusal of the claim in the state the hold found it, as every other action refuses a held
 // claim (RefusedError, holdSuspension, stop): the one door that answers a hold then answers
 // both recoveries, in one sentence, rather than this guard writing a second copy of it
-// (api's refuseState, refuseHeldSuspension).
+// (api's compactStateRefusal, makeHeldSuspensionRefusal).
 func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
 		// No refusal of the claim's state: the state takes a compaction, and what is missing is
 		// the connection to ask through. Machine.Compact answers it as a take that did not
 		// happen, so its caller reports the one failure it is rather than reading the claim's
-		// state for a cause that state does not hold (api's compact).
+		// state for a cause that state does not hold (api's compactEffect).
 		return errors.New("the claim's shim is not connected, so nothing can be asked of its session")
 	}
 	if m.launchWaits() {

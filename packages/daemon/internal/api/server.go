@@ -171,7 +171,7 @@ type Options struct {
 	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
 	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
 	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
-	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
+	// compact (compactEffect). Nil answers Oh My Pi for every role, which is what a deployment that
 	// configures no `worker_backends` runs.
 	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
@@ -474,6 +474,9 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	// roleCatalogue is the claim-role catalogue of deployment (pods.ClaimRolesOf), which every
+	// request and both recovery effects carry, so a read reserves the same role names whoever calls.
+	roleCatalogue []claim.Role
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -575,7 +578,7 @@ type server struct {
 	beforeForgetSessionHandle func()
 	// beforeFreshSessionResume pauses a fresh session after its forget dropped the recorded
 	// session and before its resume, in the regression test of a suspension above the caller
-	// that takes the agent over in that window (freshSession, sessionLeftBehind).
+	// that takes the agent over in that window (freshSessionEffect, sessionLeftBehind).
 	beforeFreshSessionResume func()
 }
 
@@ -588,6 +591,30 @@ type server struct {
 // (register, ready, exit), authenticated by its pane's boot token and then by the secret its
 // registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
+	s := newServer(opts)
+	mux := http.NewServeMux()
+	for _, route := range s.routes() {
+		mux.HandleFunc(route.pattern, route.handler)
+	}
+	handler := trackTransactions(noteRequesters(mux))
+	// Served requests derive from base, so the handler finds the catalogue already there and keeps
+	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
+	roles := s.roleCatalogue
+	base := pods.WithClaimRoles(context.Background(), roles)
+	return &http.Server{
+		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
+		BaseContext: func(net.Listener) context.Context { return base },
+		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
+				r = r.WithContext(ctx)
+			}
+			handler.ServeHTTP(w, r)
+		})},
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+}
+
+func newServer(opts Options) *server {
 	serving := opts.Serving
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
@@ -622,6 +649,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		roleCatalogue:            roles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
@@ -709,25 +737,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	mux := http.NewServeMux()
-	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
-	}
-	handler := trackTransactions(noteRequesters(mux))
-	// Served requests derive from base, so the handler finds the catalogue already there and keeps
-	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), roles)
-	return &http.Server{
-		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
-		BaseContext: func(net.Listener) context.Context { return base },
-		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
-				r = r.WithContext(ctx)
-			}
-			handler.ServeHTTP(w, r)
-		})},
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+	return s
 }
 
 // daemonContractHeader is the response header this daemon states its own contract in
@@ -896,7 +906,11 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 // returned function, which it does once the decision is made, the claim is recorded as decided by
 // a route (RouteDecisions). A route that decides other claims too records each of them (begin).
 func (s *server) decision(r *http.Request, token claim.Token) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	return s.decisionContext(r.Context(), token)
+}
+
+func (s *server) decisionContext(parent context.Context, token claim.Token) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	stop := context.AfterFunc(s.drained, cancel)
 	ended := s.decisions.begin([]claim.Token{token})
 	return ctx, func() {
@@ -964,10 +978,14 @@ func (s *server) logFailure(msg string, args ...any) {
 // Warn leaves it where a reader can filter it on their own terms. The daemon's own stop is the
 // other way such a call is cut short, and logFailure owns that branch.
 func (s *server) logRequestFailure(r *http.Request, err error, msg string, args ...any) {
+	s.logContextFailure(r.Context(), err, msg, args...)
+}
+
+func (s *server) logContextFailure(ctx context.Context, err error, msg string, args ...any) {
 	args = append(args, "error", err)
 	// The request's own error, not any context error: an inner deadline that passes as the client
 	// hangs up is the daemon's own, and stays an error however the request itself ended.
-	if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		s.log.Warn(msg, args...)
 		return
 	}
@@ -992,11 +1010,8 @@ func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string)
 	return true
 }
 
-// stopRefusal is that refusal's sentence, and empty while the daemon runs: one caller writes it
-// as its own answer (stopped), and one hands it back for a caller that answers something else
-// around it (restartWorkedPhase, whose fresh session started the claim and reports only that
-// nothing restarted its phase). The log line is written here, so a request refused by the stop
-// is logged once whichever of the two gives it.
+// stopRefusal is that refusal's sentence, and empty while the daemon runs. The log line is written
+// here, so a request refused by the stop is logged once whichever caller gives it.
 func (s *server) stopRefusal(request string) string {
 	if s.stopping.Err() == nil {
 		return ""
@@ -1007,44 +1022,57 @@ func (s *server) stopRefusal(request string) string {
 
 // refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
 // paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
+// start — a resume or a retry the controller asks for, the operator's resume, retry, spawn or
+// delivery — waits for the resume, and nothing of the claim changes. The refusal is
+// claimPauseRefusal's, which the compaction and the fresh session return from their recovery
+// effects (compactEffect, freshSessionEffect). The pause flag decides (pause.Service.Paused), as it
+// decides every launch the machines hold; the refusal names the standing pause when the store's
+// read finds it. A stop, a suspension, an issue's status and the daemon's own status are not
+// turns, and no caller of this asks of them. A claim of another project's issue, which the
+// operator's spawn makes under the daemon's own project token, is refused as every other claim
+// is, its spawn included: the daemon runs it.
 func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
+	refusal := s.claimPauseRefusal(r.Context(), request, c)
+	if refusal == nil {
 		return false
 	}
-	return s.refusedForPause(w, r, request, string(c.Token), "a paused project starts no turn of a role but the controller's", "claim", c.Token)
+	s.writeRecoveryRefusal(w, r, refusal)
+	return true
 }
 
 // refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
-// saying what of the request the pause holds, and reports whether it answered. It is the one
-// writer of that refusal: refusedWhilePaused's for a claim, and the controller's request for an
-// issue's pod update round (issuePodUpdate), whose round would ask each role of the pod for a turn
-// and replace the pod under them. The sentence says the project is paused and what lifts the
-// refusal: the project's resume, named as the controller's `resume` operation of its `legion`
-// tool and the operator's `legion project resume` (pauseLifts), so a caller that asked for an
-// agent's resume or retry meaning the project's learns which operation that is. logArgs name what
-// the request was about in the log line.
+// saying what of the request the pause holds, and reports whether it answered. It writes that
+// refusal for the controller's request for an issue's pod update round (issuePodUpdate), whose
+// round would ask each role of the pod for a turn and replace the pod under them; a claim's
+// refusal is the same body (pauseRefusal, claimPauseRefusal), which writeRecoveryRefusal writes.
+// The sentence says the project is paused and what lifts the refusal: the project's resume, named
+// as the controller's `resume` operation of its `legion` tool and the operator's `legion project
+// resume` (pauseLifts), so a caller that asked for an agent's resume or retry meaning the
+// project's learns which operation that is. logArgs name what the request was about in the log
+// line.
 func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
-	if s.pause == nil {
+	body := s.pauseRefusal(r.Context(), request, of, why, logArgs...)
+	if body == nil {
 		return false
+	}
+	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, *body)
+	return true
+}
+
+func (s *server) pauseRefusal(ctx context.Context, request, of, why string, logArgs ...any) *PauseFailure {
+	if s.pause == nil {
+		return nil
 	}
 	id, paused := s.pause.Paused()
 	if !paused {
-		return false
+		return nil
 	}
 	body := PauseFailure{Failure: Failure{Code: projectPaused}}
 	named := fmt.Sprintf("pause %d", id)
-	standing, found, err := s.pause.OpenPause(r.Context())
+	standing, found, err := s.pause.OpenPause(ctx)
 	switch {
 	case err != nil:
-		s.logRequestFailure(r, err, "api: read the open pause for a refusal", "pause", id)
+		s.logContextFailure(ctx, err, "api: read the open pause for a refusal", "pause", id)
 	case found:
 		view := pauseViewOf(standing)
 		body.Pause, named = &view, describePause(standing)
@@ -1052,8 +1080,7 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
 	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
 		request, of, named, why, of, pauseLifts)
 	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
-	return true
+	return &body
 }
 
 // pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts

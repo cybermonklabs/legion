@@ -66,9 +66,9 @@ const suspendedByOperator = "SUSPENDED_BY_OPERATOR"
 // state is suspended, by the holder, with the session it recorded; and the agent's session left
 // behind and nothing more, for the fresh session of an agent it found suspended whose resume such
 // a suspension refused after the forget had dropped that session, after which the claim's state
-// is suspended, by the holder, with no session to resume (freshSession). That last refusal is
+// is suspended, by the holder, with no session to resume (freshSessionEffect). That last refusal is
 // served to a caller below claimStartContract alone: a caller at or above it is answered 200 with
-// the hold in phaseNotRestarted (refusedAfterTheForget, dispatch://INFRA-5649 R2). Each reads after
+// the hold in phaseNotRestarted (serveRecoveryStart, dispatch://INFRA-5649 R2). Each reads after
 // "so <operation> by <caller>", or after "so it" in the daemon's sentence.
 const (
 	nothingChanged         = "is refused and nothing of the claim changed"
@@ -195,7 +195,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		s.refuseClaimInATurn(w, r, target.token, retryOp)
 		return
 	}
-	status, notRestarted, _, ok := s.retryStart(w, r, target.machine, target.token, false, "", target.by)
+	status, notRestarted, ok := s.retryStart(w, r, target.machine, target.token, target.by)
 	if !ok {
 		return
 	}
@@ -287,15 +287,17 @@ func holdRefusal(err error) bool {
 // hold it may not be.
 func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
 	err error, outcome string) {
+	s.writeRecoveryRefusal(w, r, s.refusalOfHold(token, op, by, err, outcome))
+}
+
+func (s *server) refusalOfHold(token claim.Token, op agentAction, by supervise.SuspendSource, err error, outcome string) *Refusal {
 	code, heldBy, lifts, held := holdSentences(token, err)
 	if !held {
 		s.logFailure("api: a refusal of a hold that no answer of the agent door decides", "claim", token, "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
-			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err))
-		return
+		return &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf(
+			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err)}
 	}
-	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts))
+	return recoveryConflict(code, "%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts)
 }
 
 // holdSentences is how the refusals of a suspension a caller may not get past name it, from the
@@ -303,9 +305,9 @@ func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.
 // is", and the sentence naming what starts the agent again, the operator's resume. Each refusal
 // of a hold says both (refuseHold), and so does each recovery's refusal of an agent such a hold
 // stands over, where it would otherwise name a door that refuses the caller
-// (refuseHeldSuspension, refuseNotRunning). held is whether err names such a hold at all, which
-// is the one answer every reader takes to that question (holdRefusal among them): an error that
-// names no hold, nil among them, has no words, and every string is empty.
+// (makeHeldSuspensionRefusal, compactNotRunningRefusal). held is whether err names such a hold at
+// all, which is the one answer every reader takes to that question (holdRefusal among them): an
+// error that names no hold, nil among them, has no words, and every string is empty.
 func holdSentences(token claim.Token, err error) (code, heldBy, lifts string, held bool) {
 	if !errors.Is(err, supervise.ErrOperatorHolds) {
 		return "", "", "", false

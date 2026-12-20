@@ -34,7 +34,8 @@ func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backen
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		Handlers: []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
+		Decisions: h.decisions,
+		Handlers:  []intake.Handler{&phaseRestarter{}}, Backend: byRole(backend), Log: log,
 	}).Handler
 	return h
 }
@@ -51,8 +52,8 @@ func byRole(backend func(claim.Role) runtime.Backend) func(context.Context, stri
 // compactDoor is one of the two ways a compaction is asked for: `legion claims compact`, which
 // names the claim by its token and carries the operator's bearer, and the controller's compact,
 // which names it by its issue and role and carries a controller grant. One effect stands behind
-// both (api's compact), so every case runs through both. by is who asks through the door, which
-// decides the suspensions that outrank it (wantHeldRefusal).
+// both (api's compactEffect), so every case runs through both. by is who asks through the door,
+// which decides the suspensions that outrank it (wantHeldRefusal).
 type compactDoor struct {
 	name string
 	by   supervise.SuspendSource
@@ -79,7 +80,7 @@ func compactDoors() []compactDoor {
 // takes (heldSuspensionRefusal), except where the suspension outranks the door's caller. The
 // operator's outranks the controller, whose compaction the agent door lets past it but whose
 // fresh session it refuses, so that answer names the operator's resume rather than the fresh
-// session (api's refuseHeldSuspension, holdSentences); nothing outranks the operator.
+// session (api's makeHeldSuspensionRefusal, holdSentences); nothing outranks the operator.
 func (d compactDoor) wantHeldRefusal(t *testing.T, recorder *httptest.ResponseRecorder, token claim.Token,
 	heldBy supervise.SuspendSource, code string) {
 	t.Helper()
@@ -341,7 +342,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 // Pi refuses a handoff while a turn runs, and that turn may be the one that ends the run of
 // provider errors. A controller whose skill has it compact first must not read a refusal telling
 // it to ask for a fresh session, which is the operation it is to try second (api's
-// refuseInATurn).
+// recoveryWorkingRefusal).
 func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
 	for _, door := range compactDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -367,7 +368,7 @@ func TestACompactionRefusedForAClaimInATurnNamesTheCompaction(t *testing.T) {
 // while, which tells an operator the worker is back and its owed task has gone. The machine
 // refuses it in the state the hold found, as it refuses every other held claim (supervise's
 // compactStart), so the answer is the one sentence both recoveries give such a claim rather
-// than a second copy written for this door alone (api's refuseHeldSuspension). The hold is the
+// than a second copy written for this door alone (api's makeHeldSuspensionRefusal). The hold is the
 // operator's, so the controller's door names the operator's resume in it (wantHeldRefusal).
 func TestACompactionOfAReadyClaimUnderAHeldSuspensionIsNotTaken(t *testing.T) {
 	for _, door := range compactDoors() {
@@ -395,7 +396,7 @@ func TestACompactionOfAReadyClaimUnderAHeldSuspensionIsNotTaken(t *testing.T) {
 }
 
 // suspendedCompactionRefusal is the sentence the compaction gives a claim a held suspension's
-// end took in place of its agent (api's compact, supervise.ErrCompactSuspended). It says what
+// end took in place of its agent (api's compactEffect, supervise.ErrCompactSuspended). It says what
 // the caller asked for and did not get, and nothing of the owed task beyond its not being
 // sent: what each hold does with that task is written once, on supervise.ErrCompactSuspended.
 func suspendedCompactionRefusal(token claim.Token) string {
@@ -563,9 +564,9 @@ func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSess
 
 // The project's own controller is the one claim that refusal may not name fresh_session for.
 // The compaction reaches the controller in every state, since it stops nothing (api's
-// compact), and `legion claims compact --claim <the controller>` is how an operator asks for
+// compactEffect), and `legion claims compact --claim <the controller>` is how an operator asks for
 // it; the fresh session refuses the controller in every state, since stopping its process and
-// starting it again is the daemon's controller keeper's alone (api's freshSession). So the
+// starting it again is the daemon's controller keeper's alone (api's freshSessionEffect). So the
 // refusal names that keeper, and an operator sent to fresh_session would be answered
 // NOT_THE_CONTROLLER by the door it was sent to. Only the operator's door asks it: `controller`
 // is no role the controller's own compact may name (api's claimCompact).

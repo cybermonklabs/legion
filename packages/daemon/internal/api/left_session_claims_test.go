@@ -458,7 +458,7 @@ var leftControllerRoutes = []struct {
 // is a row: the operator's `legion claims forget-session`; `legion claims retry --fresh-session`
 // and the controller's fresh_session (POST /legion/v1/claims/fresh-session), each of a ready
 // worker, which it suspends, forgets and resumes, and of a worker a stop retired, which it forgets
-// and starts with the asked retry of a fresh session (claimstart.go's machineRetry,
+// and starts with the asked retry of a fresh session (recoveries.go's retryStartEffect,
 // supervise.RequestAskedRetry{FreshSession}). Each queues one claim_release row keyed by the
 // claim's issue whose payload, decoded as the claim lane decodes it, names the session left
 // behind, committed by the time the store tells its wake that issue, once. The project

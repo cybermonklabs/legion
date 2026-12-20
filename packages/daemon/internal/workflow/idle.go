@@ -543,9 +543,9 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 // of its running tree closes it again. A claim that runs there after that close runs in a pod
 // built again for it, because an operator's resume, an operator's task to a suspended claim, an
 // operator's retry and the controller's fresh session each start a claim without reading its
-// issue's standing (the api's resumeEvent, deliverEvent, machineRetry and freshSession). Once its
-// turns end nothing stops it. Held as IdleHoldTreeNotLive, that pod stood for as long as its
-// issue did, and every pass recorded a close that was not coming.
+// issue's standing (the api's resumeEvent, deliverEvent, retryStartEffect and freshSessionEffect).
+// Once its turns end nothing stops it. Held as IdleHoldTreeNotLive, that pod stood for as long as
+// its issue did, and every pass recorded a close that was not coming.
 //
 // So that pod is decided by what still works in it, as an idle pod is, and where nothing does the
 // rule finishes the close the departure made (IdleDecision.Close): each live claim is suspended

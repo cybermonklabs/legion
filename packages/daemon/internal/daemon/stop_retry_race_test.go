@@ -3,7 +3,7 @@ package daemon
 // A stop row that reads its claim failed or retired gives up only once a decision in flight has
 // ended (claimToStop). The outbox's suspend and release rows and a pause's stop each read the
 // claim's published view first (supervise.Machine.View), and an operator's retry of a failed claim
-// (supervise.RequestAskedRetry, api's machineRetry) leaves that view reading failed until the
+// (supervise.RequestAskedRetry, api's retryStartEffect) leaves that view reading failed until the
 // retry's launch is first written: a stop that gave up on that read would leave the retry to launch
 // the claim the stop was for (dispatch://INFRA-5297). The workflow's own start of a failed claim is
 // no such competitor for these rows: it runs on the issue's lifecycle lane, one row at a time with

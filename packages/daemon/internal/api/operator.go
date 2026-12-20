@@ -57,7 +57,7 @@ type DeliverRequest struct {
 // caller before this contract did, resumes the claim's recorded session, or a new one once
 // supervise's Machine.forgetSession has dropped it. FreshSession is `legion claims retry
 // --fresh-session`, which starts the agent in a new session instead. It is the one effect the
-// controller's fresh_session runs as well (freshSession), and it reaches every agent of the
+// controller's fresh_session runs as well (freshSessionEffect), and it reaches every agent of the
 // project that is not in a turn and whose launch is not in flight, where the plain retry reaches
 // only an agent that failed or that a stop retired (supervise's onAskedRetry row).
 type RetryRequest struct {
@@ -338,7 +338,7 @@ func (s *server) claimEvent(w http.ResponseWriter, r *http.Request, m *supervise
 // postClaimEvent posts one request to a claim's machine under a decision of the route's, which
 // it ends once the machine has answered, and hands that answer back for the caller to read: the
 // refusals of one request mean different things to different routes (claimEvent,
-// suspendForFreshSession), so each writes its own. The one answer this writes itself is the
+// agentEventAction), so each writes its own. The one answer this writes itself is the
 // daemon's stop, which no claim's state explains and every route gives in the same words
 // (stopped); posted is false there, and nothing was asked of the machine.
 func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
@@ -353,13 +353,13 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
 // resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
-// session's resume (freshSession), the machine's own retry of a failed or retired claim
-// (machineRetry), and an architect's assignment's retry of a reviewer that failed on its assigned
-// pull request's moved head (retryFailedReviewer) — and reports once that start is under way rather
-// than once it has ended (dispatch://INFRA-5649 R4). A request that starts nothing, such as a
-// deliver to a running claim, writes no launch and reports what the machine answered. A start under
-// Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller past the
-// caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
+// session's resume (freshSessionEffect), the machine's own retry of a failed or retired claim
+// (retryStartEffect), and an architect's assignment's retry of a reviewer that failed on its
+// assigned pull request's moved head (retryFailedReviewer) — and reports once that start is under
+// way rather than once it has ended (dispatch://INFRA-5649 R4). A request that starts nothing, such
+// as a deliver to a running claim, writes no launch and reports what the machine answered. A start
+// under Kubernetes waits minutes on a pod, and a route that waited for all of it held its caller
+// past the caller's own timeout: the controller's fresh_session timed out 45 times of 138 calls on
 // 2026-11-12, after 142 to 356 s (dispatch://INFRA-3439, folded into dispatch://INFRA-5649).
 //
 // underWay is whether this decision wrote the claim launching and the store took that write
@@ -385,7 +385,12 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // the start's failure.
 func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token claim.Token, request string,
 	ev supervise.Event) (underWay bool, stopping string, err error) {
-	ctx, decided := s.decision(r, token)
+	return s.startUnderWayContext(r.Context(), m, token, request, ev)
+}
+
+func (s *server) startUnderWayContext(parent context.Context, m *supervise.Machine, token claim.Token, request string,
+	ev supervise.Event) (underWay bool, stopping string, err error) {
+	ctx, decided := s.decisionContext(parent, token)
 	if stopping := s.stopRefusal(request); stopping != "" {
 		decided()
 		return false, stopping, nil
@@ -531,7 +536,7 @@ func forgettable(state supervise.ClaimState) bool {
 
 // retryClaim is the operator's `legion claims retry`: the claim's own retry (retryStart), or,
 // when the body asks for a new session (RetryRequest), the fresh session the controller's
-// fresh_session runs too (freshSession). The two differ in what they reach and in what they
+// fresh_session runs too (freshSessionEffect). The two differ in what they reach and in what they
 // leave behind, and nothing else answers either: a plain retry acts on a failed or retired
 // claim, resuming the session it recorded, or a new one once supervise's Machine.forgetSession
 // has dropped it, while a fresh session reaches every claim of the project that is not in a turn
@@ -559,13 +564,13 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	)
 	if req.FreshSession {
 		// Whether the claim started again is not this door's line to write: the one Info line
-		// it logs names the request and nothing it did (operatorDone), and freshSession logs
+		// it logs names the request and nothing it did (operatorDone), and freshSessionEffect logs
 		// its own Warn where it stopped the claim and did not start it.
-		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.SuspendedByOperator)
+		status, notRestarted, _, ok = s.serveFreshSession(w, r, m, token, supervise.SuspendedByOperator)
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
-		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, "", supervise.SuspendedByOperator)
+		status, notRestarted, ok = s.retryStart(w, r, m, token, supervise.SuspendedByOperator)
 	}
 	if !ok {
 		return
@@ -834,16 +839,25 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 // controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
 	token claim.Token, err error) {
+	s.writeRecoveryRefusal(w, r, s.operationRefusal(by, request, token, err))
+}
+
+func (s *server) operationRefusal(by supervise.SuspendSource, request string, token claim.Token, err error) *Refusal {
+	refusal := operationRefusalValue(request, token, err)
+	if refusal.Status == http.StatusInternalServerError {
+		s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
+	}
+	return refusal
+}
+
+func operationRefusalValue(request string, token claim.Token, err error) *Refusal {
 	var refused *supervise.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		s.refuse(w, r, http.StatusConflict, refused.Error())
-		return
+		return &Refusal{Status: http.StatusConflict, Message: refused.Error()}
 	case errors.Is(err, supervise.ErrStepLeft):
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
-		return
+		return &Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
+			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err)}
 	}
-	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
-	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
+	return &Refusal{Status: http.StatusInternalServerError, Message: fmt.Sprintf("%s %s: %v", request, token, err)}
 }

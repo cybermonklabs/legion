@@ -102,7 +102,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	// Read before the refusal below and before anything is recorded, because this claim is the
 	// one the recovery that posts a suspension it will not have held reaches (api's
-	// suspendForFreshSession): refused here, the claim it is asked over would stand working over
+	// suspendFreshEffect): refused here, the claim it is asked over would stand working over
 	// its dead process with no door left. A claim recording no process at all is left to that
 	// refusal: nothing was read of a process it does not have, and no process means no stop to
 	// make. A launch waiting its paced turn owns the process it waits over (launchWaits), and a

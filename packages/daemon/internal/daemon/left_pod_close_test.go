@@ -165,9 +165,9 @@ func parkChild(t *testing.T, rig *idleRig) {
 
 // resumeAsOperator is an operator's resume of the rig's stopped planner: the event the operator's
 // resume route posts (the api's resumeEvent) and the controller's fresh session posts after its
-// own suspension (the api's freshSession), then the launch's registration on the daemon's plugin
-// contract and its ready. Neither route reads the standing of the claim's issue, so the planner of
-// a child the workflow has taken out comes back, idle, in a pod built again for it.
+// own suspension (the api's freshSessionEffect), then the launch's registration on the daemon's
+// plugin contract and its ready. Neither route reads the standing of the claim's issue, so the
+// planner of a child the workflow has taken out comes back, idle, in a pod built again for it.
 func resumeAsOperator(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
