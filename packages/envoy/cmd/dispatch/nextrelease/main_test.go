@@ -82,7 +82,7 @@ func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 			t.Fatalf("%s: the edited files do not load: %v", set, err)
 		}
 		var report strings.Builder
-		check := pgmigrate.CheckEdits("dispatch", baseSet, headSet)
+		check := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, baseSet, headSet)
 		check.Write(&report)
 		if len(check.Refusals) != 0 || check.Declared != len(files) {
 			t.Errorf("%s: the pre-merge check declares %d of %d edits, refuses %d:\n%s", set, check.Declared, len(files), len(check.Refusals), report.String())

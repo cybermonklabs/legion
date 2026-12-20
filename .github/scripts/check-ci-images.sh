@@ -466,7 +466,6 @@ REACH = (
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
-    "packages/daemon/internal/ompsessions/searchpath_test.go",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",
@@ -478,7 +477,6 @@ REACH = (
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
-    "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/automatic-upgrade-kind.sh",
     "scripts/e2e/role-profile-kind.sh",
@@ -496,8 +494,7 @@ REACH = (
 IMAGE_FROM = {
     (".github/actions/pull-test-images/pull.sh", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/daemon/internal/ompsessions/searchpath_test.go, "
-        "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
+        "(packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
     ),

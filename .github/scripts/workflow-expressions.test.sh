@@ -386,8 +386,11 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         def runs_text(text):
             return lambda step: text in str(step.get("run", ""))
 
+        # A test job checks out the targets job's checkout, which it downloads and unpacks; the
+        # other jobs run actions/checkout.
         def uses_checkout(step):
-            return str(step.get("uses", "")).startswith("actions/checkout@")
+            return (str(step.get("uses", "")).startswith("actions/checkout@")
+                    or step.get("name") == "Check out this run's commit from the targets job's checkout")
 
         history_readers = {
             "targets": [runs_text("edited-migrations-base.sh")],

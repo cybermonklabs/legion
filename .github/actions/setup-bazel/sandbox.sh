@@ -15,7 +15,12 @@
 # digest of the option lines, so a result made under other options is never served to this
 # job's tests.
 #
-# Usage (the action's sandbox step, after install.sh and home-rc.sh): bash sandbox.sh
+# In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
+# starts the Docker those tests get, with the network around it closed (test-docker.sh), and
+# exports LEGION_TEST_DOCKER_HOST and LEGION_TEST_NET_CGROUP.
+#
+# Usage (the action's sandbox step, after install.sh and home-rc.sh, with TEST_DOCKER the
+# test-docker input): bash sandbox.sh
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -35,3 +40,19 @@ for cache in "${GOCACHE:-}" "${GOMODCACHE:-}"; do
   fi
 done
 echo "setup-bazel: user namespaces allowed for linux-sandbox"
+# The Docker a requires-docker test gets, and the cgroup whose network the rules close
+# (test-docker.sh says what each of them stops), in a job that runs such tests. A runner
+# without dockerd gets neither and runs no such test. The cgroup is a writable path of the
+# sandbox, since the test joins it from inside (bazel/tools/with-tools.sh); the two
+# settings, which the test inherits, are in its key, and its images are its declared inputs.
+if [ "${TEST_DOCKER:-false}" = true ]; then
+  settings=$(bash "$script_dir/test-docker.sh" start)
+  if [ -n "$settings" ]; then
+    printf '%s\n' "$settings" >> "$GITHUB_ENV"
+    cgroup=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
+    echo "build --sandbox_writable_path=/sys/fs/cgroup$cgroup" >> "$HOME/.bazelrc"
+    printf 'setup-bazel: the test Docker answers on %s; %s\n' \
+      "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_DOCKER_HOST=//p')" \
+      "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=/a requires-docker test joins the cgroup /p')"
+  fi
+fi

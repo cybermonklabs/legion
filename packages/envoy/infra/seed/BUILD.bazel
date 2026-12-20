@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "seed",
@@ -84,16 +85,21 @@ go_test(
     ],
 )
 
-# The tests of seed_test's //go:build natslive files, in its build with that tag.
+# The tests of seed_test's //go:build natslive files, in its build with that tag. They start the
+# NATS images of testnats.Images from //bazel/images.
 # keep
 go_tagged_test(
     name = "seed_natslive_test",
     of = "seed_test",
     deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_TESTNATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4"],
+    },
+    images = [
+        "//bazel/images:ci_nats_2_15_4",
+        "//bazel/images:ci_nats_2_15_4_alpine",
     ],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )

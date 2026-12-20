@@ -1,10 +1,10 @@
 // go-licenses, with which scripts/go-third-party-notices.sh writes the Go programs' third-party
 // notices: a test runs //bazel/tools:go-licenses (the go_licenses tool of bazel/tools/defs.bzl,
 // GO_LICENSES), built from this module's pin with the modules bazel/go/module_proxy.bzl's tree of
-// these two files holds (bazel/go/module_command.bzl), in place of the script's own
-// `go install github.com/google/go-licenses/v2@<GO_LICENSES_VERSION>`. The script refuses a
-// binary of another release than its GO_LICENSES_VERSION, so raise the two together. Written by
-// go get -tool and go mod tidy; raise the release with the same two commands.
+// these two files holds (bazel/go/module_command.bzl), in place of the script's own build from
+// tools/pinned/go-licenses. The script refuses a binary of another release than that module
+// requires, so raise the two together. Written by go get -tool and go mod tidy; raise the release
+// with the same two commands.
 module legion.invalid/go-licenses-v2.0.1
 
 go 1.27.3

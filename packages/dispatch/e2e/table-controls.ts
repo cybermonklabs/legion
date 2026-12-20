@@ -1255,8 +1255,10 @@ async function openPriorityPage(page: Page, scene: SurfaceScene): Promise<Surfac
   const firstRow = root.locator("[data-issue-row]").first();
   await expect(firstRow).toBeVisible();
   // The description's editor mounts on its own, often after the table draws its rows, and its
-  // card above the table grows 96 px when it does, moving the bar and every row with it. A row
-  // that reads a top before then reads a page still drawing (#9857's merge group, run 49928934219).
+  // card above the table grows by the editor's height when it does (with the seed's empty
+  // description, the editor's min-height of 6rem, web/src/styles.css), moving the bar and every
+  // row with it. A row that reads a top before then reads a page still drawing (#9857's merge
+  // group, run 49928934219).
   await expect(root.getByRole("textbox", { exact: true, name: "Description" })).toBeVisible();
   return {
     name: "priority page",

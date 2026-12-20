@@ -75,7 +75,9 @@ func TestEveryCIPostgresServiceAllowsAFullSizeServer(t *testing.T) {
 
 // The servers outside CI's job services that Dispatch tests meet, each started with its own -c
 // options: a target's services (//bazel/postgres:server, dispatch_test's among them) and the daemon
-// Go job's.
+// Go job's. The test holds each script's own settings alone: pg_server.sh passes a target's args
+// after them, and a later -c wins, so a server a target configures with args of its own is not
+// held (//bazel/postgres:server_pg_stat sets max_connections=200 on purpose).
 var localServerScripts = []string{
 	"../../../../../bazel/postgres/pg_server.sh",
 	"../../../../../scripts/e2e/lib/daemon-go-job-run.sh",
@@ -108,8 +110,9 @@ func commandSettings(script string) (map[string]string, error) {
 	return settings, nil
 }
 
-// A Dispatch test that meets one of these servers needs as many connections as one that meets a
-// CI job service; TestEveryCIPostgresServiceAllowsAFullSizeServer holds only the services.
+// A Dispatch test that meets one of these servers, as its script starts it, needs as many
+// connections as one that meets a CI job service; TestEveryCIPostgresServiceAllowsAFullSizeServer
+// holds only the services.
 func TestEveryLocalDispatchPostgresAllowsAFullSizeServer(t *testing.T) {
 	for _, script := range localServerScripts {
 		t.Run(script, func(t *testing.T) {

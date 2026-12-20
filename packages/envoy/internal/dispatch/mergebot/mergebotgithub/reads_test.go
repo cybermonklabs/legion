@@ -140,18 +140,6 @@ func zipOf(t *testing.T, data string) []byte {
 	return out.Bytes()
 }
 
-// ownTransport is the App client option of each test's client: a transport of the test's own. On
-// http.DefaultTransport, another parallel test's server Close (httptest.Server.Close) closes the
-// connection a bodiless answer, such as an artifact's redirect or a dispatch's 204, has just put
-// back in the idle pool, and the request fails with "CloseIdleConnections called"
-// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-func ownTransport(t *testing.T) githubapp.Option {
-	t.Helper()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
-	return githubapp.WithHTTPClient(&http.Client{Transport: transport})
-}
-
 func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	t.Helper()
 	readable, err := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true,
@@ -163,7 +151,7 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base, ownTransport(t))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
