@@ -45,6 +45,9 @@ type OrderCheck struct {
 	// each migration of Added a fresh version in the order Added has them (freshVersions): a git mv
 	// of its file, and of its rollback script where it has one, joined by &&.
 	Rename string
+	// Offered is the highest version Rename gives a migration, 0 where Rename is "". The next check
+	// of the same store in the run passes it to CheckOrder as above.
+	Offered int
 	// Unordered, where the change merges several members in one commit (HoldMembers) and more than
 	// one of them holds migrations it adds, names each such member and those migrations.
 	Unordered []string
@@ -99,8 +102,11 @@ func (c *OrderCheck) HoldMembers(names []string, sets [][]Listed) {
 //
 // The remedy renames every migration the change adds, not only those refused, so they keep the
 // order their author gave them (freshVersions). dir is the set's directory below the repository's
-// root, which the git mv commands name.
-func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Time) *OrderCheck {
+// root, which the git mv commands name. above is the highest version an earlier refusal of the
+// same run offered (OrderCheck.Offered), 0 for none: the rename starts above it too, so two
+// refusals of one run never offer one version, which the loaders would refuse once both authors
+// rename.
+func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Time, above int) *OrderCheck {
 	check := &OrderCheck{Store: store, Change: change}
 	versions := make(map[int]bool, len(landed))
 	for _, migration := range landed {
@@ -120,34 +126,38 @@ func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Tim
 		}
 	}
 	if len(check.Refused) > 0 {
-		to := freshVersions(check.Newest, check.numbered, fresh, len(check.Added))
+		to := freshVersions(check.Newest, check.numbered, fresh, above, len(check.Added))
 		check.Rename = renameCommand(dir, check.Added, to)
 		for i, migration := range check.Added {
 			if digits, _, _ := strings.Cut(migration.Name, "_"); digits != to[i] {
 				check.renamed = append(check.renamed, digits)
 			}
 		}
+		check.Offered, _ = strconv.Atoi(to[len(to)-1])
 	}
 	return check
 }
 
 // freshVersions are the versions the renamed migrations take, count of them, each the version the
-// migration of that place in Added gets, every one above newest's:
+// migration of that place in Added gets, every one above both newest's and above, the highest
+// version an earlier refusal of the run offered:
 //   - in a numbered set, which the broker's is and whose guard asks for the next free number, the
-//     numbers above newest's, each written with as many digits as newest's file name gives it;
+//     numbers above those, each written with as many digits as newest's file name gives it;
 //   - in a timestamped set, which Dispatch's and the event store's are, the identifier of fresh,
-//     the check's clock, or of the second after newest's instant where the clock does not read
-//     later, and the second after the one before it for each later one (migrationid.Timestamp);
-//   - after a newest version wider than a number that names no instant, which migrationid.Check
-//     refuses in Dispatch's set, the numbers above it, so the rename is never refused again.
-func freshVersions(newest Listed, numbered bool, fresh time.Time, count int) []string {
+//     the check's clock, or of the second after the higher of the two where the clock does not
+//     read later, and the second after the one before it for each later one
+//     (migrationid.Timestamp);
+//   - after a version wider than a number that names no instant, which migrationid.Check refuses
+//     in Dispatch's set, the numbers above it, so the rename is never refused again.
+func freshVersions(newest Listed, numbered bool, fresh time.Time, above, count int) []string {
 	versions := make([]string, count)
 	digits, _, _ := strings.Cut(newest.Name, "_")
-	at, instant := migrationid.Instant(newest.Version)
+	floor := max(newest.Version, above)
+	at, instant := migrationid.Instant(floor)
 	switch {
 	case numbered:
 		for i := range versions {
-			versions[i] = fmt.Sprintf("%0*d", len(digits), newest.Version+1+i)
+			versions[i] = fmt.Sprintf("%0*d", len(digits), floor+1+i)
 		}
 	case instant:
 		start := fresh.UTC().Truncate(time.Second)
@@ -159,7 +169,7 @@ func freshVersions(newest Listed, numbered bool, fresh time.Time, count int) []s
 		}
 	default:
 		for i := range versions {
-			versions[i] = strconv.Itoa(newest.Version + 1 + i)
+			versions[i] = strconv.Itoa(floor + 1 + i)
 		}
 	}
 	return versions

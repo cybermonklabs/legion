@@ -396,7 +396,8 @@ validate_selection() {
   # A batch built on an older main may merge the main it lands on once, and names that main as its
   # migration-base, so main's migrations are landed at the base. An octopus merge, which breaks the
   # contract, is refused where more than one of its members adds a migration, and the bypass check
-  # starts a run of main for a train member's squash that adds one (main-bypass-check.sh, part 22).
+  # starts a run of main for a train member's or the merge bot's squash that adds one
+  # (main-bypass-check.sh, part 22).
   export MIGRATIONS_LAND=whole
   if [ "$(field route)" = group ] || [ "$main_dispatch" = true ]; then
     export MIGRATIONS_LAND=entries

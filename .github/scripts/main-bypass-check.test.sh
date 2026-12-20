@@ -706,6 +706,17 @@ check "says what it read of the head and of its pull request" \
 check "says the push needs no run" \
   "$(contains "$err" "^this push's head is the squash commit of a pull request the merge bot landed: no run is started\$")"
 
+echo "case: the merge bot's landing of a pull request that adds a migration starts a run"
+# Main can move between the App's success and the bot's merge, so the order the App's staging
+# judged need not be the one the squash landed in, and the run of main judges that. The control is
+# the case above: the same landing, adding no migration, starts nothing.
+run_bypass "$bot_landed" "$bot_subject" '[]' '[]' "$bot_tree" '[]' "$bot_before" "$bot_history" "$(list "$bot_pull")" null \
+  '["packages/envoy/internal/dispatch/store/migrations/20261219000000_late.up.sql"]'
+check "  decides" "$(is "$status" 0)"
+check "  starts a run" "$(is "$out" "dispatch $bot_landed")"
+check "  and says why the bot's landing does not count" \
+  "$(contains "$err" "pull request #43 was merged at it, but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219000000_late[.]up[.]sql, and main can move between the merge bot's check and its merge, so the run this check starts judges the order this squash landed in: not tested\$")"
+
 echo "case: a native stack's landing by one merge-async, read at its top layer, starts nothing"
 # One push from a64b6914 carries both layers. GitHub merges a stack's layers together or not at
 # all, and refuses the call unless every layer's head carries the App's merge-bot, so the top
@@ -1208,9 +1219,9 @@ deep() {
 args=$*
 case "$*" in
   "rev-parse --verify $HEAD_SHA^{tree}") cat "$dir/tree" ;;
-  "diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A $HEAD_SHA^ $HEAD_SHA -- packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations packages/envoy/internal/dispatch/telemetry/schema")
+  "diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A $HEAD_SHA^ $HEAD_SHA -- packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations packages/envoy/internal/dispatch/telemetry/schema")
     [ ! -e "$dir/refuse-diff" ] || { echo "fatal: unable to read tree" >&2; exit 128; }
-    cat "$dir/added" 2> /dev/null || true ;;
+    { tr '\n' '\0' < "$dir/added"; } 2> /dev/null || true ;;
   "fetch --quiet --no-tags --filter=tree:0 --depth="*" origin "*)
     rest=${args#*--depth=}
     depth=${rest%% *}
@@ -1277,6 +1288,17 @@ check "the step passes" "$(is "$status" 0)"
 check "starts no run" "$(is "$dispatched" "")"
 check "and its summary says the merge bot landed the head" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of a pull request the merge bot landed: no run is started\$")"
+
+echo "case: the workflow's step reads a migration the bot's landing adds, under a name git would quote, and starts ci.yaml"
+# git quotes a name with a byte above 0x7F unless -z, and the quoted name would not end in .up.sql.
+printf '%s\n' "packages/envoy/internal/dispatch/store/migrations/20261219000000_caf$(printf '\303\251').up.sql" > "$step_dir/added"
+step_run
+rm "$step_dir/added"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
+check "and its summary names the file as it is" \
+  "$(contains "$(cat "$step_dir/summary")" "but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219000000_caf$(printf '\303\251')[.]up[.]sql, and main can move")"
 
 echo "case: the workflow's step starts ci.yaml for a head GitHub associates with no pull request"
 # The control of the case above: the same stand-ins record the dispatch an untested push gets.

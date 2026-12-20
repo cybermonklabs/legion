@@ -458,3 +458,31 @@ func TestAnUnknownLandingModeStopsTheCheck(t *testing.T) {
 		t.Errorf("MIGRATIONS_LAND=merged-range: exit %d; want 2, naming the value", status)
 	}
 }
+
+// Two entries of one merged range that each add a migration below main's newest are both refused,
+// and the second refusal offers a version above the first's, so the authors who each run their
+// printed rename land a range that passes: the same two entries, each with its renamed migration,
+// exit 0. Offering both one version would make that range stop on two files of one version.
+func TestTwoRefusalsOfOneRangeOfferVersionsThatPassOnceBothRename(t *testing.T) {
+	const a, b = "20261218000001_a.up.sql", "20261218000002_b.up.sql"
+	root, base := orderRepository(t)
+	commitMigrations(t, root, "feat: a", a)
+	commitMigrations(t, root, "feat: b", b)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("two entries below %s: exit %d, want 1", newestLanded, status)
+	}
+	va := renamedVersion(t, output, a, 20261219115016)
+	vb := renamedVersion(t, output, b, va)
+
+	_, restA, _ := strings.Cut(a, "_")
+	_, restB, _ := strings.Cut(b, "_")
+	root, base = orderRepository(t)
+	commitMigrations(t, root, "feat: a", strconv.Itoa(va)+"_"+restA)
+	commitMigrations(t, root, "feat: b", strconv.Itoa(vb)+"_"+restB)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("the range after both printed renames: exit %d, want 0", status)
+	}
+}

@@ -83,7 +83,10 @@ type store struct {
 	isNew             bool
 }
 
-// stores are the migration sets the check compares.
+// stores are the migration sets the check compares. The bypass check's workflow
+// (.github/workflows/main-bypass-check.yaml) lists the same directories for part 22 of its rules C
+// and D, and its harness's git stub matches that list: a store added here goes in both, or a
+// squash that adds a migration to it counts as tested.
 var stores = []store{
 	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
 	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
@@ -252,15 +255,17 @@ func orderSteps(repository, base string, split bool) ([]orderStep, error) {
 // every migration the base and the steps below it hold: one a step below deletes stays landed,
 // since a database that ran it before that step has still run it, and a train's merge of main
 // lands nothing main had not landed at the base. A step that merges several members in one commit
-// is also held to adding migrations from one member at most (OrderCheck.HoldMembers). Each set is
-// read from file names alone: a commit's from its tree (listed), the working tree's from its
-// directory.
+// is also held to adding migrations from one member at most (OrderCheck.HoldMembers). Each refusal
+// offers versions above those an earlier refusal of the run offered, so authors who each run their
+// rename never meet on one version. Each set is read from file names alone: a commit's from its
+// tree (listed), the working tree's from its directory.
 func checkOrder(repository, base string, s store, steps []orderStep, fresh time.Time) ([]*pgmigrate.OrderCheck, error) {
 	landed, err := listed(repository, base, s.dir, s.former)
 	if err != nil {
 		return nil, err
 	}
 	checks := make([]*pgmigrate.OrderCheck, 0, len(steps))
+	offered := 0
 	for _, step := range steps {
 		var set []pgmigrate.Listed
 		if step.after == "" {
@@ -271,7 +276,8 @@ func checkOrder(repository, base string, s store, steps []orderStep, fresh time.
 		if err != nil {
 			return nil, err
 		}
-		check := pgmigrate.CheckOrder(s.name, step.change, s.dir, landed, set, fresh)
+		check := pgmigrate.CheckOrder(s.name, step.change, s.dir, landed, set, fresh, offered)
+		offered = max(offered, check.Offered)
 		if len(step.members) > 0 {
 			members := make([][]pgmigrate.Listed, len(step.members))
 			for i, member := range step.members {

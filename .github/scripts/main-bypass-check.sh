@@ -68,7 +68,8 @@
 #      12. whose head's latest check run named merge-bot from GitHub App 5341240 concluded
 #          success,
 #      13. and this push moved main forward to the head: the commit main pointed at before it is
-#          in the head's first-parent history, below the head.
+#          in the head's first-parent history, below the head,
+#      and, as D's part 22 below, the head adds no forward migration to a store's set.
 #   D. it is the squash commit of a member of a train or a staging whose run passed, as the head's
 #      message names them, which
 #      14. carries exactly one Train-Run trailer and exactly one Train-Member trailer, as
@@ -183,11 +184,14 @@
 #     trailers still name the run, and takes off main what landed after it.
 #   * 22: the run judged the order of the migrations its members add in the order it merged them,
 #     and a squash under these trailers can land its member in another order: a train's batch can
-#     merge several pull requests in one merge, and its landing need not follow its merges. A
-#     squash that adds a migration is therefore left to the run this check starts, whose migration
-#     check (//packages/envoy:edited_migrations, on a dispatch of main) judges each pushed commit
-#     against main as the push found it, the order it landed in. Its migrations are read from the
-#     head's tree against its first parent's, since the squash is the pull request's change.
+#     merge several pull requests in one merge, and its landing need not follow its merges. C
+#     holds the bot's landing to it too, since main can move between the App's success and the
+#     bot's merge (below), and the staging the App's success read then judged the order against a
+#     main the squash did not land on. A squash that adds a migration is therefore left to the run
+#     this check starts, whose migration check (//packages/envoy:edited_migrations, on a dispatch
+#     of main) judges each pushed commit against main as the push found it, the order it landed in.
+#     Its migrations are read from the head's tree against its first parent's, since the squash is
+#     the pull request's change.
 # D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
 # the squash is the pull request's merge from the member head, and the run merged that head. It
 # does not read the squash commit's tree, so a squash that lands over commits the run never held
@@ -537,6 +541,8 @@ def pull_miss($sha; $before; $main):
       "has \($bot | length) merge-bot check run(s) at its head \(.headSha), \(bot_runs_said($bot)): the latest from app \(merge_bot_app) concluded \($latest.conclusion // "not finished")"
     elif (any($main[1:][]; .sha == $before) | not) then
       "was merged at it, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
+    elif ($added | length) > 0 then
+      "was merged at it, but it adds the migration(s) \($added | join(", ")), and main can move between the merge bot's check and its merge, so the run this check starts judges the order this squash landed in"
     else null
     end;
 

@@ -58,6 +58,7 @@ A pull request that is not a draft runs `gate`, `targets` and `pr-title` on each
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
 The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
+It also dispatches main for either kind of squash when the squash adds a migration, since its landing order need not be the one its run tested; the run's migration check judges the order it landed in.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 

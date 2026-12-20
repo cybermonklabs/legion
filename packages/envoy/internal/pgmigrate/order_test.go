@@ -20,7 +20,7 @@ func orderSet(t *testing.T, names ...string) []Listed {
 // orderReport is CheckOrder's report over the sets of landed and head, with the clock at fresh.
 func orderReport(t *testing.T, landed, head []Listed, fresh time.Time) (*OrderCheck, string) {
 	t.Helper()
-	check := CheckOrder("dispatch", "this change", "packages/envoy/internal/dispatch/store/migrations", landed, head, fresh)
+	check := CheckOrder("dispatch", "this change", "packages/envoy/internal/dispatch/store/migrations", landed, head, fresh, 0)
 	var report strings.Builder
 	check.Write(&report)
 	t.Logf("report:\n%s", report.String())
@@ -150,7 +150,7 @@ func TestCheckOrderRenamesANumberedSetToTheNextNumbers(t *testing.T) {
 	t.Parallel()
 	landed := orderSet(t, "0062_person_signin_credentials.up.sql", "0063_oauth_refresh_tokens_redeemable.up.sql")
 	head := orderSet(t, "0062_person_signin_credentials.up.sql", "0063_oauth_refresh_tokens_redeemable.up.sql", "0061_late.up.sql")
-	check := CheckOrder("broker", "this change", "packages/envoy/internal/cipher/store/migrations", landed, head, orderClock)
+	check := CheckOrder("broker", "this change", "packages/envoy/internal/cipher/store/migrations", landed, head, orderClock, 0)
 	if len(check.Refused) != 1 {
 		t.Fatalf("refused %v, want the one migration below the newest", check.Refused)
 	}
@@ -172,7 +172,7 @@ func TestCheckOrderQuotesANameTheShellWouldSplit(t *testing.T) {
 	t.Parallel()
 	landed := orderSet(t, "20261219115016_newest.up.sql")
 	head := orderSet(t, "20261219115016_newest.up.sql", "20261218000000_it's $(true).up.sql")
-	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock)
+	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock, 0)
 	if want := `git mv 'migrations/20261218000000_it'\''s $(true).up.sql' 'migrations/20261220031415_it'\''s $(true).up.sql'`; check.Rename != want {
 		t.Errorf("rename = %s, want %s", check.Rename, want)
 	}
@@ -185,9 +185,33 @@ func TestCheckOrderRenamesAboveANewestThatNamesNoInstant(t *testing.T) {
 	t.Parallel()
 	landed := orderSet(t, "20261299000000_month_99.up.sql")
 	head := orderSet(t, "20261299000000_month_99.up.sql", "20261218000000_late.up.sql")
-	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock)
+	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock, 0)
 	if want := "git mv migrations/20261218000000_late.up.sql migrations/20261299000001_late.up.sql"; check.Rename != want {
 		t.Errorf("rename = %s, want %s", check.Rename, want)
+	}
+}
+
+// Two refusals of one run each offer versions above those the one before offered, so the authors
+// who each run their rename never meet on one version, in a timestamped set and in a numbered one.
+// The first refusal offers its versions from the clock, and Offered is the highest of them.
+func TestCheckOrderOffersEachRefusalOfARunVersionsAboveTheLast(t *testing.T) {
+	t.Parallel()
+	landed := orderSet(t, "20261219115016_newest.up.sql")
+	first := CheckOrder("dispatch", "entry a", "migrations", landed,
+		orderSet(t, "20261219115016_newest.up.sql", "20261218000001_a.up.sql", "20261218000003_c.up.sql"), orderClock, 0)
+	if first.Offered != 20261220031416 {
+		t.Fatalf("the first refusal offers up to %d, want 20261220031416: %s", first.Offered, first.Rename)
+	}
+	second := CheckOrder("dispatch", "entry b", "migrations", landed,
+		orderSet(t, "20261219115016_newest.up.sql", "20261218000002_b.up.sql"), orderClock, first.Offered)
+	if want := "git mv migrations/20261218000002_b.up.sql migrations/20261220031417_b.up.sql"; second.Rename != want {
+		t.Errorf("the second refusal's rename = %s, want %s", second.Rename, want)
+	}
+	broker := orderSet(t, "0063_oauth_refresh_tokens_redeemable.up.sql")
+	numbered := CheckOrder("broker", "entry b", "migrations", broker,
+		orderSet(t, "0063_oauth_refresh_tokens_redeemable.up.sql", "0061_late.up.sql"), orderClock, 64)
+	if want := "git mv migrations/0061_late.up.sql migrations/0065_late.up.sql"; numbered.Rename != want {
+		t.Errorf("a numbered set's second refusal's rename = %s, want %s", numbered.Rename, want)
 	}
 }
 

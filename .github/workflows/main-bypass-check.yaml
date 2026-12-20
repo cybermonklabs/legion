@@ -173,13 +173,17 @@ jobs:
           HEAD_HISTORY_FILE="$RUNNER_TEMP/main-bypass-head-history.json"
           first_parents "$HEAD_SHA" > "$HEAD_HISTORY_FILE"
           export HEAD_HISTORY_FILE
-          # The forward migrations the head adds to a store's set, which rule D's part 22 reads:
-          # its tree against its first parent's. The fetch above holds no tree, so git fetches the
-          # two it compares; a read that fails ends the step, as a failed read above does.
-          added=$(git diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A "$HEAD_SHA^" "$HEAD_SHA" -- \
+          # The forward migrations the head adds to a store's set, which part 22 reads for rules C
+          # and D: its tree against its first parent's. The fetch above holds no tree, so git
+          # fetches the two it compares; a read that fails ends the step, as a failed read above
+          # does. -z writes each name as it is, where git would quote one with a byte above 0x7F,
+          # which would then not end in .up.sql. The directories are the edited-migrations
+          # command's stores (its main.go), and the git stub in main-bypass-check.test.sh matches
+          # them: a store added there goes here too.
+          git diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A "$HEAD_SHA^" "$HEAD_SHA" -- \
             packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations \
-            packages/envoy/internal/dispatch/telemetry/schema)
-          HEAD_ADDS_MIGRATIONS=$(jq -nRc '[inputs | select(endswith(".up.sql"))]' <<<"$added")
+            packages/envoy/internal/dispatch/telemetry/schema > "$RUNNER_TEMP/main-bypass-added"
+          HEAD_ADDS_MIGRATIONS=$(tr '\0' '\n' < "$RUNNER_TEMP/main-bypass-added" | jq -nRc '[inputs | select(endswith(".up.sql"))]')
           export HEAD_ADDS_MIGRATIONS
           # The dispatch runs of ci.yaml that concluded success in the last three days and whose
           # head names that tree; a landing's group run passed shortly before it lands. About 130

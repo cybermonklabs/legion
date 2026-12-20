@@ -178,10 +178,11 @@
 // judged against that main's newest migration, which the chain merges after it. An entry that
 // merges several members in one commit, an octopus merge, records no landing order, so it is
 // refused where more than one member adds migrations to a set ([OrderCheck.HoldMembers]); and the
-// bypass check starts a run of main for a train member's squash that adds a migration, whose check
-// judges the order it landed in. Every other run is one change, the working tree against the
-// base: a branch's own commits need not land one by one. It reads each commit's migration names
-// from its tree ([Named], and gitfs.Names), so it fetches no blob.
+// bypass check starts a run of main for a squash that adds a migration, a train member's or the
+// merge bot's own landing, whose check judges the order it landed in. Every other run is one
+// change, the working tree against the base: a branch's own commits need not land one by one. It
+// reads each commit's migration names from its tree ([Named], and gitfs.Names), so it fetches no
+// blob.
 //
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head

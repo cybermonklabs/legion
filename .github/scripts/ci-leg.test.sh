@@ -756,6 +756,12 @@ rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the train's dispatch of its force-march ref lands its migrations entry by entry" \
   "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=entries")"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-$head_sha
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "a merge group, on the group route, lands its migrations entry by entry" \
+  "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=entries")"
+event=workflow_dispatch ref=refs/heads/force-march/train-1
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
