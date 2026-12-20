@@ -149,8 +149,8 @@ images:
   # which the natslive tests run Envoy on, and the NATS server of the event store's container tests
   # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
   - built: .github/nats-hub/nats-hub.Dockerfile
-    tag: nats-hub-0662ca85
-    digest: sha256:0662ca8565513344d22dc55e0a93d451d3313494cb88aaaf6dec19e422c55907
+    tag: nats-hub-b334974e
+    digest: sha256:b334974e9b9c894092ab0449fcbd1aa0911c84575374d91b7843b45f46045e5a
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),

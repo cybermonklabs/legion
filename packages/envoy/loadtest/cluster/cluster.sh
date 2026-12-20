@@ -415,7 +415,7 @@ ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 # The nats-server the clustered hub runs, the nats-hub image (.github/ci-images.yaml): 2.15.4 with
 # the nats-server fork's interest-retention fixes. render-nats.sh pins the copy's NATS to it.
-NATS_SERVER_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:0662ca8565513344d22dc55e0a93d451d3313494cb88aaaf6dec19e422c55907
+NATS_SERVER_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b334974e9b9c894092ab0449fcbd1aa0911c84575374d91b7843b45f46045e5a
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
