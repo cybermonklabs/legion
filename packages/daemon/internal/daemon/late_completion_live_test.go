@@ -308,7 +308,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend, claim.RoleMerger: backend,
 		}
 	}
-	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}

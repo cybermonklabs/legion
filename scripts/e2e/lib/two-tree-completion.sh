@@ -41,7 +41,7 @@ two_tree_expect() {
 }
 
 two_tree_seed_prepare() {
-  local root=$1 commit=$2 source=$3 dest=$4 native=324 base adapter seed_dir digest base_digest adapter_digest
+  local root=$1 commit=$2 source=$3 dest=$4 native contract base adapter seed_dir digest base_digest adapter_digest
   case $commit in
     25d7dea2329b50ed76327e6f6cc55067480f025e) native=279 ;;
     dc18a1fed31ce742f13c0a7c8ab02159dbe68ea2|1917c68c619e8ead89046ff83011df4e392d5810) native=287 ;;
@@ -51,6 +51,14 @@ two_tree_seed_prepare() {
       4803fa099a4d9cf439f8814daa4d8f76bdf4ff65) native=308 ;;
     5f38fc74b966fd82f7a4f125c4661574a24e112e) native=318 ;;
     fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf) native=322 ;;
+    *)
+      contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") && [[ $contract =~ ^[0-9]+$ ]] || {
+        printf 'FAIL release-owned-seed-prerequisite: scripts/daemon-contract.sh gives no daemon API contract for %s, so no native seed adapter is selected\n' "$commit" >&2
+        return 1
+      }
+      # From contract 358 the record store has no PutIssue, and adapter 358 seeds through recordtest.SeedAt.
+      native=324
+      [ "$contract" -lt 358 ] || native=358 ;;
   esac
   base=scripts/e2e/lib/two-tree-seed.go.txt
   adapter=scripts/e2e/lib/two-tree-seed-native-$native.go.txt
