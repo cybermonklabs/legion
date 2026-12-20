@@ -131,13 +131,14 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 	}{
 		// G6 and G1: a pass while GitHub requests changes on m's own pull request. The request records
 		// nothing and decides nothing: m's reviewer is told once that it does not decide the step, and m
-		// moves past its review, its run ending passed. The control returns m to its implementer, as a
-		// request for changes always did.
+		// moves past its review, its run ending passed. Its pass attests m, so m is done, as an approved
+		// round leaves it (approveAttestation, then finishAttested). The control returns m to its
+		// implementer, as a request for changes always did.
 		{name: "a_pass_while_github_requests_changes_records_nothing_and_moves_on",
 			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
 			event: wovReview("m", "m1", VerdictPass),
 			want: wovOutcome{told: []string{ownTold}, tells: []string{"v: " + wovOwnRequestWords("task m's pull request", "m1")},
-				ended: "passed 0", at: 2, state: TaskPassed},
+				ended: "passed 0", at: 2, state: TaskDone},
 			control: wovOutcome{ended: "failed 1", at: 1, state: TaskRunning, pass: 1}},
 		// G6 on a plan that does not attest: a fail with no request for changes on GitHub, an approval
 		// standing there, records m's defect, tells m's reviewer once, and m goes on, its run ending
@@ -157,19 +158,19 @@ func TestTheReportAloneDecidesAStepOfWorkOnMain(t *testing.T) {
 			want: wovOutcome{defects: []string{"m reviewer m1"}, told: []string{ownTold}, tells: []string{"v: " + wovOwnFailTell},
 				ended: "failed 0", at: 2, state: TaskPassed},
 			control: wovOutcome{refused: "FAILED_TASKS_NEED_REJECTION", at: 2, state: TaskRunning}},
-		// G4: a pass with no decision on GitHub moves m on; nothing waits on the round. The control's
-		// round is stuck undecided, and waits.
+		// G4: a pass with no decision on GitHub moves m on, done; nothing waits on the round. The
+		// control's round is stuck undecided, and waits.
 		{name: "a_pass_with_no_github_decision_moves_on",
 			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true),
 			event: wovReview("m", "m1", VerdictPass),
-			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskPassed},
+			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
 			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
-		// G4: a pass while GitHub's approval is of another head moves m on. The control's round is
-		// stuck on the approval set aside.
+		// G4: a pass while GitHub's approval is of another head moves m on, done at the head its report
+		// names (passAttested). The control's round is stuck on the approval set aside.
 		{name: "a_pass_while_github_approves_another_head_moves_on",
 			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true),
 			event: wovReview("m", "m1", VerdictPass),
-			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskPassed},
+			want:  wovOutcome{ended: "passed 0", at: 2, state: TaskDone},
 			control: wovOutcome{waits: true, at: 2, state: TaskRunning}},
 		// G1 and G4: a request for changes on a linked pull request records no defect and decides
 		// nothing. m's reviewer is told once that it does not decide the step, and the pass moves m on
@@ -320,4 +321,38 @@ func placeOf(s State, task string) int64 {
 		}
 	}
 	return 0
+}
+
+// A review of a task whose own work is on main passes at the head its report names, which alone
+// decides it, not at the head of an approval GitHub holds (spec v135, "A review round": "The report of
+// the step's agent moves the commit that the review step read to the head at which the agent
+// reported"): m's reviewer passes at m1 beside an approval of m0, and its run ends at m1 and m's
+// joined head is m1. The control is the round of work not on main, which GitHub still decides: there
+// a report beside an approval of another head is stuck, so the control's approval is of m1, the head
+// its reviewer reports at, and the step ends there, which shows the reading sees the end and the head.
+//
+// The fault it catches is the approval's head written over the report's for work on main.
+func TestAReviewOfWorkOnMainPassesAtItsReportsHead(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{msImplStep("i"), msReviewStep}
+	ended := func(s State, effects []Effect) (string, string) {
+		commit := ""
+		for _, f := range effects {
+			if f.Kind == EffectEndStep && f.Step.Task == "m" {
+				commit = f.Step.Commit
+			}
+		}
+		m, _ := taskOf(s.Tasks, "m")
+		return commit, m.JoinedHead
+	}
+	onMain := onMainFact(msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m0"), nil, true), true, "m")
+	got, effects := Step(onMain, wovReview("m", "m1", VerdictPass))
+	if commit, joined := ended(got, effects); commit != "m1" || joined != "m1" {
+		t.Errorf("with m's work on main its reviewer's pass at m1 beside an approval of m0 ended at %q, joined %q; want both m1", commit, joined)
+	}
+	notOnMain := onMainFact(msImplementing(PullRequestOpen, line, 2, Reviewer, "v", msDecision(DecisionApproved, "m1"), nil, true), false, "m")
+	got, effects = Step(notOnMain, wovReview("m", "m1", ""))
+	if commit, joined := ended(got, effects); commit != "m1" || joined != "m1" {
+		t.Errorf("the control's report at m1 beside an approval of m1 ended at %q, joined %q; want both m1", commit, joined)
+	}
 }

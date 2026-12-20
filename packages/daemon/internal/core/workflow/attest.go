@@ -357,20 +357,20 @@ func (st *stepping) recordMergedDefects(t Task, row Row, r Report) bool {
 		row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = key, true, !ok
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)
-		st.tellFailStands(t, r, named)
+		st.tellFailStands(t, r.Role, r.Commit, r.Claim, named)
 	}
 	return merged
 }
 
-// tellFailStands tells the agent of t's step once that its fail at r's commit stands, every task it
-// fails, failed, being already on main: the told record is tellOnce's, on t's own pull request at
-// the head of the fail, so a request for changes on GitHub at that head and the fail tell once
+// tellFailStands tells claim, the agent of t's step of role, once that its fail at head stands, every
+// task it fails, failed, being already on main: the told record is tellOnce's, on t's own pull request
+// at the head of the fail, so a request for changes on GitHub at that head and the fail tell once
 // between them (spec v135, "Work on main": "it tells the step's agent once that the work is on
 // main").
-func (st *stepping) tellFailStands(t Task, r Report, failed []string) {
-	entry, _ := entryRun(st.s.Runs, t.ID, t.At, r.Role)
-	st.tellOnce(t, ToldFailureOnMain, entry.Entry, ownPullName(t.ID), r.Commit, r.Claim, r.Role,
-		failStandsOnMainWords(t.ID, r.Commit, failed))
+func (st *stepping) tellFailStands(t Task, role, head, claim string, failed []string) {
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
+	st.tellOnce(t, ToldFailureOnMain, entry.Entry, ownPullName(t.ID), head, claim, role,
+		failStandsOnMainWords(t.ID, head, failed))
 }
 
 // recordDefect records the failed task and report with the source run of the finding: entry 0 and
@@ -866,7 +866,11 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 // last implementation step or its last step, and holds a task of a line that merges at its last
 // step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
 // task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
-// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
+// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859). A
+// review passes at the head its approval names, but a review of a task whose own work is on main at
+// the head its report names, since that report alone decides it (spec v135, "A review round": "The
+// report of the step's agent moves the commit that the review step read to the head at which the
+// agent reported").
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -876,7 +880,7 @@ func (st *stepping) passAttested(ti int) bool {
 		step := t.Line[t.At-1]
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
+		if step.Phase == Reviewing && row.Decision.State == DecisionApproved && !onMain(t) {
 			head = row.Decision.Head
 		}
 		if head == "" && t.PullState != "" {

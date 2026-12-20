@@ -80,7 +80,8 @@ func TestRevokeTable_OnMainInputSkipped(t *testing.T) {
 func TestRevokeTable_AllOnMainStands(t *testing.T) {
 	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))
-	if k, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}; !slices.Equal(k, want) {
+	// The step's agent is told once that its fail stands (tellFailStands, spec v135 "Work on main").
+	if k, want := effectKinds(effects), []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectRoleMessage, EffectNotice, EffectEndStep, EffectReadInputs}; !slices.Equal(k, want) {
 		t.Fatalf("effects %v, want %v", k, want)
 	}
 	if defects := recordedDefects(effects); len(defects) != 2 || defects[0].Task != "a" || defects[1].Task != "c" {

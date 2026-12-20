@@ -15,33 +15,41 @@ import (
 // The core's record_defect, a failure that names work already on main (R7), reaches the defects the
 // issue's next change carries, through the write a role's report_defect makes: the defect of the
 // issue at its generation, for the failed step's role at the head its report names, with the core's
-// words, and the owning architect told. A second record_defect with the same words, folded, is that
-// defect and writes nothing. The control applies the same step with no record_defect, and no defect
-// is written.
+// words, and the owning architect told. A second record_defect of the same failure key (workflow's
+// failureKey: one failure of one work at its head on main) is that defect and writes nothing, though
+// another role reported it in other words; one of another key is a second defect. The control
+// applies the same step with no record_defect, and no defect is written.
 func TestARecordedDefectReachesTheIssuesDefects(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const why = "Step 3 (tester) of task default of LEGION-208 failed task default, whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"
-	defect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: "default", Role: "tester", Head: head, Why: why}}
+	const key = "LEGION-208:7:default::" + head
+	defect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: "default", Role: "tester", Head: head, Why: why,
+		FailureKey: key}}
 	defects := func(r *rig) int {
-		return r.count(`select count(*) from defects where issue = $1 and kind = 'defect' and role = 'tester' and head = $2 and text = $3 and generation = 7`,
-			issueKey, head, why)
+		return r.count(`select count(*) from defects where issue = $1 and kind = 'defect' and role = 'tester' and head = $2 and text = $3 and generation = 7
+			and failure_key = $4`, issueKey, head, why, key)
 	}
-	t.Run("the carrier writes the defect once and tells the architect", func(t *testing.T) {
+	t.Run("the carrier writes one defect for each failure key and tells the architect", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, phase.Testing, nil)
 		r.carry("defect", nil, defect)
 		if n := defects(r); n != 1 {
-			t.Fatalf("defects of the tester at %s with the core's words = %d, want 1", head, n)
+			t.Fatalf("defects of the tester at %s with the core's words and key = %d, want 1", head, n)
 		}
-		r.carry("defect-again", nil, workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: "default", Role: "tester",
-			Head: head, Why: "  " + why + "\n"}})
+		r.carry("defect-again", nil, workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: "default", Role: "reviewer",
+			Head: head, Why: "Step 4 (reviewer) of task default of LEGION-208 failed task default, in other words", FailureKey: key}})
 		if n := r.count(`select count(*) from defects where issue = $1`, issueKey); n != 1 {
-			t.Fatalf("defects after the same words again = %d, want the one", n)
+			t.Fatalf("defects after a second fail of the same key = %d, want the one", n)
+		}
+		r.carry("defect-other", nil, workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{Task: "default", Role: "tester",
+			Head: head, Why: why, FailureKey: key + "-later"}})
+		if n := r.count(`select count(*) from defects where issue = $1`, issueKey); n != 2 {
+			t.Fatalf("defects after a fail of another key = %d, want two", n)
 		}
 		notices := payloads[record.Notice](r, "notice")
-		if len(notices) != 1 || notices[0].Kind != "defect-reported" {
-			t.Fatalf("the notices are %+v, want the one defect-reported notice to the architect", notices)
+		if len(notices) != 2 || notices[0].Kind != "defect-reported" || notices[1].Kind != "defect-reported" {
+			t.Fatalf("the notices are %+v, want one defect-reported notice to the architect for each defect", notices)
 		}
 	})
 	t.Run("control: the same step with no record_defect writes no defect", func(t *testing.T) {
@@ -62,6 +70,7 @@ func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const key = "failure-report-one"
 	const why = "the current run failed work on main"
+	const failure = "LEGION-208:7:default::" + head
 
 	setup := func(t *testing.T) (*rig, workflow.Run) {
 		t.Helper()
@@ -100,7 +109,7 @@ func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
 		r, run := setup(t)
 		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
 			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, SourceEntry: run.Entry, SourceAttempt: 0, ReportKey: key, AllOnMain: true,
+			SourcePlace: run.Place, SourceEntry: run.Entry, SourceAttempt: 0, ReportKey: key, AllOnMain: true, FailureKey: failure,
 		}}
 		r.carry(key, putReport(run, key, true), effect)
 		row := read(t, r, run)
@@ -136,7 +145,7 @@ func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
 		r, run := setup(t)
 		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
 			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, SourceEntry: run.Entry, ReportKey: key,
+			SourcePlace: run.Place, SourceEntry: run.Entry, ReportKey: key, FailureKey: failure,
 		}}
 		r.carry(key, putReport(run, key, false), effect)
 		if row := read(t, r, run); row.MainFailureRecorded {
@@ -172,7 +181,7 @@ func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
 		}
 		effect := workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
 			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
-			SourcePlace: run.Place, ReportKey: key, AllOnMain: true, NoRun: true,
+			SourcePlace: run.Place, ReportKey: key, AllOnMain: true, NoRun: true, FailureKey: failure,
 		}}
 		r.carry(key, mark, effect)
 		if row := read(t, r, noRun); !row.MainFailureRecorded || !row.MainFailureNoRun || row.MainFailureEntry != 0 {
@@ -184,6 +193,26 @@ func TestRecordedFailureMarkerLoadsOnlyWithItsDefect(t *testing.T) {
 		}
 		if n := r.count(`select count(*) from defects where issue = $1 and text = $2`, issueKey, why); n != 1 {
 			t.Fatalf("a started run removed the defect: count %d, want 1", n)
+		}
+	})
+	// The defect of the failure's key may have been recorded first by another step's fail of the same
+	// work, at another role or head: the tester's mark links to that defect, loads with it, and no
+	// second defect is written.
+	t.Run("a mark loads with the defect another role recorded for its failure key", func(t *testing.T) {
+		t.Parallel()
+		r, run := setup(t)
+		const other = "1111111111111111111111111111111111111111"
+		r.carry("reviewer-first", nil, workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
+			Task: "default", Role: "reviewer", Head: other, Why: "the reviewer failed the same work first", FailureKey: failure}})
+		r.carry(key, putReport(run, key, true), workflow.Effect{Kind: workflow.EffectRecordDefect, Defect: workflow.Defect{
+			Task: "default", Role: run.Role, Head: head, Why: why, SourceTask: run.Task,
+			SourcePlace: run.Place, SourceEntry: run.Entry, ReportKey: key, AllOnMain: true, FailureKey: failure,
+		}})
+		if row := read(t, r, run); !row.MainFailureRecorded || row.ReportKey != key {
+			t.Fatalf("loaded report marker = %+v; want it backed by the reviewer's defect of the same key", row)
+		}
+		if n := r.count(`select count(*) from defects where issue = $1`, issueKey); n != 1 {
+			t.Fatalf("defects after two fails of one failure key = %d, want one", n)
 		}
 	})
 }

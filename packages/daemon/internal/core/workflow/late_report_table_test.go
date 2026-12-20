@@ -43,32 +43,36 @@ func lateReportState(completed, aMerged bool) State {
 // of that work (R7), and takes a late one as main takes it, recording none: the copy's
 // Faults/LateReportTaken.lean controls, case by case, with R7's answer for the current report. The
 // late report of a failure of merged a is taken (its step is recorded, no defect, nothing refused);
-// the same report once the row completed is current: it is taken, a's defect is recorded and c's step
-// ends; and with a's pull request open the late report is taken. The late report's whole effect list
-// is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
+// the same report naming a once the row completed is current: it is taken, a's defect is recorded and
+// c's step ends; a current one naming nothing records no defect, since the request for changes on
+// GitHub decides nothing of work on main (spec v135, "A review round"): its round waits; and with a's
+// pull request open the late report is taken. The late report's whole effect list is the copy's to
+// answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
 //
 // The faults it catches are R7's defect reaching a late report, whose failure the review already took
-// (ClassifyC's row 5a.1 was the refusal reaching it), and a current report of merged work refused or
-// recording no defect.
+// (ClassifyC's row 5a.1 was the refusal reaching it), a current report of merged work refused or
+// recording no defect, and a request for changes read as a failure of work on main.
 func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(t *testing.T) {
 	t.Parallel()
-	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1,
-		Session: "s-rev"}
 	for _, tc := range []struct {
 		name               string
 		completed, aMerged bool
-		// step is the effect that records the report's step where it is taken; defect says a's
-		// defect is recorded.
+		// failed is the tasks the report names; step is the effect that records the report's step
+		// where it is taken; defect says a's defect is recorded.
+		failed []string
 		step   EffectKind
 		defect bool
 	}{
 		{name: "late, a merged after its return", aMerged: true, step: EffectReportStep},
-		{name: "control: current, a merged", completed: true, aMerged: true, step: EffectEndStep, defect: true},
+		{name: "control: current, a merged", completed: true, aMerged: true, failed: []string{"a"}, step: EffectEndStep, defect: true},
+		{name: "current, a merged, naming nothing", completed: true, aMerged: true, step: EffectRound},
 		{name: "control: late, a still open", step: EffectReportStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
+				Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1,
+				Session: "s-rev", FailedTasks: tc.failed}
 			_, effects := Step(lateReportState(tc.completed, tc.aMerged), NewReport(200, report))
 			kinds := effectKinds(effects)
 			defects := recordedDefects(effects)
