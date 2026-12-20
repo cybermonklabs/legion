@@ -1,3 +1,4 @@
+-- replaces: 20261126040500_ask_block_refs_decisions_forms_insert_trigger.up.sql sha256:e8f509744c266ab2517bb3049eaee90d23dc5917a7c92e21f1962711c9d1fc6e
 -- 20261126040500_ask_block_refs_decisions_forms_insert_trigger.up.sql
 -- Every insert into ask_block_refs of an edge to the retired decisions document owes
 -- refs_decisions_forms_owed (20261126040000) the ask whose part holds it, as 20261126040300 owes
@@ -9,6 +10,11 @@
 -- owner exists, since ask_block_refs.ask_id references it (20261126040200's rules).
 -- Its own migration, so the transaction holds ask_block_refs' lock alone (20261117025910's
 -- precedent).
+--
+-- Family ordering and rationale: 20261126040200_block_refs_decisions_forms_insert_trigger.up.sql.
+-- This migration touches no stored row.
+-- replaces: 20261126040500_ask_block_refs_decisions_forms_insert_trigger.up.sql sha256:138e3a4bb86af55dcf6a5dddc2763a4d7e8f758c438e7e2016617309415f48e3
+
 create or replace function refs_decisions_forms_owe_inserted_ask_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_decisions_forms_owed (kind, id)

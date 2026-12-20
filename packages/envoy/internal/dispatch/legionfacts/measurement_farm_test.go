@@ -38,6 +38,12 @@ import (
 // header's relaxations of the base alone.
 const farmBaselineEnv = "LEGIONFACTS_FARM_BASELINE"
 
+// farmClockEnv names the measurement clock, an RFC 3339 moment, that both builds of a paired
+// measurement take, so main's arm and the head's write the same inputs at the same moments and run
+// each pass at the same clock (TestTheWarmPassReadsOnTheSeededDatabase). The pair chooses it once,
+// before either arm runs. Unset, a measurement takes the clock of its own start.
+const farmClockEnv = "LEGIONFACTS_FARM_CLOCK"
+
 // farmCleanupBound is the deadline of each step of the measurement's cleanup on its own, so one
 // step's time never shortens the next's. The restore removes this test's observations and
 // rewrites every row of the snapshot's tables, thousands of issue_facts rows on the scale-1 seed,
@@ -62,10 +68,20 @@ type farmMeasurement struct {
 func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	t.Helper()
 	url := os.Getenv(benchtime.DatabaseURLEnv)
-	plans := benchtime.Open(t, url)
+	return openFarmMeasurementOn(t, url, benchtime.Open(t, url))
+}
+
+// openFarmMeasurementOn is openFarmMeasurement with the plan runner given, nil for a measurement
+// that explains no statement and so needs none of the subjects a runner binds (benchtime.Open),
+// as one that reads pg_stat_statements alone (TestTheWarmPassReadsOnTheSeededDatabase).
+func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *farmMeasurement {
+	t.Helper()
+	if url == "" {
+		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
+	}
 	database := benchtime.OpenStore(t, url)
 	var project string
-	var now time.Time
+	var floor time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		select project_key from issues group by project_key order by count(*) desc, project_key limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the seed's largest project: %v", err)
@@ -73,8 +89,20 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	if err := database.Pool.QueryRow(t.Context(), `
 		select greatest(clock_timestamp(),
 			(select max(observed_at) + interval '1 second' from legion_observations),
-			(select max(created_at) + interval '1 second' from events))`).Scan(&now); err != nil {
+			(select max(created_at) + interval '1 second' from events))`).Scan(&floor); err != nil {
 		t.Fatalf("read the measurement clock after the seed's inputs: %v", err)
+	}
+	now, clockFrom := floor, "the database's clock at this measurement's start"
+	if given := os.Getenv(farmClockEnv); given != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, given)
+		if err != nil {
+			t.Fatalf("%s=%q is no RFC 3339 moment: %v", farmClockEnv, given, err)
+		}
+		if parsed.Before(floor) {
+			t.Fatalf("%s=%s is before %s, the later of the database's clock and the seed's newest input, so a pass at it would read inputs from its future",
+				farmClockEnv, given, floor.Format(time.RFC3339Nano))
+		}
+		now, clockFrom = parsed.UTC(), farmClockEnv
 	}
 	m := &farmMeasurement{
 		run: startConsumer(history{database: database, fixture: legiontest.Fixture{Project: project}, now: now},
@@ -103,7 +131,7 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 			t.Errorf("drain the restored snapshot's changes: %v", err)
 		}
 	})
-	t.Logf("largest seed project=%s measurement_clock=%s baseline=%t", project, now.Format(time.RFC3339Nano), m.baseline)
+	t.Logf("largest seed project=%s measurement_clock=%s clock_from=%s baseline=%t", project, now.Format(time.RFC3339Nano), clockFrom, m.baseline)
 	return m
 }
 

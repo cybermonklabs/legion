@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
@@ -33,7 +34,7 @@ type concurrentStatement struct {
 // The two statement shapes a non-transactional migration may hold, as concurrentIndex's
 // refusals name them.
 const (
-	buildShape = "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
+	buildShape = "CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS"
 	dropShape  = "DROP INDEX CONCURRENTLY IF EXISTS <one index>"
 )
 
@@ -41,8 +42,8 @@ const (
 // concurrentIndex and scanConcurrentIndex alike.
 const oneStatementRefusal = "non-transactional migration must contain exactly one statement, " + buildShape + " or " + dropShape
 
-// concurrentIndex accepts exactly one idempotent concurrent index statement: a non-unique build of
-// one index, or a drop of one index. Keeping this mode idempotent makes a successful statement
+// concurrentIndex accepts exactly one idempotent concurrent index statement: a build of one index,
+// unique or not, or a drop of one index. Keeping this mode idempotent makes a successful statement
 // safe to repeat if recording its version fails: unlike a transactional migration, the statement
 // and version cannot commit atomically. The build's IF NOT EXISTS skips an index already built,
 // and the drop's IF EXISTS skips an index already dropped.
@@ -55,10 +56,10 @@ const oneStatementRefusal = "non-transactional migration must contain exactly on
 // it runs the statement.
 // This parser refuses, in this order: a text the parser refuses (concurrentIndexParseError);
 // a count other than one, and a statement that is neither an IndexStmt nor a DropStmt, each naming
-// both shapes; for a build, a UNIQUE index, refused before the flags, keeping the fields read,
-// and a build without CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name;
-// for a drop, a drop of anything but an index, a drop of two or more indexes, a drop with CASCADE,
-// and a drop without CONCURRENTLY or without IF EXISTS.
+// both shapes; for a build, a build without CONCURRENTLY, without IF NOT EXISTS, or with no index
+// name or no table name, keeping the fields read; for a drop, a drop of anything but an index, a
+// drop of two or more indexes, a drop with CASCADE, and a drop without CONCURRENTLY or without IF
+// EXISTS.
 func concurrentIndex(sql string) (concurrentStatement, error) {
 	tree, err := parseTree(sql)
 	if err != nil {
@@ -84,9 +85,6 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	index.Unique = build.GetUnique()
 	index.Relation.Relname = build.GetRelation().GetRelname()
 	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
-	if index.Unique {
-		return admitted, errUniqueIndex
-	}
 	if !index.Concurrent || !index.IfNotExists || index.Idxname == "" || index.Relation.Relname == "" {
 		return admitted, errors.New("non-transactional migration must be " + buildShape)
 	}
@@ -126,15 +124,16 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 }
 
 // ExecNonTransactional runs a marked migration's one statement on an idle connection: a
-// concurrent index build, or a concurrent drop of one index.
+// concurrent index build, unique or not, or a concurrent drop of one index.
 // It reads the statement with this package's own scanner (scanConcurrentIndex), not with
 // libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
 // heap to compile at its first parse in a process, and about ten times that time under -race: a
 // runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
 // migration gets at a boot. It refuses, before it touches the session, a text that holds no
-// statement, every statement whose head is neither CREATE INDEX CONCURRENTLY IF NOT EXISTS
-// <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every
-// second statement. A build's head gives the index's name and table for the leftover check below.
+// statement, every statement whose head is neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
+// EXISTS <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and
+// every second statement. A build's head gives the index's name and table, and whether it is
+// unique, for the leftover check below.
 // The rest of what Load refuses, Postgres refuses when it runs the statement.
 // It takes no first lock: neither statement can run inside a transaction that holds one.
 // Its own lock waits, and those of the drop of a build's leftover below, run under l's
@@ -144,9 +143,12 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // then close the connection: the statement and that record cannot be one transaction. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
-// builds the index again, so a timed-out or killed build does not stop every later boot. A
-// relation of that name that is not an index on the target table is refused instead, because the
-// runner did not build it and IF NOT EXISTS would skip over it.
+// builds the index again, so a timed-out or killed build does not stop every later boot. A unique
+// build also fails, leaving the same leftover, when two rows of its table share a key; its error
+// then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
+// no longer share it. A relation of that name that is not an index on the target table is refused
+// instead, because the runner did not build it and IF NOT EXISTS would skip over it, and so, for a
+// unique build, is a valid index of that name there that is not unique.
 // A drop needs no such step, since it is idempotent as it stands. Its IF EXISTS makes a repeat
 // after a failed version record a no-op. A drop that failed part-way, after Postgres committed the
 // index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
@@ -243,7 +245,58 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil)
+}
+
+// IndexDrop is a concurrent drop of one index whose name its caller holds as data, such as an index
+// a release retires. The runner writes the statement from these parts, DROP INDEX CONCURRENTLY IF
+// EXISTS Schema.Index, so it reads no text with libpg_query, whose cost to a serving process
+// IndexBuild states.
+type IndexDrop struct {
+	// Name names the drop in its errors and log lines, as a migration's file name does.
+	Name string
+	// Schema and Index are unquoted names: the index's schema and the index. An empty Schema finds
+	// the index on the search_path that RESET gives (resetSettings).
+	Schema, Index string
+	// Before, when set, runs on the drop's session once its settings are pinned and its lock_timeout
+	// is the drop's bound, just before the drop is sent, so a caller's last check of the catalog
+	// comes after every other step of the call. Its error is ExecIndexDrop's answer, which errors.Is
+	// and errors.As find, joined to any error of the settings' restore, and the drop is not sent; the
+	// session's settings are given back either way. Only one round trip, the drop's own, comes
+	// between it and the drop.
+	Before func(ctx context.Context, conn *pgx.Conn) error
+}
+
+// migration is drop as the marked migration that holds its statement, and that statement as
+// concurrentIndex reads it.
+func (d IndexDrop) migration() (Migration, concurrentStatement) {
+	index := pgx.Identifier{d.Index}
+	if d.Schema != "" {
+		index = pgx.Identifier{d.Schema, d.Index}
+	}
+	sql := "drop index concurrently if exists " + index.Sanitize()
+	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
+}
+
+// ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
+// same pinned session, each lock wait bounded by l's IndexBuildTimeout, the same lock watch, a
+// timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
+// back. It calls no parser (IndexDrop). Its caller tries a timed-out drop again itself, so the
+// error is marked CallerRetries too, and says so rather than that the service must start again.
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	migration, statement := drop.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before)
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		timedOut.CallerRetries = true
+	}
+	return err
 }
 
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
@@ -260,12 +313,13 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil)
 }
 
 // execConcurrent runs migration's one statement, read as statement, on conn: the steps
-// ExecNonTransactional describes after its refusals.
-func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
+// ExecNonTransactional describes after its refusals. before, which only ExecIndexDrop passes (its
+// IndexDrop's Before), runs on conn just before the statement is sent.
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error) (err error) {
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
@@ -339,6 +393,12 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	if statement.Drop {
 		sent = nil
 	}
+	// An IndexDrop's caller checks the catalog last, here, after every other step of the call.
+	if before != nil {
+		if err := before(ctx, conn); err != nil {
+			return err
+		}
+	}
 	execErr := l.execWatched(ctx, conn, migration, signIn, sent)
 	// execWatched knows the migration and not its statement, so a drop's timed-out wait is marked
 	// here, and LockTimeoutError names its bound as the concurrent drop's.
@@ -346,15 +406,40 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	if statement.Drop && errors.As(execErr, &timedOut) {
 		timedOut.Drop = true
 	}
+	if statement.Build.Unique {
+		return uniqueBuildError(execErr, statement.Build)
+	}
 	return execErr
+}
+
+// uniqueViolation is the SQLSTATE of a unique index build that met two rows sharing a key.
+const uniqueViolation = "23505"
+
+// uniqueBuildError is err, the error of a unique build's statement, with what the operator needs
+// where the build met two rows that share a key: Postgres's detail, which names the key and which
+// the error's text leaves out, and what becomes of the INVALID index the failed build left. The
+// next attempt drops that index and builds it again (dropOwnLeftover), and fails the same way
+// while the rows still share the key. Any other error, nil among them, is returned as it is.
+func uniqueBuildError(err error, index indexStatement) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+		return err
+	}
+	detail := pgErr.Detail
+	if detail != "" {
+		detail += " "
+	}
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
 }
 
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and
 // decides from the catalog alone. An INVALID index of that name on the target table is the
 // runner's own leftover: it drops it, so the build that follows makes it again. A valid index of
 // that name on that table is the index this migration builds, already built, and the build's
-// IF NOT EXISTS skips over it. Any other relation of that name is one the runner did not build,
-// and it is refused. An index of another name is neither dropped nor refused.
+// IF NOT EXISTS skips over it; but where the migration builds a unique index and that one is not
+// unique, it is refused, since the skip would leave no unique index of that name. Any other
+// relation of that name is one the runner did not build, and it is refused. An index of another
+// name is neither dropped nor refused.
 // The caller must have bounded the session's lock_timeout already, at l's IndexBuildTimeout: the
 // drop takes locks too, and execWatched reports its timeout with that bound.
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
@@ -365,16 +450,16 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	target := table.Sanitize()
 	// At most one relation of the index's name exists in the target table's schema, since
 	// Postgres keeps relation names distinct within a schema. A relation that is no index has
-	// no pg_index row, so coalesce reads its indisvalid and its table as false.
+	// no pg_index row, so coalesce reads its indisvalid, its table and its indisunique as false.
 	var schema, relkind string
-	var valid, onTarget bool
+	var valid, onTarget, unique bool
 	err := conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
-			coalesce(i.indrelid = to_regclass($1), false)
+			coalesce(i.indrelid = to_regclass($1), false), coalesce(i.indisunique, false)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index i on i.indexrelid = c.oid
 		where c.relname = $2 and c.relnamespace =
 			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname).
-		Scan(&schema, &relkind, &valid, &onTarget)
+		Scan(&schema, &relkind, &valid, &onTarget, &unique)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing of that name: the build has everything to do.
 		return nil
@@ -396,6 +481,8 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 			validity = "a VALID"
 		}
 		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
+	case valid && index.Unique && !unique:
+		return fmt.Errorf("migration %s: index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, target, qualified)
 	case valid:
 		// The index this migration builds, already built: the build skips it.
 		return nil

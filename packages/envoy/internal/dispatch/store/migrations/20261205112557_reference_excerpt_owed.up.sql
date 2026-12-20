@@ -21,10 +21,11 @@
 --
 -- It has no foreign key, as reference_excerpt_freshness (20261204150510) has none:
 -- refs.ForgetDocument deletes the row of the document it removes, and rebuild-refs' orphan sweep
--- (refs.sweepOrphans) the row of a document that is gone, so the census sizes no table for it. It
+-- (refs.sweepOrphans) the row of a document that is gone. It
 -- holds a row only while a document waits for its pass, and a row the release before's record
 -- leaves behind at or below the freshness it wrote, and has no index but its key. The release
 -- before never reads or writes it.
+-- replaces: 20261205112557_reference_excerpt_owed.up.sql sha256:441328fb192353d64044d18eaf2f44de7d5dd05be22b290448e4a59c846667c3
 --
 -- server_process_excerpts_owed_by_document holds one row per server process of this build, keyed
 -- by its instance (server_processes.instance). A row means the process reads owed excerpts from

@@ -248,6 +248,49 @@ func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentS
 	return readDocumentStamp(ctx, rooms, room)
 }
 
+// DocumentStamps is DocumentStamp of each room of rooms, in their order, read through the pool
+// that owns loads by DocumentStamp's own statement (documentStampSQL), every room's in one batch,
+// so a list's read of many documents no room holds (Service.askedTexts) waits for three round
+// trips - the BEGIN, the batch and the rollback - in place of one a document. The batch is sent in
+// a repeatable-read read-only transaction of that pool, so its reads share one snapshot and
+// Postgres refuses any write in it, and a rollback ends it, never a commit: a read-only
+// transaction has nothing to commit. It answers the stamps of the rooms before the first whose
+// read failed, and that failure as DocumentStamp answers it; a BEGIN that fails answers no stamp
+// and its error as the batch's. A batch that fails only at its end, once every room's row was
+// read, is the last room's failure: the read of that room alone ends there.
+func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	pool, err := p.store.Pool.Rooms()
+	if err != nil {
+		return nil, err
+	}
+	stamps := make([]DocumentStamp, 0, len(rooms))
+	batch := &pgx.Batch{}
+	for _, room := range rooms {
+		batch.Queue(documentStampSQL, room).QueryRow(func(row pgx.Row) error {
+			stamp, err := scanDocumentStamp(row)
+			if err == nil {
+				stamps = append(stamps, stamp)
+			}
+			return err
+		})
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("read document stamp: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		if len(stamps) == len(rooms) {
+			stamps = stamps[:len(stamps)-1]
+		}
+		return stamps, fmt.Errorf("read document stamp: %w", err)
+	}
+	return stamps, nil
+}
+
 // AppendUpdate validates and stores one incremental V1 update as content: a batch of one
 // (AppendUpdatesWithCredit), with no credit, gated on the room cursor ctx is marked with, if any.
 func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
@@ -260,8 +303,8 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 // settlement: they change nothing a settlement reads, and the commit that later integrates them
 // marks the document owed itself. It runs the transaction a room's batch of one does
 // (appendUpdates), so it is gated on the room cursor ctx is marked with and announces the change
-// as any append does. It stores nothing when that cursor's instance has dropped an update the gate
-// refused (roomCursor.refusalDropped), which the gate reads under the document's lock (gateAppend,
+// as any append does. It stores nothing when that cursor's instance holds an update the store never
+// will (roomCursor.refusalDropped), which the gate reads under the document's lock (gateAppend,
 // appendRoomTx).
 func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update}}, false)
@@ -321,9 +364,10 @@ func isUnowedAppend(ctx context.Context) bool {
 // owner's row: no transaction locks a row of issues, artifacts or projects before it writes, and
 // the only row lock on them is the write's own - the events' lockEventOwner, `for no key update`,
 // and an update of the row - taken under that advisory lock. No lock on issues, artifacts,
-// projects or asks is `for update`, and TestNoForUpdateOnOwnerTables enforces both over the way
-// these locks are written: a lock clause spelled in a string literal, or in a chain of literals
-// and package-level constants, `var`s included, resolved to a fixpoint, which is every site here.
+// projects or asks is `for update`, and the code-rule analyzer ownerlocks enforces both over the
+// way these locks are written: a lock clause spelled in a string literal, or in a chain of
+// literals and package-level constants, `var`s included, resolved to a fixpoint, which is every
+// site here.
 // An operand the check cannot resolve is read through its own string literals alone, spliced in
 // with a space at each end, so a clause that forms across that splice is refused too, and only a
 // clause the scanned text never spells, including a keyword the splice splits mid-word, is
@@ -1233,11 +1277,11 @@ const maxUpdateItems = 1 << 20
 // MaxUpdateItems returns the item limit for one document update.
 func MaxUpdateItems() int { return maxUpdateItems }
 
-// updateItems is the number of items a V1 update of one client declares in its header: the
+// UpdateItems is the number of items a V1 update of one client declares in its header: the
 // client count, then that client's item count. A server-authored update - a seed, or a replace on
 // one fork - has exactly one client; an update of several would need the whole update decoded to
 // count, and answers false.
-func updateItems(update []byte) (uint64, bool) {
+func UpdateItems(update []byte) (uint64, bool) {
 	decoder := encoding.NewDecoder(update)
 	clients, err := decoder.ReadVarUint()
 	if err != nil || clients != 1 {
@@ -1266,7 +1310,7 @@ func itemCapRefusal(items uint64, maxItems int) error {
 // queue, so the decode and the judgement of its failure cannot disagree; it is maxUpdateItems in
 // production. Any other refusal of a server-encoded update is a fault, and is err unchanged.
 func itemCapError(update []byte, maxItems int, err error) error {
-	if items, ok := updateItems(update); ok && items > uint64(maxItems) {
+	if items, ok := UpdateItems(update); ok && items > uint64(maxItems) {
 		return fmt.Errorf("%w (%v)", itemCapRefusal(items, maxItems), err)
 	}
 	return err
@@ -1275,13 +1319,13 @@ func itemCapError(update []byte, maxItems int, err error) error {
 // refuseUpdateItemCap is the refusal of update - one this process encoded from a document it
 // built (AppendUpdateTx) - that holds more items than one document update may (maxUpdateItems),
 // which is what ygo refuses such an update for before it integrates anything of
-// it. The count comes from the update's header (updateItems), which names it exactly for the one
+// it. The count comes from the update's header (UpdateItems), which names it exactly for the one
 // client a server-encoded update is written by. An update of several clients declares no single
 // count, and one whose header does not read is no update at all: both are decoded to be judged,
 // and ygo's own refusal of such an update stands as it is - the cap is a count this header never
 // declared, so no decode of one of them ever reached it (itemCapError).
 func refuseUpdateItemCap(update []byte) error {
-	items, named := updateItems(update)
+	items, named := UpdateItems(update)
 	if !named {
 		return crdt.ApplyUpdateV1(newDocumentCopy(), update, nil)
 	}

@@ -141,6 +141,10 @@ export async function buildApi(outputDir: string): Promise<string[]> {
   return reads;
 }
 
+// `bun gen-api.ts [<root>]`: with a root, the outputs go under <root>/packages/contracts, at their
+// paths from the repository's root, which is how //packages/contracts:api_generated builds them
+// once for every target that reads them (bazel/bun/defs.bzl's API_GENERATED).
 if (import.meta.main) {
-  await buildApi(resolve(import.meta.dir, ".."));
+  const root = process.argv[2];
+  await buildApi(root ? resolve(root, "packages/contracts") : resolve(import.meta.dir, ".."));
 }

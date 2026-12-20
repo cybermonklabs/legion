@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch server README guard (`cmd/dispatch-readme-guard`, which the test
+  `//packages/envoy/cmd/dispatch-readme-guard:readme_guard` runs) now also refuses a README edit
+  in a change that adds a migration under `internal/dispatch/store/migrations`, naming each added
+  file.
+time: 2026-12-04T09:56:29Z
+custom:
+    Issue: pr7055

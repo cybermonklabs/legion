@@ -78,7 +78,7 @@ export function frontLiveView(page: Page): Locator {
  * a hundred megabytes of transcript come back identical (measured: a constant 131,000,000, where
  * the same page with the switch read 13.5 MB before any view and 213.6 MB with eight open). A
  * row whose claim is the heap asks for it itself:
- * `test.use({ launchOptions: { args: ["--enable-precise-memory-info"] } })`.
+ * `test.use({ launchOptions: chromiumLaunch({ args: ["--enable-precise-memory-info"] }) })`.
  */
 export function heapBytes(page: Page): Promise<number | null> {
   return page.evaluate(() => {
