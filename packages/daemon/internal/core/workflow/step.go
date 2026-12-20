@@ -803,9 +803,8 @@ func reportedRun(s State, r Report) (Run, bool) {
 // stand (rule 9a): today t's own place on t's own line, the one place a task stands at, and never a
 // place off its line (0). It is rule 9a's one reading of where t stands: ReportPlaced reads every
 // place through it, t's own place, the report's role's and the report's run's, and runsStep reads
-// the place it admitted, so LEGION's p-joins widens this function alone to a joined group's active
-// places. A wait for the agent is the task's own (Task.Wait), not its step's; reading it per joined
-// step is p-joins' own change.
+// the place it admitted, so a task that stands at several places at once widens this function
+// alone. A wait for the agent is the task's own (Task.Wait), not its step's.
 func ActivePlace(t Task, task string, place int64) bool {
 	return task == t.ID && place >= 1 && place == t.At
 }

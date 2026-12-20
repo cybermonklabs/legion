@@ -916,10 +916,10 @@
 // T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
 // active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
 // StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
-// 9a reads goes through ActivePlace(T, task, place), the one function LEGION's p-joins widens to a
-// joined group's active places; T's wait for its agent is the task's (Task.Wait), and a wait per
-// joined step is p-joins' own change. Rule 8 compares r's entry with that place's run of the
-// highest entry only where both are above 0, and lets a report behind it at the pull request's head
+// 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
+// once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
+// Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,
+// and lets a report behind it at the pull request's head
 // answer for it (8c). So neither phase alone nor another task running r.Role reads a report of T as
 // current: another place of T in the same phase, a role T's line gives no place, and T waiting for
 // its agent are each refused.

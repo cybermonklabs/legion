@@ -857,8 +857,8 @@ theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
     by_cases hr : run.role = r.role <;> simp [hr, and_assoc]
 
 /-- A report rule 9a places, at a step place of its task that stands at a place of its line, is of the task's own place,
-where the task itself runs its step (LEGION's decision of 2026-12-19, #10082 design row 3, option (iii), and the run
-of rule 9a): no other task, and no task whose owed start has no run, refused or held for its agent, places a report. -/
+where the task itself runs its step (`RunsItsStep`, and the run of rule 9a): no other task, and no task whose owed start
+has no run, refused or held for its agent, places a report. -/
 theorem placed_runs_its_step (s : State) (t : Task) (r : Report)
     (hp : reportPlaced s t (rolePlace t r.role) r = true) (hs : (stepAt t (rolePlace t r.role)).2 = true)
     (hat : 1 ≤ t.«at») :

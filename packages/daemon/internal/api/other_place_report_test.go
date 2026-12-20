@@ -33,7 +33,8 @@ import (
 // running next: the fail sends a back with its pass raised, and the pass moves it on; and the owed
 // route reading `next` current by z, so a refused claim is reminded at every turn's end.
 // The controls report while a stands at step 2 with the reporter's run open: the claim owes its
-// step, neither is refused HANDOFF_NOT_CURRENT_STEP, and the pass moves a on and is marked processed.
+// step, the fail returns a to step 2 with its pass raised, and the pass moves a on; each is taken
+// and marked processed.
 func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -212,11 +213,11 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 					t.Fatalf("after the refusal the next's claim owes %q, want nothing", owed.Work)
 				}
 			case tc.verdict == "fail":
-				// The route answers the return to step 2, one pass on, 500 FACT_APPLY_FAILED until
-				// cybermonklabs/legion#11011 carries it, so this control holds only that rule 9a takes
-				// the report as current.
-				if answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "HANDOFF_NOT_CURRENT_STEP") {
-					t.Fatalf("next's fail of the step a stands at = %d %s, want it read as current: no HANDOFF_NOT_CURRENT_STEP", answer.Code, answer.Body)
+				// a's line has no step of the type implementation before step 2, so its fail returns a
+				// to step 2 with its pass raised.
+				if n := processed(); answer.Code != http.StatusOK || after != "running step/2 pass=1" || n != processedBefore+1 {
+					t.Fatalf("next's fail of the step a stands at = %d %s, a %s then %s, processed %d then %d; want 200, a running at step 2 with pass 1 and the completion processed",
+						answer.Code, answer.Body, before, after, processedBefore, n)
 				}
 			default:
 				if n := processed(); answer.Code != http.StatusOK || after == before || n != processedBefore+1 {
