@@ -178,7 +178,7 @@ The reason is that the listener is built and tested against the checkout's nats-
 The lib's broker still starts, and part two leaves it idle.
 Dispatch is the real server, on that broker, with the person `smoke`.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own.
-Its `review_round_cap` is the loader's own default, 3, which `testConfig` (`internal/daemon/daemon_test.go`) gives every daemon it builds, so the state a pane's `legion` tool reads is one the daemon API contract describes.
+It runs on the loader's own defaults, which `testConfig` (`internal/daemon/daemon_test.go`) gives every daemon it builds, so the state a pane's `legion` tool reads is one the daemon API contract describes.
 The daemon's own notices go to the package's `noticeListener`, so a session hears the daemon only as a task on its worker stream, and what it hears over Envoy is another session's message.
 The runtime starts only the claims a run seeds, so a phase the daemon starts after a step's act, such as the implementer a stale reviewer's move back starts, runs no session.
 

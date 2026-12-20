@@ -13,6 +13,7 @@ import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   focusBorder,
   pageFailedText,
@@ -548,6 +549,7 @@ function ChangeComposer({
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />

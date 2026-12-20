@@ -105,7 +105,10 @@ func writeRefusals(w io.Writer, a *api) error {
 	for code, fields := range fieldsByCode {
 		bodies[code] = sortedKeys(fields)
 	}
-	return json.NewEncoder(w).Encode(struct {
+	// Indented, so each refusal is one line of testdata/refusals.json and a change diffs by line.
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(struct {
 		Routes map[string][]string `json:"routes"`
 		Bodies map[string][]string `json:"bodies"`
 	}{Routes: routes, Bodies: bodies})
