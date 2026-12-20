@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Builds the worker image of an e2e.yaml run's head before a kind proof reads it, or waits on a
 # build of that head already started: reads worker-image.yaml's dispatched runs of SHA, validates
-# every page against total_count, and waits on a success, else the oldest queued or in progress; when
+# every page against total_count, leaves out each probe (a run titled `Worker Image probe`, a
+# dispatch with publish false, which pushes no image and holds no group of SHA), and waits on a
+# success, else the oldest queued or in progress; when
 # there is none, dispatches .github/workflows/worker-image.yaml on REF. Its build job builds,
 # probes and pushes REF's head, or keeps the image its ghcr.io/cybermonklabs/legion-worker:sha-<12 hex>
 # tag already names. It prints which run it took, the reused or the dispatched one, with its id
 # and URL, reads that run once to hold it to SHA, then reads the run's jobs until its build job
 # completes, and exits 0 when that job succeeded, printing the job's URL and the run's.
 # The proof does not wait for the run's attest job, which gives it nothing it reads.
-# A commit's builds share one group, so a build job that has not started can wait there behind
+# A commit's publishing builds share one group, so a build job that has not started can wait there behind
 # another run's build of SHA past the step's limit, and that run completes only after its attest
 # job. So once the run's jobs list a build job that has not started, it reads the list again, and
 # a run there completed with success ends the wait with exit 0, naming that run; else the list
@@ -148,9 +150,9 @@ read_run() {
 }
 
 # find_run [<note>]: reads worker-image.yaml's dispatched runs of SHA, validates every page against
-# total_count, and prints each run listed, newest first as GitHub lists them, with its status and
-# conclusion, <note> naming the read. Of the runs this script has not waited on yet, sets success_run
-# to one completed with success and live_run to the oldest queued or in progress, each as
+# total_count, and prints each run listed but a probe, newest first as GitHub lists them, with its
+# status and conclusion, <note> naming the read. Of the runs this script has not waited on yet, sets
+# success_run to one completed with success and live_run to the oldest queued or in progress, each as
 # "<id> <html_url>" or nothing when there is none. An invalid list exits 1 without retrying;
 # when GitHub refuses every read, returns gh_read's status.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
@@ -161,7 +163,9 @@ find_run() {
     "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/runs?event=workflow_dispatch&head_sha=$SHA&per_page=100") || return
   if ! runs=$(jq -sr -L "$script_dir" '
     include "workflow-run-pages";
-    complete_workflow_runs | "\(.id) \(.status) \(.conclusion) \(.html_url)"' <<<"$pages"); then
+    complete_workflow_runs
+    | select((.display_title // "") | test("^Worker Image probe( · |$)") | not)
+    | "\(.id) \(.status) \(.conclusion) \(.html_url)"' <<<"$pages"); then
     echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build."
     exit 1
   fi
