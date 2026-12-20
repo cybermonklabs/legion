@@ -12,11 +12,15 @@ import (
 
 const candidate = "2222222222222222222222222222222222222222"
 
+// result is one TestResult event. aborted writes the event Bazel posts for an attempt it announced
+// and did not run, as an interrupted leg does: an aborted payload and no testResult. status is the
+// attempt's status, PASSED where it is empty.
 type result struct {
-	label          string
-	shard, attempt int
-	seconds        float64
-	cached, remote bool
+	label                   string
+	shard, attempt          int
+	seconds                 float64
+	cached, remote, aborted bool
+	status                  string
 }
 
 func (r result) line() string {
@@ -26,9 +30,16 @@ func (r result) line() string {
 	if r.attempt == 0 {
 		r.attempt = 1
 	}
+	if r.status == "" {
+		r.status = "PASSED"
+	}
+	id := map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": r.shard, "attempt": r.attempt}}
 	event := map[string]any{
-		"id":         map[string]any{"testResult": map[string]any{"label": r.label, "run": 1, "shard": r.shard, "attempt": r.attempt}},
-		"testResult": map[string]any{"status": "PASSED", "testAttemptDuration": fmt.Sprintf("%gs", r.seconds), "cachedLocally": r.cached, "executionInfo": map[string]any{"cachedRemotely": r.remote}},
+		"id":         id,
+		"testResult": map[string]any{"status": r.status, "testAttemptDuration": fmt.Sprintf("%gs", r.seconds), "cachedLocally": r.cached, "executionInfo": map[string]any{"cachedRemotely": r.remote}},
+	}
+	if r.aborted {
+		event = map[string]any{"id": id, "aborted": map[string]any{"reason": "USER_INTERRUPTED"}}
 	}
 	data, _ := json.Marshal(event)
 	return string(data)
@@ -238,7 +249,7 @@ func TestPackTimesSumAttemptsAndShardsAndTakeLargestRun(t *testing.T) {
 		{label: "//:x", shard: 1, attempt: 1, seconds: 20},
 		{label: "//:x", shard: 1, attempt: 2, seconds: 10},
 		{label: "//:x", shard: 2, seconds: 25},
-		{label: "//:x", shard: 3, seconds: 99, cached: true},
+		{label: "//:served", seconds: 99, cached: true},
 	}})
 	f.run(101, candidate, map[string][]result{"bazel-bep-test-arm64-2": {{label: "//:x", seconds: 40}}})
 	got, status, _, stderr := f.table("--pack-runs", "100,101")
@@ -247,6 +258,9 @@ func TestPackTimesSumAttemptsAndShardsAndTakeLargestRun(t *testing.T) {
 	}
 	if row := got.Targets["//:x"]; row.UncachedSeconds != 55 || strings.Join(row.UncachedRuns, ",") != "100,101" {
 		t.Fatalf("row = %+v", row)
+	}
+	if row := got.Targets["//:served"]; row != nil {
+		t.Fatalf("//:served, served by the cache alone, has a row: %+v", row)
 	}
 }
 
@@ -668,7 +682,7 @@ func TestSupplementTakesTheLargerSampleOfRunsAtDifferentHeads(t *testing.T) {
 		{label: "//:x", shard: 1, attempt: 1, seconds: 20},
 		{label: "//:x", shard: 1, attempt: 2, seconds: 5},
 		{label: "//:x", shard: 2, seconds: 15},
-		{label: "//:x", shard: 3, seconds: 99, cached: true},
+		{label: "//:served", seconds: 99, cached: true},
 	}})
 	f.runEvent(201, "push", strings.Repeat("6", 40), map[string][]result{"bazel-bep-test-arm64-4": {{label: "//:x", seconds: 30}}})
 	got, status, _, stderr := f.supplement("--runs", "201,200")
@@ -677,6 +691,9 @@ func TestSupplementTakesTheLargerSampleOfRunsAtDifferentHeads(t *testing.T) {
 	}
 	if row := got.Targets["//:x"]; row == nil || row.UncachedSeconds != 40 || strings.Join(row.UncachedRuns, ",") != "200,201" {
 		t.Fatalf("row = %+v", row)
+	}
+	if row := got.Targets["//:served"]; row != nil {
+		t.Fatalf("//:served, served by the cache alone, has a row: %+v", row)
 	}
 	if got.SupplementalHeads["200"] != strings.Repeat("5", 40) || got.SupplementalHeads["201"] != strings.Repeat("6", 40) {
 		t.Fatalf("supplemental_heads = %v", got.SupplementalHeads)
@@ -766,6 +783,114 @@ func TestSupplementWarnsOfAnEmptyLegWithNoRecord(t *testing.T) {
 	}
 }
 
+// A leg cut while a target ran posts each attempt Bazel announced and did not run as aborted: the
+// target's executed attempts (a sharded test's finished shards, a retried test's first try) are
+// only part of its run. supplement gives it no sample, so its earlier row stays, and names it in a
+// warning; table refuses such a run, as it refuses a missing result.
+func TestATargetRunInPartGivesNoSample(t *testing.T) {
+	streams := map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:measured", shard: 1, seconds: 20},
+		{label: "//:measured", shard: 2, aborted: true},
+		{label: "//:retried", attempt: 1, seconds: 30},
+		{label: "//:retried", attempt: 2, aborted: true},
+		{label: "//:unstarted", aborted: true},
+		{label: "//:x", seconds: 4},
+	}}
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), streams)
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !strings.Contains(stderr, "holds an attempt Bazel announced and did not run for 2 label(s) it ran in part: //:measured, //:retried, so 2 label(s) of bazel-bep-test-arm64-1 have no sample") {
+		t.Errorf("no warning names the targets run in part:\n%s", stderr)
+	}
+	if row := got.Targets["//:measured"]; row == nil || row.UncachedSeconds != 3.9 || strings.Join(row.UncachedRuns, ",") != "100,150" {
+		t.Errorf("//:measured = %+v, want its earlier row", row)
+	}
+	for _, label := range []string{"//:retried", "//:unstarted"} {
+		if got.Targets[label] != nil {
+			t.Errorf("%s has a row though no attempt of it ran whole: %+v", label, got.Targets[label])
+		}
+	}
+	if row := got.Targets["//:x"]; row == nil || row.UncachedSeconds != 4 {
+		t.Errorf("//:x = %+v", row)
+	}
+	f = newFixture(t)
+	f.run(100, candidate, streams)
+	_, status, _, stderr = f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json holds an attempt Bazel announced and did not run for 2 label(s)") {
+		t.Fatalf("table: status %d: %s", status, stderr)
+	}
+}
+
+// A group run's cache can serve some shards of a sharded test and run the others: the executed
+// shards are only part of its run. supplement gives it no sample, so its earlier row stays, and
+// names it in a warning; table refuses such a run.
+func TestAShardedTargetPartlyServedByTheCacheGivesNoSample(t *testing.T) {
+	streams := map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:measured", shard: 1, seconds: 20},
+		{label: "//:measured", shard: 2, seconds: 50, remote: true},
+		{label: "//:x", seconds: 4},
+	}}
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), streams)
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !strings.Contains(stderr, "holds a cache hit beside executed shards for 1 label(s), which it ran in part: //:measured, so 1 label(s) of bazel-bep-test-arm64-1 have no sample") {
+		t.Errorf("no warning names the target run in part:\n%s", stderr)
+	}
+	if row := got.Targets["//:measured"]; row == nil || row.UncachedSeconds != 3.9 || strings.Join(row.UncachedRuns, ",") != "100,150" {
+		t.Errorf("//:measured = %+v, want its earlier row", row)
+	}
+	if row := got.Targets["//:x"]; row == nil || row.UncachedSeconds != 4 {
+		t.Errorf("//:x = %+v", row)
+	}
+	f = newFixture(t)
+	f.run(100, candidate, streams)
+	if _, status, _, stderr := f.table("--pack-runs", "100"); status != 1 || !strings.Contains(stderr, "UNKNOWN: bazel-bep-test-arm64-1's ordinary/bep.json holds a cache hit beside executed shards") {
+		t.Fatalf("table: status %d: %s", status, stderr)
+	}
+}
+
+// A test whose last attempt failed (or stopped in its setup, or timed out) did not run its whole
+// work, so it gives no sample and keeps its earlier row, and a warning names it; a retry that
+// passed counts with the failed attempt before it. table reads it the same way.
+func TestATargetWhoseLastAttemptFailedGivesNoSample(t *testing.T) {
+	streams := map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:measured", seconds: 2, status: "FAILED"},
+		{label: "//:retried", attempt: 1, seconds: 10, status: "FAILED"},
+		{label: "//:retried", attempt: 2, seconds: 5},
+		{label: "//:x", seconds: 4},
+	}}
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), streams)
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if !strings.Contains(stderr, "bazel-bep-test-arm64-1: 1 label(s) whose last attempt did not pass give no sample: //:measured") {
+		t.Errorf("no warning names the failed target:\n%s", stderr)
+	}
+	if row := got.Targets["//:measured"]; row == nil || row.UncachedSeconds != 3.9 || strings.Join(row.UncachedRuns, ",") != "100,150" {
+		t.Errorf("//:measured = %+v, want its earlier row", row)
+	}
+	if row := got.Targets["//:retried"]; row == nil || row.UncachedSeconds != 15 {
+		t.Errorf("//:retried = %+v, want its two attempts, 15 s", row)
+	}
+	f = newFixture(t)
+	f.run(100, candidate, streams)
+	got, status, _, stderr = f.table("--pack-runs", "100")
+	if status != 0 || got.Targets["//:measured"] != nil || got.Targets["//:x"] == nil {
+		t.Fatalf("table: status %d, rows %v: %s", status, got.Targets, stderr)
+	}
+}
+
 // A run that executed no test measures nothing, so it is refused and the table is left as it was.
 func TestSupplementRefusesARunThatExecutedNoTest(t *testing.T) {
 	f := newFixture(t)
@@ -829,5 +954,49 @@ func TestSupplementRequiresRunsAndArtifacts(t *testing.T) {
 		if status := run(args, &stdout, &stderr); status != 2 {
 			t.Errorf("%v: status %d, want 2: %s", args, status, stderr.String())
 		}
+	}
+}
+
+// A later run's sample replaces the row even where it is smaller than the old one, so a row
+// measured before a test got faster does not keep pricing it at its old time.
+func TestSupplementReplacesALargerOldRow(t *testing.T) {
+	f := newFixture(t)
+	f.write("table.json", previousTable)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:kept", seconds: 1.2}}})
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:kept"]; row == nil || row.UncachedSeconds != 1.2 || strings.Join(row.UncachedRuns, ",") != "200" {
+		t.Fatalf("row = %+v, want 1.2 s from run 200 in place of the old 7.5 s", row)
+	}
+}
+
+// table measures one candidate head from fresh named-job dispatches, so a pack run of any other
+// event is refused: a group run serves some targets from the cache and would leave them unmeasured.
+func TestTableRefusesAPackRunOfAnotherEvent(t *testing.T) {
+	f := newFixture(t)
+	f.runEvent(100, "merge_group", candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "a merge_group run, where this list takes workflow_dispatch runs") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+// A table that `table` wrote fresh holds no supplemental_heads; supplement starts the key.
+func TestSupplementStartsSupplementalHeadsInAFreshTable(t *testing.T) {
+	f := newFixture(t)
+	fresh := strings.Replace(previousTable, "  \"supplemental_heads\": {\n    \"150\": \"4444444444444444444444444444444444444444\"\n  },\n", "", 1)
+	if fresh == previousTable {
+		t.Fatal("the fixture still holds supplemental_heads")
+	}
+	f.write("table.json", fresh)
+	f.runEvent(200, "merge_group", strings.Repeat("5", 40), map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 4}}})
+	got, status, _, stderr := f.supplement("--runs", "200")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if len(got.SupplementalHeads) != 1 || got.SupplementalHeads["200"] != strings.Repeat("5", 40) {
+		t.Fatalf("supplemental_heads = %v", got.SupplementalHeads)
 	}
 }

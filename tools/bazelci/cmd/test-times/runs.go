@@ -81,10 +81,12 @@ func executed(t bep.TestResult) bool {
 // readRun reads the build-event stream of each leg the run started (readLegs) and rejects
 // incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation at
 // ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
-// with a test result for each label of its part; where it ran no test, its empty-part record. Any
-// of these missing makes the samples partial, so the run is refused rather than measured, naming
-// what is missing. Where the run's manifest predates `started`, the reason it read it as it did
-// goes to warn.
+// with a test result for each label of its part and, beside an attempt it ran, no attempt Bazel
+// announced and did not run (an interrupted leg's) and no shard the cache served, either of which
+// means it measured that label in part; where it ran no test, its empty-part record. Any of these
+// missing makes the samples partial, so the run is refused rather than measured, naming what is
+// missing. Where the run's manifest predates `started`, the reason it read it as it did goes to
+// warn.
 func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
@@ -96,9 +98,10 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 }
 
 // readPartialRun reads a run of any event and head as readRun does, except that a started leg
-// short of its evidence (its artifact, its ordinary invocation, or a result for a label of its
-// part) gives no sample for the labels it leaves without a result, and one warning line names it,
-// while the run's other legs still give theirs. A run that executed no test is an error.
+// short of its evidence (its artifact, its ordinary invocation, a result for a label of its part,
+// or an attempt of a label it ran in part) gives no sample for the labels it leaves without a
+// whole result, and one warning line names the leg for each of these it lacks, while the run's
+// other legs still give theirs. A run that executed no test is an error.
 func readPartialRun(artifacts, id string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, "")
 	if err != nil {
@@ -185,10 +188,32 @@ func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
 		results := map[string]bool{}
+		// unrun holds each label with an attempt Bazel announced and never ran: an interrupted leg
+		// (ci-leg.sh's deadline) posts each such attempt aborted, so the label's executed attempts
+		// are only part of its run (a sharded test's finished shards, a retried test's first try).
+		unrun := map[string]bool{}
+		// served holds each label with a shard the cache answered: beside shards that executed, the
+		// executed ones are only part of the label's run too, so its sum would price it short.
+		served := map[string]bool{}
 		shards := map[string]map[int32]float64{}
+		// last holds each executed shard's last attempt. A shard whose last attempt did not pass (a
+		// failure, a timeout, a test that stopped in its setup) did not run its whole work, so its
+		// label gives no sample and keeps any earlier row; a retry that passed counts, with the
+		// attempts before it.
+		type attempt struct {
+			number int32
+			status string
+		}
+		last := map[string]map[int32]attempt{}
 		for _, t := range stream.TestResults {
 			r.reached[t.ID.Label] = true
 			results[strings.TrimPrefix(t.ID.Label, "@@")] = true
+			if !t.HasPayload || t.Aborted != nil {
+				unrun[t.ID.Label] = true
+			}
+			if t.HasPayload && t.Aborted == nil && (t.CachedLocally || t.ExecutionInfo.CachedRemotely) {
+				served[t.ID.Label] = true
+			}
 			if !executed(t) {
 				continue
 			}
@@ -196,6 +221,12 @@ func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*
 				shards[t.ID.Label] = map[int32]float64{}
 			}
 			shards[t.ID.Label][t.ID.Shard] += t.Duration.Seconds()
+			if last[t.ID.Label] == nil {
+				last[t.ID.Label] = map[int32]attempt{}
+			}
+			if a, ok := last[t.ID.Label][t.ID.Shard]; !ok || t.ID.Attempt >= a.number {
+				last[t.ID.Label][t.ID.Shard] = attempt{t.ID.Attempt, t.Status}
+			}
 		}
 		if missing := entry.leg.unreported(results); len(missing) > 0 {
 			what := fmt.Sprintf("%s's ordinary/bep.json holds no test result for %d label(s) of its part: %s",
@@ -203,6 +234,54 @@ func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*
 			if err := short(entry.leg.artifact, len(missing), what); err != nil {
 				return nil, err
 			}
+		}
+		var partial []string
+		for label := range unrun {
+			if shards[label] != nil {
+				partial = append(partial, label)
+				delete(shards, label)
+			}
+		}
+		if len(partial) > 0 {
+			slices.Sort(partial)
+			what := fmt.Sprintf("%s's ordinary/bep.json holds an attempt Bazel announced and did not run for %d label(s) it ran in part: %s",
+				entry.leg.artifact, len(partial), strings.Join(partial[:min(len(partial), 5)], ", "))
+			if err := short(entry.leg.artifact, len(partial), what); err != nil {
+				return nil, err
+			}
+		}
+		var mixed []string
+		for label := range served {
+			if shards[label] != nil {
+				mixed = append(mixed, label)
+				delete(shards, label)
+			}
+		}
+		if len(mixed) > 0 {
+			slices.Sort(mixed)
+			what := fmt.Sprintf("%s's ordinary/bep.json holds a cache hit beside executed shards for %d label(s), which it ran in part: %s",
+				entry.leg.artifact, len(mixed), strings.Join(mixed[:min(len(mixed), 5)], ", "))
+			if err := short(entry.leg.artifact, len(mixed), what); err != nil {
+				return nil, err
+			}
+		}
+		var failed []string
+		for label, byShard := range last {
+			if shards[label] == nil {
+				continue
+			}
+			for _, a := range byShard {
+				if a.status != "PASSED" {
+					failed = append(failed, label)
+					delete(shards, label)
+					break
+				}
+			}
+		}
+		if len(failed) > 0 {
+			slices.Sort(failed)
+			fmt.Fprintf(warn, "test-times: run %s: %s: %d label(s) whose last attempt did not pass give no sample: %s\n",
+				id, entry.leg.artifact, len(failed), strings.Join(failed[:min(len(failed), 5)], ", "))
 		}
 		for label, byShard := range shards {
 			var total float64

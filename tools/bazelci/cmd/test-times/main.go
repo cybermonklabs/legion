@@ -9,11 +9,11 @@
 //
 // Each run directory holds run.json, its bazel-bep-* artifacts, its ci-targets
 // artifact (gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <dir>/<run>),
-// whose selection.json says which legs the run started and so must hold (a run short of one, or of
-// a leg's invocation or empty-part record, is refused, its samples partial) and,
-// for --ordinary-runs or --pair-runs, jobs.json. Successful legs' job durations
-// determine the ordinary and pair limits at 1.5 times the longest, rounded up
-// to five minutes. Their longest setup duration supplies setup_minutes.
+// whose selection.json says which legs the run started and so must hold (a run short of one, of a
+// leg's invocation or empty-part record, or of a whole result for a label of its part, is refused,
+// its samples partial) and, for --ordinary-runs or --pair-runs, jobs.json. Successful legs' job
+// durations determine the ordinary and pair limits at 1.5 times the longest, rounded up to five
+// minutes. Their longest setup duration supplies setup_minutes.
 // A missing measurement leaves the corresponding limit pending.
 //
 //	test-times supplement --runs <ids> --artifacts <dir> [--root <checkout>] [--out <file>]
@@ -21,10 +21,11 @@
 // supplement folds later runs into the committed table at --out: runs of any event and any head,
 // such as merge-group runs, each downloaded as for table. It counts executed attempts as table
 // does, but reads a run short of a leg's evidence (a leg whose build failed or whose upload is
-// missing) as giving no sample for that leg's missing labels, and names the leg in a warning; a
-// run that executed no test is refused. Each target a run executed gets the row of its largest
-// sample across the runs; every other row keeps its earlier measurement, head, runs and limits
-// stay as they were, and supplemental_heads names each run with its head.
+// missing) as giving no sample for that leg's missing labels, nor for a label it ran in part (an
+// interrupted leg's, or a sharded test some of whose shards the cache served), and names the leg
+// in a warning; a run that executed no test is refused. Each target a run executed gets the row of
+// its largest sample across the runs; every other row keeps its earlier measurement, head, runs
+// and limits stay as they were, and supplemental_heads names each run with its head.
 package main
 
 import (

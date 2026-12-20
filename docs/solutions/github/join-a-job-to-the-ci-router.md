@@ -72,7 +72,8 @@ CI by being a Bazel test target, and by nothing else.
    `bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds
    later runs of any event, downloaded the same way, into the committed table: the tests they
    executed get new rows, rows they did not measure keep their old measurement, and
-   `supplemental_heads` names those runs.
+   `supplemental_heads` names those runs. Both commands also read the run's API object in the
+   same directory (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
 
 ## Listing the slow tests at a head
 
