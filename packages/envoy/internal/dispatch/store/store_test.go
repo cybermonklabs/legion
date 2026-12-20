@@ -925,14 +925,14 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockMigrations), so no connection the pool can give carries the
+// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockMigrations' FreeSessionLockThenReset call (give
+// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
 // and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {

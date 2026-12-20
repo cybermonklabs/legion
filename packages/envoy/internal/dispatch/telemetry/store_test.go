@@ -1,0 +1,142 @@
+package telemetry_test
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// migratedStore is a store with every migration applied, its reader running and a user of each
+// reader role, on the servers the environment names (telemetrytest.EnvOptions).
+func migratedStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
+// reaches reports whether a publish on lane is stored: the CI stream's lane always, and a
+// notification lane where the listener's stream, as testnatsstream.Provision makes it, captures it.
+func reaches(store *telemetrytest.Store, lane string) bool {
+	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
+}
+
+// c-one-record, on one store: each case is delivered twice through the direct sender, in a subtest
+// of its own (telemetrytest.Case.DeliverTwice says what each way asserts, and the controls each
+// case fails on). Then, from the counts the subtests answer: the daemon's events keyed on the
+// envelope's event_id count twice their owner ids, since each publish carries a new one, and keyed
+// on their content count fewer, since the case holds two events of one content; Dispatch's events
+// keyed on their content count fewer than their owner ids; each typed table whose lane the stream
+// captures is reached by some case; and the store holds none of the copy and match tables. A count
+// that is missing or zero fails: a subtest that stopped early answers none. A table whose lane the
+// stream does not capture yet is named in the log: its case comes with the change that adds the
+// lane.
+func TestOneRecord(t *testing.T) {
+	store := migratedStore(t)
+	counts := map[string]telemetrytest.CaseCounts{}
+	for _, dir := range caseDirs(t) {
+		t.Run(filepath.Base(dir), func(t *testing.T) {
+			loaded, err := telemetrytest.LoadCase(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts[dir] = loaded.DeliverTwice(t, store, telemetrytest.Direct)
+		})
+	}
+	state := caseCount(t, counts, "daemon-state", "legion_state_events")
+	if state.Envelope != 2*state.Owners {
+		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want twice the %d owner ids: each publish carries a new event_id", state.Envelope, state.Owners)
+	}
+	if state.Content == 0 || state.Content >= state.Owners {
+		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", state.Content, state.Owners)
+	}
+	dispatch := caseCount(t, counts, "dispatch-event", "dispatch_events")
+	if dispatch.Content == 0 || dispatch.Content >= dispatch.Owners {
+		t.Errorf("control: Dispatch's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", dispatch.Content, dispatch.Owners)
+	}
+	reached := map[string]bool{}
+	for _, tables := range counts {
+		for table := range tables {
+			reached[table] = true
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
+		switch lane := telemetrytest.TypedTables[table].Lane; {
+		case !reaches(store, lane):
+			t.Logf("events.%s: the listener's stream does not capture %s at this head, so no case reaches it", table, lane)
+		case !reached[table]:
+			t.Errorf("events.%s: no case reaches it, so its check reads nothing", table)
+		}
+	}
+	for _, name := range []string{"dispatch_history", "dispatch_history_by_issue", "observation_matches", "gaps", "writer_checkpoint"} {
+		if found := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+name+"'"); found != "0" {
+			t.Errorf("the migrations make events.%s, which the store must not hold", name)
+		}
+	}
+}
+
+// caseCount is the counts of table that the case testdata/one-record/<name> answered, failing t
+// where it answered none, or no owner id there.
+func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {
+	t.Helper()
+	n, ok := counts[absolute(t, filepath.Join("testdata", "one-record", name))][table]
+	if !ok || n.Owners == 0 {
+		t.Errorf("the %s case answered no count of events.%s: its subtest stopped before its controls, or its messages reach no row there", name, table)
+	}
+	return n
+}
+
+// caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
+// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths.
+func caseDirs(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, absolute(t, filepath.Join("testdata", "one-record", entry.Name())))
+		}
+	}
+	if len(dirs) == 0 {
+		t.Fatal("testdata/one-record holds no case; the test would pass on nothing")
+	}
+	if named := os.Getenv("TELEMETRY_RIG_EVENTS"); named != "" {
+		if !filepath.IsAbs(named) {
+			t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not an absolute path, and go test runs in the package's directory", named)
+		}
+		if named = filepath.Clean(named); !slices.Contains(dirs, named) {
+			dirs = append(dirs, named)
+		}
+	}
+	return dirs
+}
+
+// absolute is path made absolute.
+func absolute(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+func count(t *testing.T, store *telemetrytest.Store, query string) int {
+	t.Helper()
+	answer := store.Query(t, telemetrytest.Admin, query)
+	n, err := strconv.Atoi(answer)
+	if err != nil {
+		t.Fatalf("%s answered %q, not a count", query, answer)
+	}
+	return n
+}

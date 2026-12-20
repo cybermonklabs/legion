@@ -22,7 +22,8 @@ body: |-
   tester or reviewer failing it included; a pull request review that requests changes of only such
   tasks is not applied, and its reviewer is told the failure is main's. A task that implements is
   failed by a review of its own pull request alone: a request for changes on a pull request the
-  issue links is of other work, and sends it back to work that pull request. A task with no
+  issue links is of other work, and sends it back to work that pull request, unless its own pull
+  request merged into the issue's base, which no step changes except to close it. A task with no
   implementation step fails its inputs, never itself, whichever pull request the review rejected.
   A task with no implementation step joins its inputs again if the missing input is one its join
   takes.

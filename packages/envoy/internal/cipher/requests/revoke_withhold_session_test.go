@@ -148,10 +148,10 @@ func TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants(t *testing.T) 
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	m.Exchange = set
-	m.PodOperators = map[string]string{dave.account: dave.person}
+	m.Persons.PodOperators = map[string]string{dave.account: dave.person}
 	pod, key := dave.enroll(t, m.Store, "pod-dave-automatic")
 	_, grantID := grantOf(t, m, pod, key, "post to the team channel", "SLACK_TOKEN")
-	delete(m.PodOperators, dave.account)
+	delete(m.Persons.PodOperators, dave.account)
 
 	row := func() (ApproverGrant, bool) {
 		t.Helper()
@@ -168,7 +168,7 @@ func TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants(t *testing.T) 
 	if g, ok := row(); ok {
 		t.Errorf("dave's Live grants holds automatic grant %s of his formerly mapped pod: %+v; want it omitted", grantID, g)
 	}
-	m.PodOperators[dave.account] = dave.person
+	m.Persons.PodOperators[dave.account] = dave.person
 	if g, ok := row(); !ok || g.Enrollment.Operator != dave.person {
 		t.Errorf("once the setting maps the pod to dave again, his row of grant %s = %+v, %v; want it naming him as the operator", grantID, g, ok)
 	}
@@ -198,7 +198,7 @@ func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			m.Exchange = set
-			m.PodOperators = map[string]string{p.account: p.person}
+			m.Persons.PodOperators = map[string]string{p.account: p.person}
 			pod, key := p.enroll(t, m.Store, "pod-dave-"+t.Name())
 			_, grantID := grantOf(t, m, pod, key, "use the pod's secret", "SLACK_TOKEN")
 			var session *string
@@ -209,7 +209,7 @@ func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 				t.Fatalf("dave's pod enrolled with session name %q; want none, or the revoke locks more than the pod", *session)
 			}
 			if !mapped {
-				delete(m.PodOperators, p.account)
+				delete(m.Persons.PodOperators, p.account)
 			}
 			err = m.RevokeByApprover(t.Context(), grantID, dave, record.HumanActor(dave))
 			withheld := withheldCount(t, m, pod)
