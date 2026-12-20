@@ -177,19 +177,20 @@ func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 
 // TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun runs the near-copy gate's read as a
 // create runs it (readDuplicateCandidates) on one connection of the server's own pool, on a
-// corpus where the scoring statement's plan for its values and its generic plan read search_items
-// differently (seedNearCopyPlanCorpus), and holds the scoring statement's plan on every run to
-// what the plan for its values does (requireScoringReadsTheWordIndex). The plans are the ones
+// corpus where a plan that does not probe the word index reads the whole of search_items
+// (seedNearCopyPlanCorpus), and holds the scoring statement's plan on every run to reading
+// search_items by its probes alone (requireSearchItemsReadByWordProbes). The plans are the ones
 // Postgres ran, which auto_explain reports on the connection, so the reading adds no run and
 // changes no plan choice.
 //
 // The pool prepares every statement it sends, and Postgres may run a prepared statement's sixth
 // and later runs under the generic plan it keeps: so the first connection runs the gate seven
-// times as the server's pool does. Whether Postgres takes that generic plan depends on its price
-// against the plans for the values, so the second connection keeps generic plans whatever they
-// cost (plan_cache_mode = force_generic_plan), as a connection that has taken one does. The
-// control is the generic plan itself, explained on this corpus: it must fail the check, or the
-// check could not tell a run planned for its values from one that is not.
+// times as the server's pool does, and the second keeps generic plans whatever they cost
+// (plan_cache_mode = force_generic_plan), as a connection that has taken one does. The probe
+// tests the project on each probed row (probed), so the generic plan, which knows neither the
+// project nor how many terms were picked, probes too. The control is the statement planned where
+// no bitmap scan may run, which reads search_items another way: it must fail the check, or the
+// check could not tell a run that probes from one that does not.
 func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -229,14 +230,23 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	if err := connection.QueryRow(ctx, "explain (format json) "+duplicateScoreQuery, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the scoring statement with its values: %v", err)
 	}
-	valued := explaintest.OnePlan(t, raw)
-	requireSearchItemsReadByWordProbes(t, "the corpus's plan for the values", valued)
-	types, literals := statementLiterals(t, connection, duplicateScoreQuery, arguments)
-	generic := explaintest.GenericPlan(t, ctx, connection, "near_copy_score_generic", duplicateScoreQuery, types, literals)
+	requireSearchItemsReadByWordProbes(t, "the corpus's plan for the values", explaintest.OnePlan(t, raw))
+	unprobed, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the control's read: %v", err)
+	}
+	if _, err := unprobed.Exec(ctx, "set local enable_bitmapscan = off"); err != nil {
+		t.Fatalf("turn bitmap scans off for the control: %v", err)
+	}
+	if err := unprobed.QueryRow(ctx, "explain (format json) "+duplicateScoreQuery, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the scoring statement with bitmap scans off: %v", err)
+	}
+	_ = unprobed.Rollback(ctx)
 	connection.Release()
-	explaintest.RequireControlFails(t, "the scoring statement's generic plan on this corpus", "the control",
-		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
-			requireSearchItemsReadByWordProbes(tb, "the generic plan", generic)
+	control := explaintest.OnePlan(t, raw)
+	explaintest.RequireControlFails(t, "the scoring statement planned with bitmap scans off", "the control",
+		"a run that probes the word index from one that reads search_items another way", control, func(tb testing.TB) {
+			requireSearchItemsReadByWordProbes(tb, "the plan with bitmap scans off", control)
 		})
 
 	for _, held := range []struct {
@@ -267,31 +277,32 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 }
 
-// lexemeTestPattern matches a plan's test of a row's lexeme against the pick's lexemes and the
-// array it reads: the values written into the plan, or a parameter.
-var lexemeTestPattern = regexp.MustCompile(`lexeme = ANY \(([^)]*)\)`)
+// lexemeCutPattern matches a plan's cut of a row's lexemes to the pick's (relatedTermPickedOf) and
+// the vector of the pick's lexemes it cuts them by: the values written into the plan, a constant
+// vector, or one made from a parameter.
+var lexemeCutPattern = regexp.MustCompile(`ts_delete\(([^,]*),`)
 
-// requireLexemeTestsReadTheirValues holds plan, a plan of relatedTermSetSQL, to what the plan for
-// its values does: each test of a row's lexeme against the pick's (`c.lexeme = any($1::text[])`)
-// reads the lexemes written into the plan, an array Postgres hashes once and probes for each row.
-// The generic plan reads them as the parameter $1, whose length it does not know, and tests each
-// row's lexeme against it element by element.
-func requireLexemeTestsReadTheirValues(t testing.TB, what string, plan json.RawMessage) {
+// requireLexemeCutsReadTheirValues holds plan, a VERBOSE plan of relatedTermSetSQL, to what the
+// plan for its values does: each cut of a row's lexemes to the pick's (relatedTermPickedOf), in
+// the expressions its nodes compute and test, cuts them by the pick's lexemes written into the
+// plan, a vector Postgres made once as it planned. The generic plan reads them as the parameter
+// $1 and makes that vector again for each cut of each row.
+func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()
-	var tests, parameters []string
+	var cuts, parameters []string
 	for _, node := range explaintest.Nodes(t, plan) {
-		for _, expression := range []string{node.Filter, node.JoinFilter} {
-			for _, test := range lexemeTestPattern.FindAllStringSubmatch(expression, -1) {
-				tests = append(tests, test[0])
-				if strings.HasPrefix(test[1], "$") {
-					parameters = append(parameters, node.String()+": "+test[0])
+		for _, expression := range append([]string{node.Filter, node.JoinFilter}, node.Output...) {
+			for _, cut := range lexemeCutPattern.FindAllStringSubmatch(expression, -1) {
+				cuts = append(cuts, cut[0])
+				if strings.Contains(cut[1], "$") {
+					parameters = append(parameters, node.String()+": "+cut[0])
 				}
 			}
 		}
 	}
-	if len(tests) == 0 || len(parameters) > 0 {
-		t.Errorf("%s tests a row's lexeme against the pick's %d times, %d of them against a parameter %v, want each against the values written into the plan:\n%s",
-			what, len(tests), len(parameters), parameters, explaintest.Outline(t, plan))
+	if len(cuts) == 0 || len(parameters) > 0 {
+		t.Errorf("%s cuts a row's lexemes to the pick's %d times, %d of them by a parameter %v, want each by the values written into the plan:\n%s",
+			what, len(cuts), len(parameters), parameters, explaintest.Outline(t, plan))
 	}
 }
 
@@ -300,12 +311,13 @@ func requireLexemeTestsReadTheirValues(t testing.TB, what string, plan json.RawM
 // that names each of the plan corpus's rows of GATE (seedNearCopyPlanCorpus), which search_items
 // also holds, so the set statement (relatedTermSetSQL) reads each one as live and as replaced. It
 // holds the set statement's plan on every run to what the plan for its values does
-// (requireLexemeTestsReadTheirValues). The pool prepares every statement it sends, and Postgres may
-// run a prepared statement's sixth and later runs under the generic plan it keeps, which it takes
-// where arrays as long as this queue's make each plan for the values cost more than the generic
-// plan's estimate. The control is that generic plan, which a connection that keeps generic plans
-// (plan_cache_mode = force_generic_plan) runs: it must fail the check, or the check could not tell
-// a run planned for its values from one that is not.
+// (requireLexemeCutsReadTheirValues), read with VERBOSE, which prints the expressions each node
+// computes. The pool prepares every statement it sends, and Postgres may run a prepared
+// statement's sixth and later runs under the generic plan it keeps, which it takes where arrays as
+// long as this queue's make each plan for the values cost more than the generic plan's estimate.
+// The control is that generic plan, which a connection that keeps generic plans (plan_cache_mode
+// = force_generic_plan) runs: it must fail the check, or the check could not tell a run planned
+// for its values from one that is not.
 func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -319,13 +331,13 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	}
 	title, text := strings.Join(words[:2], " "), strings.Join(words, " ")
 
-	// picks runs the pick runs times on a connection that holds settings, and answers the plan of
-	// the set statement each run reported.
+	// picks runs the pick runs times on a connection that holds settings, and answers the VERBOSE
+	// plan of the set statement each run reported.
 	picks := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
 		plans := &reportedPlans{statement: relatedTermSetSQL}
 		heldDeps := deps
-		heldDeps.Store = explainedStore(t, ctx, database, plans, settings...)
+		heldDeps.Store = explainedStore(t, ctx, database, plans, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
 		served := directServer(heldDeps)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
@@ -344,9 +356,9 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	generic := picks(t, 1, "set plan_cache_mode = force_generic_plan")[0]
 	explaintest.RequireControlFails(t, "the set statement's generic plan on this corpus", "the control",
 		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
-			requireLexemeTestsReadTheirValues(tb, "the generic plan", generic)
+			requireLexemeCutsReadTheirValues(tb, "the generic plan", generic)
 		})
 	for run, plan := range picks(t, 7) {
-		requireLexemeTestsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
+		requireLexemeCutsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
 	}
 }

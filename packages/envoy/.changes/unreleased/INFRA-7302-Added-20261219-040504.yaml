@@ -13,8 +13,8 @@ body: |-
   `store.RecountSearchWordCounts` lists one again. A statement that would take a project's counts
   below zero, counts a write made without the triggers left wrong, does not fail: the triggers list
   that project for the walk to recount, log a warning naming it, and apply the statement to its
-  other projects. Migration `20261219040001` builds a partial index of the nodes reserved for their
-  author, which the picker reads live. A static guard holds every writer of `search_items` to the
+  other projects. The picker reads the nodes reserved for their author live, through the index of
+  hidden nodes (`graph_nodes_hidden`). A static guard holds every writer of `search_items` to the
   search items lock and keeps them out of every route's path.
 time: 2026-12-19T04:05:04Z
 custom:

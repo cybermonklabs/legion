@@ -1046,6 +1046,142 @@ func TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson(t *testing.T)
 		requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT"))), original.Key)
 }
 
+// primaryDocumentProject is a primary document as the near-copy gate's document lookup reads it:
+// its issue and that issue's project, its artifact's project, and the project its row of
+// search_items carries, "" where search_items holds no row of it.
+type primaryDocumentProject struct {
+	issue, issueProject, artifactProject, rowProject string
+}
+
+// primaryDocumentProjects reads every primary document of database, in the order of its issue's key.
+func primaryDocumentProjects(t *testing.T, database *store.Store) []primaryDocumentProject {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select i.key, i.project_key, a.project_key, coalesce(s.project_key, '')
+		  from artifacts a
+		  join issues i on i.key = a.issue_key
+		  left join search_items s on s.kind = 'document' and s.id = a.id::text
+		 where a.is_primary
+		 order by i.key`)
+	if err != nil {
+		t.Fatalf("read the primary documents: %v", err)
+	}
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (primaryDocumentProject, error) {
+		var document primaryDocumentProject
+		return document, row.Scan(&document.issue, &document.issueProject, &document.artifactProject, &document.rowProject)
+	})
+	if err != nil {
+		t.Fatalf("read the primary documents: %v", err)
+	}
+	return documents
+}
+
+// outsideTheirIssuesProject answers each of documents whose artifact, or whose row of
+// search_items, is in a project other than its issue's.
+func outsideTheirIssuesProject(documents []primaryDocumentProject) []primaryDocumentProject {
+	var outside []primaryDocumentProject
+	for _, document := range documents {
+		if document.artifactProject != document.issueProject ||
+			(document.rowProject != "" && document.rowProject != document.issueProject) {
+			outside = append(outside, document)
+		}
+	}
+	return outside
+}
+
+// TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite: the near-copy gate's document lookup
+// (duplicateScoreQuery) tests the project of a primary document's row of search_items, which is its
+// artifact's project, where the issue's project is what decides, so the two read alike only while
+// every primary document's artifact is in its issue's project. The case runs each write that sets
+// an issue's project or an artifact's project, issue or primacy: the create, the one write of a
+// primary document's row (createIssueFrom), through /api/v1/issues with a spec, with none and under
+// a parent of another project, and through /api/v2/issues as an import; an upload of a document
+// onto an issue and onto a project; and the spec's edit and its upload under its name, the writes
+// of a primary document after its create. No route moves an issue or an artifact to another
+// project or issue (project_scope.go), and the spec's title takes no correction
+// (renameArtifactTo). After each write, once the search items worker has taken it, every issue has
+// one primary document, and each one's artifact and row of search_items are in its issue's
+// project. The control is the move no route makes: an issue's project changed on its row alone, to
+// a project with no issues, its spec left where it was, which the check must find.
+func TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newDuplicateTestHandler(t)
+	createDuplicateTestProject(t, handler, "ALPHA")
+	createDuplicateTestProject(t, handler, "BETA")
+	createDuplicateTestProject(t, handler, "GAMMA")
+
+	var astrolabe, weighbridge, orchard model.Issue
+	created := 0
+	create := func(t *testing.T, path string, body map[string]any) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("POST %s %v: status=%d body=%s", path, body, response.Code, response.Body.String())
+		}
+		created++
+		return decodeBody[model.Issue](t, response)
+	}
+	for _, write := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"an issue created with a spec", func(t *testing.T) {
+			astrolabe = create(t, "/api/v1/issues", map[string]any{
+				"project": "ALPHA", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
+			})
+		}},
+		{"an issue created with no spec", func(t *testing.T) {
+			weighbridge = create(t, "/api/v1/issues", map[string]any{"project": "BETA", "title": "Weighbridge sensor reads damp"})
+		}},
+		{"an issue created under a parent of another project", func(t *testing.T) {
+			orchard = create(t, "/api/v1/issues", map[string]any{
+				"project": "BETA", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest, "parent": astrolabe.Key,
+			})
+		}},
+		{"an issue imported through /api/v2/issues", func(t *testing.T) {
+			create(t, "/api/v2/issues", map[string]any{
+				"project": "BETA", "external": "owner/repo#41", "title": "Quarry sluice gate sticks in frost",
+			})
+		}},
+		{"a document uploaded onto an issue", func(t *testing.T) {
+			uploadIssueDocument(t, handler, weighbridge.Key, "notes.md", "Damp readings start after the dock floods.\n")
+		}},
+		{"a document uploaded onto a project", func(t *testing.T) {
+			createProjectDocument(t, handler, "ALPHA", "handbook.md", "Log every reseat of the gnomon.\n")
+		}},
+		{"the spec edited", func(t *testing.T) {
+			editSpec(t, handler, astrolabe.Key, []map[string]any{{"op": "replace", "find": "constant offset", "with": "fixed offset"}})
+		}},
+		{"the spec uploaded under its name", func(t *testing.T) {
+			uploaded := uploadIssueDocument(t, handler, orchard.Key, "spec.md", duplicateSpecHarvest+"\n\nWeigh the crates twice.\n")
+			if uploaded.ID != orchard.PrimaryArtifactID {
+				t.Fatalf("the upload of spec.md onto %s wrote document %s, want its spec %s", orchard.Key, uploaded.ID, orchard.PrimaryArtifactID)
+			}
+		}},
+	} {
+		write.run(t)
+		drainSearchItems(t, ctx, database)
+		documents := primaryDocumentProjects(t, database)
+		if len(documents) != created {
+			t.Fatalf("after %s: %d primary documents %v, want one for each of the %d issues created", write.name, len(documents), documents, created)
+		}
+		if outside := outsideTheirIssuesProject(documents); len(outside) > 0 {
+			t.Errorf("after %s: primary documents outside their issue's project: %+v", write.name, outside)
+		}
+	}
+
+	seedExec(t, database, "the control, a move of "+astrolabe.Key+" to GAMMA that leaves its spec in ALPHA",
+		`update issues set project_key = 'GAMMA' where key = $1`, astrolabe.Key)
+	drainSearchItems(t, ctx, database)
+	outside := outsideTheirIssuesProject(primaryDocumentProjects(t, database))
+	if !slices.ContainsFunc(outside, func(document primaryDocumentProject) bool { return document.issue == astrolabe.Key }) {
+		t.Fatalf("the control, %s moved to GAMMA with its spec left in ALPHA, leaves %+v outside their issue's project, "+
+			"so the check cannot tell a primary document left in another project", astrolabe.Key, outside)
+	}
+	t.Logf("the control, %s moved to GAMMA with its spec left in ALPHA, fails the check, as it must: %+v", astrolabe.Key, outside)
+}
+
 // TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck: an issue create's access-log
 // line names its near-copy gate and its related-item check, each with how long the create waited
 // on it, and marks a step that did not run: a create the gate refuses ends before its check

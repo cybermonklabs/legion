@@ -1721,6 +1721,7 @@ go_test(
         "related_terms_oracle_test.go",
         "related_terms_refresh_contract_test.go",
         "related_terms_refresh_test.go",
+        "related_terms_set_test.go",
         "related_terms_test.go",
         "related_terms_timing_test.go",
         "related_trees_test.go",

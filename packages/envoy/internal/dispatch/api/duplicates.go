@@ -266,11 +266,17 @@ var (
 //
 // The statement drives from term_weights, one row per picked lexeme and its idf, into the vectors
 // of the gate's read of the search table (above): search_items for an item the worker has taken,
-// so each term is one probe of a GIN index in each of those arms and no candidate's spec vector is
-// read more than once per term, and the vectors untaken_issues and untaken_documents compute, once
-// each, for the items it has not taken. The kind, project_key, the status, the ancestors, the
-// queue and what the creator may read are filters on the rows those index scans produced, never
-// the driving predicate.
+// read once for both kinds (probed), so each term is one probe of a GIN index and no candidate's
+// spec vector is read more than once per term, and the vectors untaken_issues and untaken_documents
+// compute, once each, for the items it has not taken. The probed row's kind and project, and then
+// the status, the ancestors, the queue and what the creator may read, are filters on the rows those
+// index scans produced, never the driving predicate. The project is tested on the probed row so
+// that no row of another project reaches a join.
+//
+// A document's row carries its artifact's project, where the candidate test reads its issue's.
+// The two are one project, since every write that makes or changes a primary document keeps its
+// artifact in its issue's project (TestEveryPrimaryDocumentIsInItsIssuesProjectAfterEachWrite),
+// so the probe's test of the project leaves out no document the issue's test admits.
 //
 // Not the obvious shape - one tsquery to find the candidates, then a per-candidate `sum(idf) from
 // term_weights where search @@ tq` - because that tests each candidate's spec vector once per
@@ -312,24 +318,28 @@ untaken_documents as materialized (
     join issues i on i.key = a.issue_key
    where ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
 ),
-hits as (
-  select i.key, w.lexeme, w.idf
+probed as materialized (
+  select s.kind, s.id, w.lexeme, w.idf
     from term_weights w
     join search_items s on s.search @@ w.tq
-    join issues i on i.key = s.id
-   where s.kind = 'issue' and (select done from filled) and not ` + duplicateQueuedSQL("issue", "s.id") + `
+   where s.kind in ('issue', 'document') and s.project_key = $1 and (select done from filled)
+),
+hits as (
+  select i.key, p.lexeme, p.idf
+    from probed p
+    join issues i on i.key = p.id
+   where p.kind = 'issue' and not ` + duplicateQueuedSQL("issue", "p.id") + `
      and ` + duplicateScoreCandidate + `
   union
   select n.key, w.lexeme, w.idf
     from term_weights w
     join untaken_issues n on n.search @@ w.tq
   union
-  select i.key, w.lexeme, w.idf
-    from term_weights w
-    join search_items s on s.search @@ w.tq
-    join artifacts a on a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and a.is_primary
+  select i.key, p.lexeme, p.idf
+    from probed p
+    join artifacts a on a.id = ` + store.CastableUUID("p.id") + ` and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
-   where s.kind = 'document' and (select done from filled) and not ` + duplicateQueuedSQL("document", "s.id") + `
+   where p.kind = 'document' and not ` + duplicateQueuedSQL("document", "p.id") + `
      and ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
   union
   select n.key, w.lexeme, w.idf
@@ -423,7 +433,7 @@ held as (
     from title_query t
     join search_items s on s.search @@ t.q
     join issues i on i.key = s.id
-   where s.kind = 'issue' and (select done from filled) and not ` + duplicateQueuedSQL("issue", "s.id") + `
+   where s.kind = 'issue' and s.project_key = $1 and (select done from filled) and not ` + duplicateQueuedSQL("issue", "s.id") + `
      and ` + duplicateEqualCandidate + `
   union all
   select i.key, i.title, i.status, i.updated_at

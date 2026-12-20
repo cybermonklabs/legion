@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The term picker of the near-copy gate and the related-item check counts the items the search
+  items worker has not taken yet in one statement, which reads the queue itself and rebuilds the
+  words of the creating project's queued items alone, cut to the picked words, where it rebuilt
+  every queued item of every project and sent all their words to the server. The near-copy gate
+  reads the issues and documents a picked word matches in one probe of the word index for both
+  kinds, and drops other projects' rows on the probed row, before any join. Both give the answers
+  they gave before.
+time: 2026-12-20T06:00:00Z
+custom:
+    Issue: INFRA-7302

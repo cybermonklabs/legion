@@ -246,9 +246,43 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 		select r.id, coalesce(r.project_key, ''), coalesce(r.issue_key, ''), r.node_kind, r.node_id,
 		       tsvector_to_array(` + searchItemWords("r.search") + `)
 		  from (` + source.byIDsQuery + `
-		       ) as r (id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search)`
+		       ) as r ` + searchItemSourceColumns
 	}
 	return sources
+}
+
+// searchItemSourceColumns names the columns of a source's statement in the order searchItemSource
+// gives them.
+const searchItemSourceColumns = `(id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search)`
+
+// SearchItemQueuedLiveRowsSQL is a select of the row each item of queued would have were the
+// worker to take it now, as SearchItemLiveRows answers it, for the items of project alone. queued
+// names a relation of the caller's statement with the columns kind and id, as a row of
+// search_items_queue names an item, and project is an expression of a project's key. It answers
+// kind, id, issue_key (null for none), node_kind, node_id and words: each kind from its source's
+// own from and joins (searchItemSources), its key among queued's ids of its kind, its project
+// expression equal to project, and its words made by searchItemWords from its search text.
+//
+// Each kind's select is a subquery of its own fenced by `offset 0`, so the planner pushes none of
+// the caller's conditions into it, and makes its select list once for each row it answers, after
+// its where has held the row to project: no word is made for another project's item, nor twice
+// for one row, whatever the caller tests of the words. Inside the fence the source's statement is
+// folded into the select, as liveQuery's is, so no text is computed.
+func SearchItemQueuedLiveRowsSQL(queued, project string) string {
+	selects := make([]string, len(searchItemSources))
+	for at, source := range searchItemSources {
+		kind := QuoteLiteral(source.kind)
+		ids := `array(select q.id from ` + queued + ` q where q.kind = ` + kind + `)::` + source.keyType + `[]`
+		selects[at] = `(
+		select ` + kind + `::text as kind, r.id, r.issue_key, r.node_kind, r.node_id, ` + searchItemWords("r.search") + ` as words
+		  from (` + source.selected + `
+		 where ` + source.where(source.key+` = any(`+ids+`)`) + `
+		       ) as r ` + searchItemSourceColumns + `
+		 where r.project_key = ` + project + `
+		offset 0)`
+	}
+	return strings.Join(selects, `
+		union all `)
 }
 
 // searchItemSourceOf is the source of kind and its place in searchItemSources; the empty kind,
@@ -301,9 +335,9 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 }
 
 // searchItemWords is the one expression that makes a row's stored words out of the search text
-// its source answers (searchItemSource): the upsert stores what it makes, and SearchItemLiveRows
-// reads a queued item's words through it, so an item holds the same words before the worker
-// takes it as after.
+// its source answers (searchItemSource): the upsert stores what it makes, and the pick's rebuild
+// of a queued item (SearchItemQueuedLiveRowsSQL) and SearchItemLiveRows read its words through
+// it, so an item holds the same words before the worker takes it as after.
 func searchItemWords(search string) string { return search + "::tsvector" }
 
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
@@ -510,6 +544,9 @@ type SearchItemLiveRow struct {
 // key whose item is gone or no longer searched (a document turned image, a message whose issue
 // went) has no row, as the worker deletes that item's row, and so does a key of a kind no source
 // reads. Each item is answered once, however many of keys name it.
+//
+// Only tests call it: it is their oracle of the worker's source and word function, read in Go one
+// kind at a time, which the pick's rebuild (SearchItemQueuedLiveRowsSQL) is held to.
 func SearchItemLiveRows(ctx context.Context, q Queryer, keys []SearchItemKey) ([]SearchItemLiveRow, error) {
 	ids := map[string][]string{}
 	for _, key := range keys {

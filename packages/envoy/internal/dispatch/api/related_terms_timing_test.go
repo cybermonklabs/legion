@@ -870,27 +870,15 @@ func explainSlowestRelatedPick(
 
 // relatedCountReadStatements is the count read of a pick of lexemes by who under viewer's
 // projects, leaving exclude out, as readRelatedTermCounts sends it for a project off the not-filled
-// list and bound as it binds it now: the kept counts, the queue, and the set statement over the
-// queue and its live rows, read on the measurement connection. The live rows' own reads
-// (store.SearchItemLiveRows) are not among them: they read the queued items alone, and nothing
-// writes to the measurement database once the drain before the measurement has emptied the queue.
+// list and bound as it binds it now: the kept counts, and the set statement, which reads the queue
+// and rebuilds the project's queued items itself, read on the measurement connection.
 func relatedCountReadStatements(
 	t *testing.T, ctx context.Context, runner *benchtime.Runner, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
 ) []benchtime.Statement {
-	t.Helper()
-	queued, err := readRelatedTermQueue(ctx, runner.Conn())
-	if err != nil {
-		t.Fatalf("read search_items_queue for the count read: %v", err)
-	}
-	live, err := store.SearchItemLiveRows(ctx, runner.Conn(), queued)
-	if err != nil {
-		t.Fatalf("read the live rows of %d queued items for the count read: %v", len(queued), err)
-	}
 	return []benchtime.Statement{
 		{SQL: relatedTermKeptSQL, Args: []any{project, lexemes}},
-		{SQL: relatedTermQueueSQL},
-		{SQL: relatedTermSetSQL, Args: relatedTermSetArguments(project, lexemes, exclude, who, viewer, queued, live)},
+		{SQL: relatedTermSetSQL, Args: relatedTermSetArguments(project, lexemes, exclude, who, viewer)},
 	}
 }
 

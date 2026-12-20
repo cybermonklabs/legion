@@ -648,19 +648,29 @@ select w.word, w.items, null::boolean
   from search_word_counts w
  where w.project_key = $1 and w.word = any($2::text[])`
 
-// relatedTermQueueSQL reads each item a committed row of search_items_queue names, once however
-// many rows name it: the items whose row in search_items the worker has yet to write.
-const relatedTermQueueSQL = `select distinct kind, item_id from search_items_queue`
+// relatedTermPickedOf is the lexemes of $1 that a row holds, as an array, where lexemes is the
+// row's lexemes as an array (tsvector_to_array of its vector): the vector of $1 less those of its
+// lexemes the row does not hold, each step by ts_delete's exact equality of lexemes. So a row's
+// lexemes are cut to the pick's before they are unnested, and its vector is read once, by the
+// tsvector_to_array that makes lexemes. Planned for its values (readRelatedTermCounts), the vector
+// of $1 is a constant Postgres makes once as it plans.
+func relatedTermPickedOf(lexemes string) string {
+	const picked = `array_to_tsvector($1::text[])`
+	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
+}
 
 // relatedTermSetSQL turns the kept counts into the counts of one set of the project's rows, the
 // set a search of the present would read for the pick's reader. It answers, on the row whose
 // lexeme is null, what to add to the kept item count, and on each other row a lexeme of $1 with
 // what to add to its kept count. The set is the rows the counts hold, which for a project off the
-// not-filled list are its rows of search_items, with these changes:
+// not-filled list are its rows of search_items, with these changes, each over the items a
+// committed row of search_items_queue names (queued), the items whose row the worker has yet to
+// write:
 //
-//   - live: each queued item's live row (store.SearchItemLiveRows) of the project that holds a
-//     word and that the reader may be given (relatedTermRowReadable, read live) is one item more,
-//     and one more for each lexeme it holds, unless the excluded owner holds it
+//   - live: each queued item of the project rebuilt as the worker would write it now, from its
+//     kind's source and with the one word function (store.SearchItemQueuedLiveRowsSQL), that
+//     holds a word and that the reader may be given (relatedTermRowReadable, read live) is one
+//     item more, and one more for each lexeme it holds, unless the excluded owner holds it
 //     (relatedTermRowOwn), whose words count nowhere;
 //   - replaced: each queued item's row as search_items holds it, which the counts hold, is one
 //     item less and one less for each lexeme it holds;
@@ -672,49 +682,61 @@ const relatedTermQueueSQL = `select distinct kind, item_id from search_items_que
 // So no row comes off twice: a queued item's row is live or replaced alone, hidden and owned take
 // no queued item, owned takes none hidden, and a live row reserved from the reader is not added.
 //
+// The rebuild makes words for the queued items of the project alone: an item of another project
+// counts nowhere in this one, and its words are what the rebuild costs. Each row's lexemes are cut
+// to the pick's (relatedTermPickedOf) before any is unnested, so no row's whole vector is. A
+// stored row holds a word where the array of its lexemes the cut reads holds one, the kept counts'
+// test (relatedTermRowWorded) read off that array, so its vector, toasted where it is long, is
+// fetched once.
+//
 // search_items holds no index but its key that hidden and owned could read their rows by, so
 // each finds its rows' keys first, and relatedTermRowOwn and refs.VisibleEnd then decide as the
 // live count decides: hidden from each node reserved for its author (graph_nodes, read through
-// its rows of visibility author), mapped to the item whose row names it as searchItemSources
-// writes a row's node, an issue, a comment, an ask and a message being their own node and a
-// document its artifact's, by ref_key; owned from the items the excluded owner holds. A node
-// reserved for its author is of no kind a search row names in production, so hidden reads
-// nothing there.
+// the partial index graph_nodes_hidden, whose predicate `visibility <> 'project'` the read states
+// word for word beside `visibility = 'author'` so that the planner takes it), mapped to the item
+// whose row names it as searchItemSources writes a row's node, an issue, a comment, an ask and a
+// message being their own node and a document its artifact's, by ref_key; owned from the items
+// the excluded owner holds. A node reserved for its author is of no kind a search row names in
+// production, so hidden reads nothing there.
 //
-// Parameters: $1 the lexemes, $2 the project, $3 the excluded issue key (empty for none), $4 the
-// excluded document artifact id (null for none), $5 the reader's credential (refs.VisibilityArg),
-// $6 the reader's projects (access.VisibilityArgument), $7 and $8 the kind and id of each queued
-// item, $9 to $13 the kind, id, issue (null for none), node kind and node id of each live row of
-// the project that holds a word, and $14 and $15 each lexeme of $1 such a row holds, beside the
-// row's place among $9 to $13, from 1 (relatedTermSetArguments).
+// Parameters, which relatedTermSetArguments binds: $1 the lexemes, $2 the project, $3 the excluded
+// issue key (empty for none), $4 the excluded document artifact id (null for none), $5 the
+// reader's credential (refs.VisibilityArg), $6 the reader's projects (access.VisibilityArgument).
 var relatedTermSetSQL = `
 with queued as materialized (
-  select q.kind, q.id from unnest($7::text[], $8::text[]) as q (kind, id)
+  select distinct q.kind, q.item_id as id from search_items_queue q
 ),
 live as materialized (
-  select s.at, ` + relatedTermRowOwn + ` as own
-    from unnest($9::text[], $10::text[], $11::text[], $12::text[], $13::text[])
-         with ordinality as s (kind, id, issue_key, node_kind, node_id, at)
-   where ` + relatedTermRowReadable + `
+  select ` + relatedTermPickedOf("tsvector_to_array(s.words)") + ` as held, ` + relatedTermRowOwn + ` as own
+    from (` + store.SearchItemQueuedLiveRowsSQL("queued", "$2") + `
+         ) as s
+   where length(s.words) > 0
+     and ` + relatedTermRowReadable + `
 ),
 replaced as materialized (
-  select s.search
-    from queued q join search_items s on s.kind = q.kind and s.id = q.id
-   where s.project_key = $2 and ` + relatedTermRowWorded + `
+  select ` + relatedTermPickedOf("w.lexemes") + ` as held
+    from queued q
+    join search_items s on s.kind = q.kind and s.id = q.id
+    cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
+   where s.project_key = $2 and cardinality(w.lexemes) > 0
 ),
 reserved (kind, id) as materialized (
   select g.kind, g.id
     from graph_nodes g
-   where g.visibility = '` + graphstore.VisibilityAuthor + `' and g.kind in ('issue', 'comment', 'ask', 'message')
+   where g.visibility <> '` + graphstore.VisibilityProject + `' and g.visibility = '` + graphstore.VisibilityAuthor + `'
+     and g.kind in ('issue', 'comment', 'ask', 'message')
   union all
   select 'document', a.id::text
     from graph_nodes g join artifacts a on a.ref_key = g.id
-   where g.visibility = '` + graphstore.VisibilityAuthor + `' and g.kind = 'artifact'
+   where g.visibility <> '` + graphstore.VisibilityProject + `' and g.visibility = '` + graphstore.VisibilityAuthor + `'
+     and g.kind = 'artifact'
 ),
 hidden as materialized (
-  select s.kind, s.id, s.search
-    from reserved r join search_items s on s.kind = r.kind and s.id = r.id
-   where s.project_key = $2 and ` + relatedTermRowWorded + `
+  select s.kind, s.id, ` + relatedTermPickedOf("w.lexemes") + ` as held
+    from reserved r
+    join search_items s on s.kind = r.kind and s.id = r.id
+    cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
+   where s.project_key = $2 and cardinality(w.lexemes) > 0
      and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
      and not ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5") + `
 ),
@@ -737,28 +759,25 @@ held (kind, id) as (
    where k.artifact_id = $4::uuid or coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $4::uuid
 ),
 owned as materialized (
-  select s.search
+  select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
      and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
      and not exists (select from hidden x where x.kind = s.kind and x.id = s.id)
 ),
 changed (lexeme, delta) as (
-  select h.lexeme, 1
-    from unnest($14::bigint[], $15::text[]) as h (at, lexeme) join live s on s.at = h.at
-   where not s.own
+  select u.lexeme, 1 from live s cross join lateral unnest(s.held) u (lexeme) where not s.own
   union all
-  select u.lexeme, -1 from replaced r cross join lateral unnest(r.search) u
+  select u.lexeme, -1 from replaced r cross join lateral unnest(r.held) u (lexeme)
   union all
-  select u.lexeme, -1 from hidden r cross join lateral unnest(r.search) u
+  select u.lexeme, -1 from hidden r cross join lateral unnest(r.held) u (lexeme)
   union all
-  select u.lexeme, -1 from owned r cross join lateral unnest(r.search) u
+  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
 )
 select null::text, ((select count(*) from live) - (select count(*) from replaced) - (select count(*) from hidden))::int
 union all
 select c.lexeme, sum(c.delta)::int
   from changed c
- where c.lexeme = any($1::text[])
  group by c.lexeme`
 
 var (
@@ -865,15 +884,15 @@ func (s *server) pickRelatedTerms(
 // every row of a project is readable by exactly the project's readers but for a node reserved for
 // its author. Then, in one snapshot (beginRelatedTermRead), it reads the counts the database keeps
 // (relatedTermKeptSQL) and makes them the counts of the project's rows as a search of the present
-// would read them for the reader (relatedTermSetSQL): each item a committed row of
-// search_items_queue names counts as the worker would write it now (store.SearchItemLiveRows), so
-// a pick reads every write committed before it whether or not the worker has taken it. Where the
-// kept counts do not answer for the project, which is still on the not-filled list, or while the
-// search_items fill is not done, it counts search_items as it stands (relatedTermCountsSQL), where
-// a write the worker has not taken counts as it stood before that write.
+// would read them for the reader (relatedTermSetSQL): each item of the project a committed row of
+// search_items_queue names counts as the worker would write it now, so a pick reads every write
+// committed before it whether or not the worker has taken it. Where the kept counts do not answer
+// for the project, which is still on the not-filled list, or while the search_items fill is not
+// done, it counts search_items as it stands (relatedTermCountsSQL), where a write the worker has
+// not taken counts as it stood before that write.
 //
-// The test seam betweenKeptCountReads runs between the read of the counts and the read of the
-// queue.
+// The test seam betweenKeptCountReads runs between the read of the counts and the set statement,
+// which reads the queue.
 func (s *server) readRelatedTermCounts(
 	ctx context.Context, q queryer, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
@@ -907,23 +926,14 @@ func (s *server) readRelatedTermCounts(
 			return 0, nil, err
 		}
 	}
-	queued, err := readRelatedTermQueue(ctx, tx)
-	if err != nil {
-		return 0, nil, err
-	}
-	live, err := store.SearchItemLiveRows(ctx, tx, queued)
-	if err != nil {
-		return 0, nil, err
-	}
 	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for
-	// its values on every run. A connection's prepared statement may run a generic plan from its
-	// sixth run, and Postgres takes that plan once the queued items make each plan for the values
-	// cost more than the generic plan's estimate. It cannot hash $1, an array whose length it does
-	// not know, so it tests each lexeme of every replaced, hidden and owned row against $1 one
-	// element at a time: on the production-sized seed, the slowest pick's set statement took
-	// 3,937.6 ms under it against 62.0 ms for its values.
-	arguments := relatedTermSetArguments(project, lexemes, exclude, who, viewer, queued, live)
-	rows, err := tx.Query(ctx, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
+	// its values on every run, and makes the vector of the pick's lexemes each row is cut to
+	// (relatedTermPickedOf) once, as it plans. A connection's prepared statement may run a generic
+	// plan from its sixth run, and Postgres takes that plan once the queued items make each plan
+	// for the values cost more than the generic plan's estimate; it reads $1 as a parameter, and
+	// makes that vector again, twice, for each row it cuts.
+	rows, err := tx.Query(ctx, relatedTermSetSQL,
+		append([]any{pgx.QueryExecModeCacheDescribe}, relatedTermSetArguments(project, lexemes, exclude, who, viewer)...)...)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -986,54 +996,10 @@ func readKeptRelatedTermCounts(ctx context.Context, tx pgx.Tx, project string, l
 	return items, df, kept, nil
 }
 
-// readRelatedTermQueue reads relatedTermQueueSQL on q: each item the queue names, once.
-func readRelatedTermQueue(ctx context.Context, q store.Queryer) ([]store.SearchItemKey, error) {
-	rows, err := q.Query(ctx, relatedTermQueueSQL)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.SearchItemKey, error) {
-		var key store.SearchItemKey
-		err := row.Scan(&key.Kind, &key.ID)
-		return key, err
-	})
-}
-
 // relatedTermSetArguments binds relatedTermSetSQL for a pick of lexemes in project by who under
-// viewer's projects, leaving exclude out, over the queued items and their live rows: of those, the
-// rows of project that hold a word, each with the lexemes of the pick it holds.
-func relatedTermSetArguments(
-	project string, lexemes []string, exclude relatedExclusion, who model.Actor, viewer model.Viewer,
-	queued []store.SearchItemKey, live []store.SearchItemLiveRow,
-) []any {
-	queuedKinds, queuedIDs := make([]string, len(queued)), make([]string, len(queued))
-	for index, key := range queued {
-		queuedKinds[index], queuedIDs[index] = key.Kind, key.ID
-	}
-	picked := make(map[string]bool, len(lexemes))
-	for _, lexeme := range lexemes {
-		picked[lexeme] = true
-	}
-	kinds, ids, issues, nodeKinds, nodeIDs := []string{}, []string{}, []*string{}, []string{}, []string{}
-	heldAt, held := []int64{}, []string{}
-	for _, row := range live {
-		if row.ProjectKey != project || len(row.Words) == 0 {
-			continue
-		}
-		var issue *string
-		if row.IssueKey != "" {
-			issue = &row.IssueKey
-		}
-		kinds, ids, issues = append(kinds, row.Kind), append(ids, row.ID), append(issues, issue)
-		nodeKinds, nodeIDs = append(nodeKinds, row.NodeKind), append(nodeIDs, row.NodeID)
-		for _, word := range row.Words {
-			if picked[word] {
-				heldAt, held = append(heldAt, int64(len(kinds))), append(held, word)
-			}
-		}
-	}
-	return []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(viewer),
-		queuedKinds, queuedIDs, kinds, ids, issues, nodeKinds, nodeIDs, heldAt, held}
+// viewer's projects, leaving exclude out.
+func relatedTermSetArguments(project string, lexemes []string, exclude relatedExclusion, who model.Actor, viewer model.Viewer) []any {
+	return []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(viewer)}
 }
 
 // addRelatedTermCounts adds what rows answer, an item count on the row whose lexeme is null and a
