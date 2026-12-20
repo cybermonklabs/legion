@@ -28,8 +28,9 @@ import (
 
 // Type is the type of work a role does. Legion records it on each step and reads it for the
 // return of a failed step's work, the commit a review step is given and the retro, and, for a
-// role a plan defines, the App the role acts as (the implement App for implementation, the review
-// App for every other type or none), and for nothing else.
+// role a plan or the deployment defines, the App the role acts as (for a plan's role: the
+// implement App for implementation, the review App for every other type or none) and the role a
+// token_command is told (appauth.LeaseRoleFor), and for nothing else.
 type Type string
 
 // The types Legion's list starts with; a deployment adds its own in its `role_types`.
@@ -40,6 +41,12 @@ const (
 	TypeTesting        Type = "testing"
 	TypeReview         Type = "review"
 )
+
+// BuiltinTypes is Legion's five types, in the order a refusal lists them. The answer is a fresh
+// slice.
+func BuiltinTypes() []Type {
+	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
+}
 
 // Step is one step of a task: the role whose agent does it, the key of that agent, which is
 // empty for a fresh agent, and whether it runs together with the step before it.

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -32,7 +33,8 @@ import (
 // holds the run's results token and the key it is bound to. This process holds neither: the DPoP
 // key it proves the trade with is made here, in memory, never written, and dies with the exec.
 //
-// Nothing runs when the trade is refused, when DISPATCH_URL names a host the grant does not bind or
+// Nothing runs when the trade is refused, when the placeholder answered is not of the form the
+// broker mints a result grant's in, when DISPATCH_URL names a host the grant does not bind or
 // is not https on port 443 - the command's writes would go around the proxy with the placeholder in
 // them - or when the airlock release cannot be prepared. In a GitHub job the placeholder, which is the proxy's
 // password and which a proxy's error can quote, is masked in the job's log first.
@@ -102,6 +104,14 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 			return exitUsageError
 		}
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(subject.cut(err.Error())))
+		return 1
+	}
+	if results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord); !placeholder.Whole(grant.Placeholder, results) {
+		// The placeholder goes on stdout as a workflow command in a GitHub job, and into the
+		// child's environment and its proxy's URL in every run: a line break in it would let the
+		// broker's answer write workflow commands of its own into the job's log.
+		fmt.Fprintf(stderr, "agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
+			results, placeholder.Length)
 		return 1
 	}
 	release := airlockReleaseOf(grant.Release)

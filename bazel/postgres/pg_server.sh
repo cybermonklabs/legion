@@ -12,7 +12,8 @@
 # client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
 # package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
-# at bun-v1.4.4), so the service of a Bun target, //bazel/postgres:server_bun, sets 4096. The last
+# at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
+# the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
 # setting above is production's Cloud SQL flag too:
 # pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
 # and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in

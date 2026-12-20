@@ -534,8 +534,7 @@ func (s *server) keptMentionReplier(ctx context.Context, commentID string, attem
 // receipt would cost the person who wrote it a read. A reply in a thread and a comment under an
 // ask are both conversation, so each keeps the invitation to reply.
 //
-// The two fields are the whole test. Nothing reads the body: a comment's text does not open an
-// ask, and a program that judged what an agent wrote is what this rule refuses to be.
+// The two fields are the whole test. Nothing reads the body: a comment's text does not open an ask.
 //
 // A remark leaves the field out (ExpectsReplyUnset) rather than writing the literal false that
 // says the same thing, because a listener built before #2903 reads expects_reply only as a

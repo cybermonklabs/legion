@@ -265,6 +265,16 @@ func writeProcFiles(t *testing.T, process string, files map[string]string) {
 // second gate's rendezvous says the first read has seen every process, and the first gate holds
 // the second read before it sees them again, so whatever the row does in between is what the
 // second read finds and the first could not have.
+//
+// Each fifo serves one rendezvous, and through puts a new one at the path after it (renew). A
+// fifo's open for writing returns once any read end of it is open, whoever holds it, and the
+// pass's read end of the first read is not only the pass's: the package's other tests fork from
+// this process all the time, and a child forked while the pass holds a gate open keeps a copy of
+// that descriptor until its exec closes it, which a loaded machine can delay by milliseconds. With
+// one fifo for both reads, the second read's writer could open against that copy and return, and
+// the pass's own open of that gate would then wait for a writer that has already been: the pass
+// never returns. A copy of a read end held past its read is of a fifo no longer at the path, and
+// the new fifo's only reader is the pass's next read.
 type gatedProc struct {
 	dir string
 	// gates are the two comm fifos, in the order one holder read opens them.
@@ -390,6 +400,23 @@ func (g *gatedProc) through(t *testing.T, which string) {
 		case <-time.After(bound):
 			t.Fatalf("the sweep's %s holder read never reached %s in %s, to 30 s before the test binary's deadline", which, gate, bound.Round(time.Second))
 		}
+		g.renew(t, gate)
+	}
+}
+
+// renew puts a new fifo at gate once the pass has opened the old one there: a pass already
+// parked in the old fifo's open would meet no writer of the new one. The pass takes the two gates
+// in turn, so it opens this gate again only after a rendezvous at the other gate, and through
+// opens that gate's writer only after this rename (gatedProc says why each fifo serves one
+// rendezvous).
+func (g *gatedProc) renew(t *testing.T, gate string) {
+	t.Helper()
+	next := gate + ".next"
+	if err := syscall.Mkfifo(next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, gate); err != nil {
+		t.Fatal(err)
 	}
 }
 
