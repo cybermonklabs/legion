@@ -42,9 +42,9 @@ const redeliveryPace = time.Second
 // since each is the App's JWT's, and under the caller kind webhook_redelivery its pass tags it
 // with (githubreads.Begin); the operator command passes nil. conditional is the process's one
 // store of the answers its GitHub clients keep for their conditional reads
-// (githubapp.ConditionalReads), which the sweep's client keeps its answers in beside the API's and
-// the CI reconcile's; nil gives the client a store of its own, as the operator command, a process
-// with one client, passes.
+// (githubapp.ConditionalReads), which the sweep's client keeps its answers in beside every other
+// App client of the process; nil gives the client a store of its own, as the operator command, a
+// process with one client, passes.
 func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
 	conditional *githubapp.ConditionalReads) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
