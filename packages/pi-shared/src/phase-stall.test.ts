@@ -265,6 +265,7 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
       sentence.includes("`HANDOFF_NOT_CURRENT_PHASE`")
     );
     expect(nothingMore).toHaveLength(1);
+    expect(nothingMore[0]).toContain("`HANDOFF_NOT_CURRENT_STEP`");
     expect(nothingMore[0]).toContain(
       "do nothing more for that work: the daemon sends you any next task itself"
     );

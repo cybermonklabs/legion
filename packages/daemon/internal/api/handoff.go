@@ -252,7 +252,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
 	// only where no check is named. The check route returns below before any read of c.
 	var c supervise.Claim
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c, false)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
