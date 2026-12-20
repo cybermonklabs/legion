@@ -137,7 +137,7 @@ spec:
               gcloud storage cp "$MODULES#$MODULES_GENERATION" /scratch/gomodcache.tar
               echo "$MODULES_SHA256  /scratch/gomodcache.tar" | sha256sum --check
               mkdir -p "$GOMODCACHE/cache"
-              tar -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
+              tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
               rm -f /scratch/gomodcache.tar
               cd /scratch/src
               if [ "$PATCH_GENERATION" != none ]; then
