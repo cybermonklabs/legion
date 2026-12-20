@@ -233,9 +233,11 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 // recallStagePair sets the database as it stood when a pair's query was filed, as far as the
 // check reads it, and answers what puts it back as loadRecallCorpus left it. The target takes its
 // title and spec as of that filing, so an issue that is the target of several queries filed at
-// different times holds, for each, its text at that query's filing. The query is taken out of
-// the search, its issue's and its spec's vectors emptied: it is not a competitor of its own text.
-// Every other issue stays as it is now.
+// different times holds, for each, its text at that query's filing. The query's issue and spec
+// vectors are emptied, which search_items copies on its next drain: the check's match reads those
+// vectors and finds none of the query's items. search_items keeps the query's text, which the old
+// query's BM25 read ranks, so the query's own items still reach that read's answer, and
+// recallListed leaves them out. Every other issue stays as it is now.
 func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (restore func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -245,36 +247,52 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 			t.Fatalf("%s for %s: %v", what, pair.Query, err)
 		}
 	}
-	var title, artifactID, markdown string
+	var title, artifactID, markdown, targetSearch, querySearch string
 	var number int
+	var updatedAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select i.title, v.artifact_id::text, v.number, v.markdown
+		select i.title, v.artifact_id::text, v.number, v.markdown, i.updated_at, i.search::text
 		  from issues i
 		  join artifacts a on a.issue_key = i.key and a.is_primary
 		  join lateral (select artifact_id, number, markdown from artifact_versions
 		                 where artifact_id = a.id order by number desc limit 1) v on true
-		 where i.key = $1`, pair.Target).Scan(&title, &artifactID, &number, &markdown); err != nil {
+		 where i.key = $1`, pair.Target).Scan(&title, &artifactID, &number, &markdown, &updatedAt, &targetSearch); err != nil {
 		t.Fatalf("read %s's title and spec: %v", pair.Target, err)
 	}
-	const setTitle = `update issues set title = $2 where key = $1`
+	if err := database.Pool.QueryRow(ctx, `select search::text from issues where key = $1`, pair.Query).Scan(&querySearch); err != nil {
+		t.Fatalf("read %s's issue vector: %v", pair.Query, err)
+	}
+	const setTitle = `update issues set title = $2, updated_at = $3 where key = $1`
 	const setSpec = `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`
-	exec("set the target's title", setTitle, pair.Target, corpus.titleAt(pair.Target, pair.QueryCreatedAt))
+	restore = func() {
+		t.Helper()
+		exec("restore the target's spec", setSpec, artifactID, number, markdown)
+		exec("restore the target's title", setTitle, pair.Target, title, updatedAt)
+		// The title write rebuilt the vector from the restored spec, but an issue whose spec
+		// loadRecallCorpus wrote after its create held its title's words alone.
+		exec("restore the target's issue vector", `update issues set search = $2::tsvector where key = $1`, pair.Target, targetSearch)
+		exec("refill the query's spec vectors", `
+			update artifact_versions v set markdown = v.markdown
+			  from artifacts a where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, pair.Query)
+		exec("restore the query's issue vector", `update issues set search = $2::tsvector where key = $1`, pair.Query, querySearch)
+	}
+	staged := false
+	defer func() {
+		if !staged {
+			restore()
+		}
+	}()
+	// Only an insert of a document version refreshes its issue's vector, so write the title last.
 	exec("set the target's spec", setSpec, artifactID, number, corpus.specAt(pair.Target, pair.QueryCreatedAt))
+	exec("set the target's title", setTitle, pair.Target, corpus.titleAt(pair.Target, pair.QueryCreatedAt), updatedAt)
 	// The search triggers fill a vector only when its title or markdown is written, so an emptied
 	// vector stays empty until restore writes them back unchanged.
 	exec("empty the query's issue vector", `update issues set search = ''::tsvector where key = $1`, pair.Query)
 	exec("empty the query's spec vectors", `
 		update artifact_versions v set search = ''::tsvector
 		  from artifacts a where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, pair.Query)
-	return func() {
-		t.Helper()
-		exec("restore the target's title", setTitle, pair.Target, title)
-		exec("restore the target's spec", setSpec, artifactID, number, markdown)
-		exec("refill the query's issue vector", `update issues set title = title where key = $1`, pair.Query)
-		exec("refill the query's spec vectors", `
-			update artifact_versions v set markdown = v.markdown
-			  from artifacts a where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, pair.Query)
-	}
+	staged = true
+	return restore
 }
 
 // recallOldQuery is the check's query before this rebuild, suggestionQuery as it stood at 08c345f7,
@@ -363,6 +381,102 @@ func TestRecallOldSearchReadsWhatTheRouteWroteBeforeIt(t *testing.T) {
 	}
 	if rank := recallRank(results, issue.Key); rank != 1 {
 		t.Fatalf("the old search ranked %s at %d of %d; want it first, the only item that holds the words", issue.Key, rank, len(results))
+	}
+}
+
+// recallOrderWorld loads, as loadRecallCorpus does, a pair's query and two targets whose spec at
+// the query's filing held another word than it holds now: RORDER-1, created with its spec, and
+// RORDER-3, whose spec is written after its create as loadRecallCorpus writes a spec the create
+// refused, so its issue vector holds its title alone.
+func recallOrderWorld(t *testing.T) (*store.Store, recallCorpus, []recallRecord) {
+	t.Helper()
+	at := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	filed := at.Add(time.Minute)
+	historical := func(markdown string) []struct {
+		Number    int       `json:"number"`
+		CreatedAt time.Time `json:"created_at"`
+		Markdown  string    `json:"markdown"`
+	} {
+		return []struct {
+			Number    int       `json:"number"`
+			CreatedAt time.Time `json:"created_at"`
+			Markdown  string    `json:"markdown"`
+		}{{Number: 1, CreatedAt: at, Markdown: markdown}}
+	}
+	corpus := recallCorpus{project: "RORDER", issues: map[string]recallRecord{
+		"RORDER-1": {Key: "RORDER-1", Title: "Target", Spec: "modernquartz", CreatedAt: at, UpdatedAt: at.Add(time.Hour),
+			SpecVersions: historical("archaiccedar")},
+		"RORDER-2": {Key: "RORDER-2", Title: "Query", Spec: "querysextant", CreatedAt: filed, UpdatedAt: filed},
+		"RORDER-3": {Key: "RORDER-3", Title: "Refused", CreatedAt: at, UpdatedAt: at.Add(2 * time.Hour),
+			SpecVersions: historical("archaicfern")},
+	}}
+	_, database := loadRecallCorpus(t, corpus)
+	seedExec(t, database, "RORDER-3's spec, as a refused create's", `
+		update artifact_versions v set markdown = 'rawbasalt'
+		  from artifacts a
+		 where a.id = v.artifact_id and a.issue_key = 'RORDER-3' and a.is_primary
+		   and v.number = (select max(number) from artifact_versions where artifact_id = a.id)`)
+	return database, corpus, []recallRecord{
+		{Query: "RORDER-2", Target: "RORDER-1", QueryCreatedAt: filed},
+		{Query: "RORDER-2", Target: "RORDER-3", QueryCreatedAt: filed},
+	}
+}
+
+// requireRecallTarget fails t unless key's spec is markdown and its issue vector matches holds
+// (when it names a word) and not lacks.
+func requireRecallTarget(t *testing.T, database *store.Store, key, markdown, holds, lacks string) {
+	t.Helper()
+	var stored string
+	var held, lacked, documentVector bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select v.markdown, i.search @@ plainto_tsquery('english', $2), i.search @@ plainto_tsquery('english', $3),
+		       v.search = search_vector('', search_document_text(v.markdown)) and d.search = v.search
+		  from issues i
+		  join artifacts a on a.issue_key = i.key and a.is_primary
+		  join artifact_versions v on v.artifact_id = a.id
+		  join document_search d on d.artifact_id = a.id and d.number = v.number
+		 where i.key = $1`, key, holds, lacks).Scan(&stored, &held, &lacked, &documentVector); err != nil {
+		t.Fatalf("read %s's spec and issue vector: %v", key, err)
+	}
+	if strings.TrimSpace(stored) != markdown || (holds != "" && !held) || lacked || !documentVector {
+		t.Fatalf("%s: spec is %q (want %q), issue vector holds %q: %t, holds %q: %t, document vectors correct: %t",
+			key, strings.TrimSpace(stored), markdown, holds, held, lacks, lacked, documentVector)
+	}
+}
+
+// recallTextDigest is a digest of every issue, version and document_search row, vectors included.
+func recallTextDigest(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var digest string
+	if err := database.Pool.QueryRow(t.Context(), `select md5(
+		(select string_agg(to_jsonb(i)::text, '' order by i.key) from issues i) ||
+		(select string_agg(to_jsonb(v)::text, '' order by v.artifact_id, v.number) from artifact_versions v) ||
+		(select string_agg(to_jsonb(d)::text, '' order by d.artifact_id) from document_search d))`).Scan(&digest); err != nil {
+		t.Fatalf("digest the corpus's issues and documents: %v", err)
+	}
+	return digest
+}
+
+// recallStagePair gives the target its spec at the query's filing and an issue vector of that
+// spec, and its restore puts back every column of every issue and version, the vectors included,
+// also the title-only vector of an issue whose spec was written after its create. Only an insert
+// of a version rebuilds its issue's vector, so a stage that writes the title before the spec
+// leaves the current spec's words in the target's vector, and a restore that does leaves the
+// words of the spec at the query's filing there.
+func TestRecallStagePairStagesAndRestoresTheTargetsText(t *testing.T) {
+	t.Parallel()
+	database, corpus, pairs := recallOrderWorld(t)
+	requireRecallTarget(t, database, "RORDER-3", "rawbasalt", "", "rawbasalt")
+	before := recallTextDigest(t, database)
+	restore := recallStagePair(t, database, corpus, pairs[0])
+	requireRecallTarget(t, database, "RORDER-1", "archaiccedar", "archaiccedar", "modernquartz")
+	restore()
+	requireRecallTarget(t, database, "RORDER-1", "modernquartz", "modernquartz", "archaiccedar")
+	restore = recallStagePair(t, database, corpus, pairs[1])
+	requireRecallTarget(t, database, "RORDER-3", "archaicfern", "archaicfern", "rawbasalt")
+	restore()
+	if after := recallTextDigest(t, database); after != before {
+		t.Fatalf("restored issues and documents digest to %s, want %s as loaded", after, before)
 	}
 }
 
