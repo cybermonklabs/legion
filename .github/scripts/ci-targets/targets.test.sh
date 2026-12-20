@@ -10,9 +10,12 @@
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
-# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# fixtures keep e2e_ask_card; a named dispatch of its class keeps a named-opt-in test only when
+# CI_NAMED_OPT_IN is true, which group and full routes keep; the release fixture selects exactly the
+# release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
-# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
+# leg-prepare tag, an opt-in input other than true, false or empty, a browser test tagged
+# requires-docker, ci-step or not, and on pull_request an
 # empty answer: an impacted file naming no target of this repository, and a change whose impacted
 # targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
 # dependency query among them, run with --keep_going so Bazel names every missing label and its
@@ -575,6 +578,41 @@ class Routes(unittest.TestCase):
                 selected = [label for job in JOBS for label in graph.labels(job)]
                 self.assertNotIn(image, selected)
                 self.assertEqual(control in selected, expect_control)
+
+    def test_a_named_dispatch_runs_a_named_opt_in_test_only_when_it_asks(self):
+        from unittest import mock
+        opt_in = "//a:carry_native_test"
+        control = "//a:slow_test"
+        fixture = dict(GRAPH)
+        fixture[opt_in] = {"kind": "sh_test", "tags": ["exclusive", "external", "named-opt-in"]}
+        train = {"event": "workflow_dispatch", "ref": "refs/heads/force-march/train"}
+        arm = {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}
+        # CI_NAMED_OPT_IN is ci.yaml's named-opt-in input as the targets step passes it.
+        for route, kwargs, asked, expect_opt_in, expect_control in (
+            ("pull_request", {"impacted": [opt_in, control]}, "", True, False),
+            ("group", {"event": "merge_group"}, "", True, True),
+            ("group", train, "", True, True),
+            ("full", {"event": "schedule", "ref": "refs/heads/main"}, "", True, True),
+            ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}, "", True, True),
+            ("named", arm, "", False, True),
+            ("named", arm, "false", False, True),
+            ("named", arm, "true", True, True),
+            ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}, "true", False, False),
+        ):
+            with self.subTest(route=route, kwargs=kwargs, asked=asked), \
+                    mock.patch.dict(os.environ, {"CI_NAMED_OPT_IN": asked}):
+                graph = Graph(graph=fixture)
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                selected = [label for job in JOBS for label in graph.labels(job)]
+                self.assertEqual(opt_in in selected, expect_opt_in)
+                self.assertEqual(control in selected, expect_control)
+                # Only a named dispatch of the test's own class that did not ask names it as left out.
+                named = route == "named" and kwargs["job"] == "test-arm64" and not expect_opt_in
+                self.assertEqual(f"named-opt-in: {opt_in}" in graph.stderr, named, graph.stderr)
+        with mock.patch.dict(os.environ, {"CI_NAMED_OPT_IN": "yes"}):
+            refused = Graph(graph=fixture)
+            self.assertEqual(refused.select("named", **arm).returncode, 1)
+        self.assertIn("CI_NAMED_OPT_IN is 'yes'; want true, false or empty", refused.stderr)
 
     def test_every_test_is_in_exactly_one_class_population(self):
         # Every test that is neither ci-inner nor graph-audit is in exactly one class population,

@@ -276,7 +276,7 @@ def ci_run_targets():
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
+    # merge-group-placement, merge-group-excluded, named-opt-in and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a

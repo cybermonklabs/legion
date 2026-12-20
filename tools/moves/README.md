@@ -593,13 +593,16 @@ It checks target names, root-internal visibility, unchanged model visibility and
 Ordinary formatter tests and the default test target do not acquire this compile.
 
 The Bazel test `//tools/moves/cmd/legion-carry:native_clock_test` runs it through `.github/scripts/prove-carry-native-clock.sh`.
-The test is tagged `slow`, so a pull request leaves it out and every merge group and daily run selects it.
-It fetches the pinned fixture and the repositories of the fixture's own Bazel, so it reads the network and is `external`: the test cache never answers it, and it runs in each of those runs.
+Merge groups and the daily run select it, and a pull request runs it when its change reaches the test's inputs: a warm run takes about 370 seconds, under the 600 that would tag it `slow`.
+It is tagged `named-opt-in`, so a dispatch that names `test-arm64` runs it only with `-f named-opt-in=true`.
+It fetches the pinned fixture and the repositories of the fixture's own Bazel, so it reads the network and is `external`: the test cache never answers it, and every run that selects it runs it.
+It is `exclusive`: a run whose nested actions the remote cache does not hold compiles near 10.5 GiB.
 The script builds the tagged test binary, buildozer and buildifier from the test's runfiles: the `tools` module and the Envoy `go.mod` that `tools/go.mod`'s replace reads.
 `native-clock/carry-source.txt` holds git's object ids of the `tools` tree and that `go.mod` as it built them, which equal `<commit>:tools` and `<commit>:packages/envoy/go.mod` of the commit the checkout holds.
 It runs one quick control for each prerequisite with that one input taken away: buildozer, buildifier and Bazel on `PATH`, the fixture source (`LEGION_TEST_BAZEL_GRAPH`) and the cache configuration (a `HOME` without the runner's `.bazelrc`).
 Each control must fail before any build and name its missing prerequisite.
 It then runs `TestNativeClockBuild` alone and requires it to run and pass, with no skipped, failed, extra or absent test result.
+Its nested Bazel commands run local actions two CPUs at a time (`--local_resources=cpu=2`) and keep the runner's `--jobs`, so a run whose actions the remote cache holds looks them up in parallel.
 The target's 1500-second deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the script ends its own work 60 seconds before it, for its receipts, naming the step that overruns.
 `BAZELISK_HOME` is the Bazelisk launcher cache: Bazelisk selects the native Bazel from the frozen fixture's own `.bazelversion`.
 `HOME` must hold the `.bazelrc` whose repository-cache configuration the scenario requires; the target inherits both, and CI's `setup-bazel` sets them.

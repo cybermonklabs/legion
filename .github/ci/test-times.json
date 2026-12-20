@@ -18,7 +18,8 @@
     "49525277435": "aa397c0b9c1056f06edeef3bd9f5371771f25dab",
     "49603570972": "c217f8f691b43f7e58c7253cbdcf01cf8bca4892",
     "49622495694": "ffcf1c6adee6baee2280ce36b2a52b6fc6f8b278",
-    "50108911372": "06f0e5898d0033ae678e777d5651579444154520"
+    "50108911372": "06f0e5898d0033ae678e777d5651579444154520",
+    "50609469246": "13080e2d7faceb0645b909934e71e3d7a38e521d"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -2292,6 +2293,10 @@
     "//tools/moves/cmd/legion-carry:legion-carry_test": {
       "uncached_seconds": 8.7,
       "uncached_runs": ["49384048764"]
+    },
+    "//tools/moves/cmd/legion-carry:native_clock_test": {
+      "uncached_seconds": 369.8,
+      "uncached_runs": ["50609469246"]
     },
     "//tools/moves/internal/carry:carry_test": {
       "uncached_seconds": 98.8,
