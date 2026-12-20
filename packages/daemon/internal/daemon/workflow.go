@@ -193,6 +193,11 @@ type workflowRuntime struct {
 	// after the last event it handled rather than from the issue's cursor, and passes over an issue
 	// it finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
 	checkStatesRead map[string]*checkStatesProgress
+	// listedSeqs is how far each issue's Dispatch event log had run when the boot's listing read
+	// it (reconcile, dispatch.IssueSummary.LastSeq), so the boot's catch-up of check states reads
+	// no log that runs no further than its cursor (catchUpCheckStates), which clears it once it
+	// finishes. The boot alone writes it, from its one readiness goroutine.
+	listedSeqs map[string]int64
 	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
 	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
 	// test shortens it.
@@ -806,6 +811,13 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
+	}
+	// A summary that names no sequence says nothing of how far its log ran, so its issue is read.
+	w.listedSeqs = make(map[string]int64, len(issues))
+	for _, summary := range issues {
+		if summary.LastSeq > 0 {
+			w.listedSeqs[summary.Key] = summary.LastSeq
+		}
 	}
 	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, nil)
 	if err != nil {
