@@ -105,6 +105,11 @@ const (
 	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
 	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
+	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
+	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:
+	// no request, registration or enrolment may state a name that opens it
+	// (exchange.PersonPodNamed), or a caller who learned a pod's UID could bind its name first.
+	PersonPodSessionPrefix = "pod/"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
 	ExtraCredentialID = "credential_id"
