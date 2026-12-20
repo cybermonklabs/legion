@@ -1153,10 +1153,10 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 // TestANarrowPassReadsOnlyTheTouchedTrees: a pass over an observation of one issue reads the
 // issues of the tree that issue stands in and the daemon's report of them, and no other issue of
 // the project. The rig's two trees each grow to 50 issues: 22 children below each root by their
-// parent link, and 22 the daemon reports in the root's tree with no parent link of
-// their own; beside them stand 100 issues of the project in no tree of theirs, each its own tree.
-// After the whole read, the first tree's root moves its phase, and the pass after it is traced:
-// each statement it sends that reads issues answers at most the first tree's 50 issues, each that
+// parent link, and 22 the daemon reports in the root's tree with no parent link of their own;
+// beside them stand 100 issues of the project in no tree of theirs, each its own tree. After the
+// whole read, the first tree's root moves its phase, and the pass after it is traced: each
+// statement it sends that reads issues answers at most the first tree's 50 issues, each that
 // reads legion_current and not issues at most that tree's rows of it and the project's own, under
 // legion.AdmissionKey, and the two walks of the scope (metrics.TreeLinksOf and the narrow read's
 // issues), known by their text, each answer the tree's 50 issues: the tree the pass computed. A
@@ -1346,9 +1346,8 @@ func sameCursorRows(a, b map[string]cursor) bool {
 // TestAPassWithEveryFeedAtItsHeadReadsNoProject: a pass of a stamped build whose feeds all stand
 // at their heads, whose workflow feed holds nothing, and whose registry and Legion settings stand
 // where its last page read them, reads its head probes alone and writes nothing, its cursors'
-// stamps included (requireIdle). Each thing an idle pass probes moves the next
-// pass back to a page (requireNotIdle), which computes what moved, and the pass after that page is
-// idle again:
+// stamps included (requireIdle). Each thing an idle pass probes moves the next pass back to a
+// page (requireNotIdle), which computes what moved, and the pass after that page is idle again:
 //
 //   - an observation of an open issue, which the next pass computes;
 //   - a Legion setting that names a new project and moves no feed, whose project the next pass
