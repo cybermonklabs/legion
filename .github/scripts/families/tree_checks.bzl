@@ -443,6 +443,41 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
+    # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
+    # the GritQL plugin of .github/biome over every test file in its scope, with the tree's own
+    # configurations, then the Bun list's policy against the list at the change base,
+    # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
+    # that the checkout holds the commit; git fetches the base's list as it reads it
+    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
+    # writes a canary test file there for each configuration that runs the plugin, which it
+    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
+    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
+    # four.
+    harness_test(
+        name = "check_biome_sleeps",
+        size = "medium",
+        src = "with-legion-base.sh",
+        args = [
+            "BIOME_SLEEP_BASE",
+            ".github/scripts/check-biome-sleeps.sh",
+        ],
+        checkout = True,
+        data = [
+            "check-biome-sleeps.sh",
+            "check-biome-sleeps.ts",
+            "//:tree",
+        ],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
+        tags = [
+            "cpu:4",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
     # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
     # install writes into the checkout, and reads every Dockerfile of the tree.
