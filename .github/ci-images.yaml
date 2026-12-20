@@ -253,7 +253,7 @@ images:
   # as .github/ci-tools.yaml's actionlint and shellcheck rows pin them.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
-  # actionlint hands each inline `run:` body, 0.11.0 in this image.
+  # actionlint hands each inline `run:` body.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667

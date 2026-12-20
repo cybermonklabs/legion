@@ -7,12 +7,12 @@
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
 # the class, or this script or the version pin below, which decide the check.
 #
-# ShellCheck is the shellcheck first on PATH: the Bazel target declares it (bazel/tools/defs.bzl's
-# shellcheck tool, the release .github/ci-tools.yaml's shellcheck row pins), so no host program
-# answers. It must print the version `tools/quality/internal/tools/shellcheck.go#shellcheckVersion`
-# names, the one the quality report holds its own ShellCheck to, so the gate and the report run one
-# ShellCheck release, and a new release reaches the gate only with a change to that line, which
-# checks every shell file.
+# ShellCheck is the program named shellcheck first on PATH: the Bazel target declares it
+# (bazel/tools/defs.bzl's tool of that name, the release .github/ci-tools.yaml's row pins), so no
+# host program answers. It must print the version
+# `tools/quality/internal/tools/shellcheck.go#shellcheckVersion` names, the one the quality report
+# holds its own ShellCheck to, so the gate and the report run one ShellCheck release, and a new
+# release reaches the gate only with a change to that line, which checks every shell file.
 #
 # One ShellCheck process per selected file, the largest file first, as many at once as the machine
 # has CPUs, so the longest files start first and the small ones fill the CPUs beside them; the
@@ -40,10 +40,10 @@ fi
 [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing" >&2; exit 2; }
 version=$(sed -n 's/^const shellcheckVersion = "\([^"]*\)"$/\1/p' "$pin")
 [ -n "$version" ] || { echo "::error file=$pin::this check reads the ShellCheck version from the line const shellcheckVersion = \"<version>\" of this file, and found none" >&2; exit 2; }
-command -v shellcheck >/dev/null || { echo "::error file=$self::no shellcheck on PATH: the Bazel target //.github/scripts:shellcheck_changed declares ShellCheck $version" >&2; exit 2; }
-found=$(shellcheck --version 2>&1 | sed -n 's/^version: //p') || found=
-[ "$found" = "$version" ] || { echo "::error file=$pin::the shellcheck on PATH ($(command -v shellcheck)) is version '$found', and this file pins $version: move .github/ci-tools.yaml's shellcheck rows and this line together" >&2; exit 2; }
-echo "ShellCheck $found: $(command -v shellcheck)"
+shellcheck=$(command -v shellcheck) || { echo "::error file=$self::no shellcheck on PATH: the Bazel target //.github/scripts:shellcheck_changed declares ShellCheck $version" >&2; exit 2; }
+found=$("$shellcheck" --version 2>&1 | sed -n 's/^version: //p') || found=
+[ "$found" = "$version" ] || { echo "::error file=$pin::the shellcheck on PATH ($shellcheck) is version '$found', and this file pins $version: move .github/ci-tools.yaml's shellcheck rows and this line together" >&2; exit 2; }
+echo "ShellCheck $found: $shellcheck"
 
 # The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
 # stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
@@ -67,5 +67,5 @@ echo "ShellCheck reads $(tr -cd '\0' < "$work/shell-files" | wc -c) shell-class 
 # Largest first: du prints "size<tab>name", sort orders by the leading number, cut keeps the name.
 du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by-size"
 [ -s "$work/by-size" ] || exit 0
-# The limit holds each process xargs starts, and no process of this script but that subshell.
+# The subshell keeps the limit on xargs and the processes it starts, off the rest of this script.
 (ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$(nproc)" bash -c "$check" bash) < "$work/by-size"

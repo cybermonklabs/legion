@@ -418,10 +418,9 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # naming the platform selects the child config when the row names an index.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
-# puts crane on PATH in MIRROR_JOB, which runs the copy; CRANE_TOOL is the declared crane of the
-# Bazel test that runs this mode.
+# puts crane on PATH in MIRROR_JOB, which runs the copy; the Bazel test that runs this mode
+# declares its crane (bazel/tools/defs.bzl).
 CRANE_ACTION = ".github/actions/install-crane"
-CRANE_TOOL = "the crane tool of bazel/tools/defs.bzl"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # MODULE.bazel's oci.pull calls fetch the images requires-docker tests load, each for the
@@ -796,8 +795,9 @@ def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         return "", (
             f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and crane on "
-            f"PATH is what this mode reads the package with: {CRANE_TOOL}, which "
-            f"//.github/scripts:check_ci_images_package declares, or {CRANE_ACTION} outside Bazel"
+            f"PATH is what this mode reads the package with: the crane tool of "
+            f"bazel/tools/defs.bzl, which //.github/scripts:check_ci_images_package declares, or "
+            f"{CRANE_ACTION} outside Bazel"
         )
     if done.returncode != 0:
         return "", (
