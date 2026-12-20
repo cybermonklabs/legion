@@ -153,9 +153,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
     await expect(inheritedBadge).toBeVisible();
     await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
     await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
-    await expect(repository).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    await expect(repository).toHaveAccessibleDescription("acme/widgets, from the project");
     // Inherit represents an empty issue repository. No repository option is picked, and the
     // list's text box starts empty.
     await repository.click();

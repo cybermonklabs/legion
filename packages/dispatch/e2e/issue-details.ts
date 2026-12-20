@@ -48,6 +48,7 @@ export async function openIssueDetails(
 const ROW_LABELS: Readonly<Record<string, string>> = {
   advances: "Advances",
   components: "Components",
+  "due-date": "Due date",
   links: "Links",
   "opened-by": "Opened by",
   parent: "Parent",
@@ -56,11 +57,37 @@ const ROW_LABELS: Readonly<Record<string, string>> = {
   route: "Messages go to",
 };
 
-/** One row of the sidebar, by its id: `advances`, `opened-by`, `route`, `parent`, `repository`,
- *  `components`, `pull-requests`, `links`. Referenced by stands under the body, and the agents
- *  following in the header's "⋯" menu. */
+/** One row of the sidebar, by its id: `advances`, `opened-by`, `route`, `parent`, `due-date`,
+ *  `repository`, `components`, `pull-requests`, `links`. Referenced by stands under the body
+ *  (`issueReferencedBy`), and the agents following in the header's "⋯" menu
+ *  (`openAgentsFollowing`). */
 export function issueDetailsRow(page: Page, id: string): Locator {
   const label = ROW_LABELS[id];
   if (label === undefined) throw new Error(`the sidebar has no row for ${id}`);
   return issueSidebar(page).locator(`[data-sidebar-row="${label}"]`);
+}
+
+/** The header's "⋯" menu's Agents following, once the page has read who follows the issue: its
+ *  words are "Agents following" and the count (the design's Part 2, 11.1 row 9). */
+export function agentsFollowing(page: Page, count?: number): Locator {
+  return page
+    .locator("[data-issue-more-menu]")
+    .getByRole("button", {
+      name: count === undefined ? /^Agents following/ : `Agents following ${count}`,
+    });
+}
+
+/** Opens the header's "⋯" menu and presses Agents following, which draws the list of the agent
+ *  sessions subscribed to the issue under the header's first line; answers that list. */
+export async function openAgentsFollowing(page: Page, count?: number): Promise<Locator> {
+  await page.getByTestId("issue-header").getByRole("button", { exact: true, name: "More" }).click();
+  await agentsFollowing(page, count).click();
+  return page.getByRole("region", { name: "Subscribed agents" });
+}
+
+/** What references the issue, at the page's foot under the body: its control names the count,
+ *  "Referenced by (N)" (the design's Part 2, 11.3), and the list it opens is the region named
+ *  "Referenced by". */
+export function issueReferencedBy(page: Page): Locator {
+  return page.locator("[data-issue-references]");
 }
