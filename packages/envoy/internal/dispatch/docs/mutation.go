@@ -666,6 +666,19 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
+			if ctx.Value(testerCapVeto{}) != nil {
+				if err := refuseUnwritableRetry(live, retry.valid, retry.batch.beforeTree); err != nil {
+					return err
+				}
+				copied := live.Clone(documentCopyOptions(maxUpdateItems)...)
+				fragment := copied.GetXmlFragment(fragmentName)
+				if err := copied.TransactE(func(transaction *crdt.Transaction) error {
+					return pmdoc.UpdateDocument(transaction, fragment, retry.valid, retry.batch.beforeTree)
+				}); err != nil {
+					return err
+				}
+				return refuseUndecodable(copied)
+			}
 			return refuseUnwritableRetry(live, retry.valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
@@ -702,6 +715,9 @@ func refuseUnwritableRetry(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdo
 		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
 	})
 }
+
+// testerCapVeto marks the prevalidation path's qualification for the tester's control C.
+type testerCapVeto struct{}
 
 // ErrUnkeptBlockIDs is why a placement refusal names no anchor: the tree the request read holds a
 // block with no id the document keeps, or an id more than one block carries, which the edit gives
@@ -2391,7 +2407,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	}
 	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops)
 	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
+		return nil, s.qualifyPlacementRetries(context.WithValue(ctx, testerCapVeto{}, true), tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
