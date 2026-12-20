@@ -1,5 +1,5 @@
 Control delete-waits-longer of fanout-v-engine: a fence delete waits 1.2 s for its answer, not
-0.8 s, so a takeover with two answers lost, or with a leftover and one answer lost, and each other
+0.7 s, so a takeover with two answers lost, or with a leftover and one answer lost, and each other
 delete answered just under its timeout lands past 15 s. At one second those rows land within 0.1 s
 of 15 s on either side, so the control waits 1.2 s.
 It must fail the "reads each second, two answers lost" and "reads each second, a leftover, one
@@ -12,8 +12,8 @@ answer lost" rows in both arms:
  	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again. An
  	// answer slower than it counts as lost (MaxLostDeleteAnswers), so it must stay above the
  	// latency of the stream's delete answers under peak load.
--	DeleteTimeout = 800 * time.Millisecond
-+	// Control delete-waits-longer: a delete waits 1.2 s for its answer, not 0.8 s.
+-	DeleteTimeout = 700 * time.Millisecond
++	// Control delete-waits-longer: a delete waits 1.2 s for its answer, not 0.7 s.
 +	DeleteTimeout = 1200 * time.Millisecond
  	// FenceRefreshEvery is how often an owner stores a new version of both fences, so the copy fence
  	// never ages out of ENVOY_NOTIFICATIONS, whose age limit is 72 hours.

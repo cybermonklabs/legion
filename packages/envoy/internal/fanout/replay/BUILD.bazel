@@ -16,6 +16,10 @@ go_test(
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
     deadline = 600,  # keep
+    # Each arm's replay runs about six minutes at ci depth, one after the other for longer than the
+    # 600 s deadline; three shards are meant to give the scan arm's and the router arm's replays a
+    # shard each.
+    shard_count = 3,  # keep
     tagged = "natslive",  # keep
     tags = [
         "no-sandbox",

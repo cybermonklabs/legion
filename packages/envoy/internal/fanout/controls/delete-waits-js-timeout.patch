@@ -1,5 +1,5 @@
 Control delete-waits-js-timeout of fanout-v-engine: a fence delete waits for its answer as long as
-JetStream's default request timeout, five seconds, not 0.8 s, so one lost answer takes five seconds.
+JetStream's default request timeout, five seconds, not 0.7 s, so one lost answer takes five seconds.
 It must fail the "reads each second, two answers lost" row in both arms:
   go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 

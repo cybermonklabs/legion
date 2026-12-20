@@ -192,6 +192,9 @@ type replay struct {
 	copied int
 	// floor is the arm's acknowledgement floor the last comparison read.
 	floor uint64
+	// unrouted are the model records the router arm may acknowledge without any owner
+	// (unroutedSources).
+	unrouted map[int]bool
 }
 
 // traceStates are trace's states as the replay reads them.
@@ -223,6 +226,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState) {
 		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
+		unrouted: unroutedSources(kind, states),
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)

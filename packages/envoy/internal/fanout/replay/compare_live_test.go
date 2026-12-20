@@ -18,6 +18,15 @@ import (
 // floor is at or below the model's, and equal to it after each commit step in which the arm's own
 // commit acknowledged a delivery it holds, which a move of the floor during that step shows
 // (ackedOwn).
+//
+// The router's unrouted sources. The router acknowledges, through its own checkpoint, a source that
+// concerns no partition without any owner (router.Router.CommitStep), where the model's owner
+// acknowledges each source and passes it with its checkpoint. So the router arm's floor may pass
+// the model's over sources the whole trace leaves unrouted (unroutedSources): data sources that no
+// state of the trace, any later owner's steps included, holds a copy or marker of in any mailbox.
+// Each other source past the model's floor is a difference. And no owner's checkpoint passes an
+// unrouted source that no routed one follows, so each side's checkpoint is weighed at the newest
+// routed record at or before it (routedThrough).
 
 // entry is one message of a context's mailbox as the comparison weighs it: its kind and the model
 // position of the source it names, 0 for a marker that names none. The model keys a copy by its
@@ -71,11 +80,11 @@ func (r *replay) compare(st modelState) string {
 	add("owner term", m.ownerTerm, a.ownerTerm)
 	add("owner phase", m.ownerPhase, a.ownerPhase)
 	add("owner key at each process's revision", m.revisions, a.revisions)
-	add("checkpoint", m.checkpoint, a.checkpoint)
+	add("checkpoint", r.routedThrough(m.checkpoint), r.routedThrough(a.checkpoint))
 	switch {
-	case a.acked > m.acked:
+	case a.acked > m.acked && !r.unroutedThrough(m.acked, a.acked):
 		diffs = append(diffs, fmt.Sprintf("  acknowledged through: model %d, arm %d, past the model's", m.acked, a.acked))
-	case a.ackedOwn && a.acked != m.acked:
+	case a.ackedOwn && a.acked < m.acked:
 		diffs = append(diffs, fmt.Sprintf("  acknowledged through, after the arm's own commit: model %d, arm %d", m.acked, a.acked))
 	}
 	if a.copied != nil {
@@ -91,6 +100,47 @@ func (r *replay) compare(st modelState) string {
 	return strings.Join(diffs, "\n")
 }
 
+// unroutedThrough reports whether each model record after from, through to, is one the router arm
+// may acknowledge without any owner (unroutedSources).
+func (r *replay) unroutedThrough(from, to int) bool {
+	for p := from + 1; p <= to; p++ {
+		if !r.unrouted[p] {
+			return false
+		}
+	}
+	return true
+}
+
+// routedThrough is the newest model record at or before p that is not unrouted (unroutedSources),
+// 0 for none.
+func (r *replay) routedThrough(p int) int {
+	for ; p > 0 && r.unrouted[p]; p-- {
+	}
+	return p
+}
+
+// unroutedSources are the model records of states that the router arm may acknowledge without any owner:
+// for the router arm alone, each message record that no state of the trace holds a mailbox message
+// of, by its position; none for the scan arm, whose owners acknowledge every source.
+func unroutedSources(kind string, states []modelState) map[int]bool {
+	out := map[int]bool{}
+	if kind != "router" {
+		return out
+	}
+	last := states[len(states)-1]
+	for p, src := range last.stream {
+		if src.kind == "msg" {
+			out[p+1] = true
+		}
+	}
+	for _, s := range states {
+		for _, it := range s.items {
+			delete(out, it.src)
+		}
+	}
+	return out
+}
+
 // live is the newest record at or before p that no restore lost, 0 for none.
 func live(st modelState, p int) int {
 	for ; p > 0; p-- {
@@ -101,13 +151,26 @@ func live(st modelState, p int) int {
 	return 0
 }
 
+// keptBefore is how many of the model's first n records no restore lost: the model's stream keeps
+// a record a restore lost in its place, which the arm's stream no longer holds, so the comparison
+// weighs the copy fence's position by the records that both hold before it.
+func keptBefore(st modelState, n int) int {
+	kept := 0
+	for _, src := range st.stream[:min(max(n, 0), len(st.stream))] {
+		if !src.lost {
+			kept++
+		}
+	}
+	return kept
+}
+
 // modelView is the model's state st as the comparison weighs it.
 func (r *replay) modelView(st modelState) view {
 	f := st.fanout
 	v := view{
 		ownerTerm: f.ownerTerm, ownerPhase: f.ownerPhase, revisions: map[int]bool{},
 		checkpoint: live(st, f.cpSeq), acked: live(st, f.acked),
-		copyFence: f.copyFence, mailboxFence: f.mboxFence, rebuilding: f.rebuildTo > 0,
+		copyFence: modelFence{term: f.copyFence.term, at: keptBefore(st, f.copyFence.at)}, mailboxFence: f.mboxFence, rebuilding: f.rebuildTo > 0,
 		roles: map[int]string{}, mailboxes: map[string][]entry{},
 	}
 	copied := 0
