@@ -28,10 +28,11 @@
 # a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
 # Reports and records are undeclared test outputs: under leg-report/ where the caller set
 # RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # The readiness wait below is bash 5.1's `wait -n -p`: refuse an older bash before anything starts.
 if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
-  echo "::error::dispatch-browser-shard-suite.sh needs bash 5.1 or later (wait -n -p), not $BASH_VERSION"
+  { printf '%s' "dispatch-browser-shard-suite.sh needs bash 5.1 or later (wait -n -p), not $BASH_VERSION" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 
@@ -82,8 +83,8 @@ fi
 unset DISPATCH_BROWSER_SHARD_BODY
 
 usage() {
-  echo "::error::usage: --target <n> <pull-request|full> <stub|real>" \
-    "[--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" >&2
+  { printf '%s' 'usage: --target <n> <pull-request|full> <stub|real>' \
+    " [--web-dist <runfile>] [--split <k>/<m>] -- <spec>...; given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -99,7 +100,7 @@ if [ "$stack" = stub ]; then
   [ "${1:-}" = --web-dist ] && [ "$#" -ge 3 ] || usage "$@"
   runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
   [ -n "$runfiles" ] && [ -d "$runfiles/$2" ] || {
-    echo "::error::no web dist runfile $2 under ${runfiles:-<unset>}" >&2
+    { printf '%s' "no web dist runfile $2 under ${runfiles:-<unset>}" | ci_log_command error || exit "$?"; }
     exit 1
   }
   export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
@@ -119,7 +120,7 @@ input_specs=("$@")
 specs=()
 export DISPATCH_E2E_GROUP_BROKER=0
 for spec in "$@"; do
-  [ -f "$spec" ] || { echo "::error::target spec does not exist: $spec" >&2; exit 1; }
+  [ -f "$spec" ] || { { printf '%s' "target spec does not exist: $spec" | ci_log_command error || exit "$?"; }; exit 1; }
   [ "$spec" != e2e/broker-approval.e2e.ts ] || export DISPATCH_E2E_GROUP_BROKER=1
   # Playwright treats positional paths as regular expressions against absolute paths.
   # Escape metacharacters and anchor the suffix so a neighboring spec cannot match.
@@ -204,7 +205,7 @@ stop_owned_group() {
   while { kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; } &&
     [ "$SECONDS" -lt "$deadline" ]; do sleep 0.1; done
   if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
-    echo "::warning::the target's $label did not stop within $grace s; killing its owned processes"
+    { printf '%s' "the target's $label did not stop within $grace s; killing its owned processes" | ci_log_command warning || exit "$?"; }
   fi
   kill -KILL -- "-$pid" 2>/dev/null || true
   end_child KILL "$pid" || true
@@ -253,7 +254,7 @@ finish() {
       check_step=check-log
       echo "file-store no-growth check: a stop signal (exit $status) ended the run and reaches the store too, so the check reads the store's log alone"
     elif [ -z "$(proc_start "$store")" ]; then
-      echo "::error::the target's file store stopped during the browser run"
+      { printf '%s' "the target's file store stopped during the browser run" | ci_log_command error || exit "$?"; }
       cleanup_status=1
     fi
     timeout --kill-after=5s 120s "$collection" "$check_step" dispatch-e2e-objects "$RUNNER_TEMP/weed.log" ||
@@ -299,7 +300,7 @@ finish() {
   if [ "$cleanup_status" -eq 0 ]; then
     rm -rf "$RUNNER_TEMP" || cleanup_status=$?
   else
-    echo "::error::target cleanup failed; remaining diagnostics are in $RUNNER_TEMP"
+    { printf '%s' "target cleanup failed; remaining diagnostics are in $RUNNER_TEMP" | ci_log_command error || exit "$?"; }
   fi
   [ "$status" -ne 0 ] || status=$cleanup_status
   exit "$status"
@@ -377,7 +378,7 @@ case "$lane" in
     lane_grep=""
     ;;
   *)
-    echo "::error::lane must be pull-request or full, not '$lane'"
+    { printf '%s' "lane must be pull-request or full, not '$lane'" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -389,7 +390,7 @@ for project in ${projects//$'\n'/ }; do
   esac
   stack_projects+=("$project")
 done
-[ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
+[ "${#stack_projects[@]}" -gt 0 ] || { { printf '%s' "the $lane lane names no $stack project" | ci_log_command error || exit "$?"; }; exit 1; }
 projects=${stack_projects[*]}
 # Read from a file, not a command substitution: this body expands none while its signal traps are
 # set (start_of says why).
@@ -397,9 +398,9 @@ python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$
 IFS= read -r ports < "$RUNNER_TEMP/ports" || :
 read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
 for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
-  [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
+  [[ $port =~ ^[1-9][0-9]*$ ]] || { { printf '%s' "port allocator returned invalid ports: $ports" | ci_log_command error || exit "$?"; }; exit 1; }
 done
-[ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
+[ -z "${extra:-}" ] || { { printf '%s' "port allocator returned extra values: $ports" | ci_log_command error || exit "$?"; }; exit 1; }
 export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
 export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
 export DISPATCH_E2E_STUB_PORT=$stub
@@ -458,7 +459,7 @@ fi
 end_child TERM "$ready_bound" || true
 ready_bound=
 if [ "$ready_status" -ne 0 ]; then
-  echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"
+  { printf '%s' "the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)" | ci_log_command error || exit "$?"; }
   cat "$RUNNER_TEMP/weed.log"
   exit "$ready_status"
 fi
@@ -525,7 +526,7 @@ reporter=
 if [ "$lane" != pull-request ] &&
    [ "$status" -eq 0 ] &&
    [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
-  echo "::error::$leg selected no rows in the $lane lane" >&2
+  { printf '%s' "$leg selected no rows in the $lane lane" | ci_log_command error || exit "$?"; }
   status=1
 fi
 if [ "$lane" = full ] && [ "$status" -eq 0 ]; then
@@ -533,7 +534,7 @@ if [ "$lane" = full ] && [ "$status" -eq 0 ]; then
     file=${spec#e2e/}
     if ! jq -e --arg file "$file" 'select(.[1] == $file)' \
       "$report/rows/$leg.selection.jsonl" > /dev/null; then
-      echo "::error::$leg: $spec selected no full-lane rows" >&2
+      { printf '%s' "$leg: $spec selected no full-lane rows" | ci_log_command error || exit "$?"; }
       status=1
     fi
   done

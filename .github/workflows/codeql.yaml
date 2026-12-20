@@ -103,10 +103,11 @@ jobs:
       - name: Extract the Go code for CodeQL
         shell: bash
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           extract="$CODEQL_EXTRACTOR_GO_ROOT/tools/$CODEQL_PLATFORM/go-extractor"
           works=$(git ls-files -- '*go.work')
           if [ -z "$works" ]; then
-            echo "::error::git ls-files found no go.work, so this step would extract no Go"
+            { printf '%s' 'git ls-files found no go.work, so this step would extract no Go' | ci_log_command error || exit "$?"; }
             exit 1
           fi
           declare -A extracted=()
@@ -134,7 +135,7 @@ jobs:
           done
           for module in "${left_out[@]}"; do
             if [ -z "${extracted[$module]:-}" ]; then
-              echo "::error::no go.work whose directory holds $module uses it, so no run extracted it"
+              { printf '%s' "no go.work whose directory holds $module uses it, so no run extracted it" | ci_log_command error || exit "$?"; }
               exit 1
             fi
           done

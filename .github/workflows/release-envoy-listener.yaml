@@ -177,13 +177,14 @@ jobs:
         env:
           SHA: ${{ github.sha }}
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           . ../../.github/scripts/ci-log-guard.sh
           mkdir -p out
           GOOS=linux GOARCH=${{ matrix.arch }} ci_log_guard go build -buildvcs=false \
             -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
             -o out/envoy-listener ./cmd/listener
           go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null \
-            || { echo "::error::out/envoy-listener was not built with buildversion.commit=$SHA" >&2; exit 1; }
+            || { { printf '%s' "out/envoy-listener was not built with buildversion.commit=$SHA" | ci_log_command error || exit "$?"; }; exit 1; }
           GOOS=linux GOARCH=${{ matrix.arch }} ci_log_guard ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
           tar czf legion-envoy-${{ matrix.arch }}.tar.gz -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
@@ -304,9 +305,10 @@ jobs:
         env:
           ARCHIVE: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::$ARCHIVE's index.json names no single sha256 manifest"
+            { printf '%s' "$ARCHIVE's index.json names no single sha256 manifest" | ci_log_command error || exit "$?"; }
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/digests"
@@ -393,7 +395,7 @@ jobs:
           files=("$RUNNER_TEMP"/digests/*)
           hex=${files[0]##*/}
           if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)" >&2
+            { printf '%s' "$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           for attempt in 1 2 3; do
@@ -416,7 +418,7 @@ jobs:
           done
           pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
           if [ "${pushed%% *}" != "$hex" ]; then
-            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex" >&2
+            { printf '%s' "the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
 
@@ -514,13 +516,13 @@ jobs:
           files=("$RUNNER_TEMP"/digests/*)
           sources=()
           if [ "${#files[@]}" -ne 2 ]; then
-            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}" >&2
+            { printf '%s' "$IMAGE expected 2 digests from the docker legs, found ${#files[@]}" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           for file in "${files[@]}"; do
             hex=${file##*/}
             if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg" >&2
+              { printf '%s' "$IMAGE got an invalid sha256 digest from a docker leg" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
               exit 1
             fi
             sources+=("$IMAGE@sha256:$hex")
@@ -529,7 +531,7 @@ jobs:
             --tag "$IMAGE:$SHA" "${sources[@]}"
           digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE" >&2
+            { printf '%s' "imagetools create reported an invalid sha256 digest for $IMAGE" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
@@ -714,10 +716,11 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           test "$(out/amd64/agent-secrets/bin/agent-secrets --version)" = "agent-secrets $TAG"
           for bin in out/*/agent-secrets/bin/*; do
             go version -m "$bin" | grep -F -- "buildversion.tag=$TAG" >/dev/null \
-              || { echo "::error::$bin was not built with buildversion.tag=$TAG"; exit 1; }
+              || { { printf '%s' "$bin was not built with buildversion.tag=$TAG" | ci_log_command error || exit "$?"; }; exit 1; }
           done
         working-directory: packages/envoy
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -885,14 +888,14 @@ jobs:
 
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "should_tag_latest=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Latest promotion skipped::The event SHA is no longer on main." >&2
+            { printf '%s' 'The event SHA is no longer on main.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" notice 'title=Latest promotion skipped' || exit "$?"; }
           else
             latest_exists=false
             if image_digest latest; then
               latest_exists=true
               latest_digest="$IMAGE_DIGEST"
               if ! latest_manifest=$(ci_log_guard_stderr docker buildx imagetools inspect --raw "$IMAGE:latest"); then
-                echo "::error title=Cannot establish latest provenance::Unable to read latest's manifest." >&2
+                { printf '%s' "Unable to read latest's manifest." | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
                 exit 1
               fi
               latest_has_revision=$(printf '%s\n' "$latest_manifest" | jq -r '(.annotations // {}) | has("org.opencontainers.image.revision")')
@@ -907,12 +910,12 @@ jobs:
                 package=${IMAGE#"ghcr.io/$GITHUB_REPOSITORY_OWNER/"}
                 package=${package//\//%2F}
                 if ! legacy_source=$(ci_log_guard_stderr gh api "users/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions?per_page=100" --paginate --jq '.[] | select(.metadata.container.tags | index("latest")) | [.name, (.metadata.container.tags[] | select(test("^[0-9a-f]{40}$")))] | @tsv'); then
-                  echo "::error title=Cannot establish latest provenance::Unable to resolve legacy latest through GHCR." >&2
+                  { printf '%s' 'Unable to resolve legacy latest through GHCR.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
                   exit 1
                 fi
                 case "$legacy_source" in
                   *$'\n'*)
-                    echo "::error title=Cannot establish latest provenance::GHCR returned multiple latest sources." >&2
+                    { printf '%s' 'GHCR returned multiple latest sources.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
                     exit 1
                     ;;
                 esac
@@ -920,13 +923,13 @@ jobs:
                 if [ -z "$legacy_digest" ] || [ -z "$latest_sha" ] || [ "$legacy_digest" != "$latest_digest" ] ||
                   ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
                   ! git merge-base --is-ancestor "$latest_sha" origin/main; then
-                  echo "::error title=Cannot establish latest provenance::Legacy latest has no matching main SHA image." >&2
+                  { printf '%s' 'Legacy latest has no matching main SHA image.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
                   exit 1
                 fi
                 echo "Resolved legacy latest to $latest_sha"
               elif [[ ! $latest_sha =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
                 ! git merge-base --is-ancestor "$latest_sha" origin/main; then
-                echo "::error title=Cannot establish latest provenance::latest has an unknown or non-main revision annotation." >&2
+                { printf '%s' 'latest has an unknown or non-main revision annotation.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
                 exit 1
               fi
             fi
@@ -936,7 +939,7 @@ jobs:
             promote_sha="$GITHUB_SHA"
             promote_digest="$OWN_DIGEST"
             if ! candidate_shas=$(git rev-list --first-parent "$GITHUB_SHA..origin/main"); then
-              echo "::error title=Cannot establish latest provenance::Unable to enumerate newer main commits." >&2
+              { printf '%s' 'Unable to enumerate newer main commits.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error 'title=Cannot establish latest provenance' || exit "$?"; }
               exit 1
             fi
             if [ -n "$candidate_shas" ]; then
@@ -1049,13 +1052,13 @@ jobs:
           archives=()
           subjects=()
           envoy=$(jq -r '.envoy[]' .github/go-release-targets.json)
-          [ -n "$envoy" ] || { echo "::error::.github/go-release-targets.json lists no envoy target"; exit 1; }
+          [ -n "$envoy" ] || { { printf '%s' '.github/go-release-targets.json lists no envoy target' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }; exit 1; }
           for arch in $envoy; do
             archives+=("legion-envoy-$arch.tar.gz")
             subjects+=("agent-secrets-$arch.tar.gz")
           done
           clients=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json)
-          [ -n "$clients" ] || { echo "::error::.github/agent-secrets-client-targets.json lists no agent-secrets-client target"; exit 1; }
+          [ -n "$clients" ] || { { printf '%s' '.github/agent-secrets-client-targets.json lists no agent-secrets-client target' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }; exit 1; }
           for target in $clients; do
             os=${target%/*}
             arch=${target#*/}
@@ -1105,7 +1108,7 @@ jobs:
             return "$s"
           }
           if ! ci_log_guard_stderr gh workflow run ci-caches.yaml --ref main -f only=dispatch-builds >&2; then
-            echo "::warning::ci-caches.yaml was not dispatched, so the release-comparison targets of ci.yaml's test-x86_64 legs build this release until the next push to main fills it" >&2
+            { printf '%s' "ci-caches.yaml was not dispatched, so the release-comparison targets of ci.yaml's test-x86_64 legs build this release until the next push to main fills it" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" warning || exit "$?"; }
           fi
       # Provenance for the host binaries, after Tag release, so a refused tag leaves no attestation.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-host-binaries-attestation-proves-and-how-to-verify-it
@@ -1181,11 +1184,11 @@ jobs:
           ci_log_guard docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           tagged=$(ci_log_guard_stderr docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if ! [[ $tagged =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::$IMAGE:$VERSION names no sha256 digest in the registry's answer" >&2
+            { printf '%s' "$IMAGE:$VERSION names no sha256 digest in the registry's answer" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the index image_index pushed and attest attested" >&2
+            { printf '%s' "$IMAGE:$VERSION names $tagged, not $DIGEST, the index image_index pushed and attest attested" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"
@@ -1212,12 +1215,12 @@ jobs:
           previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
             --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
           if [ -z "$previous" ]; then
-            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched" >&2
+            { printf '%s' "no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" warning || exit "$?"; }
             exit 0
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
           echo "the release before $TAG is $previous, commit $commit"
           if ! ci_log_guard_stderr gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit" >&2; then
-            echo "::error::ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit" >&2
+            { printf '%s' "ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi

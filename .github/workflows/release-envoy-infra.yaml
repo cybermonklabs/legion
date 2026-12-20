@@ -128,6 +128,7 @@ jobs:
       - name: Determine next version
         id: version
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           # The paths a version is cut from, as the build defines them: every directory of the
           # workspace's own modules (the main modules of the root go.work) that the plugin or the
           # command compiles in (every command under ./cmd/), for each target
@@ -150,12 +151,12 @@ jobs:
                 "$PWD"/tools/go.mod | "$PWD"/tools/go.sum | \
                 "$PWD"/tools/pinned/go-licenses/go.mod | "$PWD"/tools/pinned/go-licenses/go.sum)
                 paths+=("${1#"$PWD"/}") ;;
-              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover" >&2; exit 1 ;;
+              *) { printf '%s' "$1, a path the plugin builds from, is not one the push paths cover" | ci_log_command error || exit "$?"; }; exit 1 ;;
             esac
           }
           . .github/scripts/ci-log-guard.sh
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target" >&2; exit 1; }
+          [ -n "$targets" ] || { { printf '%s' '.github/envoy-infra-targets.json lists no envoy-infra target' | ci_log_command error || exit "$?"; }; exit 1; }
           for target in $targets; do
             dirs=$(CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" ci_log_guard_stderr go -C "$infra" list -deps \
               -f '{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}' ./cmd/...)
@@ -354,7 +355,7 @@ jobs:
         run: |
           archives=()
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
+          [ -n "$targets" ] || { { printf '%s' '.github/envoy-infra-targets.json lists no envoy-infra target' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }; exit 1; }
           for target in $targets; do
             os=${target%/*}
             arch=${target#*/}

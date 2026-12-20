@@ -950,8 +950,9 @@ jobs:
           ARCH: ${{ matrix.arch }}
           RUNNER_LABEL: ${{ matrix.runner }}
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           if [ "$RUNNER_OS" != "$OS" ] || [ "$RUNNER_ARCH" != "$ARCH" ]; then
-            echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
+            { printf '%s' "bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" | ci_log_command error || exit "$?"; }
             exit 1
           fi
       - uses: ./.github/actions/setup-bazel

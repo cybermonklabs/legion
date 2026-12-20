@@ -3,6 +3,7 @@
 # $RUNNER_TEMP/leg-failed/failed-targets.json, for ci-leg.sh failed-targets; its test is in
 # ci-leg.test.sh. The queries run under the frozen rc so they reuse the ordinary run's Bazel
 # server. A failed query fails the script, so ci-ok reads the leg as unexplained.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=.github/scripts/ci-log-guard.sh
@@ -18,7 +19,7 @@ verdict=$temp/leg/ordinary/verdict.json
 executed=$temp/ci-targets/ci-executed.json
 
 fail() {
-  echo "::error::leg-failed-targets.sh: $job leg $leg: $*" >&2
+  { printf '%s' "leg-failed-targets.sh: $job leg $leg: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

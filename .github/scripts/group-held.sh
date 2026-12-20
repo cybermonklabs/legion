@@ -51,6 +51,7 @@
 # Its harness is //.github/scripts:group_held_test.
 #
 # Usage: .github/scripts/group-held.sh [--withhold]
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
@@ -60,7 +61,7 @@ case "${1:-}:$#" in
   :0) ;;
   --withhold:1) withhold=true ;;
   *)
-    echo "::error::usage: group-held.sh [--withhold]" >&2
+    { printf '%s' 'usage: group-held.sh [--withhold]' | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac
@@ -102,12 +103,12 @@ read_branch() {
   local out status=0 listed tip
   out=$(cd / && timeout 30 git ls-remote "$remote" HEAD "refs/heads/$branch" 2>&1) || status=$?
   if [ "$status" != 0 ]; then
-    echo "::warning::group-held: the $1 read of $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" >&2
+    { printf '%s' "group-held: the $1 read of $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" | ci_log_command warning || exit "$?"; }
     return 1
   fi
   listed=$(awk '$2 == "HEAD" { print $1 }' <<<"$out")
   if [ -z "$listed" ]; then
-    echo "::warning::group-held: UNKNOWN: the $1 read of $remote listed no HEAD, so it saw nothing" >&2
+    { printf '%s' "group-held: UNKNOWN: the $1 read of $remote listed no HEAD, so it saw nothing" | ci_log_command warning || exit "$?"; }
     return 1
   fi
   tip=$(awk -v ref="refs/heads/$branch" '$2 == ref { print $1 }' <<<"$out")
@@ -127,7 +128,7 @@ contains() {
     "$remote" "$dir/history.git" 2>&1 && git -C "$dir/history.git" remote remove origin 2>&1) || status=$?
   if [ "$status" != 0 ]; then
     rm -rf "$dir"
-    echo "::warning::group-held: the read of $base's history from $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" >&2
+    { printf '%s' "group-held: the read of $base's history from $remote failed (exit $status): $(tail -n 1 <<<"$out" | ci_log_first_line)" | ci_log_command warning || exit "$?"; }
     return 1
   fi
   if ! git -C "$dir/history.git" cat-file -e "$head" 2>/dev/null; then
@@ -141,7 +142,7 @@ contains() {
     0) echo yes ;;
     1) echo no ;;
     *)
-      echo "::warning::group-held: UNKNOWN: git merge-base --is-ancestor of $head and $base exited $status, so it saw nothing" >&2
+      { printf '%s' "group-held: UNKNOWN: git merge-base --is-ancestor of $head and $base exited $status, so it saw nothing" | ci_log_command warning || exit "$?"; }
       return 1
       ;;
   esac
@@ -154,7 +155,7 @@ observed() {
   shift
   until answer=$("$@"); do
     if [ "$try" -ge "$tries" ]; then
-      echo "::error::group-held: UNKNOWN: $try tries of $what, $pause s apart, saw nothing, so ci-ok posts no verdict for a group it cannot show the queue still holds" >&2
+      { printf '%s' "group-held: UNKNOWN: $try tries of $what, $pause s apart, saw nothing, so ci-ok posts no verdict for a group it cannot show the queue still holds" | ci_log_command error || exit "$?"; }
       exit 1
     fi
     try=$((try + 1))
@@ -186,15 +187,15 @@ fi
 
 what="the merge queue no longer holds this run's group: $branch was $(shown "$first"), and $pause s later $(shown "$second"), where this run's head is $head"
 if [ "$withhold" = false ]; then
-  echo "::error::$what. This job starts no more work for it; what the run's legs finished is in the remote cache." >&2
+  { printf '%s' "$what. This job starts no more work for it; what the run's legs finished is in the remote cache." | ci_log_command error || exit "$?"; }
   exit 1
 fi
 
 ci_log_guard echo "group-held: $what. ci-ok withholds the verdict: it force-cancels this run, every other job of which has ended, so its check run concludes cancelled, with no verdict."
 if ! ci_log_guard gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}/force-cancel"; then
-  echo "::error::group-held: GitHub refused the force-cancel of run $GITHUB_RUN_ID, so ci-ok fails rather than judge a group the queue no longer holds" >&2
+  { printf '%s' "group-held: GitHub refused the force-cancel of run $GITHUB_RUN_ID, so ci-ok fails rather than judge a group the queue no longer holds" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 sleep "${GROUP_HELD_WAIT_SECONDS:-300}"
-echo "::error::group-held: run $GITHUB_RUN_ID still runs ${GROUP_HELD_WAIT_SECONDS:-300} s after GitHub accepted its force-cancel, so ci-ok fails rather than judge a group the queue no longer holds" >&2
+{ printf '%s' "group-held: run $GITHUB_RUN_ID still runs ${GROUP_HELD_WAIT_SECONDS:-300} s after GitHub accepted its force-cancel, so ci-ok fails rather than judge a group the queue no longer holds" | ci_log_command error || exit "$?"; }
 exit 1

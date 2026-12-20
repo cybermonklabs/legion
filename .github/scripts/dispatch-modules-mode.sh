@@ -38,12 +38,13 @@
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
 # Its tests are in dispatch-modules-mode.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
 if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   if [ "$CI_COMPARISON_KIND" != none ]; then
-    echo "::error file=.github/scripts/dispatch-modules-mode.sh::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND" >&2
+    { printf '%s' "CI_COMPARISON_KIND is '$CI_COMPARISON_KIND': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND" | ci_log_command error file=.github/scripts/dispatch-modules-mode.sh || exit "$?"; }
     exit 2
   fi
   echo "dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one and no event" >&2
@@ -67,7 +68,7 @@ registry_test=tools/moves/registry/registry_test.go
 head=$(git rev-parse --verify 'HEAD^{commit}')
 unknown="so whether the change is a move, or changes $config or $list, is unknown"
 if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
-  echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history" >&2
+  { printf '%s' "$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history" | ci_log_command error file=.github/scripts/dispatch-modules-mode.sh || exit "$?"; }
   exit 2
 fi
 

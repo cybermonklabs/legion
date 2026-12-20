@@ -16,10 +16,11 @@
 # CI runs it in release.yaml's pi_envoy_build job over packages/pi-envoy and its pi_legion_build
 # job over packages/pi-legion, each at the step "Check the packed tarball names the publishing
 # repository".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
-  echo "::error::release-check-packed-repository.sh takes one package directory; usage: release-check-packed-repository.sh <package-dir>" >&2
+  { printf '%s' 'release-check-packed-repository.sh takes one package directory; usage: release-check-packed-repository.sh <package-dir>' | ci_log_command error || exit "$?"; }
   exit 2
 fi
 

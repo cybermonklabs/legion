@@ -12,6 +12,7 @@
 # beside that result's test.log, rather than assuming a leg number.
 #
 # Usage: scripts/pack-check.sh [destination]
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}
@@ -28,11 +29,11 @@ tarballs=("$destination"/*.tgz)
   { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
 for shipped in package/dist/envoy.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/using-dispatch/SKILL.md package/dist/skills/asking-well/SKILL.md; do
-  grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-envoy tarball does not ship $shipped" >&2; exit 1; }
+  grep -qxF "$shipped" "$scratch/listing" || { { printf '%s' "the pi-envoy tarball does not ship $shipped" | ci_log_command error || exit "$?"; }; exit 1; }
 done
 for legion in package/dist/legion.js package/agents/ package/dist/skills/legion-fast-feedback/ package/dist/skills/legion-stalled-work/ package/dist/skills/legion-retro/; do
   if grep -qF "$legion" "$scratch/listing"; then
-    echo "::error::the pi-envoy tarball ships $legion, which is the Legion plugin's" >&2
+    { printf '%s' "the pi-envoy tarball ships $legion, which is the Legion plugin's" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done

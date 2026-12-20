@@ -76,6 +76,7 @@
 # Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=... REF=... SHA=...
 #   .github/scripts/dispatch-worker-image.sh
 # Its tests are in dispatch-worker-image.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -85,7 +86,7 @@ source "$script_dir/gh-read.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY REF SHA; do
   if [ -z "${!input:-}" ]; then
-    echo "::error::dispatch-worker-image.sh needs $input in its environment" >&2
+    { printf '%s' "dispatch-worker-image.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done
@@ -135,7 +136,7 @@ read_run() {
     fi
     if [ "$n" -eq "$reads" ]; then
       rm -f "$words"
-      echo "::error::GitHub answered 404 (Not Found) to each of $reads reads of $(ci_log_first_line <<<"$what"), over $(((reads - 1) * NEW_RUN_WAIT_SECONDS)) s (see gh's errors above). GitHub can answer 404 for a run it has just created, but this one still did after that wait, so this job cannot read it, and the kind proof does not start. Dispatch e2e.yaml again." >&2
+      { printf '%s' "GitHub answered 404 (Not Found) to each of $reads reads of $(ci_log_first_line <<<"$what"), over $(((reads - 1) * NEW_RUN_WAIT_SECONDS)) s (see gh's errors above). GitHub can answer 404 for a run it has just created, but this one still did after that wait, so this job cannot read it, and the kind proof does not start. Dispatch e2e.yaml again." | ci_log_command error || exit "$?"; }
       exit 1
     fi
     ci_log_guard echo "GitHub answered 404 (Not Found) to read $n of $reads of $what, as it can for a run it has just created; reading it again in $NEW_RUN_WAIT_SECONDS s"
@@ -162,7 +163,7 @@ find_run() {
   if ! runs=$(ci_log_guard_stderr jq -sr -L "$script_dir" '
     include "workflow-run-pages";
     complete_workflow_runs | "\(.id) \(.status) \(.conclusion) \(.html_url)"' <<<"$pages"); then
-    echo "::error::Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build." >&2
+    { printf '%s' "Cannot use worker-image.yaml's dispatched runs of $SHA: the workflow-run list is incomplete or invalid (see the completeness error above). This job dispatches no further build." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   # GitHub lists the newest run first, so this walks the list from its oldest run.
@@ -189,12 +190,12 @@ find_run() {
 take_run() {
   if ! read_run run "$new_run_reads" "worker-image.yaml run $run_id, which this job dispatched" \
     gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '"\(.head_sha) \(.html_url)"'; then
-    echo "::error::GitHub refused every read of worker-image.yaml run $(ci_log_first_line <<<"$run_id") (see gh's error above). This job cannot tell whether the run built $SHA." >&2
+    { printf '%s' "GitHub refused every read of worker-image.yaml run $(ci_log_first_line <<<"$run_id") (see gh's error above). This job cannot tell whether the run built $SHA." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   read -r head url <<<"$run"
   if [ "$head" != "$SHA" ]; then
-    echo "::error::worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) builds $(ci_log_first_line <<<"$head"), not $SHA, which this e2e run checks out. $REF moved after this e2e run started. Dispatch e2e.yaml again at the new head of $REF." >&2
+    { printf '%s' "worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) builds $(ci_log_first_line <<<"$head"), not $SHA, which this e2e run checks out. $REF moved after this e2e run started. Dispatch e2e.yaml again at the new head of $REF." | ci_log_command error || exit "$?"; }
     exit 1
   fi
 }
@@ -218,7 +219,7 @@ read_holder() {
   read -r id html_url <<<"$holder"
   if ! build=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
     --jq 'first(.jobs[] | select(.name == "build") | "\(.status) \(.conclusion) \(.id) \(.html_url)")'); then
-    echo "::error::GitHub refused every read of the jobs of worker-image.yaml run $(ci_log_first_line <<<"$id") ($(ci_log_first_line <<<"$html_url")) (see gh's error above), the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while $(ci_log_first_line <<<"$waiting"), so this job cannot tell whether that run built the image of $SHA. The kind proof does not start." >&2
+    { printf '%s' "GitHub refused every read of the jobs of worker-image.yaml run $(ci_log_first_line <<<"$id") ($(ci_log_first_line <<<"$html_url")) (see gh's error above), the oldest dispatched build of $SHA listed that is queued or in progress and that this job has not waited on, while $(ci_log_first_line <<<"$waiting"), so this job cannot tell whether that run built the image of $SHA. The kind proof does not start." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   if [ -z "$build" ]; then
@@ -241,7 +242,7 @@ read_holder() {
 }
 
 if ! find_run; then
-  echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above). This job cannot tell whether a build of $SHA already runs, so it dispatches none." >&2
+  { printf '%s' "GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above). This job cannot tell whether a build of $SHA already runs, so it dispatches none." | ci_log_command error || exit "$?"; }
   exit 1
 fi
 found=${success_run:-$live_run}
@@ -251,12 +252,12 @@ if [ -n "$found" ]; then
 else
   if ! dispatched=$(gh_wait_reset gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/worker-image.yaml/dispatches" \
     -f ref="$REF" -F return_run_details=true --jq '"\(.workflow_run_id) \(.html_url)"'); then
-    echo "::error::The dispatch call for worker-image.yaml on $REF failed (see gh's error above). This job cannot confirm the dispatch, so a build of $SHA may or may not run. It does not send the dispatch again." >&2
+    { printf '%s' "The dispatch call for worker-image.yaml on $REF failed (see gh's error above). This job cannot confirm the dispatch, so a build of $SHA may or may not run. It does not send the dispatch again." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   read -r run_id run_url <<<"$dispatched"
   if ! [[ $run_id =~ ^[0-9]+$ ]]; then
-    echo "::error::GitHub's answer to the dispatch of worker-image.yaml on $REF names no run (workflow_run_id '$(ci_log_first_line <<<"$run_id")'), so this job cannot tell which run builds $SHA. Find the run among worker-image.yaml's runs on $REF, or dispatch e2e.yaml again." >&2
+    { printf '%s' "GitHub's answer to the dispatch of worker-image.yaml on $REF names no run (workflow_run_id '$(ci_log_first_line <<<"$run_id")'), so this job cannot tell which run builds $SHA. Find the run among worker-image.yaml's runs on $REF, or dispatch e2e.yaml again." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   ci_log_guard echo "dispatched worker-image.yaml on $REF: run $run_id, $run_url"
@@ -272,7 +273,7 @@ while :; do
   if ! read_run build "$new_run_reads" "the jobs of worker-image.yaml run $run_id ($url), which this job dispatched" \
     gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
     --jq 'first(.jobs[] | select(.name == "build") | "\(.status) \(.conclusion) \(.html_url)")'; then
-    echo "::error::GitHub refused every read of the jobs of worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) (see gh's error above). This job cannot tell whether the run's build job built the image of $SHA, so the kind proof does not start." >&2
+    { printf '%s' "GitHub refused every read of the jobs of worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) (see gh's error above). This job cannot tell whether the run's build job built the image of $SHA, so the kind proof does not start." | ci_log_command error || exit "$?"; }
     exit 1
   fi
   new_run_reads=1
@@ -285,12 +286,12 @@ while :; do
       if [ "$conclusion" = cancelled ]; then
         if [ "${#followed[@]}" -gt "$MOVES_MAX" ]; then
           printf -v names '%s, ' "${followed[@]}"
-          echo "::error::The build jobs of worker-image.yaml runs $(ci_log_first_line <<<"${names%, }") of $SHA, which this job waited on in turn, each completed with conclusion cancelled, the last at $(ci_log_first_line <<<"$job_url"). GitHub cancels a commit's pending build when a newer run of the commit queues its own, and one wave of kind proofs at a commit cancels at most $MOVES_MAX builds that one job waits on, so this job waits on no further run. The kind proof does not start. Dispatch e2e.yaml again." >&2
+          { printf '%s' "The build jobs of worker-image.yaml runs $(ci_log_first_line <<<"${names%, }") of $SHA, which this job waited on in turn, each completed with conclusion cancelled, the last at $(ci_log_first_line <<<"$job_url"). GitHub cancels a commit's pending build when a newer run of the commit queues its own, and one wave of kind proofs at a commit cancels at most $MOVES_MAX builds that one job waits on, so this job waits on no further run. The kind proof does not start. Dispatch e2e.yaml again." | ci_log_command error || exit "$?"; }
           exit 1
         fi
         for ((reads = 1; ; reads++)); do
           if ! find_run "read $reads of $MOVE_READS after the cancellation"; then
-            echo "::error::The build job of worker-image.yaml run $(ci_log_first_line <<<"$run_id") of $SHA completed with conclusion cancelled: $(ci_log_first_line <<<"$job_url"), and GitHub then refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above), so this job cannot tell whether another run of $SHA took its place. The kind proof does not start." >&2
+            { printf '%s' "The build job of worker-image.yaml run $(ci_log_first_line <<<"$run_id") of $SHA completed with conclusion cancelled: $(ci_log_first_line <<<"$job_url"), and GitHub then refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above), so this job cannot tell whether another run of $SHA took its place. The kind proof does not start." | ci_log_command error || exit "$?"; }
             exit 1
           fi
           if [ -n "$success_run$live_run" ] || [ "$reads" -eq "$MOVE_READS" ]; then
@@ -313,7 +314,7 @@ while :; do
         fi
       fi
       if [ "$conclusion" != success ]; then
-        echo "::error::The build job of worker-image.yaml run $(ci_log_first_line <<<"$run_id") of $SHA completed with conclusion $(ci_log_first_line <<<"$conclusion"), not success: $(ci_log_first_line <<<"$job_url"). The kind proof does not start." >&2
+        { printf '%s' "The build job of worker-image.yaml run $(ci_log_first_line <<<"$run_id") of $SHA completed with conclusion $(ci_log_first_line <<<"$conclusion"), not success: $(ci_log_first_line <<<"$job_url"). The kind proof does not start." | ci_log_command error || exit "$?"; }
         exit 1
       fi
       ci_log_guard echo "worker-image.yaml run $run_id's build job built, probed and pushed the image of $SHA, or kept the image its tag already names: $job_url"
@@ -324,12 +325,12 @@ while :; do
   else
     if ! run=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
       --jq '"\(.status) \(.conclusion)"'); then
-      echo "::error::GitHub refused every read of worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) (see gh's error above), whose jobs list no build job yet. This job cannot tell whether the run has ended." >&2
+      { printf '%s' "GitHub refused every read of worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) (see gh's error above), whose jobs list no build job yet. This job cannot tell whether the run has ended." | ci_log_command error || exit "$?"; }
       exit 1
     fi
     read -r status conclusion <<<"$run"
     if [ "$status" = completed ]; then
-      echo "::error::worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) of $SHA completed with conclusion $(ci_log_first_line <<<"$conclusion"), and its jobs list no build job: the run ended with no result of its build job. The kind proof does not start." >&2
+      { printf '%s' "worker-image.yaml run $(ci_log_first_line <<<"$run_id") ($(ci_log_first_line <<<"$url")) of $SHA completed with conclusion $(ci_log_first_line <<<"$conclusion"), and its jobs list no build job: the run ended with no result of its build job. The kind proof does not start." | ci_log_command error || exit "$?"; }
       exit 1
     fi
     waiting="run $run_id is $status, and its jobs list no build job yet"
@@ -344,7 +345,7 @@ while :; do
       read_holder
     else
       if ! find_run "while $waiting"; then
-        echo "::error::GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above) while $(ci_log_first_line <<<"$waiting"), so this job cannot tell whether another run of $SHA built its image. The kind proof does not start." >&2
+        { printf '%s' "GitHub refused every read of worker-image.yaml's dispatched runs of $SHA (see gh's error above) while $(ci_log_first_line <<<"$waiting"), so this job cannot tell whether another run of $SHA built its image. The kind proof does not start." | ci_log_command error || exit "$?"; }
         exit 1
       fi
       if [ -n "$success_run" ]; then

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run from the repository root. Pass the time limit in seconds for each attempt.
 # Retry only a timeout or a transient registry error. Each attempt has a 5 s kill grace.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
-  printf '::error::Usage: %s <positive integer seconds>\n' "${0##*/}" >&2
+  { printf 'Usage: %s <positive integer seconds>' "${0##*/}" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 seconds=$1
@@ -44,9 +45,9 @@ for attempt in 1 2; do
   fi
 
   if [ "$attempt" -eq 2 ] || [ "$retry" = false ]; then
-    printf '::error::bun install --frozen-lockfile failed on attempt %s of 2 (exit %s): %s.\n' \
-      "$attempt" "$status" "$reason" >&2
+    { printf 'bun install --frozen-lockfile failed on attempt %s of 2 (exit %s): %s.' \
+      "$attempt" "$status" "$reason" | ci_log_command error || exit "$?"; }
     exit "$status"
   fi
-  printf '::warning::bun install --frozen-lockfile will retry: %s.\n' "$reason" >&2
+  { printf 'bun install --frozen-lockfile will retry: %s.' "$reason" | ci_log_command warning || exit "$?"; }
 done

@@ -26,6 +26,7 @@
 #   .github/scripts/dispatch-browser-reading-leg-exits.sh
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading three, the leg exits with
 # no failed row".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
@@ -42,7 +43,7 @@ unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
 # run 42468236584. That step says why the route is this attempt's. It is read here
 # rather than read again so the two readings cannot disagree about which attempt ran.
 if [ ! -f "$jobs" ]; then
-  echo "::warning::no jobs list, so no leg exits; reading one above says why" >&2
+  { printf '%s' 'no jobs list, so no leg exits; reading one above says why' | ci_log_command warning || exit "$?"; }
   exit 0
 fi
 # Every one of those jobs that has concluded and did not succeed. This job's own
@@ -68,7 +69,7 @@ ci_log_guard_stderr jq -r '.[]
 } >> "$GITHUB_STEP_SUMMARY"
 if [ ! -s "$unhappy" ]; then
   echo "Every leg of this workflow concluded success." >> "$GITHUB_STEP_SUMMARY"
-  echo "::notice title=dispatch-browser leg exits::every leg of this workflow concluded success" >&2
+  { printf '%s' 'every leg of this workflow concluded success' | ci_log_command notice 'title=dispatch-browser leg exits' || exit "$?"; }
   exit 0
 fi
 while IFS="$(printf '\t')" read -r id conclusion leg name; do
@@ -135,5 +136,5 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     fi
   fi
   echo "- $text" >> "$GITHUB_STEP_SUMMARY"
-  echo "::notice title=dispatch-browser leg exits::$(ci_log_first_line <<<"$text")" >&2
+  { printf '%s' "$(ci_log_first_line <<<"$text")" | ci_log_command notice 'title=dispatch-browser leg exits' || exit "$?"; }
 done < "$unhappy"

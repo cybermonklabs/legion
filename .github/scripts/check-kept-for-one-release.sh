@@ -18,6 +18,7 @@
 # CI runs it over the repository as //.github/scripts:check_kept_for_one_release, beside
 # //.github/scripts:check_plugin_names, and its tests as
 # //.github/scripts:check_kept_for_one_release_test, each in a test leg of ci.yaml.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -117,7 +118,7 @@ if [ -s "$findings" ]; then
   while IFS= read -r finding; do
     path=${finding%%:*}
     rest=${finding#*:}
-    echo "::error file=$path,line=${rest%%:*}::$finding"
+    { printf '%s' "$finding" | ci_log_command error "file=$path" "line=${rest%%:*}" || exit "$?"; }
   done < "$findings"
   echo "check-kept-for-one-release: $(wc -l < "$findings") finding(s). Each thing kept for one release is a line of $list and"
   echo "  is marked, in every place that serves it, by a comment ending in the words, a colon and its id."

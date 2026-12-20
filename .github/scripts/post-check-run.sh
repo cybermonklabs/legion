@@ -46,6 +46,7 @@
 # Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
 #   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh
 # Its tests are the Bazel test //.github/scripts:post_check_run_test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -55,14 +56,14 @@ source "$script_dir/gh-read.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY HEAD_SHA CHECK_NAME CONCLUSION TITLE SUMMARY_FILE DETAILS_URL EXTERNAL_ID; do
   if [ -z "${!input:-}" ]; then
-    echo "::error::post-check-run.sh needs $input in its environment" >&2
+    { printf '%s' "post-check-run.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done
 case $CONCLUSION in
   success | neutral | failure) ;;
   *)
-    echo "::error::post-check-run.sh posts success, neutral or failure, not '$CONCLUSION'" >&2
+    { printf '%s' "post-check-run.sh posts success, neutral or failure, not '$CONCLUSION'" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -86,5 +87,5 @@ if posted=$(gh_read gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" -
   ci_log_guard printf 'posted %s (%s) on %s: %s\n' "$CHECK_NAME" "$CONCLUSION" "$HEAD_SHA" "$posted"
   exit 0
 fi
-echo "::error::GitHub refused the $CHECK_NAME check run on $HEAD_SHA at every attempt gh-read.sh made" >&2
+{ printf '%s' "GitHub refused the $CHECK_NAME check run on $HEAD_SHA at every attempt gh-read.sh made" | ci_log_command error || exit "$?"; }
 exit 1

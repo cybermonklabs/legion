@@ -64,6 +64,7 @@
 # CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
 # //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
 # release credential.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -77,7 +78,7 @@ trap 'rm -rf "$work"' EXIT
 release=.github/workflows/release.yaml
 
 if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/errors"; then
-  echo "::error file=.github/go-release-targets.json::could not read the legion targets of .github/go-release-targets.json (release-push.sh legion-targets), so the packages the legion binary links are unknown:" >&2
+  { printf '%s' 'could not read the legion targets of .github/go-release-targets.json (release-push.sh legion-targets), so the packages the legion binary links are unknown:' | ci_log_command error file=.github/go-release-targets.json || exit "$?"; }
   cat "$work/errors" >&2
   exit 1
 fi
@@ -97,17 +98,17 @@ format+='{{"\n"}}{{end}}'
 : >"$work/modules"
 for target in "${targets[@]}"; do
   if ! .github/scripts/release-build-legion.sh list "$target" -deps -f "$format" </dev/null >>"$work/listed" 2>"$work/errors"; then
-    echo "::error file=packages/daemon/cmd/legion::go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" >&2
+    { printf '%s' "go list -deps ./cmd/legion failed in packages/daemon, so the packages the legion binary links are unknown (target $target):" | ci_log_command error file=packages/daemon/cmd/legion || exit "$?"; }
     cat "$work/errors" >&2
     exit 1
   fi
   if ! .github/scripts/release-build-legion.sh modules "$target" </dev/null >>"$work/modules" 2>"$work/errors"; then
-    echo "::error file=packages/daemon/go.mod::go list -m failed in packages/daemon, so the modules the legion build selects versions with are unknown (target $target):" >&2
+    { printf '%s' "go list -m failed in packages/daemon, so the modules the legion build selects versions with are unknown (target $target):" | ci_log_command error file=packages/daemon/go.mod || exit "$?"; }
     cat "$work/errors" >&2
     exit 1
   fi
   if ! .github/scripts/release-build-legion.sh env "$target" GOWORK </dev/null >>"$work/gowork" 2>"$work/errors"; then
-    echo "::error file=packages/daemon/go.mod::go env GOWORK failed in packages/daemon, so the go.work the legion build reads is unknown (target $target):" >&2
+    { printf '%s' "go env GOWORK failed in packages/daemon, so the go.work the legion build reads is unknown (target $target):" | ci_log_command error file=packages/daemon/go.mod || exit "$?"; }
     cat "$work/errors" >&2
     exit 1
   fi
@@ -211,7 +212,7 @@ fi
 # variable unquoted, so split and expanded here as there.
 # shellcheck disable=SC2086 # $arguments is the argument list, split and expanded on purpose
 if ! .github/scripts/release-push.sh version-paths legion-v $arguments >"$work/paths" 2>"$work/errors"; then
-  echo "::error file=$release::release-push.sh refused $release's LEGION_VERSION_ARGS, as the release's version step would, so the paths whose change releases the Go legion are unknown:" >&2
+  { printf '%s' "release-push.sh refused $release's LEGION_VERSION_ARGS, as the release's version step would, so the paths whose change releases the Go legion are unknown:" | ci_log_command error "file=$release" || exit "$?"; }
   cat "$work/errors" >&2
   exit 1
 fi
@@ -221,7 +222,7 @@ mapfile -d '' -t paths <"$work/paths"
 # git ls-files lists every file, as git log with none reads every commit.
 if ! git ls-files -z -- "${paths[@]}" >"$work/covered" 2>"$work/errors" ||
   ! git ls-files -z >"$work/tracked" 2>>"$work/errors"; then
-  echo "::error::git ls-files failed at the repository's root, so the files LEGION_VERSION_ARGS covers are unknown:" >&2
+  { printf '%s' "git ls-files failed at the repository's root, so the files LEGION_VERSION_ARGS covers are unknown:" | ci_log_command error || exit "$?"; }
   cat "$work/errors" >&2
   exit 1
 fi

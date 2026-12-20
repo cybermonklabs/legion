@@ -221,6 +221,7 @@
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -232,7 +233,7 @@ command=${1:-}
 case "$command:$#" in
   restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
   *)
-    echo "::error::$usage" >&2
+    { printf '%s' "$usage" | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac
@@ -240,16 +241,16 @@ job=$2 leg=$3
 case "$job" in
   test-arm64 | test-x86_64 | test-browser) ;;
   *)
-    echo "::error::ci-leg: no test job $job: want test-arm64, test-x86_64 or test-browser; $usage" >&2
+    { printf '%s' "ci-leg: no test job $job: want test-arm64, test-x86_64 or test-browser; $usage" | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac
 if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::ci-leg: leg $leg is not a leg number from 1; $usage" >&2
+  { printf '%s' "ci-leg: leg $leg is not a leg number from 1; $usage" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
-  echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
+  { printf '%s' "ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 
@@ -274,7 +275,7 @@ fresh_base=$RUNNER_TEMP/bazel-from-nothing
 FROM_NOTHING=(--remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore)
 
 fail() {
-  echo "::error::ci-leg: $job leg $leg: $*" >&2
+  { printf '%s' "ci-leg: $job leg $leg: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -959,11 +960,11 @@ cmd_ordinary() {
   case "$cut" in
     '') ;;
     deadline*)
-      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own" >&2
+      { printf '%s' "ci-leg: $job leg $leg: the ordinary run was cut at $why; its evidence, upload and verdict steps still run, after the daily pair's step on a run that owes it, which has a limit of its own" | ci_log_command error || exit "$?"; }
       exit 1
       ;;
     *)
-      echo "::error::ci-leg: $job leg $leg: the ordinary run was cut: $why; after the step's limit its evidence, upload and verdict steps run, and on a cancelled run they skip" >&2
+      { printf '%s' "ci-leg: $job leg $leg: the ordinary run was cut: $why; after the step's limit its evidence, upload and verdict steps run, and on a cancelled run they skip" | ci_log_command error || exit "$?"; }
       exit 1
       ;;
   esac
@@ -1011,7 +1012,7 @@ cmd_daily() {
 
 problems=()
 problem() {
-  echo "::error::ci-leg: $job leg $leg: $*" >&2
+  { printf '%s' "ci-leg: $job leg $leg: $*" | ci_log_command error || exit "$?"; }
   problems+=("$*")
 }
 

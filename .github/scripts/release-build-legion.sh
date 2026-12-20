@@ -49,6 +49,7 @@
 # (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
 # link with a recording go that builds nothing (//.github/scripts:go_release_notices), to hold
 # Bazel's legion build to this script's command.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
@@ -92,7 +93,7 @@ build() {
 }
 
 refuse() {
-  echo "::error::release-build-legion.sh: $1; $usage" >&2
+  { printf '%s' "release-build-legion.sh: $1; $usage" | ci_log_command error || exit "$?"; }
   exit 2
 }
 

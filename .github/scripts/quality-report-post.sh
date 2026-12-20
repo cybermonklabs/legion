@@ -28,6 +28,7 @@
 #   GH_TOKEN, GITHUB_REPOSITORY, and optionally GH_RETRY_SECONDS, as post-check-run.sh reads them.
 #
 # Run from anywhere. Its test is quality-report-post.test.sh beside it.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -36,7 +37,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/ci-log-guard.sh"
 
 refuse() {
-  echo "::error::quality-report-post.sh: $1; nothing is posted" >&2
+  { printf '%s' "quality-report-post.sh: $1; nothing is posted" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

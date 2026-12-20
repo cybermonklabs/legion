@@ -48,13 +48,14 @@
 #
 # Run from anywhere: it reads nothing of the checkout and writes only inside that directory.
 # CI runs it in the alone and layout jobs of dispatch-browser.yaml.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  echo "::error::dispatch-browser-postgres.sh takes one argument, the number of stacks the" \
-    "calling job runs: .github/scripts/dispatch-browser-postgres.sh <stack count>." \
-    "It was given: $*"
+  { printf '%s' 'dispatch-browser-postgres.sh takes one argument, the number of stacks the' \
+    ' calling job runs: .github/scripts/dispatch-browser-postgres.sh <stack count>.' \
+    " It was given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

@@ -14,6 +14,7 @@
 # beside that result's test.log, rather than assuming a leg number.
 #
 # Usage: scripts/pack-check.sh [destination]
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}
@@ -31,14 +32,14 @@ tarballs=("$destination"/*.tgz)
   { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
 tar -xzOf "${tarballs[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
-  { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
+  { { printf '%s' "the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract" | ci_log_command error || exit "$?"; }; exit 1; }
 tar tzf "${tarballs[0]}" > "$scratch/listing"
 for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-fast-feedback/SKILL.md package/dist/skills/legion-stalled-work/SKILL.md package/dist/skills/legion-retro/SKILL.md package/agents/deep-worker.md; do
-  grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-legion tarball does not ship $shipped" >&2; exit 1; }
+  grep -qxF "$shipped" "$scratch/listing" || { { printf '%s' "the pi-legion tarball does not ship $shipped" | ci_log_command error || exit "$?"; }; exit 1; }
 done
 for envoy in package/dist/envoy.js package/dist/skills/dispatch-first/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
   if grep -qF "$envoy" "$scratch/listing"; then
-    echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's" >&2
+    { printf '%s' "the pi-legion tarball ships $envoy, which is the Envoy plugin's" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done

@@ -3,6 +3,7 @@
 #
 # --pins prints the part of the Actions cache key that the action's restore and ci-caches.yaml's
 # zsh-debs job share. <directory> gets each package packages.txt pins, and its path is printed.
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -15,7 +16,7 @@ sources=(
 )
 
 fail() {
-  printf '::error::install-zsh: %s\n' "$*" >&2
+  { printf 'install-zsh: %s' "$*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

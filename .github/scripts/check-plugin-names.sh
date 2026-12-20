@@ -24,6 +24,7 @@
 # CI runs it over the repository as //.github/scripts:check_plugin_names, beside
 # //.github/scripts:check_private_names, and its tests as //.github/scripts:check_plugin_names_test,
 # each in a test leg of ci.yaml.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -139,9 +140,9 @@ if [ -s "$hits" ]; then
     rest=${hit#*:}
     line=${rest%%:*}
     if [ "$line" = 0 ]; then
-      echo "::error file=$path::$path: ${rest#*: }"
+      { printf '%s' "$path: ${rest#*: }" | ci_log_command error "file=$path" || exit "$?"; }
     else
-      echo "::error file=$path,line=$line::$hit"
+      { printf '%s' "$hit" | ci_log_command error "file=$path" "line=$line" || exit "$?"; }
     fi
   done < "$hits"
   echo "check-plugin-names: $(wc -l < "$hits") finding(s) ($scanned). @sjawhar/$old_package was split and gets no further release, so:"

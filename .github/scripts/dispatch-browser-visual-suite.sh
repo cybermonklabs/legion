@@ -27,10 +27,11 @@
 #   ../../.github/scripts/dispatch-browser-visual-suite.sh
 # CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
 # against its baselines".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 [ "$#" -eq 0 ] || {
-  echo "::error::dispatch-browser-visual-suite.sh takes no argument. It was given: $*"
+  { printf '%s' "dispatch-browser-visual-suite.sh takes no argument. It was given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"

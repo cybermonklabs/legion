@@ -23,6 +23,7 @@
 # It runs from the checkout's root, whatever the working directory.
 #
 # Its test is ci-ok-browser-rows.test.sh beside it.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -34,7 +35,7 @@ source "$script_dir/gh-read.sh"
 source "$script_dir/ci-log-guard.sh"
 
 fail() {
-  echo "::error::ci-ok browser rows: $1" >&2
+  { printf '%s' "ci-ok browser rows: $1" | ci_log_command error || exit "$?"; }
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "ci-ok browser rows: $1" >> "$GITHUB_STEP_SUMMARY"; fi
   exit 1
 }

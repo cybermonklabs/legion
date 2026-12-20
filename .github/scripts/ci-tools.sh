@@ -259,11 +259,12 @@
 # those five seams, so every case runs this file's own code and no case reaches the network.
 
 # shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
 
 ci_tools__error() {
-  printf '::error::ci-tools: %s\n' "$*" >&2
+  { printf 'ci-tools: %s' "$*" | ci_log_command error || exit "$?"; }
 }
 
 # ci_tools__guarded <command…>: runs the command with its stderr sent to stderr as the command

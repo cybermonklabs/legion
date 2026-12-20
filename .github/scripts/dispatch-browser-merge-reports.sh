@@ -19,14 +19,15 @@
 #   ../../.github/scripts/dispatch-browser-merge-reports.sh
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Merge the legs' blob reports into
 # one report".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 if [ ! -d "$blobs" ] || [ -z "$(ls -A "$blobs" 2>/dev/null)" ]; then
-  echo "::error::no leg uploaded a blob report, so there is nothing to merge;" \
-    "the reading below names the legs that owed one" >&2
+  { printf '%s' 'no leg uploaded a blob report, so there is nothing to merge;' \
+    ' the reading below names the legs that owed one' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 export PLAYWRIGHT_HTML_OUTPUT_DIR="$RUNNER_TEMP/report-html"
@@ -40,7 +41,7 @@ ci_log_guard bunx playwright merge-reports --reporter=html,json,list "$blobs" ||
 # only where no report was written at all - the one case that leaves them nothing to
 # read.
 if [ ! -f "$RUNNER_TEMP/report.json" ]; then
-  echo "::error::merge-reports wrote no JSON report (it exited $status), so the legs'" \
-    "blob reports could not be joined" >&2
+  { printf '%s' "merge-reports wrote no JSON report (it exited $status), so the legs'" \
+    ' blob reports could not be joined' | ci_log_command error || exit "$?"; }
   exit 1
 fi

@@ -15,13 +15,14 @@
 # Run from anywhere, with $RUNNER_TEMP and $GITHUB_STEP_SUMMARY set:
 #   .github/scripts/dispatch-browser-reading-row-durations.sh
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading four, the row durations".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 report="$RUNNER_TEMP/report.json"
 if [ ! -f "$report" ]; then
-  echo "::warning::no merged report, so no durations; reading one above says why" >&2
+  { printf '%s' 'no merged report, so no durations; reading one above says why' | ci_log_command warning || exit "$?"; }
   exit 0
 fi
 # One line per passing result: the class it belongs to and its duration in
@@ -51,6 +52,6 @@ for class in stubbed real-stack; do
   # shellcheck disable=SC2086
   set -- $stats
   echo "| $class | $1 | $2 | $3 |" >> "$GITHUB_STEP_SUMMARY"
-  echo "::notice title=dispatch-browser row durations::$class: $1 rows," \
-    "median $(ci_log_first_line <<<"$2") ms, 95th percentile $(ci_log_first_line <<<"$3") ms" >&2
+  { printf '%s' "$class: $1 rows," \
+    " median $(ci_log_first_line <<<"$2") ms, 95th percentile $(ci_log_first_line <<<"$3") ms" | ci_log_command notice 'title=dispatch-browser row durations' || exit "$?"; }
 done

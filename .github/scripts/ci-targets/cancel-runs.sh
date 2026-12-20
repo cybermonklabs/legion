@@ -21,6 +21,7 @@
 # JOB_TIMEOUT_MINUTES for gh-read.sh's wait.
 #
 # Usage: cancel-runs.sh <pr-state.sh's directory> <gate.json>
+. "$(dirname "${BASH_SOURCE[0]}")/../ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -38,13 +39,13 @@ runs=$1/runs.json
 gate=$2
 for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID; do
   [ -n "${!input:-}" ] || {
-    echo "::error::cancel-runs.sh needs $input in its environment" >&2
+    { printf '%s' "cancel-runs.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
     exit 1
   }
 done
 
 decision=$(jq -er '.decision' "$gate") || {
-  echo "::error::cancel-runs.sh: $gate names no decision" >&2
+  { printf '%s' "cancel-runs.sh: $gate names no decision" | ci_log_command error || exit "$?"; }
   exit 1
 }
 kind=$(jq -er '.kind' "$gate")
@@ -54,15 +55,15 @@ if [ "$decision" = stale ]; then
   exit 0
 fi
 if [ "$(jq -r '.read' "$gate")" != true ]; then
-  echo "::warning::cancel-runs.sh: the pull request's state could not be read, so no run is known to be of an older head and none is cancelled" >&2
+  { printf '%s' "cancel-runs.sh: the pull request's state could not be read, so no run is known to be of an older head and none is cancelled" | ci_log_command warning || exit "$?"; }
   exit 0
 fi
 if jq -e '.unread? == true' "$runs" > /dev/null 2>&1; then
-  echo "::warning::cancel-runs.sh: the pull request's runs could not be read ($(jq -r .why "$runs")), so none is cancelled" >&2
+  { printf '%s' "cancel-runs.sh: the pull request's runs could not be read ($(jq -r .why "$runs")), so none is cancelled" | ci_log_command warning || exit "$?"; }
   exit 0
 fi
 jq -e 'type == "array"' "$runs" > /dev/null || {
-  echo "::error::cancel-runs.sh: $runs is no list of runs" >&2
+  { printf '%s' "cancel-runs.sh: $runs is no list of runs" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -82,11 +83,11 @@ for target in "${targets[@]}"; do
   if gh_wait_reset --stderr "$err" gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" > /dev/null; then
     ci_log_guard echo "cancel-runs.sh: cancelled run $id of $sha"
   elif grep -q 'HTTP 409' "$err"; then
-    echo "::notice::cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") ended before its cancel" >&2
+    { printf '%s' "cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") ended before its cancel" | ci_log_command notice || exit "$?"; }
   elif grep -q 'HTTP 403' "$err"; then
-    echo "::notice::cancel-runs.sh: this run's token may not cancel run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") (a fork's run holds a read-only token)" >&2
+    { printf '%s' "cancel-runs.sh: this run's token may not cancel run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") (a fork's run holds a read-only token)" | ci_log_command notice || exit "$?"; }
   else
-    echo "::warning::cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") was not cancelled: $(ci_log_first_line "$err")" >&2
+    { printf '%s' "cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") was not cancelled: $(ci_log_first_line "$err")" | ci_log_command warning || exit "$?"; }
   fi
   rm -f "$err"
 done

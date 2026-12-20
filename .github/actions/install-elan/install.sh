@@ -8,6 +8,7 @@
 # This script installs nothing if <elan home>/bin/elan already exists.
 # Otherwise it fetches the elan row of .github/ci-tools.yaml (elan-aarch64 on aarch64) through ci_tools_fetch.
 # It runs elan-init without a default toolchain, so lake installs the project's toolchain on its first build.
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 if [[ $# != 1 || -z $1 ]]; then
@@ -47,7 +48,7 @@ case "$machine" in
   x86_64) row=elan ;;
   aarch64) row=elan-aarch64 ;;
   *)
-    echo "::error::install-elan: .github/ci-tools.yaml holds no elan row for a $machine runner" >&2
+    { printf '%s' "install-elan: .github/ci-tools.yaml holds no elan row for a $machine runner" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac

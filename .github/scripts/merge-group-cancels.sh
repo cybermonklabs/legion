@@ -120,11 +120,12 @@
 # Its harness is //.github/scripts:merge_group_cancels_test; find the label in ordinary/bep.json
 # across bazel-bep-* artifacts, then its retained test.log and test.xml. It runs every case of
 # .github/merge-group-cancels.cases.json and the cases of its environment.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
 fail() {
-  echo "::error::$1" >&2
+  { printf '%s' "$1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

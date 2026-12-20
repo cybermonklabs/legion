@@ -20,6 +20,7 @@
 # Run from the repository root: .github/scripts/tool-fallback-row-call-sites.sh
 # CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Print every row beside
 # the two call sites that read its digest".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -48,6 +49,6 @@ for row in $rows; do
   { [ -n "$pinned" ] && [ -n "$readers" ]; } || unread="$unread $row"
 done
 if [ -n "$unread" ]; then
-  echo "::error::nothing reads$unread, so that row's digest is pinned and read by no install" >&2
+  { printf '%s' "nothing reads$unread, so that row's digest is pinned and read by no install" | ci_log_command error || exit "$?"; }
   exit 1
 fi

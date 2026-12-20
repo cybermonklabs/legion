@@ -36,6 +36,7 @@
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
+. "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 bazel=${BAZEL:-bazel}
@@ -145,12 +146,12 @@ case "${1:-}" in
     fetch_batch() {
       local name=$1
       shift
-      echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*" >&2
+      { printf '%s' "cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*" | ci_log_command group || exit "$?"; }
       if ! ci_log_guard "$bazel" build --config=ci --keep_going --nobuild "$@"; then
-        echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed" >&2
+        { printf '%s' "cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed" | ci_log_command error || exit "$?"; }
         failed=1
       fi
-      echo "::endgroup::" >&2
+      { ci_log_command endgroup || exit "$?"; }
     }
     fetch_batch graph //...
     # The module graph bazel-diff reads in the `targets` job (`bazel mod graph --output=json`), on
@@ -158,12 +159,12 @@ case "${1:-}" in
     # needs, such as rules_jvm_external's, so without them in the cache every pull request's
     # selection downloads them from GitHub and fails while GitHub's release downloads do.
     if [ "$(jobs_of selector "$os" "$arch")" = true ]; then
-      echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json" >&2
+      { printf '%s' "cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json" | ci_log_command group || exit "$?"; }
       if ! ci_log_guard_stderr "$bazel" mod graph --output=json > /dev/null; then
-        echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed" >&2
+        { printf '%s' "cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed" | ci_log_command error || exit "$?"; }
         failed=1
       fi
-      echo "::endgroup::" >&2
+      { ci_log_command endgroup || exit "$?"; }
     fi
     if [ "${#classes[@]}" -gt 0 ]; then
       # The class queries of the `targets` job: the tests a leg can run, less the inner tests
@@ -180,17 +181,17 @@ case "${1:-}" in
       for part in "${parts[@]:1}"; do union="$union + $part"; done
       expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) in $union"
       name="classes ${classes[*]}"
-      echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression" >&2
+      { printf '%s' "cache-fill: repository ($os/$arch): $name: bazel query $expression" | ci_log_command group || exit "$?"; }
       if ci_log_guard_stderr "$bazel" query --output=label "$expression" > "$work/population.txt"; then
-        echo "::endgroup::" >&2
+        { ci_log_command endgroup || exit "$?"; }
         if [ -s "$work/population.txt" ]; then
           fetch_batch "$name ($(wc -l < "$work/population.txt" | tr -d ' ') tests)" --target_pattern_file="$work/population.txt"
         else
           echo "cache-fill: repository ($os/$arch): $name: the population holds no test"
         fi
       else
-        echo "::endgroup::" >&2
-        echo "::error::cache-fill: repository ($os/$arch): $name: bazel query $expression failed" >&2
+        { ci_log_command endgroup || exit "$?"; }
+        { printf '%s' "cache-fill: repository ($os/$arch): $name: bazel query $expression failed" | ci_log_command error || exit "$?"; }
         failed=1
       fi
     fi

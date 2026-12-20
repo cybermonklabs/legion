@@ -25,6 +25,7 @@
 # more than a thousand tags it fetches is left out with --quiet, since every such job runs it), and
 # 1 with an error annotation when all three fail. Its tests are in fetch-main-history.test.sh,
 # which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
@@ -44,5 +45,5 @@ for attempt in 1 2 3; do
   while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
   find .git -name '*.lock' -delete
 done
-echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each." >&2
+{ printf '%s' "Three fetches of main's history and the release tags did not complete within 30 s each." | ci_log_command error || exit "$?"; }
 exit 1

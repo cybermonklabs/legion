@@ -29,6 +29,7 @@
 # when it names no commit this checkout holds; otherwise it is the command.
 #
 # Run in the checkout: LEGION_BASE_SHA=<commit> .github/scripts/with-legion-base.sh <NAME> <command>...
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -44,14 +45,14 @@ cd "$script_dir/../.."
 base=${LEGION_BASE_SHA:-}
 if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   if [ "$CI_COMPARISON_KIND" != none ] || [ -n "$base" ]; then
-    echo "::error::CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' and LEGION_BASE_SHA is '$base': a run with no base carries CI_COMPARISON_KIND=none and no LEGION_BASE_SHA, and a run with a base carries no CI_COMPARISON_KIND" >&2
+    { printf '%s' "CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' and LEGION_BASE_SHA is '$base': a run with no base carries CI_COMPARISON_KIND=none and no LEGION_BASE_SHA, and a run with a base carries no CI_COMPARISON_KIND" | ci_log_command error || exit "$?"; }
     exit 2
   fi
   echo "with-legion-base.sh: no base (CI_COMPARISON_KIND=none), so $name is not set" >&2
   exec "$@"
 fi
 if [ -z "$base" ]; then
-  echo "::error::LEGION_BASE_SHA is not set, so this check has no base to compare the change with: the targets job writes the base to base.txt and the leg passes it to the tests that declare env_inherit = [\"LEGION_BASE_SHA\"]; outside CI, run bazel test with --test_env=LEGION_BASE_SHA=<commit>" >&2
+  { printf '%s' 'LEGION_BASE_SHA is not set, so this check has no base to compare the change with: the targets job writes the base to base.txt and the leg passes it to the tests that declare env_inherit = ["LEGION_BASE_SHA"]; outside CI, run bazel test with --test_env=LEGION_BASE_SHA=<commit>' | ci_log_command error || exit "$?"; }
   exit 2
 fi
 
@@ -59,7 +60,7 @@ fi
 # look is made with lazy fetching off: the answer is what this checkout holds, not what origin
 # would send.
 if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$base^{commit}" 2>/dev/null; then
-  echo "::error::LEGION_BASE_SHA ($base) names no commit this checkout holds: the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it" >&2
+  { printf '%s' "LEGION_BASE_SHA ($base) names no commit this checkout holds: the job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 

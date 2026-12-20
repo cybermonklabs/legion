@@ -32,17 +32,18 @@
 # Never borrow a previous lane's RUNNER_TEMP files.
 # The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
 # setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
-  echo "::error::dispatch-browser-shard-outputs.sh takes <leg> full <bep.json>" >&2
+  { printf '%s' 'dispatch-browser-shard-outputs.sh takes <leg> full <bep.json>' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 leg=$1
 lane=$2
 bep=$3
-[[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
-[ "$lane" = full ] || { echo "::error::invalid browser lane: $lane (the nightly's legs run the full lane only)" >&2; exit 1; }
+[[ $leg =~ ^[1-9][0-9]*$ ]] || { { printf '%s' "invalid browser leg: $leg" | ci_log_command error || exit "$?"; }; exit 1; }
+[ "$lane" = full ] || { { printf '%s' "invalid browser lane: $lane (the nightly's legs run the full lane only)" | ci_log_command error || exit "$?"; }; exit 1; }
 targets="$(dirname "$bep")/targets.txt"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
@@ -52,35 +53,35 @@ collect() {
   local label=$1 identity=$2 shape results shard status files failed=0
   local name uri relative source destination required
   if [ ! -s "$bep" ]; then
-    echo "::error::$label ($identity): no Bazel result file at $bep" >&2
+    { printf '%s' "$label ($identity): no Bazel result file at $bep" | ci_log_command error || exit "$?"; }
     return 1
   fi
   if ! shape=$(jq -rs --arg label "$label" '
     [.[] | select(.id.testResult.label == $label)] |
     "\(length) \(.[0].id.testResult.shard // 1) \(.[0].testResult.status // "UNKNOWN")"' "$bep"); then
-    echo "::error::$label ($identity): could not read its test result from $bep" >&2
+    { printf '%s' "$label ($identity): could not read its test result from $bep" | ci_log_command error || exit "$?"; }
     return 1
   fi
   read -r results shard status <<< "$shape"
   if [ "$results" -eq 0 ]; then
-    echo "::error::$label ($identity): $bep holds no test result for it, so it left no output" >&2
+    { printf '%s' "$label ($identity): $bep holds no test result for it, so it left no output" | ci_log_command error || exit "$?"; }
     return 1
   fi
   if [ "$results" -ne 1 ]; then
-    echo "::error::$label ($identity): $bep holds $results test results for it, where a group" \
-      "target has one: no Bazel shard, run or attempt beyond the first" >&2
+    { printf '%s' "$label ($identity): $bep holds $results test results for it, where a group" \
+      ' target has one: no Bazel shard, run or attempt beyond the first' | ci_log_command error || exit "$?"; }
     return 1
   fi
   if [ "$shard" != 1 ]; then
-    echo "::error::$label ($identity): its one test result is Bazel shard $shard, where a group" \
-      "target is not sharded" >&2
+    { printf '%s' "$label ($identity): its one test result is Bazel shard $shard, where a group" \
+      ' target is not sharded' | ci_log_command error || exit "$?"; }
     return 1
   fi
   if ! files=$(jq -rs --arg label "$label" '
     .[] | select(.id.testResult.label == $label) | .testResult.testActionOutput[]? |
     select(.name | startswith("test.outputs/")) |
     [.name, .uri] | @tsv' "$bep"); then
-    echo "::error::$label ($identity): could not read its cached test outputs from $bep" >&2
+    { printf '%s' "$label ($identity): could not read its cached test outputs from $bep" | ci_log_command error || exit "$?"; }
     return 1
   fi
 
@@ -89,7 +90,7 @@ collect() {
     relative=${name#test.outputs/}
     case "/$relative/" in
       */../* | */./* | *//* )
-        echo "::error::$label ($identity): invalid cached output name: $name" >&2
+        { printf '%s' "$label ($identity): invalid cached output name: $name" | ci_log_command error || exit "$?"; }
         failed=1
         continue
         ;;
@@ -101,7 +102,7 @@ collect() {
         destination="$RUNNER_TEMP/$relative"
         ;;
       leg-report/*)
-        echo "::error::$label ($identity): unexpected report output $relative" >&2
+        { printf '%s' "$label ($identity): unexpected report output $relative" | ci_log_command error || exit "$?"; }
         failed=1
         continue
         ;;
@@ -117,12 +118,12 @@ collect() {
       source=$(python3 -c 'import sys, urllib.parse; sys.stdout.buffer.write(urllib.parse.unquote_to_bytes(sys.argv[1]))' "$source")
     fi
     if [[ $uri != file:///* ]] || [ ! -f "$source" ]; then
-      echo "::error::$label ($identity): Bazel did not materialize $name at $source" >&2
+      { printf '%s' "$label ($identity): Bazel did not materialize $name at $source" | ci_log_command error || exit "$?"; }
       failed=1
       continue
     fi
     if [ -e "$destination" ]; then
-      echo "::error::$label ($identity): duplicate output $relative" >&2
+      { printf '%s' "$label ($identity): duplicate output $relative" | ci_log_command error || exit "$?"; }
       failed=1
       continue
     fi
@@ -134,15 +135,15 @@ collect() {
     "leg-report/rows/$identity.seconds" \
     "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"; do
     if [ ! -f "$RUNNER_TEMP/$required" ]; then
-      echo "::error::$label ($identity): missing required cached output $required" >&2
+      { printf '%s' "$label ($identity): missing required cached output $required" | ci_log_command error || exit "$?"; }
       failed=1
     elif [ ! -s "$RUNNER_TEMP/$required" ]; then
-      echo "::error::$label ($identity): empty required cached output $required" >&2
+      { printf '%s' "$label ($identity): empty required cached output $required" | ci_log_command error || exit "$?"; }
       failed=1
     fi
   done
   if [ "$status" != PASSED ]; then
-    echo "::error::$label ($identity): Bazel test result is $status" >&2
+    { printf '%s' "$label ($identity): Bazel test result is $status" | ci_log_command error || exit "$?"; }
     failed=1
   fi
   return "$failed"
@@ -153,7 +154,7 @@ collect() {
 rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
 
 if [ ! -f "$targets" ]; then
-  echo "::error::leg $leg: no label list at $targets, so the group targets it owed are unknown" >&2
+  { printf '%s' "leg $leg: no label list at $targets, so the group targets it owed are unknown" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 failed_all=0
@@ -162,11 +163,11 @@ identities=()
 declare -A listed=()
 while IFS= read -r label || [ -n "$label" ]; do
   if [[ ! $label =~ $label_pattern ]]; then
-    echo "::error::leg $leg: $targets names '$label', which is no full group target" \
-      "(//packages/dispatch:e2e_full_shard_<n>)" >&2
+    { printf '%s' "leg $leg: $targets names '$label', which is no full group target" \
+      ' (//packages/dispatch:e2e_full_shard_<n>)' | ci_log_command error || exit "$?"; }
     failed_all=1
   elif [ -n "${listed[$label]:-}" ]; then
-    echo "::error::leg $leg: $targets names $label twice" >&2
+    { printf '%s' "leg $leg: $targets names $label twice" | ci_log_command error || exit "$?"; }
     failed_all=1
   else
     listed[$label]=1
@@ -175,7 +176,7 @@ while IFS= read -r label || [ -n "$label" ]; do
   fi
 done < "$targets"
 if [ "${#labels[@]}" -eq 0 ]; then
-  echo "::error::leg $leg: $targets names no full group target, so what the leg owed is unknown" >&2
+  { printf '%s' "leg $leg: $targets names no full group target, so what the leg owed is unknown" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 mkdir -p "$RUNNER_TEMP/leg-report/rows"

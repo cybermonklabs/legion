@@ -13,6 +13,7 @@ runs:
     - name: Install crane
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -22,7 +23,7 @@ runs:
           x86_64) row=crane ;;
           aarch64 | arm64) row=crane-aarch64 ;;
           *)
-            echo "::error::install-crane: .github/ci-tools.yaml holds no crane row for a $machine runner" >&2
+            { printf '%s' "install-crane: .github/ci-tools.yaml holds no crane row for a $machine runner" | ci_log_command error || exit "$?"; }
             exit 1
             ;;
         esac

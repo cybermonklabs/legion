@@ -23,6 +23,7 @@
 # starts no retry once --retry-max-time has passed, so the listing takes at most about 45 s and the
 # archive 105 s, a small part of the 1,800 s the Job's activeDeadlineSeconds allows beyond the
 # model's own budget (the Manifest function of tools/models/internal/buildjob/job.go).
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"
@@ -30,13 +31,13 @@ gomod=${1:?usage: go-install-archive.sh <go.mod>}
 version=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$gomod")
 [ -n "$version" ] || version=$(sed -n 's/^go \([0-9][0-9.a-z]*\)$/\1/p' "$gomod")
 if [ -z "$version" ]; then
-  echo "::error file=$gomod::names no Go version in a toolchain or go line" >&2
+  { printf '%s' 'names no Go version in a toolchain or go line' | ci_log_command error "file=$gomod" || exit "$?"; }
   exit 1
 fi
 case $(uname -m) in
   x86_64) arch=amd64 ;;
   aarch64 | arm64) arch=arm64 ;;
-  *) echo "::error::no Go archive for machine $(uname -m)" >&2; exit 1 ;;
+  *) { printf '%s' "no Go archive for machine $(uname -m)" | ci_log_command error || exit "$?"; }; exit 1 ;;
 esac
 file=go$version.linux-$arch.tar.gz
 temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
@@ -47,13 +48,13 @@ fetch() { curl -fsSL --retry 3 --connect-timeout 10 --max-time "$3" --retry-max-
 fetch "https://go.dev/dl/?mode=json&include=all" "$temp/go-releases.json" 15 30
 want=$(jq -r --arg f "$file" 'first(.[].files[] | select(.filename == $f) | .sha256) // ""' "$temp/go-releases.json")
 if ! [[ $want =~ ^[0-9a-f]{64}$ ]]; then
-  echo "::error::go.dev lists no sha256 for $file" >&2
+  { printf '%s' "go.dev lists no sha256 for $file" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 fetch "https://go.dev/dl/$file" "$temp/$file" 45 60
 got=$(sha256sum "$temp/$file" | cut -d' ' -f1)
 if [ "$got" != "$want" ]; then
-  echo "::error::$file downloaded with sha256 $got, and go.dev lists $want" >&2
+  { printf '%s' "$file downloaded with sha256 $got, and go.dev lists $want" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 rm -rf "$dest"

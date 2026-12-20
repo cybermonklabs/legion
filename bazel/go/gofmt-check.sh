@@ -3,6 +3,7 @@
 # (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt) under with-tools.sh, with the
 # gofmt tool (the SDK's gofmt) and source_tree: it lists the files gofmt would change in the tree of
 # the target's declared files (LEGION_TEST_CHECKOUT), and fails naming them.
+. "$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 module=${1:?usage: gofmt-check.sh <module directory>}
@@ -10,7 +11,7 @@ tree=${LEGION_TEST_CHECKOUT:?gofmt-check.sh runs under with-tools.sh with the so
 cd "$tree/$module"
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
-  echo "::error::gofmt -l lists files of $module that are not gofmt-formatted; run gofmt -w on them:"
+  { printf '%s' "gofmt -l lists files of $module that are not gofmt-formatted; run gofmt -w on them:" | ci_log_command error || exit "$?"; }
   echo "$unformatted"
   exit 1
 fi

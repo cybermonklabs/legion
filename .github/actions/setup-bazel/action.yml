@@ -169,6 +169,7 @@ runs:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -190,7 +191,7 @@ runs:
             bazel_machine=arm64
             ;;
           *)
-            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazelisk or bazel row for a $machine runner" >&2
+            { printf '%s' "setup-bazel: .github/ci-tools.yaml holds no bazelisk or bazel row for a $machine runner" | ci_log_command error || exit "$?"; }
             exit 1
             ;;
         esac
@@ -201,7 +202,7 @@ runs:
         version=$(ci_tools_field "$bazel_row" version)
         pinned=$(tr -d '[:space:]' < "$GITHUB_WORKSPACE/.bazelversion")
         if [ "$pinned" != "$version" ]; then
-          echo "::error::setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" >&2
+          { printf '%s' "setup-bazel: .bazelversion pins $pinned and the $bazel_row row of .github/ci-tools.yaml is $version; move the two together" | ci_log_command error || exit "$?"; }
           exit 1
         fi
         bin="$RUNNER_TEMP/bazel-bin"
@@ -252,11 +253,12 @@ runs:
       env:
         TEST_DOCKER: ${{ inputs.test-docker }}
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
         if ! unshare --user --map-root-user true; then
-          echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
+          { printf '%s' 'setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing' | ci_log_command error || exit "$?"; }
           exit 1
         fi
         bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"
@@ -322,6 +324,7 @@ runs:
         LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
         LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -330,7 +333,7 @@ runs:
           x86_64) bazel_remote_row=bazel-remote ;;
           aarch64 | arm64) bazel_remote_row=bazel-remote-aarch64 ;;
           *)
-            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazel-remote row for a $machine runner" >&2
+            { printf '%s' "setup-bazel: .github/ci-tools.yaml holds no bazel-remote row for a $machine runner" | ci_log_command error || exit "$?"; }
             exit 1
             ;;
         esac

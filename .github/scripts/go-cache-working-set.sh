@@ -51,6 +51,7 @@
 #          restore held entries and the build marked none of them, it warns: a Go that no longer
 #          marks what it reads would empty the entry on every fill, and every job that restores it
 #          would build from nothing every other push.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 usage() {
@@ -149,9 +150,9 @@ end)
     "$(wc -l <"$state/new") of them new ($(mb "$new_bytes") MB); deleted $(wc -l <"$state/unused") entries ($(mb "$unused_bytes") MB) it did not use"
   reused=$(LC_ALL=C comm -12 "$state/kept" "$state/before" | wc -l)
   if [[ -s $state/before && $reused -eq 0 ]]; then
-    echo "::warning::go-cache-working-set: the build marked none of the $(wc -l <"$state/before") entries the restore" \
-      "held, so the saved entry holds only what it compiled. A restore of another Go version does this; so would a Go" \
-      "that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed), which go-cache-working-set.test.sh checks."
+    { printf '%s' "go-cache-working-set: the build marked none of the $(wc -l <"$state/before") entries the restore" \
+      ' held, so the saved entry holds only what it compiled. A restore of another Go version does this; so would a Go' \
+      " that no longer marks the cache entries it reads (cmd/go/internal/cache's markUsed), which go-cache-working-set.test.sh checks." | ci_log_command warning || exit "$?"; }
   fi
   zips
   ;;

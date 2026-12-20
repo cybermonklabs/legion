@@ -74,6 +74,7 @@
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an ancestor of
 # the checked commit and exits 2 otherwise.
 # A test leg of ci.yaml runs edited-migrations-base.test.sh.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -97,7 +98,7 @@ export GIT_NO_LAZY_FETCH=1
 
 shallow=$(git rev-parse --is-shallow-repository)
 if [ "$shallow" != false ]; then
-  echo "::error::this repository is shallow (git rev-parse --is-shallow-repository printed '$shallow'), so its history ends at a cut and the base of $sha cannot be read from it: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's and main's whole history" >&2
+  { printf '%s' "this repository is shallow (git rev-parse --is-shallow-repository printed '$shallow'), so its history ends at a cut and the base of $sha cannot be read from it: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's and main's whole history" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 
@@ -112,7 +113,7 @@ is_ancestor() {
     status=$?
   fi
   [ "$status" -eq 1 ] && return 1
-  echo "::error::git could not read whether $3 $1 is an ancestor of $2 (git merge-base --is-ancestor exited $status); git's message is above" >&2
+  { printf '%s' "git could not read whether $3 $1 is an ancestor of $2 (git merge-base --is-ancestor exited $status); git's message is above" | ci_log_command error || exit "$?"; }
   exit 2
 }
 
@@ -122,7 +123,7 @@ if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/
 fi
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] && [ "$staging_push" = false ]; then
   if ! base=$(git rev-parse --verify --quiet 'HEAD^1^{commit}'); then
-    echo "::error::HEAD $sha, the commit this $event run checked out, has no first parent this repository holds, so it has no base" >&2
+    { printf '%s' "HEAD $sha, the commit this $event run checked out, has no first parent this repository holds, so it has no base" | ci_log_command error || exit "$?"; }
     exit 2
   fi
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
@@ -148,12 +149,12 @@ else
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ] &&
   ! git rev-parse --verify --quiet --end-of-options "$MIGRATION_BASE^{commit}" > /dev/null; then
-  echo "::error::migration-base $MIGRATION_BASE names no commit this repository holds, so $run cannot check from it" >&2
+  { printf '%s' "migration-base $MIGRATION_BASE names no commit this repository holds, so $run cannot check from it" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   if [ "${1:-}" = --require-ancestor ] && ! is_ancestor "$MIGRATION_BASE" "$sha" migration-base; then
-    echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
+    { printf '%s' "migration-base $MIGRATION_BASE is not an ancestor of $sha" | ci_log_command error || exit "$?"; }
     exit 2
   fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
@@ -161,14 +162,14 @@ if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   exit 0
 fi
 if [ "$event" = workflow_dispatch ] && [ "$ref" = refs/heads/main ]; then
-  echo "::error::this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml passes the commit main pointed at before the push" >&2
+  { printf '%s' 'this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml passes the commit main pointed at before the push' | ci_log_command error || exit "$?"; }
   exit 2
 fi
 
 main=refs/remotes/origin/main
 # The ref's value alone: whether its commit can be read is git merge-base's to answer, below.
 if ! main_sha=$(git rev-parse --verify --quiet "$main"); then
-  echo "::error::$main names no commit this repository holds, so $run has no main to find its base on: .github/scripts/fetch-main-history.sh fetches it" >&2
+  { printf '%s' "$main names no commit this repository holds, so $run has no main to find its base on: .github/scripts/fetch-main-history.sh fetches it" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 # git merge-base exits 1 when the two whole histories share no commit; any other code is a fault
@@ -180,11 +181,11 @@ else
   found=$?
 fi
 if [ "$found" -gt 1 ]; then
-  echo "::error::git merge-base HEAD $main_sha exited $found, not 0 (a base) or 1 (no base), so $run could not tell its base; git's message is above" >&2
+  { printf '%s' "git merge-base HEAD $main_sha exited $found, not 0 (a base) or 1 (no base), so $run could not tell its base; git's message is above" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 if [ "$found" -eq 1 ]; then
-  echo "::error::HEAD $sha and main $main_sha share no commit, so $run has no base to compare its migrations with$remedy" >&2
+  { printf '%s' "HEAD $sha and main $main_sha share no commit, so $run has no base to compare its migrations with$remedy" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2

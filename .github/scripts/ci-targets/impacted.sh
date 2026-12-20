@@ -21,6 +21,7 @@
 # BAZEL names the Bazel command (default: the bazel on PATH); BAZEL_DIFF the bazel-diff command
 # (default: bazel-diff, which setup-bazel installs with `bazel-diff: true`). The out file holds one
 # label per line.
+. "$(dirname "${BASH_SOURCE[0]}")/../ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -36,7 +37,7 @@ tool=${BAZEL_DIFF:-bazel-diff}
 . "$(dirname "${BASH_SOURCE[0]}")/../ci-log-guard.sh"
 
 git cat-file -e "$base^{commit}" 2>/dev/null || {
-  echo "::error::impacted.sh: the base $base is not a commit the checkout holds; the targets job's step \"Fetch HEAD's and main's history, without their files\" (.github/scripts/fetch-main-history.sh) fetches the history it is in" >&2
+  { printf '%s' "impacted.sh: the base $base is not a commit the checkout holds; the targets job's step \"Fetch HEAD's and main's history, without their files\" (.github/scripts/fetch-main-history.sh) fetches the history it is in" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

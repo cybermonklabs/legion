@@ -15,6 +15,7 @@
 # Run from the repository root: .github/scripts/tool-fallback-package-blobs.sh
 # CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check the package
 # holds the blob of every mirrored row".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -33,6 +34,6 @@ for row in $rows; do
   [ "$status" = 200 ] || cold="$cold $row"
 done
 if [ -n "$cold" ]; then
-  echo "::error::the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job of .github/workflows/image-publish.yaml fills it with .github/scripts/mirror-ci-tools.sh on each push to main, where a cold row stays green on purpose" >&2
+  { printf '%s' "the package answered no 200 for the blob of$cold (each answer is above), so this job would record a pass for a second source that is not there; the ci-images job of .github/workflows/image-publish.yaml fills it with .github/scripts/mirror-ci-tools.sh on each push to main, where a cold row stays green on purpose" | ci_log_command error || exit "$?"; }
   exit 1
 fi

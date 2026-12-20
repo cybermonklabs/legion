@@ -11,6 +11,7 @@
 #   architecture-notes.sh <architecture-check binary>
 # Exits with check.sh's status (0 a valid set, 1 a refused set, 2 not judged), or 1 when the count
 # it hands on is not a positive whole number.
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 binary=$(readlink -f "${1:?usage: architecture-notes.sh <architecture-check binary>}")
@@ -24,7 +25,7 @@ GITHUB_ACTION_PATH="$PWD/.github/actions/architecture-check" RUNNER_TEMP="$work"
 # The step output the action hands on is the last count= line its step wrote.
 count=$(sed -n 's/^count=//p' "$work/output" | tail -n 1)
 if ! [[ $count =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::the architecture-check action's count output is '$count', not a positive whole number"
+  { printf '%s' "the architecture-check action's count output is '$count', not a positive whole number" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 echo "The architecture-check action judged $count notes."

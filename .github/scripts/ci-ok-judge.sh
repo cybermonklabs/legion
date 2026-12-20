@@ -23,6 +23,7 @@
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
 # GITHUB_REF.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
@@ -33,7 +34,7 @@ summary() {
 }
 case ${DECISION:-} in
   '' | test) ;;
-  tested-before) echo "::notice::ci-ok judges this run's jobs: $(ci_log_first_line <<< "${WHY:-}")" ;;
+  tested-before) { printf '%s' "ci-ok judges this run's jobs: $(ci_log_first_line <<< "${WHY:-}")" | ci_log_command notice || exit "$?"; } ;;
   *)
     if [ "${CHECK:-ci-ok}" = ci-ok ]; then
       case $DECISION in
@@ -43,11 +44,11 @@ case ${DECISION:-} in
       esac
       # The title leads the message too: GitHub keeps a check run's output.title empty here and
       # shows the title only as an annotation's, while the job log carries the message alone.
-      echo "::error title=$title::$title. ci-ok fails, gate decision $DECISION: $(ci_log_first_line <<< "${WHY:-the gate gave no reason}")"
+      { printf '%s' "$title. ci-ok fails, gate decision $DECISION: $(ci_log_first_line <<< "${WHY:-the gate gave no reason}")" | ci_log_command error "title=$title" || exit "$?"; }
       summary "$title"
       exit 1
     fi
-    echo "::notice title=$CHECK::$(ci_log_first_line <<< "${WHY:-}")"
+    { printf '%s' "$(ci_log_first_line <<< "${WHY:-}")" | ci_log_command notice "title=$CHECK" || exit "$?"; }
     summary "$CHECK"
     exit 0
     ;;
@@ -62,15 +63,15 @@ failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_
   | select((.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | not)
   | .key' <<< "$NEEDS")
 if [ -n "$failed" ]; then
-  echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
+  { printf '%s' "ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
 [ "$staging" = false ] || [ "$scan" = success ] || {
-  echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging push requires its public scan"
+  { printf '%s' "ci-ok fails: private-names ended $scan; a merge-bot staging push requires its public scan" | ci_log_command error || exit "$?"; }
   exit 1
 }
 admits=$(jq -r --argjson admitted "$admitted" 'to_entries[] | select(.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | .key' <<< "$NEEDS")
 if [ -n "$admits" ]; then
-  echo "::warning::ci-ok passes with $(echo "$admits" | paste -sd, -) failed: the group's change reaches none of their failed targets (the untouched step's summary names each); the run still counts as failed"
+  { printf '%s' "ci-ok passes with $(echo "$admits" | paste -sd, -) failed: the group's change reaches none of their failed targets (the untouched step's summary names each); the run still counts as failed" | ci_log_command warning || exit "$?"; }
 fi

@@ -31,11 +31,12 @@
 #
 # Run from anywhere:
 #   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
 fail() {
-  echo "::error::go-release-notices.sh: $1" >&2
+  { printf '%s' "go-release-notices.sh: $1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -81,9 +82,9 @@ missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$have") 
 unlisted=$(LC_ALL=C comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$have") | sed '/^$/d')
 if [ -n "$missing$unlisted" ]; then
   {
-    echo "::error::go-release-notices.sh: the release binaries the target lists name and the ones built differ;" \
-      "each needs its entry in .github/scripts/families/release.bzl (_LEGION_RELEASE_TARGETS," \
-      "_AGENT_SECRETS_CLIENT_TARGETS, _ENVOY_INFRA_TARGETS and _RELEASE_BINARIES)"
+    { printf '%s' 'go-release-notices.sh: the release binaries the target lists name and the ones built differ;' \
+      ' each needs its entry in .github/scripts/families/release.bzl (_LEGION_RELEASE_TARGETS,' \
+      ' _AGENT_SECRETS_CLIENT_TARGETS, _ENVOY_INFRA_TARGETS and _RELEASE_BINARIES)' | ci_log_command error || exit "$?"; }
     if [ -n "$missing" ]; then
       echo "listed, not built:"
       sed 's/^/  /' <<<"$missing"
@@ -115,9 +116,9 @@ for target in "${legion[@]}"; do
     -buildvcs=false -ldflags "$LEGION_RELEASE_LDFLAGS" -o /dev/null ./cmd/legion)
   if [ "$runs" != "$built_as" ]; then
     {
-      echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
-        "legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
-        "release targets in .github/scripts/families/release.bzl to build what the release builds"
+      { printf '%s' "go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
+        " legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
+        ' release targets in .github/scripts/families/release.bzl to build what the release builds' | ci_log_command error || exit "$?"; }
       echo "release-build-legion.sh link $target runs, one word a line:"
       sed 's/^/  /' <<<"$runs"
       echo "legion_${target/\//_} is built as:"

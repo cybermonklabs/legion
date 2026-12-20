@@ -16,6 +16,7 @@
 # Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
 # CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check all nine
 # installs with nowhere to go failed, and failed in their own time".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 echo "a merge base from before this change reads none of the CI_TOOLS_* seams, so each of these installs has the one source it always had: the release asset this fault holds for crane, changie, jj, bun, elan and uv, and get.pulumi.com, which this job does not fault, behind the dead proxy the pulumi step carries for that reason"
@@ -26,7 +27,7 @@ for pair in "crane:$CRANE" "changie:$CHANGIE" "gotestsum:$GOTESTSUM" "jj:$JJ" "b
   [ "${pair#*:}" = failure ] || wrong="$wrong ${pair%%:*}"
 done
 if [ -n "$wrong" ]; then
-  echo "::error::the install with nowhere to go for$wrong served bytes with its primary behind the fault or behind a dead proxy and its second source pointed at a dead port, so it read something this job did not serve — a cache, a tool the runner image carries, or a request that went around the proxy — and the passes below would then say nothing about the second source" >&2
+  { printf '%s' "the install with nowhere to go for$wrong served bytes with its primary behind the fault or behind a dead proxy and its second source pointed at a dead port, so it read something this job did not serve — a cache, a tool the runner image carries, or a request that went around the proxy — and the passes below would then say nothing about the second source" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 # Each install's own window: from its own mark to the mark of the install after it,
@@ -52,7 +53,7 @@ fi
 bound=$(.github/scripts/ci-tools-proof.sh install-bound)
 case "$bound" in
   '' | *[!0-9]*)
-    echo "::error::.github/scripts/ci-tools-proof.sh install-bound answered '${bound:-nothing}', which is no whole number of seconds, so this step has no bound to hold these nine installs to; the bound is INSTALL_BOUND in that script, written there once and read here, and this step holds no number of its own to fall back on" >&2
+    { printf '%s' ".github/scripts/ci-tools-proof.sh install-bound answered '${bound:-nothing}', which is no whole number of seconds, so this step has no bound to hold these nine installs to; the bound is INSTALL_BOUND in that script, written there once and read here, and this step holds no number of its own to fall back on" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -66,7 +67,7 @@ for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "gotestsum:$GOTESTSUM_AT" "j
   esac
 done
 if [ -n "$unreadable" ]; then
-  echo "::error::the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install the runner ended at its own timeout-minutes from an install that failed for the reason this control names; the mark is one echo into \$GITHUB_OUTPUT by the step before that install, so read this job's step record for it" >&2
+  { printf '%s' "the mark of the install with nowhere to go for$unreadable holds no whole number of seconds, so this step cannot tell how long that install took, and that reading is the one thing that tells an install the runner ended at its own timeout-minutes from an install that failed for the reason this control names; the mark is one echo into \$GITHUB_OUTPUT by the step before that install, so read this job's step record for it" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "gotestsum:$GOTESTSUM_AT" "jj:$JJ_AT" "bun:$BUN_AT" "elan:$ELAN_AT" "uv:$UV_AT" "pulumi-docker:$PULUMI_DOCKER_AT" "pulumi-cli:$PULUMI_CLI_AT" "this check:$(date +%s)"; do
@@ -78,6 +79,6 @@ for pair in "crane:$CRANE_AT" "changie:$CHANGIE_AT" "gotestsum:$GOTESTSUM_AT" "j
   previous=$pair
 done
 if [ -n "$slow" ]; then
-  echo "::error::the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so the runner ended that step at its own timeout-minutes rather than the step failing for the reason this control names: a step the runner ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the step record of this job (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and its log for 'The action has timed out.'" >&2
+  { printf '%s' "the install with nowhere to go for$slow took ${bound} seconds or more, which no timed install does, so the runner ended that step at its own timeout-minutes rather than the step failing for the reason this control names: a step the runner ends leaves outcome=failure behind it, which the test above accepts, so the wall time is the only reading that tells the two apart; read the step record of this job (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and its log for 'The action has timed out.'" | ci_log_command error || exit "$?"; }
   exit 1
 fi

@@ -14,6 +14,7 @@
 # (.github/scripts/leg-evidence.sh).
 #
 # Usage: tests/pack-check.sh [destination]
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}
@@ -31,7 +32,7 @@ claude=("$destination"/sjawhar-claude-envoy-*.tgz)
   { echo "pack-check.sh: $destination holds no one sjawhar-claude-envoy tarball after the pack" >&2; exit 1; }
 tar -xzOf "${claude[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
-  { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
+  { { printf '%s' "the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract" | ci_log_command error || exit "$?"; }; exit 1; }
 
 # Extract the packed bytes at their repository paths so the vendored client's path exception
 # applies. The community plugins' skills are third-party text; all generated manifests and

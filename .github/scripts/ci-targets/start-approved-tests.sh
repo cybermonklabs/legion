@@ -24,6 +24,7 @@
 # cancelled run may take to end (default: until WAIT_MINUTES ends; a measured cancel took 10m40s).
 #
 # Usage: start-approved-tests.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -35,7 +36,7 @@ source "$script_dir/../ci-log-guard.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_EVENT_PATH GITHUB_RUN_ID RUNNER_TEMP; do
   [ -n "${!input:-}" ] || {
-    echo "::error::start-approved-tests.sh needs $input in its environment" >&2
+    { printf '%s' "start-approved-tests.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
     exit 1
   }
 done
@@ -52,7 +53,7 @@ post() {
   if [ "$1" = cancel ] && grep -q 'HTTP 409' "$err"; then
     return 0
   fi
-  echo "::error::start-approved-tests.sh: run $2 was not sent $1 ($(ci_log_first_line "$err")): $3; re-run this job" >&2
+  { printf '%s' "start-approved-tests.sh: run $2 was not sent $1 ($(ci_log_first_line "$err")): $3; re-run this job" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -65,7 +66,7 @@ ended() {
     status=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .status) || status=unread
     [ "$status" = completed ] && return 0
     if [ "$(date +%s)" -ge "$until" ]; then
-      echo "::error::start-approved-tests.sh: run $1 did not end after its cancel (status $(ci_log_first_line <<<"$status")); re-run this job" >&2
+      { printf '%s' "start-approved-tests.sh: run $1 did not end after its cancel (status $(ci_log_first_line <<<"$status")); re-run this job" | ci_log_command error || exit "$?"; }
       exit 1
     fi
     sleep 10
@@ -84,7 +85,7 @@ while :; do
       exit 0
       ;;
     fail)
-      echo "::error::start-approved-tests.sh: $(ci_log_first_line <<<"$why"); re-run this job" >&2
+      { printf '%s' "start-approved-tests.sh: $(ci_log_first_line <<<"$why"); re-run this job" | ci_log_command error || exit "$?"; }
       exit 1
       ;;
     cancel-rerun | rerun)
@@ -99,14 +100,14 @@ while :; do
       ;;
     wait)
       if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "::error::start-approved-tests.sh: still waiting after ${WAIT_MINUTES:-60} minutes: $why; re-run this job" >&2
+        { printf '%s' "start-approved-tests.sh: still waiting after ${WAIT_MINUTES:-60} minutes: $why; re-run this job" | ci_log_command error || exit "$?"; }
         exit 1
       fi
       echo "start-approved-tests.sh: waiting: $why"
       sleep "${WAIT_SECONDS:-60}"
       ;;
     *)
-      echo "::error::start-approved-tests.sh: gate.py approved answered $(ci_log_first_line <<<"$answer")" >&2
+      { printf '%s' "start-approved-tests.sh: gate.py approved answered $(ci_log_first_line <<<"$answer")" | ci_log_command error || exit "$?"; }
       exit 1
       ;;
   esac

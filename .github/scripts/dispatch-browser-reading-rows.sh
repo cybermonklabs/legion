@@ -43,16 +43,17 @@
 # Run from the repository root, with those five set:
 #   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh success success dispatch-browser
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 usage() {
-  echo "::error::dispatch-browser-reading-rows.sh takes the blob download's conclusion, the" \
-    "blob selection's conclusion and the id of the job that calls dispatch-browser.yaml, with" \
-    "the run's token in GH_TOKEN: GH_TOKEN=<token>" \
-    ".github/scripts/dispatch-browser-reading-rows.sh <download conclusion>" \
-    "<selection conclusion> <job>. It was given: $*" >&2
+  { printf '%s' "dispatch-browser-reading-rows.sh takes the blob download's conclusion, the" \
+    " blob selection's conclusion and the id of the job that calls dispatch-browser.yaml, with" \
+    " the run's token in GH_TOKEN: GH_TOKEN=<token>" \
+    ' .github/scripts/dispatch-browser-reading-rows.sh <download conclusion>' \
+    " <selection conclusion> <job>. It was given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -152,8 +153,8 @@ how_ended() {
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard, alone or layout leg, so there is nothing to" \
-    "hold the merged report against" >&2
+  { printf '%s' "this run's jobs hold no shard, alone or layout leg, so there is nothing to" \
+    ' hold the merged report against' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 # Each shard leg's manifest names the groups the leg ran: dispatch-browser-shard-outputs.sh writes
@@ -173,7 +174,7 @@ shard_leg='^shard-[1-9][0-9]*$'
 identity_pattern='^(full|pull-request)-shard-[1-9][0-9]*$'
 manifest_fault() {
   [ "$input" = read ] || return 0
-  echo "::error::$1" >&2
+  { printf '%s' "$1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 declare -A named_by=()
@@ -320,7 +321,7 @@ fi
   echo
   echo "$summary_line"
 } >> "$GITHUB_STEP_SUMMARY"
-echo "::notice title=dispatch-browser rows::$(ci_log_first_line <<<"$notice")" >&2
+{ printf '%s' "$(ci_log_first_line <<<"$notice")" | ci_log_command notice 'title=dispatch-browser rows' || exit "$?"; }
 case "$input" in
   refused)
     # Where the download was refused, this step runs anyway - its `if:` is `always()` -
@@ -334,10 +335,10 @@ case "$input" in
     # claimed of them: a leg that died before its upload - shards 3 and 4 of run
     # 42328655988, on a `bun install` failure - wrote no blob at all, so this line says
     # the download failed rather than that each leg's blob is waiting on the run.
-    echo "::error::the download of the legs' blob reports failed, so this job read no blob" \
-      "report of: $(ci_log_first_line <<<"$missing"), and made no merged report; the step \"Download every leg's blob" \
-      "report\" carries that download's own error line. This error is a failed read of the" \
-      "run's artifacts, not a failed browser row." >&2
+    { printf '%s' "the download of the legs' blob reports failed, so this job read no blob" \
+      " report of: $(ci_log_first_line <<<"$missing"), and made no merged report; the step \"Download every leg's blob" \
+      " report\" carries that download's own error line. This error is a failed read of the" \
+      " run's artifacts, not a failed browser row." | ci_log_command error || exit "$?"; }
     exit 1
     ;;
   download | selection)
@@ -355,9 +356,9 @@ case "$input" in
     if [ -n "$unread_legs" ]; then
       said="$said It read no row count of: $unread_legs."
     fi
-    echo "::error::the step \"$step\" $ended, so this job made no merged report: the step" \
-      "\"Merge the legs' blob reports into one report\" runs only after the selection" \
-      "succeeds.$(ci_log_first_line <<<"$said") This job's log shows what stopped that step." >&2
+    { printf '%s' "the step \"$step\" $ended, so this job made no merged report: the step" \
+      " \"Merge the legs' blob reports into one report\" runs only after the selection" \
+      " succeeds.$(ci_log_first_line <<<"$said") This job's log shows what stopped that step." | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -371,7 +372,7 @@ if [ -n "$missing" ]; then
   else
     said="this job has no merged report"
   fi
-  echo "::error::no blob report arrived from: $(ci_log_first_line <<<"$missing"); $said" >&2
+  { printf '%s' "no blob report arrived from: $(ci_log_first_line <<<"$missing"); $said" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 # The groups' row lists, held against each other: every row of a selection must have run in
@@ -390,7 +391,7 @@ for group in "${groups[@]}"; do
     if [ ! -f "$counts/$group.$list.jsonl" ] ||
       { [ ! -s "$counts/$group.$list.jsonl" ] &&
         [ "$(cat "$counts/$group.txt" 2>/dev/null || true)" != 0 ]; }; then
-      echo "::error::$group wrote no nonempty $list row list, so what it ran cannot be read" >&2
+      { printf '%s' "$group wrote no nonempty $list row list, so what it ran cannot be read" | ci_log_command error || exit "$?"; }
       lists=1
     fi
   done
@@ -406,10 +407,10 @@ if [ -n "$unread_legs" ]; then
   else
     comparison="this reading cannot compare the legs' row counts."
   fi
-  echo "::error::every leg's blob report is present, but this job read no row count of:" \
-    "$(ci_log_first_line <<<"$unread_legs"), so $comparison" \
-    "A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
-    "the log of each leg named here shows whether it printed one." >&2
+  { printf '%s' "every leg's blob report is present, but this job read no row count of:" \
+    " $(ci_log_first_line <<<"$unread_legs"), so $comparison" \
+    " A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
+    ' the log of each leg named here shows whether it printed one.' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 # Every owed blob arrived.
@@ -423,15 +424,15 @@ case "$report_state" in
     exit 0
     ;;
   unsummed)
-    echo "::error::jq could not sum the stats of the merged report $report (jq's own message is" \
-      "above), so this reading cannot hold its rows against the legs' counts" >&2
+    { printf '%s' "jq could not sum the stats of the merged report $report (jq's own message is" \
+      " above), so this reading cannot hold its rows against the legs' counts" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
   # A test on a sum that is not a whole number would fail inside an `if` below, where `set -e`
   # does not reach, and let the step pass having compared nothing.
   not_whole)
-    echo "::error::the merged report's stats sum to '$(ci_log_first_line <<<"$merged")', not a whole number of rows," \
-      "so this reading cannot hold it against the legs' counts" >&2
+    { printf '%s' "the merged report's stats sum to '$(ci_log_first_line <<<"$merged")', not a whole number of rows," \
+      " so this reading cannot hold it against the legs' counts" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -442,15 +443,15 @@ esac
 # green. A merged total over the legs' is rows no leg's log counted, and the message says that
 # and no more.
 if [ "$merged" -lt "$printed_total" ]; then
-  echo "::error::the merged report holds $merged rows and the legs printed" \
-    "$printed_total, with every leg's blob report present:" \
-    "the merge dropped rows the legs ran" >&2
+  { printf '%s' "the merged report holds $merged rows and the legs printed" \
+    " $printed_total, with every leg's blob report present:" \
+    ' the merge dropped rows the legs ran' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if [ "$merged" -gt "$printed_total" ]; then
-  echo "::error::the merged report holds $merged rows and the legs printed" \
-    "$printed_total, with every leg's blob report present: the merged report holds rows" \
-    "that no leg's log counted" >&2
+  { printf '%s' "the merged report holds $merged rows and the legs printed" \
+    " $printed_total, with every leg's blob report present: the merged report holds rows" \
+    " that no leg's log counted" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 [ "$lists" -eq 0 ] || exit 1

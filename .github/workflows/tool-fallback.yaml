@@ -381,13 +381,14 @@ jobs:
 
       - name: Change the last byte of the installed Bun
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           .github/scripts/ci-tools-proof.sh flip-last-byte "$HOME/.bun/bin/bun"
           revision=$("$HOME/.bun/bin/bun" --revision)
           pinned=$(tr -d '[:space:]' < .bun-version)
           echo "the changed binary answers --revision $revision, and .bun-version pins $pinned"
           if [ "${revision%%+*}" != "$pinned" ]; then
-            echo "::error::the changed Bun no longer answers the pinned version, so setup-bun would take its npm branch and this case would read something else" >&2
+            { printf '%s' 'the changed Bun no longer answers the pinned version, so setup-bun would take its npm branch and this case would read something else' | ci_log_command error || exit "$?"; }
             exit 1
           fi
 
@@ -726,6 +727,7 @@ jobs:
       # to its row once more where the job's PATH finds it.
       - name: Read what the release assets served of the other arm64 rows
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
@@ -738,7 +740,7 @@ jobs:
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
+            { printf '%s' "these arm64 installs answer something other than the row they were held to:$wrong" | ci_log_command error || exit "$?"; }
             exit 1
           fi
 
@@ -788,10 +790,11 @@ jobs:
 
       - name: Read the crane the copy served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers crane-aarch64 "$(crane version)" ||
-            { echo "::error::the crane the copy served does not answer the crane-aarch64 row's version" >&2; exit 1; }
+            { { printf '%s' "the crane the copy served does not answer the crane-aarch64 row's version" | ci_log_command error || exit "$?"; }; exit 1; }
           "$proof" refusals github.com
 
       - name: Mark the fault's log before the faulted changie install
@@ -802,10 +805,11 @@ jobs:
 
       - name: Read the changie the copy served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers changie-aarch64 "$(changie --version)" ||
-            { echo "::error::the changie the copy served does not answer the changie-aarch64 row's version" >&2; exit 1; }
+            { { printf '%s' "the changie the copy served does not answer the changie-aarch64 row's version" | ci_log_command error || exit "$?"; }; exit 1; }
           "$proof" refusals github.com
 
       - name: Mark the fault's log before the faulted gotestsum install
@@ -816,10 +820,11 @@ jobs:
 
       - name: Read the gotestsum the copy served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers gotestsum-aarch64 "$(gotestsum --version)" ||
-            { echo "::error::the gotestsum the copy served does not answer the gotestsum-aarch64 row's version" >&2; exit 1; }
+            { { printf '%s' "the gotestsum the copy served does not answer the gotestsum-aarch64 row's version" | ci_log_command error || exit "$?"; }; exit 1; }
           "$proof" refusals github.com
 
       - name: Mark the fault's log before the faulted jj install
@@ -832,6 +837,7 @@ jobs:
 
       - name: Read the jj the copy served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
@@ -840,7 +846,7 @@ jobs:
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::the jj the copy served answers something other than the jj-aarch64 row it was held to:$wrong" >&2
+            { printf '%s' "the jj the copy served answers something other than the jj-aarch64 row it was held to:$wrong" | ci_log_command error || exit "$?"; }
             exit 1
           fi
           "$proof" refusals github.com
@@ -857,10 +863,11 @@ jobs:
 
       - name: Read the elan the copy served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           proof=.github/scripts/ci-tools-proof.sh
           "$proof" version-answers elan-aarch64 "$(elan --version)" ||
-            { echo "::error::the elan the copy served does not answer the elan-aarch64 row's version" >&2; exit 1; }
+            { { printf '%s' "the elan the copy served does not answer the elan-aarch64 row's version" | ci_log_command error || exit "$?"; }; exit 1; }
           "$proof" refusals github.com
 
       # `always()`, because the reading a reader wants most is the one from a job that failed.
@@ -908,6 +915,7 @@ jobs:
           restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the release assets served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
@@ -919,7 +927,7 @@ jobs:
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
           "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
+            { printf '%s' "these arm64 installs answer something other than the row they were held to:$wrong" | ci_log_command error || exit "$?"; }
             exit 1
           fi
 
@@ -945,6 +953,7 @@ jobs:
           restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the copies served
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
@@ -954,7 +963,7 @@ jobs:
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
           "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
-            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            { printf '%s' "these faulted installs answer something other than the row they were held to:$wrong" | ci_log_command error || exit "$?"; }
             exit 1
           fi
           "$proof" refusals github.com

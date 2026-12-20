@@ -41,13 +41,14 @@
 # Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
 #   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
 # Its tests are in worker-image-keep-tag.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do
   if [ -z "${!input:-}" ]; then
-    echo "::error::worker-image-keep-tag.sh needs $input, which is empty" >&2
+    { printf '%s' "worker-image-keep-tag.sh needs $input, which is empty" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done
@@ -73,11 +74,11 @@ if ! digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "
     exit 0
   fi
   ci_log_guard cat "$error_file"
-  echo "::error::buildx cannot read $TAG (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing" >&2
+  { printf '%s' "buildx cannot read $TAG (its words are above), so this run cannot tell whether the registry holds that tag; it builds and pushes nothing" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  echo "::error::buildx answered '$(ci_log_first_line <<<"$digest")' as the digest of $TAG, which is not sha256:<64 hex>" >&2
+  { printf '%s' "buildx answered '$(ci_log_first_line <<<"$digest")' as the digest of $TAG, which is not sha256:<64 hex>" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 ref="$IMAGE@$digest"
@@ -86,7 +87,7 @@ ref="$IMAGE@$digest"
 # this run's build, even where no attestation of it exists yet.
 keep() {
   printf 'digest=%s\nkept=true\n' "$digest" >> "$GITHUB_OUTPUT"
-  echo "::notice title=Worker image tag kept::$TAG already names $ref$1: this run keeps that image, and builds and pushes nothing" >&2
+  { printf '%s' "$TAG already names $ref$1: this run keeps that image, and builds and pushes nothing" | ci_log_command notice 'title=Worker image tag kept' || exit "$?"; }
   exit 0
 }
 if [ -z "$RELEASE_VERSION" ]; then
@@ -111,7 +112,7 @@ case "$read_status|$status" in
   *"|HTTP/"*" 404 "*) rebuild "which has no provenance attestation in $GITHUB_REPOSITORY" ;;
   *)
     ci_log_guard cat "$error_file"
-    echo "::error::GitHub answered the read of the attestations of $ref with '$(ci_log_first_line <<<"$status")' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" >&2
+    { printf '%s' "GitHub answered the read of the attestations of $ref with '$(ci_log_first_line <<<"$status")' (gh's words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
@@ -139,18 +140,18 @@ if ! gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" --source-dig
   if [[ $(tail -n 1 "$error_file") =~ $not_attested ]]; then
     rebuild "which no run of worker-image.yaml on main attested as built from $BUILT_SHA (gh's words are above)"
   fi
-  echo "::error::gh cannot verify the attestations of $ref (its words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" >&2
+  { printf '%s' "gh cannot verify the attestations of $ref (its words are above), so this run cannot tell whether a run on main attested it; it builds and pushes nothing" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 ci_log_guard cat "$answer_file"
 
 if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$ref" 2>"$error_file"); then
   ci_log_guard cat "$error_file"
-  echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)" >&2
+  { printf '%s' "buildx cannot read the labels of $ref, which $TAG names (its words are above)" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
-  echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(ci_log_first_line "$error_file")" >&2
+  { printf '%s' "buildx answered the labels of $ref, which $TAG names, with no JSON object: $(ci_log_first_line "$error_file")" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if [ "$version" != "$RELEASE_VERSION" ]; then

@@ -70,6 +70,7 @@
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
 # pull request's events, under the check name private-names; without the list there, a
 # pull_request_target run, the script exits 2.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -85,7 +86,7 @@ trap 'rm -rf "$text" "$work"' EXIT
 
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then
-  echo "::error::the event payload carries no pull request" >&2
+  { printf '%s' 'the event payload carries no pull request' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 number=$(jq -er '.number' "$pull")
@@ -185,8 +186,8 @@ graphql() {
     '{query: $query, operationName: $operation, variables: $variables}' > "$work/request.json"
   if ! gh_wait_reset --stderr "$work/gh-error" gh api graphql --input "$work/request.json" \
     > "$answer"; then
-    echo "::error::GitHub's GraphQL API did not answer the $operation read of #$number" \
-      "($(ci_log_first_line "$work/gh-error")), so its text cannot be checked" >&2
+    { printf '%s' "GitHub's GraphQL API did not answer the $operation read of #$number" \
+      " ($(ci_log_first_line "$work/gh-error")), so its text cannot be checked" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 }
@@ -253,7 +254,7 @@ read_lists full commits comments reviews threads
 # before, says it is read again and waits for the next read.
 read_again() {
   if [ "$1" -eq 3 ]; then
-    echo "::error::GitHub's GraphQL API reports $2, so not every one can be checked" >&2
+    { printf '%s' "GitHub's GraphQL API reports $2, so not every one can be checked" | ci_log_command error || exit "$?"; }
     exit 1
   fi
   local seconds=$(($1 * ${GH_RETRY_SECONDS:-10}))
@@ -265,8 +266,8 @@ whole() {
   while :; do
     broken=$(jq -r --arg list "$list" '.[$list].broken // empty' "$reads")
     if [ -n "$broken" ]; then
-      echo "::error::GitHub's GraphQL API answered no page $broken of the $name, so they cannot" \
-        "all be checked" >&2
+      { printf '%s' "GitHub's GraphQL API answered no page $broken of the $name, so they cannot" \
+        ' all be checked' | ci_log_command error || exit "$?"; }
       exit 1
     fi
     listed=$(jq --arg list "$list" '.[$list].nodes | length' "$reads")
@@ -281,7 +282,7 @@ whole() {
 }
 
 if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title and head branch for #$number" >&2
+  { printf '%s' "GitHub's GraphQL API answered no title and head branch for #$number" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
@@ -290,7 +291,7 @@ jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
 if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read." >&2
+  { printf '%s' "PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read." | ci_log_command error || exit "$?"; }
   title_status=1
 fi
 # A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
@@ -298,14 +299,14 @@ fi
 # a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
 # push starts.
 if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
-  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it." >&2
+  { printf '%s' "PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it." | ci_log_command error || exit "$?"; }
   title_status=1
 fi
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
-  echo "::error::UNKNOWN: git could not read $1 ($(ci_log_first_line "$work/git-error")), so the pull" \
-    "request's commits cannot all be checked; it is refused, not passed" >&2
+  { printf '%s' "UNKNOWN: git could not read $1 ($(ci_log_first_line "$work/git-error")), so the pull" \
+    " request's commits cannot all be checked; it is refused, not passed" | ci_log_command error || exit "$?"; }
   exit 2
 }
 
@@ -314,8 +315,8 @@ git_unknown() {
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
-  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $(ci_log_first_line <<<"$base_ref") to $head," \
-    "so they cannot all be checked" >&2
+  { printf '%s' "GitHub's GraphQL API answered no page $broken of the commits from $(ci_log_first_line <<<"$base_ref") to $head," \
+    ' so they cannot all be checked' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
@@ -396,8 +397,8 @@ write_items() {
     "$nodes" > "$work/items"
   while IFS=$'\t' read -r id trust association body; do
     if ! [[ $id =~ ^[0-9]+$ ]]; then
-      echo "::error::GitHub's GraphQL API lists a $kind of #$number whose id is not a whole number," \
-        "so it cannot be reported" >&2
+      { printf '%s' "GitHub's GraphQL API lists a $kind of #$number whose id is not a whole number," \
+        ' so it cannot be reported' | ci_log_command error || exit "$?"; }
       exit 1
     fi
     if [ "$trust" = true ]; then
@@ -417,8 +418,8 @@ jq '.reviews.nodes' "$reads" > "$work/review-nodes"
 # REST list of a pull request's review comments gives them.
 if ! jq -e "$page_defs"' all(.threads.nodes[]; (.comments | is_page) and (.id | type) == "string" and .id != "")' \
   "$reads" > /dev/null; then
-  echo "::error::GitHub's GraphQL API answered a review thread of #$number with no page of its" \
-    "comments, so they cannot all be checked" >&2
+  { printf '%s' "GitHub's GraphQL API answered a review thread of #$number with no page of its" \
+    ' comments, so they cannot all be checked' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 long_defs='def long: .pageInfo.hasNextPage or (.nodes | length) != .totalCount;'
@@ -442,8 +443,8 @@ while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
         '{thread: $thread, after: (if $after == "" then null else $after end)}')
       graphql "$work/answer" ThreadComments "$variables"
       if ! jq -e "$page_defs"' .data.node.comments | is_page' "$work/answer" > /dev/null; then
-        echo "::error::GitHub's GraphQL API answered no page of the comments of review thread" \
-          "$thread of #$number past its first $listed, so they cannot all be checked" >&2
+        { printf '%s' "GitHub's GraphQL API answered no page of the comments of review thread" \
+          " $thread of #$number past its first $listed, so they cannot all be checked" | ci_log_command error || exit "$?"; }
         exit 1
       fi
       jq -c '.data.node.comments.nodes[]' "$work/answer" >> "$work/thread-nodes"

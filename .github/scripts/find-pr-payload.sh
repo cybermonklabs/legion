@@ -43,6 +43,7 @@
 #
 # Run from the checkout: .github/scripts/find-pr-payload.sh
 # Its tests are in find-pr-payload.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -58,7 +59,7 @@ fi
 
 head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
 if ! [[ $head_ref =~ ^(refs/heads/)?gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
-  echo "::error::merge_group.head_ref '$head_ref' names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)" >&2
+  { printf '%s' "merge_group.head_ref '$head_ref' names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 number=${BASH_REMATCH[2]}
@@ -88,7 +89,7 @@ while read -r -u 3 _ pull; do
       | select(.number == $number and (.baseRefOid | sha) and (.headRefOid | sha))
       | {pull_request: {number: $number, base: {sha: .baseRefOid}, head: {sha: .headRefOid}}, number: $number}' \
     "$answer" > "$payload"; then
-    echo "::error::GitHub's GraphQL API answered #$pull, a pull request the merge group of #$number lands, with another number or with no base and head sha of 40 hex digits" >&2
+    { printf '%s' "GitHub's GraphQL API answered #$pull, a pull request the merge group of #$number lands, with another number or with no base and head sha of 40 hex digits" | ci_log_command error || exit "$?"; }
     exit 1
   fi
   echo "$payload"

@@ -92,6 +92,7 @@
 # prevents its cleanup.
 # Before go work sync, go mod tidy -diff runs in each used module of the copy that holds a go.sum,
 # with GOWORK=off and the sync's build cache, for the same reason.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -110,7 +111,7 @@ copy_inputs() {
   jq -j '.Use[]? | .DiskPath + "\u0000"' "$scratch/work.json" > "$scratch/uses" || return
   while IFS= read -r -d '' dir; do
     if [[ "$dir" = /* || "/$dir/" = */../* ]]; then
-      printf '::error file=go.work::use path must stay inside the root workspace: %s\n' "$dir" >&2
+      { printf 'use path must stay inside the root workspace: %s' "$dir" | ci_log_command error file=go.work || exit "$?"; }
       return 1
     fi
     uses+=("${dir#./}")
@@ -329,12 +330,12 @@ if ((read_status == 3)); then
   cat -- "$scratch/image.err" >&2
   exit 1
 elif ((read_status != 0)); then
-  printf '::error file=%s::Could not read the worker image'"'"'s Dockerfile, so this check says nothing about the checksums its download needs:\n' "$dockerfile" >&2
+  { printf "Could not read the worker image's Dockerfile, so this check says nothing about the checksums its download needs:" | ci_log_command error "file=$dockerfile" || exit "$?"; }
   cat -- "$scratch/image.err" >&2
   exit 1
 fi
 if [[ ! -s "$scratch/image-drops" ]]; then
-  printf '::error file=%s::no `go work edit` in a RUN of this Dockerfile'"'"'s %s stage drops a module with -dropuse before its go mod download, so that download reads the root workspace, which the first download already checks, and the second download would only repeat it. If the stage drops no module now, take the second download out of .github/scripts/check-go-work-sum.sh.\n' "$dockerfile" "$image_stage" >&2
+  { printf "no \`go work edit\` in a RUN of this Dockerfile's %s stage drops a module with -dropuse before its go mod download, so that download reads the root workspace, which the first download already checks, and the second download would only repeat it. If the stage drops no module now, take the second download out of .github/scripts/check-go-work-sum.sh." "$image_stage" | ci_log_command error "file=$dockerfile" || exit "$?"; }
   exit 1
 fi
 
@@ -344,7 +345,7 @@ fi
     copy_inputs &&
     (cd "$copy" && GOWORK="$copy/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all >&2)
 } 2> "$scratch/check.err" || {
-  echo '::error::Could not download the root workspace in a copy, so this check says nothing about the committed checksums:' >&2
+  { printf '%s' 'Could not download the root workspace in a copy, so this check says nothing about the committed checksums:' | ci_log_command error || exit "$?"; }
   cat -- "$scratch/check.err" >&2
   exit 1
 }
@@ -388,13 +389,13 @@ copy_image_inputs() {
 }
 
 copy_image_inputs 2> "$scratch/image.err" || {
-  echo '::error::Could not copy the worker image'"'"'s workspace, so this check says nothing about the checksums its download needs:' >&2
+  { printf '%s' "Could not copy the worker image's workspace, so this check says nothing about the checksums its download needs:" | ci_log_command error || exit "$?"; }
   cat -- "$scratch/image.err" >&2
   exit 1
 }
 if ((${#image_noops[@]} > 0)); then
   for row in "${image_noops[@]}"; do
-    printf '::error file=%s,line=%s::go work edit -dropuse=%s, in the worker image'"'"'s go-modules stage, drops no module from go.work: go.work does not use it, or an earlier -dropuse dropped it. So this check cannot tell which workspace that stage downloads. Take the flag out, or make go.work use that module again.\n' "$dockerfile" "${row%%$'\t'*}" "${row#*$'\t'}" >&2
+    { printf "go work edit -dropuse=%s, in the worker image's go-modules stage, drops no module from go.work: go.work does not use it, or an earlier -dropuse dropped it. So this check cannot tell which workspace that stage downloads. Take the flag out, or make go.work use that module again." "${row#*$'\t'}" | ci_log_command error "file=$dockerfile" "line=${row%%$'\t'*}" || exit "$?"; }
   done
   exit 1
 fi
@@ -417,7 +418,7 @@ for ((i = 1; i < ${#image_dropped[@]}; i++)); do
 done
 edit_flags=$(cut -f2- -- "$scratch/image-drops" | sed 's/^/-dropuse=/' | paste -sd ' ' -)
 (cd "$image" && GOWORK="$image/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all) > "$scratch/image.err" 2>&1 || {
-  echo '::error::Could not download the worker image'"'"'s workspace in a copy, so this check says nothing about the checksums its download needs:' >&2
+  { printf '%s' "Could not download the worker image's workspace in a copy, so this check says nothing about the checksums its download needs:" | ci_log_command error || exit "$?"; }
   cat -- "$scratch/image.err" >&2
   exit 1
 }
@@ -430,7 +431,7 @@ compare_sum() {
     if cmp -s -- "$before" "$after"; then
       return 0
     elif [[ $? -ne 1 ]]; then
-      echo '::error file=go.work.sum::Could not compare the checksum files.' >&2
+      { printf '%s' 'Could not compare the checksum files.' | ci_log_command error file=go.work.sum || exit "$?"; }
       return 1
     fi
   elif [[ ! -e "$before" && ! -e "$after" ]]; then
@@ -447,11 +448,11 @@ compare_sum() {
   if [[ -s "$scratch/added" ]]; then
     local count
     count=$(wc -l < "$scratch/added")
-    printf '::error file=go.work.sum::no committed file holds %d of the checksums a download in %s needs, so that download asks sum.golang.org for each of them and fails when that request fails. %s The lines:\n' "$count" "$workspace" "$remedy" >&2
+    { printf 'no committed file holds %d of the checksums a download in %s needs, so that download asks sum.golang.org for each of them and fails when that request fails. %s The lines:' "$count" "$workspace" "$remedy" | ci_log_command error file=go.work.sum || exit "$?"; }
     printf 'go.work.sum:\n' >&2
     sed 's/^/  /' "$scratch/added" >&2
   else
-    printf '::error file=go.work.sum::Go rewrote go.work.sum in the copy of %s without adding a checksum line. %s\n' "$workspace" "$remedy" >&2
+    { printf 'Go rewrote go.work.sum in the copy of %s without adding a checksum line. %s' "$workspace" "$remedy" | ci_log_command error file=go.work.sum || exit "$?"; }
   fi
   return 1
 }
@@ -466,11 +467,11 @@ compare_module_files() {
   for dir in "${uses[@]}"; do
     cmp -s -- "$dir/go.mod" "$copy/$dir/go.mod" && continue
     if [[ $? -ne 1 ]]; then
-      printf '::error file=%s/go.mod::Could not compare the go.mod with its copy.\n' "$dir" >&2
+      { printf 'Could not compare the go.mod with its copy.' | ci_log_command error "file=$dir/go.mod" || exit "$?"; }
       result=1
       continue
     fi
-    printf '::error file=%s/go.mod::go work sync in a copy of the root workspace changed this go.mod, so it does not hold the versions the workspace resolves. Bazel tests the module at those versions, and a build of it with no workspace (an image, a GOWORK=off build) links the versions this go.mod names. Run `go work sync` at the repository root and commit what it writes. The diff:\n' "$dir" >&2
+    { printf 'go work sync in a copy of the root workspace changed this go.mod, so it does not hold the versions the workspace resolves. Bazel tests the module at those versions, and a build of it with no workspace (an image, a GOWORK=off build) links the versions this go.mod names. Run `go work sync` at the repository root and commit what it writes. The diff:' | ci_log_command error "file=$dir/go.mod" || exit "$?"; }
     diff -u --label "$dir/go.mod (committed)" --label "$dir/go.mod (after go work sync)" \
       -- "$dir/go.mod" "$copy/$dir/go.mod" | sed 's/^/  /' >&2 || true
     result=1
@@ -495,11 +496,11 @@ compare_module_sums() {
     fi
     result=1
     if [[ ! -s "$scratch/tidy.diff" ]]; then
-      printf '::error file=%s/go.sum::Could not run go mod tidy -diff with no workspace in the copy, so this check says nothing about this go.sum:\n' "$dir" >&2
+      { printf 'Could not run go mod tidy -diff with no workspace in the copy, so this check says nothing about this go.sum:' | ci_log_command error "file=$dir/go.sum" || exit "$?"; }
       sed 's/^/  /' "$scratch/tidy.err" >&2
       continue
     fi
-    printf '::error file=%s/go.sum::go mod tidy with no workspace would change this module'"'"'s go.mod or go.sum, so a build of the module alone (an image, a GOWORK=off build) can fail with "missing go.sum entry". Run `GOWORK=off go mod tidy` in %s and commit what it writes. The diff:\n' "$dir" "$dir" >&2
+    { printf "go mod tidy with no workspace would change this module's go.mod or go.sum, so a build of the module alone (an image, a GOWORK=off build) can fail with \"missing go.sum entry\". Run \`GOWORK=off go mod tidy\` in %s and commit what it writes. The diff:" "$dir" | ci_log_command error "file=$dir/go.sum" || exit "$?"; }
     sed 's/^/  /' "$scratch/tidy.diff" >&2
   done
   return "$result"
@@ -511,7 +512,7 @@ compare_sum "$copy/go.work.sum" "$image/go.work.sum" "the worker image's workspa
 compare_module_sums || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
-  echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
+  { printf '%s' 'Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' | ci_log_command error || exit "$?"; }
   cat -- "$scratch/sync.err" >&2
   exit 1
 fi

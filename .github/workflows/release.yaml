@@ -1030,10 +1030,10 @@ jobs:
           ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
           if ! read_name=$(npm view "$NAME" name 2>&1); then
             if grep -q E404 <<<"$read_name"; then
-              echo "::warning::npm has no package $NAME yet, and trusted publishing cannot create one: an owner of its scope publishes it once by hand and names this workflow its trusted publisher. Not publishing $VERSION." >&2
+              { printf '%s' "npm has no package $NAME yet, and trusted publishing cannot create one: an owner of its scope publishes it once by hand and names this workflow its trusted publisher. Not publishing $VERSION." | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" warning || exit "$?"; }
               exit 0
             fi
-            echo "::error::reading $NAME from npm failed" >&2
+            { printf '%s' "reading $NAME from npm failed" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             ci_log_guard printf '%s\n' "$read_name"
             exit 1
           fi
@@ -1069,7 +1069,7 @@ jobs:
           PI_LEGION_VERSION: ${{ steps.pair.outputs.pi_legion_version }}
         run: |
           if [ "$LINKED_PI_ENVOY" != "$PI_ENVOY_VERSION" ] || [ "$LINKED_PI_LEGION" != "$PI_LEGION_VERSION" ]; then
-            echo "::error::legion_build linked @sjawhar/pi-envoy $LINKED_PI_ENVOY and @sjawhar/pi-legion $LINKED_PI_LEGION, but npm carries @sjawhar/pi-envoy $PI_ENVOY_VERSION and @sjawhar/pi-legion $PI_LEGION_VERSION for this run; not releasing legion"
+            { printf '%s' "legion_build linked @sjawhar/pi-envoy $LINKED_PI_ENVOY and @sjawhar/pi-legion $LINKED_PI_LEGION, but npm carries @sjawhar/pi-envoy $PI_ENVOY_VERSION and @sjawhar/pi-legion $PI_LEGION_VERSION for this run; not releasing legion" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           echo "legion links @sjawhar/pi-envoy $PI_ENVOY_VERSION and @sjawhar/pi-legion $PI_LEGION_VERSION, both on npm"
@@ -1150,7 +1150,7 @@ jobs:
       - name: "codex-envoy: Fail the run when its scan did not pass"
         if: ${{ !cancelled() && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan != 'success' }}
         run: |
-          echo "::error::claude_envoy_names' Codex scan did not pass, so codex-envoy was not published"
+          { printf '%s' "claude_envoy_names' Codex scan did not pass, so codex-envoy was not published" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
           exit 1
 
   # why: .github/ci-notes/release.md#what-the-worker-image-build-is-given-and-what-it-pushes
@@ -1263,11 +1263,11 @@ jobs:
           ci_log_guard_stderr docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST" >&2
           tagged=$(ci_log_guard_stderr docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if ! [[ $tagged =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::$IMAGE:$VERSION names no sha256 digest in the registry's answer" >&2
+            { printf '%s' "$IMAGE:$VERSION names no sha256 digest in the registry's answer" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave" >&2
+            { printf '%s' "$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           echo "$IMAGE:$VERSION names $DIGEST"

@@ -57,7 +57,7 @@ runs:
     # of the job (README.md, "The Go toolchain").
     - name: Remove the Go problem matcher
       shell: bash
-      run: echo "::remove-matcher owner=go::"
+      run: . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"; { ci_log_command remove-matcher owner=go || exit "$?"; }
 
     # The cache key carries the SHA-256 of this repository's packages/envoy/go.sum at the pinned
     # commit. The step hashes the file itself: hashFiles() matches only files under

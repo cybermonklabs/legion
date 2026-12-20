@@ -35,14 +35,15 @@
 # change).
 #
 # .github/scripts/squawk-migrations.test.sh is its test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -uo pipefail
 
 if [[ -z ${BASE:-} ]]; then
-  echo "::error::squawk-migrations: BASE names no commit" >&2
+  { printf '%s' 'squawk-migrations: BASE names no commit' | ci_log_command error || exit "$?"; }
   exit 2
 fi
 if ! root=$(git rev-parse --show-toplevel) || ! cd "$root"; then
-  echo "::error::squawk-migrations: git could not find the repository root" >&2
+  { printf '%s' 'squawk-migrations: git could not find the repository root' | ci_log_command error || exit "$?"; }
   exit 2
 fi
 read -r -a squawk <<<"${SQUAWK:-squawk}"
@@ -50,7 +51,7 @@ read -r -a squawk <<<"${SQUAWK:-squawk}"
 added=$(mktemp) || exit 2
 trap 'rm -f "$added"' EXIT
 if ! git diff --name-only -z --no-renames --diff-filter=A "$BASE" HEAD -- ':(glob)packages/envoy/**/migrations/*.up.sql' >"$added"; then
-  echo "::error::squawk-migrations: git could not list the migrations added since $BASE" >&2
+  { printf '%s' "squawk-migrations: git could not list the migrations added since $BASE" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 transactional=()

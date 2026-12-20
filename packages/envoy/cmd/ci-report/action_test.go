@@ -120,7 +120,8 @@ exec "$CI_REPORT_STUB" "$@"
 // actionRun is what one run of the action's two steps did.
 type actionRun struct {
 	buildCode, reportCode int
-	// A guarded shell sends ordinary stdout to stderr, alongside its command frames.
+	// log is the step report's log, both streams as the runner reads them; jsonl the file
+	// $RUNNER_TEMP/dispatch-results.jsonl it wrote; stderr both steps' logs.
 	log, jsonl, stderr string
 	// runnerTemp is the run's $RUNNER_TEMP, and commit the checkout's commit.
 	runnerTemp, commit string
@@ -148,8 +149,8 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		t.Fatalf("the action is not the two composite steps build and report: %+v", action.Runs)
 	}
 	for _, step := range steps {
-		if (step.Shell != "bash" && step.Shell != bashTemplate) || step.Uses != "" {
-			t.Fatalf("step %s is not a run step with the canonical Bash shell: %+v", step.ID, step)
+		if step.Shell != bashTemplate || step.Uses != "" {
+			t.Fatalf("step %s is not a run step under ci-log-templates.txt's t-bash: %+v", step.ID, step)
 		}
 	}
 	build, report := steps[0], steps[1]
@@ -205,30 +206,23 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 			if err := testexec.WriteFile(script, []byte(step.Run), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			var cmd *exec.Cmd
-			if step.Shell == "bash" {
-				cmd = exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", script)
-			} else {
-				words := runnerShellWords(strings.ReplaceAll(step.Shell, "{0}", script))
-				cmd = exec.Command(words[0], words[1:]...)
-			}
+			words := runnerShellWords(strings.ReplaceAll(step.Shell, "{0}", script))
+			cmd := exec.Command(words[0], words[1:]...)
 			cmd.Dir = dir
 			cmd.Env = slices.Clone(env)
 			for name, value := range step.Env {
 				cmd.Env = append(cmd.Env, name+"="+resolve(t, value, action, inputs))
 			}
-			var out, errOut strings.Builder
-			cmd.Stdout, cmd.Stderr = &out, &errOut
+			// The runner reads both streams into the job's log, as one writer here.
+			var log strings.Builder
+			cmd.Stdout, cmd.Stderr = &log, &log
 			err := cmd.Run()
 			var exitError *exec.ExitError
 			if err != nil && !errors.As(err, &exitError) {
 				t.Fatal(err)
 			}
-			stderr.WriteString(errOut.String())
-			if step.Shell == bashTemplate {
-				return cmd.ProcessState.ExitCode(), errOut.String()
-			}
-			return cmd.ProcessState.ExitCode(), out.String()
+			stderr.WriteString(log.String())
+			return cmd.ProcessState.ExitCode(), log.String()
 		}
 		run.buildCode, _ = runScript(build)
 		if run.buildCode != 0 {
@@ -319,13 +313,18 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 		if strings.Contains(run.jsonl, placeholder) {
 			t.Errorf("dispatch-results.jsonl holds the placeholder:\n%s", run.jsonl)
 		}
-		wantLog := "::add-mask::" + placeholder + "\n" + run.jsonl
-		if report.Shell == bashTemplate {
-			wantLog = run.jsonl
+		// The template blocks the step from its first line, so the mask acts only in the writer's
+		// frame, which resumes and stops again with the block's own token.
+		var token string
+		for line := range strings.SplitSeq(run.log, "\n") {
+			if rest, ok := strings.CutPrefix(line, "::stop-commands::"); ok {
+				token = rest
+				break
+			}
 		}
-		if (report.Shell == "bash" && run.log != wantLog) ||
-			(report.Shell == bashTemplate && !strings.HasSuffix(run.log, wantLog)) {
-			t.Errorf("the log is\n%s\nwant the reporter's lines after the mask:\n%s", run.log, wantLog)
+		wantTail := "\n::" + token + "::\n::add-mask::" + placeholder + "\n::stop-commands::" + token + "\n" + run.jsonl
+		if token == "" || !strings.HasSuffix(run.log, wantTail) {
+			t.Errorf("the log is\n%s\nwant the block's stop line, then the writer's mask frame and the lines of the file:\n%s", run.log, wantTail)
 		}
 	})
 

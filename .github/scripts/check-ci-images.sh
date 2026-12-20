@@ -302,6 +302,7 @@
 #                    .github/scripts/check-ci-images.sh package
 # CI runs the tree mode as the Bazel test //.github/scripts:check_ci_images_tree and the package
 # mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -312,7 +313,7 @@ cd "$(dirname "$0")/../.."
 case "$#:${1:-}" in
   1:tree | 1:package) ;;
   *)
-    echo "::error file=.github/scripts/check-ci-images.sh::this check takes one mode: \`tree\` reads the files of this tree and makes no network read, and \`package\` reads ghcr.io/cybermonklabs/legion/ci. Run \`.github/scripts/check-ci-images.sh tree\` or \`.github/scripts/check-ci-images.sh package\`." >&2
+    { printf '%s' 'this check takes one mode: `tree` reads the files of this tree and makes no network read, and `package` reads ghcr.io/cybermonklabs/legion/ci. Run `.github/scripts/check-ci-images.sh tree` or `.github/scripts/check-ci-images.sh package`.' | ci_log_command error file=.github/scripts/check-ci-images.sh || exit "$?"; }
     exit 1
     ;;
 esac

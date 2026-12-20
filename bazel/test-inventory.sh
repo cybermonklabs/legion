@@ -73,6 +73,7 @@
 # BAZEL names the Bazel command to run (default: bazel). --rules FILE names the file graph-checks.sh
 # shares among its checks: the answer of the one query where an earlier check wrote it, else where
 # this check writes its own (bazel_patterns.RuleGraph.load). Without it the check asks Bazel.
+. "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 inventory_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -358,18 +359,18 @@ checked=$(cat "$scratch/go" "$scratch/other" | wc -l)
 missing=$(cat "$scratch/go-missing" "$scratch/other-missing" | wc -l)
 
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  { printf '%s' "$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason" | ci_log_command error "file=$path" || exit "$?"; }
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  { printf '%s' "$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason" | ci_log_command error "file=$path" || exit "$?"; }
 done < "$scratch/other-missing"
 
 failed=0
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
-  echo "::error::$missing of $checked test files are in no Bazel test target" \
-    "(Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
-    "Python $(count '\.py$')); $excluded_count more are excluded with a reason"
+  { printf '%s' "$missing of $checked test files are in no Bazel test target" \
+    " (Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$')," \
+    " Python $(count '\.py$')); $excluded_count more are excluded with a reason" | ci_log_command error || exit "$?"; }
   failed=1
 else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
@@ -436,10 +437,10 @@ inners=$(jq -n '[inputs | select(.type == "RULE") | .rule | select(any(.attribut
 problems=$(wc -l < "$scratch/wrapper-problems")
 
 while IFS= read -r problem; do
-  echo "::error::$problem"
+  { printf '%s' "$problem" | ci_log_command error || exit "$?"; }
 done < "$scratch/wrapper-problems"
 if [ "$problems" -gt 0 ]; then
-  echo "::error::$problems problems with the $inners inner tests of wrappers (tag ci-inner)"
+  { printf '%s' "$problems problems with the $inners inner tests of wrappers (tag ci-inner)" | ci_log_command error || exit "$?"; }
   failed=1
 else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
@@ -449,7 +450,7 @@ fi
 # READ_GRAPH wrote one problem a line.
 if [ -s "$scratch/graph-problems" ]; then
   while IFS= read -r problem; do
-    echo "::error::$problem"
+    { printf '%s' "$problem" | ci_log_command error || exit "$?"; }
   done < "$scratch/graph-problems"
   failed=1
 else

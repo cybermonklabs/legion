@@ -13,18 +13,19 @@
 #
 # Run from the repository root:
 #   .github/scripts/dispatch-browser-wait-for-store.sh <server pid>
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -eu
 # shellcheck source=scripts/e2e/lib/process-tree.sh
 source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
 
-[ "$#" -eq 1 ] || { echo "::error::file-store readiness takes the target's server PID"; exit 1; }
+[ "$#" -eq 1 ] || { { printf '%s' "file-store readiness takes the target's server PID" | ci_log_command error || exit "$?"; }; exit 1; }
 server=$1
-case "$server" in '' | *[!0-9]*) echo "::error::invalid file-store PID: $server"; exit 1 ;; esac
+case "$server" in '' | *[!0-9]*) { printf '%s' "invalid file-store PID: $server" | ci_log_command error || exit "$?"; }; exit 1 ;; esac
 endpoint=${DISPATCH_E2E_FILE_STORE_ENDPOINT:?the target must name its file-store endpoint}
 bucket=${DISPATCH_E2E_FILE_STORE_BUCKET:?the target must name its lane bucket}
 owned() {
   [ -n "$(proc_start "$server")" ] && return 0
-  echo "::error::the target's file store (PID $server) stopped before readiness"
+  { printf '%s' "the target's file store (PID $server) stopped before readiness" | ci_log_command error || exit "$?"; }
   cat "$RUNNER_TEMP/weed.log"
   exit 1
 }
@@ -41,7 +42,7 @@ s3() {
     status=$?
   fi
   if [ "$status" = 28 ]; then
-    echo "::error::the file store took the connection for $what and did not answer within $seconds s"
+    { printf '%s' "the file store took the connection for $what and did not answer within $seconds s" | ci_log_command error || exit "$?"; }
     cat "$RUNNER_TEMP/weed.log"
     exit 1
   fi
@@ -60,28 +61,28 @@ deadline=$(( $(date +%s) + 120 ))
 port=${endpoint##*:}
 until grep -q -E "Start Seaweed S3 API Server .* at http port $port\$" "$RUNNER_TEMP/weed.log"; do
   owned
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the target's file store did not bind its S3 port $port within two minutes"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || { { printf '%s' "the target's file store did not bind its S3 port $port within two minutes" | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1
 done
 until s3 10 "the S3 port's first request" -o /dev/null "$endpoint/"; do
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store's S3 port did not answer within two minutes"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || { { printf '%s' "the file store's S3 port did not answer within two minutes" | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1
 done
 packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
 owned
 printf 'collection=dispatch-e2e-objects\nbucket=%s\n' "$bucket" > "$RUNNER_TEMP/file-store-prepared"
 store="$endpoint/$bucket"
-s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || { echo "::error::the file store made no bucket"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+s3 10 "the bucket" -X PUT -o /dev/null -- "$store" || { { printf '%s' 'the file store made no bucket' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 deadline=$(( $(date +%s) + 60 ))
 until s3 15 "the readiness object" -X PUT --data-binary ready -o /dev/null -- "$store/readiness"; do
-  [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the file store took no object"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  [ "$(date +%s)" -lt "$deadline" ] || { { printf '%s' 'the file store took no object' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
   sleep 1
 done
 # Read into a file, not a command substitution, whose subshell would keep s3's exit from
 # ending the step.
 s3 10 "the readiness object's read" -o "$RUNNER_TEMP/readiness" -- "$store/readiness" && [ "$(cat "$RUNNER_TEMP/readiness")" = ready ] ||
-  { echo "::error::the file store did not serve back what it stored"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  { { printf '%s' 'the file store did not serve back what it stored' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 s3 10 "the readiness object's delete" -X DELETE -o /dev/null -- "$store/readiness" ||
-  { echo "::error::the file store did not delete the readiness object"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
+  { { printf '%s' 'the file store did not delete the readiness object' | ci_log_command error || exit "$?"; }; cat "$RUNNER_TEMP/weed.log"; exit 1; }
 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
 owned

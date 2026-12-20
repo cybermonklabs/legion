@@ -64,6 +64,7 @@
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Take the newest attempt of each
 # leg's blob report", and its tests as //.github/scripts:dispatch_browser_latest_blobs_test, in a
 # test leg of ci.yaml.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 # Each listing is read through a pipeline whose last part, the loop that reads it, runs in this
 # shell (lastpipe); pipefail gives the status of find and sort, so a listing that failed is refused
@@ -75,10 +76,10 @@ shopt -s inherit_errexit lastpipe
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 if [ "$#" -ne 3 ] || [ -z "$3" ]; then
-  echo "::error::dispatch-browser-latest-blobs.sh takes the download directory, the directory" \
-    "to write and the id of the job that calls dispatch-browser.yaml, and was given $#" \
-    "argument(s):" \
-    ".github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>" >&2
+  { printf '%s' 'dispatch-browser-latest-blobs.sh takes the download directory, the directory' \
+    " to write and the id of the job that calls dispatch-browser.yaml, and was given $#" \
+    ' argument(s):' \
+    ' .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 download_dir=$1
@@ -86,7 +87,7 @@ out_dir=$2
 prefix=$3-blob-
 
 list_failed() {
-  echo "::error::dispatch-browser-latest-blobs.sh: could not list $1" >&2
+  { printf '%s' "dispatch-browser-latest-blobs.sh: could not list $1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -117,12 +118,12 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   fi
   if [ "${#strays[@]}" -gt 0 ]; then
     for name in "${strays[@]}"; do
-      echo "::error::$download_dir/$(ci_log_first_line <<<"$name") is not part of a leg's blob report: $download_dir" \
-        "holds blob-report/ or rows/ at its top, which is how actions/download-artifact" \
-        "extracts an artifact when exactly one matched, and a leg's artifact holds the" \
-        "directories blob-report/ and rows/ and nothing else. This entry is in that one" \
-        "artifact: upload only those two directories from the leg in" \
-        ".github/workflows/dispatch-browser.yaml." >&2
+      { printf '%s' "$download_dir/$(ci_log_first_line <<<"$name") is not part of a leg's blob report: $download_dir" \
+        ' holds blob-report/ or rows/ at its top, which is how actions/download-artifact' \
+        " extracts an artifact when exactly one matched, and a leg's artifact holds the" \
+        ' directories blob-report/ and rows/ and nothing else. This entry is in that one' \
+        ' artifact: upload only those two directories from the leg in' \
+        ' .github/workflows/dispatch-browser.yaml.' | ci_log_command error || exit "$?"; }
     done
     exit 1
   fi
@@ -184,11 +185,11 @@ fi
 
 if [ "${#unreadable[@]}" -gt 0 ]; then
   for name in "${unreadable[@]}"; do
-    echo "::error::$download_dir/$(ci_log_first_line <<<"$name") is not a leg's blob report: this step reads a directory" \
-      "named ${prefix}<leg>-<attempt>, where <attempt> is the run of digits at the end" \
-      "(${prefix}shard-1-2, ${prefix}alone-webkit-alone-1). Name the upload in" \
-      ".github/workflows/dispatch-browser.yaml that way, or narrow the download step's pattern" \
-      "so it does not match this artifact." >&2
+    { printf '%s' "$download_dir/$(ci_log_first_line <<<"$name") is not a leg's blob report: this step reads a directory" \
+      " named ${prefix}<leg>-<attempt>, where <attempt> is the run of digits at the end" \
+      " (${prefix}shard-1-2, ${prefix}alone-webkit-alone-1). Name the upload in" \
+      " .github/workflows/dispatch-browser.yaml that way, or narrow the download step's pattern" \
+      ' so it does not match this artifact.' | ci_log_command error || exit "$?"; }
   done
   exit 1
 fi
@@ -217,7 +218,7 @@ while IFS= read -r leg; do
         list_failed "$src/$part"
       fi
       for relative in "${collided[@]}"; do
-        echo "::error::multiple selected legs supplied $part/$(ci_log_first_line <<<"$relative"); refusing to overwrite it" >&2
+        { printf '%s' "multiple selected legs supplied $part/$(ci_log_first_line <<<"$relative"); refusing to overwrite it" | ci_log_command error || exit "$?"; }
       done
       [ "${#collided[@]}" -eq 0 ] || exit 1
       ci_log_guard_stderr cp -R "$src/$part/." "$out_dir/$part/"

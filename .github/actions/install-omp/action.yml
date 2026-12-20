@@ -23,6 +23,7 @@ runs:
     - name: Install the pinned Oh My Pi
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         . "$GITHUB_ACTION_PATH/../../scripts/ci-file-command.sh"
         dockerfile=packages/daemon/docker/worker.Dockerfile
@@ -31,7 +32,7 @@ runs:
         # holds no `..`, so no part can be a path of its own or climb out of the one it stands in.
         part='[A-Za-z0-9._-]+'
         if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
-          echo "::error file=.omp-pin::install-omp: .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named" >&2
+          { printf '%s' "install-omp: .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named" | ci_log_command error file=.omp-pin || exit "$?"; }
           exit 1
         fi
         owner=${BASH_REMATCH[1]}
@@ -39,7 +40,7 @@ runs:
         tag=v${BASH_REMATCH[3]}
         digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile")
         if ! [[ $digest =~ ^[0-9a-f]{64}$ ]]; then
-          echo "::error file=$dockerfile::install-omp: $dockerfile holds no ARG OMP_SHA256=<64 hex>, the sha256 of the archive $pin names (it read '$digest')" >&2
+          { printf '%s' "install-omp: $dockerfile holds no ARG OMP_SHA256=<64 hex>, the sha256 of the archive $pin names (it read '$digest')" | ci_log_command error "file=$dockerfile" || exit "$?"; }
           exit 1
         fi
         dir="$RUNNER_TEMP/omp-$digest"
@@ -52,14 +53,14 @@ runs:
         . "$GITHUB_ACTION_PATH/../../scripts/ci-log-guard.sh"
         if ! ci_log_guard timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
           -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
-          echo "::error::install-omp: the release archive of $pin did not download, so nothing is installed" >&2
+          { printf '%s' "install-omp: the release archive of $pin did not download, so nothing is installed" | ci_log_command error || exit "$?"; }
           rm -f "$archive"
           exit 1
         fi
         got=$(sha256sum "$archive")
         got=${got%% *}
         if [ "$got" != "$digest" ]; then
-          echo "::error file=$dockerfile::install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed" >&2
+          { printf '%s' "install-omp: the archive of $pin has sha256 $got, and ARG OMP_SHA256 of $dockerfile pins $digest, so it is refused and nothing is installed" | ci_log_command error "file=$dockerfile" || exit "$?"; }
           rm -f "$archive"
           exit 1
         fi

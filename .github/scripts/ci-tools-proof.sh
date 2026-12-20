@@ -228,6 +228,7 @@
 # runner), so one directory holds the whole rig and the job's own temporary files are elsewhere.
 #
 # Run from anywhere; the repository root is derived from this script's own path.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -361,7 +362,7 @@ INSTALL_BOUND=600
 . "$root/.github/scripts/ci-file-command.sh"
 
 die() {
-  echo "::error::ci-tools-proof: $*" >&2
+  { printf '%s' "ci-tools-proof: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -776,7 +777,7 @@ stage_member() {
   local row=$1 archive=$2 member=$3 file=$4 report status=0
   report=$(ci_tools_extract "$archive" "$member" "$file" "$(ci_tools_field "$row" primary)") || status=$?
   if [ "$status" -ne 0 ]; then
-    echo "::error::ci-tools-proof: $row: $report" >&2
+    { printf '%s' "ci-tools-proof: $row: $report" | ci_log_command error || exit "$?"; }
     return 1
   fi
   ci_tools_verify "$row" "$file" "$(ci_tools_source_name "$row" primary)"
@@ -1119,11 +1120,11 @@ probe() {
   echo "  the faulted host $faulted read $(what_it_read "$code" "$seconds")"
   echo "  the proxy's own line for it: ${line:-none at all}"
   if [ "$code" != 504 ]; then
-    echo "::error::ci-tools-proof: the faulted reading was wrong. This proxy answers HTTP 504 for $faulted, so the request must be refused with one; it read $(what_it_read "$code" "$seconds"). A faulted host that answers is the proxy bypassed: read no_proxy and NO_PROXY in this job's environment, since either one set to a star sends every host past the proxy." >&2
+    { printf '%s' "ci-tools-proof: the faulted reading was wrong. This proxy answers HTTP 504 for $faulted, so the request must be refused with one; it read $(what_it_read "$code" "$seconds"). A faulted host that answers is the proxy bypassed: read no_proxy and NO_PROXY in this job's environment, since either one set to a star sends every host past the proxy." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ -z "$line" ]; then
-    echo "::error::ci-tools-proof: the faulted reading was wrong: the proxy logged no line for the request to $faulted, so that request was never made through it at all." >&2
+    { printf '%s' "ci-tools-proof: the faulted reading was wrong: the proxy logged no line for the request to $faulted, so that request was never made through it at all." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
 
@@ -1135,11 +1136,11 @@ probe() {
   echo "  the unfaulted host $control_host read $(what_it_read "$code" "$seconds")"
   echo "  the proxy's own line for it: ${line:-none at all}"
   if [ "$code" != 502 ]; then
-    echo "::error::ci-tools-proof: the unfaulted reading was wrong. $control_host is off this proxy's --hosts, so the proxy must answer it itself — HTTP 502, the answer it gives for a name nothing resolves — rather than fault it; it read $(what_it_read "$code" "$seconds"). Nothing answering at all is the request going nowhere near the proxy, and a 504 is the fault reaching a host it was never given." >&2
+    { printf '%s' "ci-tools-proof: the unfaulted reading was wrong. $control_host is off this proxy's --hosts, so the proxy must answer it itself — HTTP 502, the answer it gives for a name nothing resolves — rather than fault it; it read $(what_it_read "$code" "$seconds"). Nothing answering at all is the request going nowhere near the proxy, and a 504 is the fault reaching a host it was never given." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ -z "$line" ]; then
-    echo "::error::ci-tools-proof: the unfaulted reading was wrong: the proxy logged no line for the request to $control_host, so that request was never made through it at all." >&2
+    { printf '%s' "ci-tools-proof: the unfaulted reading was wrong: the proxy logged no line for the request to $control_host, so that request was never made through it at all." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
 
@@ -1273,7 +1274,7 @@ installed_bun() {
   echo "  command -v bun gives $bun"
   echo "  the $row row pins version $version and sha256 $digest"
   if [ "$printed" != "$pinned" ]; then
-    echo "::error::ci-tools-proof: the bun at $bun answers $printed, and .bun-version pins $pinned, so this runner installed another Bun than the one this repository locks." >&2
+    { printf '%s' "ci-tools-proof: the bun at $bun answers $printed, and .bun-version pins $pinned, so this runner installed another Bun than the one this repository locks." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   ci_tools_verify "$row" "$bun" "the bun on this $(uname -m) runner's PATH" ||
@@ -1288,7 +1289,7 @@ installed_bun() {
     # requests to that host the fault proxy refused since the probe. What an empty one means is
     # this verb's own sentence, because it is about this row's two sources.
     refusals_read "$refused" || {
-      echo "::error::ci-tools-proof: the fault proxy refused no request to $refused after the probe, so nothing here says the second source served this bun: the two sources of the $row row are one binary with one digest by design, and a run where $refused answered after all reads exactly as this one does." >&2
+      { printf '%s' "ci-tools-proof: the fault proxy refused no request to $refused after the probe, so nothing here says the second source served this bun: the two sources of the $row row are one binary with one digest by design, and a run where $refused answered after all reads exactly as this one does." | ci_log_command error || exit "$?"; }
       problems=$((problems + 1))
     }
   fi
@@ -1327,7 +1328,7 @@ bunx_reading() {
   # there.
   bunx=$(command -v bunx) || bunx=""
   if [ -z "$bunx" ]; then
-    echo "::error::ci-tools-proof: no bunx is on this job's PATH, and the bun at $bun is, so this install left the binary with no runnable bunx beside it: every version reading of that bun passes, and the first bunx a later step runs finds nothing." >&2
+    { printf '%s' "ci-tools-proof: no bunx is on this job's PATH, and the bun at $bun is, so this install left the binary with no runnable bunx beside it: every version reading of that bun passes, and the first bunx a later step runs finds nothing." | ci_log_command error || exit "$?"; }
     return 1
   fi
   printed=$("$bunx" --version) || printed="nothing, since it did not run"
@@ -1337,11 +1338,11 @@ bunx_reading() {
   echo "  command -v bunx gives $bunx, which resolves to $(readlink -f -- "$bunx")"
   echo "  that bunx runs sha256 $bunx_bytes, and the bun at $bun runs $bun_bytes"
   if [ "$printed" != "$pinned" ]; then
-    echo "::error::ci-tools-proof: the bunx at $bunx answers $printed, and .bun-version pins $pinned, so every later step that runs bunx runs another Bun than the one this repository locks." >&2
+    { printf '%s' "ci-tools-proof: the bunx at $bunx answers $printed, and .bun-version pins $pinned, so every later step that runs bunx runs another Bun than the one this repository locks." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ "$bunx_bytes" != "$bun_bytes" ]; then
-    echo "::error::ci-tools-proof: the bunx at $bunx runs sha256 $bunx_bytes and the bun at $bun runs $bun_bytes, so this job's bunx is not the binary a row's digest was read against: that digest reading holds the bun alone, and a bunx resolving to anything else is a Bun nothing here answers for." >&2
+    { printf '%s' "ci-tools-proof: the bunx at $bunx runs sha256 $bunx_bytes and the bun at $bun runs $bun_bytes, so this job's bunx is not the binary a row's digest was read against: that digest reading holds the bun alone, and a bunx resolving to anything else is a Bun nothing here answers for." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   [ "$problems" -eq 0 ] || return 1
@@ -1519,18 +1520,18 @@ report() {
   echo "  the install of this case took ${elapsed}s, against the ${INSTALL_BOUND}s no timed install may reach"
 
   if [ "$outcome" != "$wanted" ]; then
-    echo "::error::ci-tools-proof: case $name: the install step's outcome is $outcome, and this case is the proof that the install reaches $wanted: read the step's own log above for what it did instead." >&2
+    { printf '%s' "ci-tools-proof: case $name: the install step's outcome is $outcome, and this case is the proof that the install reaches $wanted: read the step's own log above for what it did instead." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ "$elapsed" -ge "$INSTALL_BOUND" ]; then
-    echo "::error::ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${INSTALL_BOUND}s no timed install may, so the runner ended that step at its own timeout-minutes rather than the step refusing the payload: a step the runner ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read this job's step record (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and that step's log for 'The action has timed out.'" >&2
+    { printf '%s' "ci-tools-proof: case $name: the install took ${elapsed}s, which reaches the ${INSTALL_BOUND}s no timed install may, so the runner ended that step at its own timeout-minutes rather than the step refusing the payload: a step the runner ends leaves outcome=failure behind it, which the reading above accepts, so the wall time is the only reading that tells the two apart; read this job's step record (gh api repos/<owner>/<repo>/actions/jobs/<id> --jq .steps[]) for the step that ran to its bound, and that step's log for 'The action has timed out.'" | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ -n "$expect_source" ]; then
     local route
     route=$(route_of "$expect_source" report)
     if ! origin_served "$route" "$row"; then
-      echo "::error::ci-tools-proof: case $name: this case is the refusal of the bytes $expect_source served, and the origin served nothing for $row on its $route route, so the step never read that source." >&2
+      { printf '%s' "ci-tools-proof: case $name: this case is the refusal of the bytes $expect_source served, and the origin served nothing for $row on its $route route, so the step never read that source." | ci_log_command error || exit "$?"; }
       problems=$((problems + 1))
     fi
   fi
@@ -1538,7 +1539,7 @@ report() {
     local untried
     untried=$(route_of "$expect_untried" report)
     if origin_served "$untried" "$row"; then
-      echo "::error::ci-tools-proof: case $name: the origin served $row on its $untried route, and this case is the rule that it must not: a digest mismatch is a supply-chain signal and never a reason to read another source." >&2
+      { printf '%s' "ci-tools-proof: case $name: the origin served $row on its $untried route, and this case is the rule that it must not: a digest mismatch is a supply-chain signal and never a reason to read another source." | ci_log_command error || exit "$?"; }
       problems=$((problems + 1))
     fi
   fi
@@ -1602,7 +1603,7 @@ ladder_report() {
   kept=${names# }
 
   for who in $rode_out; do
-    echo "::warning::ci-tools-proof: the fetch of $(ci_log_first_line <<<"$who") stayed on the pinned ladder, took at least $LADDER_FLOOR s and served the bytes, so it rode out a flap of that source or it is one of this job's large downloads; that is the work this ladder is kept for, and this reading refuses nothing for it" >&2
+    { printf '%s' "ci-tools-proof: the fetch of $(ci_log_first_line <<<"$who") stayed on the pinned ladder, took at least $LADDER_FLOOR s and served the bytes, so it rode out a flap of that source or it is one of this job's large downloads; that is the work this ladder is kept for, and this reading refuses nothing for it" | ci_log_command warning || exit "$?"; }
   done
   measured="$longest s"
   [ -n "$kept" ] || measured="no fetch at all"
@@ -1610,31 +1611,31 @@ ladder_report() {
   echo "  $bypass_records of those fetches carried CI_TOOLS_PROOF_FULL_LADDER, and this rig holds that count to $LADDER_RECORDS"
 
   if [ -z "$kept" ]; then
-    echo "::error::ci-tools-proof: no fetch of this job carried CI_TOOLS_PROOF_FULL_LADDER, so no case kept the pinned ladder and this job measured that ladder nowhere: one case must carry that variable, and the window above is read of that one case." >&2
+    { printf '%s' 'ci-tools-proof: no fetch of this job carried CI_TOOLS_PROOF_FULL_LADDER, so no case kept the pinned ladder and this job measured that ladder nowhere: one case must carry that variable, and the window above is read of that one case.' | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   elif [ "$(wc -w <<<"$kept")" -gt 1 ]; then
-    echo "::error::ci-tools-proof: these names kept the pinned ladder: $kept. This rig keeps one measurement of it and not several, so one case carries CI_TOOLS_PROOF_FULL_LADDER and every other case is shortened." >&2
+    { printf '%s' "ci-tools-proof: these names kept the pinned ladder: $kept. This rig keeps one measurement of it and not several, so one case carries CI_TOOLS_PROOF_FULL_LADDER and every other case is shortened." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   elif [ "$longest" -lt "$LADDER_FLOOR" ]; then
-    echo "::error::ci-tools-proof: the case that kept the pinned ladder ($kept) measured $longest s, under the floor of $LADDER_FLOOR s, so it stopped driving the real ladder: its fetch now ends before the back-off of 1+2+4+8+16+32 s does, and nothing in this job measures the ladder an outage is ridden out on." >&2
+    { printf '%s' "ci-tools-proof: the case that kept the pinned ladder ($kept) measured $longest s, under the floor of $LADDER_FLOOR s, so it stopped driving the real ladder: its fetch now ends before the back-off of 1+2+4+8+16+32 s does, and nothing in this job measures the ladder an outage is ridden out on." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   elif [ "$longest" -gt "$LADDER_CEILING" ]; then
-    echo "::error::ci-tools-proof: the case that kept the pinned ladder ($kept) measured $longest s, over the ceiling of $LADDER_CEILING s, which is more than a minute of new attempts and one last attempt of a row's max_time of 60 s: read that fetch's flags against the ladder ci_tools_curl pins, because under them a source that refuses at once costs 63 s and one that hangs about 124 s, so a reading over this ceiling is a ladder those flags no longer bound." >&2
+    { printf '%s' "ci-tools-proof: the case that kept the pinned ladder ($kept) measured $longest s, over the ceiling of $LADDER_CEILING s, which is more than a minute of new attempts and one last attempt of a row's max_time of 60 s: read that fetch's flags against the ladder ci_tools_curl pins, because under them a source that refuses at once costs 63 s and one that hangs about 124 s, so a reading over this ceiling is a ladder those flags no longer bound." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   # This reading stands on its own and is no further arm of the chain above: a job whose kept
   # measurement is also out of window would otherwise take one of those arms and say nothing
   # of the records at all.
   if [ "$bypass_records" -gt "$LADDER_RECORDS" ]; then
-    echo "::error::ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's env: in .github/workflows/tool-fallback.yaml and nowhere else, so a second step's env: that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of three records, so a bound moved alone reddens it, which is the reading that asks for the measurement." >&2
+    { printf '%s' "ci-tools-proof: $bypass_records fetches of this job carried CI_TOOLS_PROOF_FULL_LADDER, over the $LADDER_RECORDS this rig holds that count to, and the names they carried it under are: $kept. The variable belongs at one step's env: in .github/workflows/tool-fallback.yaml and nowhere else, so a second step's env: that carries it is what to read that file for. Where instead the one kept case now makes more requests than it did, measure them again and move LADDER_RECORDS at the top of this script. Move .github/scripts/ci-tools-proof.test.sh with it: that file writes this number in the text of every case that reads the count and builds its fixture on a kept case of three records, so a bound moved alone reddens it, which is the reading that asks for the measurement." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ -n "$unrecognised" ]; then
-    echo "::error::ci-tools-proof: the fetch of$(ci_log_first_line <<<"$unrecognised") stayed on the pinned ladder, took at least $LADDER_FLOOR s and failed, so this job arranged a refusal whose shape the stand-in curl does not recognise and slept a whole ladder for it: read the seam that carried it against FAULT_HOSTS and DEAD_ADDRESS at the top of this script." >&2
+    { printf '%s' "ci-tools-proof: the fetch of$(ci_log_first_line <<<"$unrecognised") stayed on the pinned ladder, took at least $LADDER_FLOOR s and failed, so this job arranged a refusal whose shape the stand-in curl does not recognise and slept a whole ladder for it: read the seam that carried it against FAULT_HOSTS and DEAD_ADDRESS at the top of this script." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
   if [ -n "$served" ]; then
-    echo "::error::ci-tools-proof: the fetch of$(ci_log_first_line <<<"$served") was shortened and then served the bytes, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." >&2
+    { printf '%s' "ci-tools-proof: the fetch of$(ci_log_first_line <<<"$served") was shortened and then served the bytes, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." | ci_log_command error || exit "$?"; }
     problems=$((problems + 1))
   fi
 

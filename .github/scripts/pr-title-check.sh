@@ -20,6 +20,7 @@
 # Run from the checkout: .github/scripts/pr-title-check.sh
 # Its cases are in check-private-names.test.sh, beside check-pr-text.sh's own cases, whose stand-in
 # GitHub its merge-group case shares; find-pr-payload.test.sh holds the payloads it is handed.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,7 +32,7 @@ while IFS= read -r -u 3 payload; do
   echo "pr-title: the text of #$number"
   if ! GITHUB_EVENT_PATH="$payload" "$script_dir/check-pr-text.sh"; then
     failed+=("$number")
-    echo "::error::the text of #$number fails the check above" >&2
+    { printf '%s' "the text of #$number fails the check above" | ci_log_command error || exit "$?"; }
   fi
 done 3<<<"$payloads"
 [ "${#failed[@]}" -eq 0 ] || exit 1

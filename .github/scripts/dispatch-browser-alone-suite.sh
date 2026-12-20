@@ -37,12 +37,13 @@
 # CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
 # (${{ matrix.project }})", and in its layout job, at the step "Browser-test the complete
 # nesting-layout specs".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-alone-suite.sh takes this leg's Playwright project and, for" \
-    "the layout target, its worker count:" \
-    ".github/scripts/dispatch-browser-alone-suite.sh <project> [<workers>]. It was given: $*"
+  { printf '%s' "dispatch-browser-alone-suite.sh takes this leg's Playwright project and, for" \
+    ' the layout target, its worker count:' \
+    " .github/scripts/dispatch-browser-alone-suite.sh <project> [<workers>]. It was given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

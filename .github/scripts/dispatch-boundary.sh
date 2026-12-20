@@ -22,20 +22,21 @@
 # its release is not GolangciVersion.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"
 
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
-[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this check reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+[ -n "$version" ] || { { printf '%s' "this check reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none" | ci_log_command error file=tools/quality/internal/tools/golangci.go || exit "$?"; }; exit 1; }
 quality_cache=$(mktemp -d)
 trap 'rm -rf "$quality_cache"' EXIT
 golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
 pinned_module=../../tools/pinned/golangci-lint
 go_version=$(cd "$golangci_staging" && GOWORK=off GOFLAGS='' go env GOVERSION) || true
-[ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
+[ -n "$go_version" ] || { { printf '%s' 'go env GOVERSION printed nothing' | ci_log_command error || exit "$?"; }; exit 1; }
 pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
-[ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
+[ "$pinned" = "$version" ] || { { printf '%s' "this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together" | ci_log_command error file=tools/pinned/golangci-lint/go.mod || exit "$?"; }; exit 1; }
 golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
 GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci_staging/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 mv "$golangci_staging" "$golangci_dir"
@@ -47,5 +48,5 @@ go run ./cmd/dispatch-modules $mode || status=1
 go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
 patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
 # shellcheck disable=SC2086 # the patterns are words, split on purpose
-if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else { printf '%s' 'go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing' | ci_log_command error || exit "$?"; }; status=1; fi
 exit "$status"

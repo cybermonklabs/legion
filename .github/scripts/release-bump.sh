@@ -38,6 +38,7 @@
 # zeros, which the arithmetic below would read as octal. It comes from a release
 # tag's name, which anyone who can push a tag chooses, so anything else is
 # refused: exit 2, with an ::error:: on stderr naming the value and the range.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 usage='usage: release-bump.sh <prev-version> <range> [--patch-path <path>]... [-- <paths...>]'
@@ -48,7 +49,7 @@ if ! [[ $prev_version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]];
   printf -v shown_range '%q' "$range"
   # shellcheck source=.github/scripts/ci-log-guard.sh
   source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
-  echo "::error::release-bump.sh: previous version $(ci_log_first_line <<<"$shown_version") (range $shown_range) is not a plain X.Y.Z version; refusing it" >&2
+  { printf '%s' "release-bump.sh: previous version $(ci_log_first_line <<<"$shown_version") (range $shown_range) is not a plain X.Y.Z version; refusing it" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 shift 2
@@ -101,7 +102,7 @@ done <<< "$messages"
 # and skip the release.
 if [ "$bump" = none ] && [ ${#patch_paths[@]} -gt 0 ]; then
   patch_commit=$(git log -1 "$range" --format=%H -- "${patch_paths[@]}") || {
-    echo "::error::release-bump.sh: reading the commits in $range that touch a --patch-path failed, so whether one bumps the patch version is unknown; refusing to answer none" >&2
+    { printf '%s' "release-bump.sh: reading the commits in $range that touch a --patch-path failed, so whether one bumps the patch version is unknown; refusing to answer none" | ci_log_command error || exit "$?"; }
     exit 1
   }
   [ -z "$patch_commit" ] || bump="patch"

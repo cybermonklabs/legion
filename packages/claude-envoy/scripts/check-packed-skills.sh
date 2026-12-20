@@ -13,16 +13,17 @@
 #   1. package/skills/dispatch-first/SKILL.md is there, the file that hook reads;
 #   2. no member under package/skills is a link, which an install would leave dangling;
 #   3. every package/skills/<name> holds a SKILL.md, so a half-staged pack is refused too.
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 [ $# -eq 1 ] || {
-  echo "::error::check-packed-skills.sh: usage: check-packed-skills.sh <tgz>" >&2
+  { printf '%s' 'check-packed-skills.sh: usage: check-packed-skills.sh <tgz>' | ci_log_command error || exit "$?"; }
   exit 2
 }
 tar_file=$1
 
 refuse() {
-  echo "::error::$*" >&2
+  { printf '%s' "$*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

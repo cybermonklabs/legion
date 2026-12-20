@@ -22,6 +22,7 @@
 # receives the web dist and Go binaries through its Bazel runfiles, via
 # dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
 # Exit codes: 0 done, 1 a failure (a missing or malformed entry, named, or a failed step), 2 usage.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 if (($# != 3)); then
@@ -30,7 +31,7 @@ if (($# != 3)); then
 fi
 manifest=$1 job=$2 leg=$3
 fail() {
-  echo "::error::dispatch-e2e-prepare: $job leg $leg: $*" >&2
+  { printf '%s' "dispatch-e2e-prepare: $job leg $leg: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 [[ -f "$manifest" ]] || fail "the selection manifest $manifest does not exist"

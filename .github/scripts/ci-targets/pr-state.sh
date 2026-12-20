@@ -30,6 +30,7 @@
 # that fails writes its unread record and a warning, and exits 0; a missing input exits 1.
 #
 # Usage: pr-state.sh [--head-runs] <dir>
+. "$(dirname "${BASH_SOURCE[0]}")/../ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -54,7 +55,7 @@ fi
 out=$1
 for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_EVENT_PATH GITHUB_RUN_ID; do
   [ -n "${!input:-}" ] || {
-    echo "::error::pr-state.sh needs $input in its environment" >&2
+    { printf '%s' "pr-state.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
     exit 1
   }
 done
@@ -63,14 +64,14 @@ mkdir -p "$out/gate-cache"
 number=$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH")
 branch=$(jq -r '.pull_request.head.ref // empty' "$GITHUB_EVENT_PATH")
 if ! [[ $number =~ ^[1-9][0-9]*$ ]] || [ -z "$branch" ]; then
-  echo "::error::pr-state.sh: the event payload names no pull request number and head branch" >&2
+  { printf '%s' 'pr-state.sh: the event payload names no pull request number and head branch' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 
 # unread <file> <why>: the record of a read that did not answer, and its warning.
 unread() {
   jq -n --arg why "$2" '{unread: true, why: $why}' > "$out/$1"
-  echo "::warning::pr-state.sh: $1: $2" >&2
+  { printf '%s' "pr-state.sh: $1: $2" | ci_log_command warning || exit "$?"; }
 }
 
 query='query($owner: String!, $name: String!, $number: Int!) {

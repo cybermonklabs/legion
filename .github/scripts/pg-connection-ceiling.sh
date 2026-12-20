@@ -19,6 +19,7 @@
 # script changes nothing: it reads `show max_connections` and fails, naming both numbers, when
 # the server allows less than the lane needs. A command-line setting outranks `alter system`, so
 # an alter and a restart here could not raise it; the fix for that failure is the command line.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 container=${1:?the service container id}
@@ -32,13 +33,13 @@ want=$((server + reserved))
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")
 case $allowed in
   '' | *[!0-9]*)
-    echo "::error::pg-connection-ceiling: the service answered '${allowed}' for max_connections, which is no number" >&2
+    { printf '%s' "pg-connection-ceiling: the service answered '${allowed}' for max_connections, which is no number" | ci_log_command error || exit "$?"; }
     exit 1
     ;;
 esac
 
 echo "pg-connection-ceiling: ${server} connections the suite needs (testlimits.FullSizeServerConnections) + ${reserved} reserved for superusers = ${want}; the service allows ${allowed}"
 [ "$allowed" -ge "$want" ] || {
-  echo "::error::pg-connection-ceiling: the service allows ${allowed} connections, and this lane needs ${want}. Raise max_connections in .github/scripts/postgres-service-settings.sh to at least ${want}, and every Postgres service's command: line with it (check-workflow-files.sh names each one)." >&2
+  { printf '%s' "pg-connection-ceiling: the service allows ${allowed} connections, and this lane needs ${want}. Raise max_connections in .github/scripts/postgres-service-settings.sh to at least ${want}, and every Postgres service's command: line with it (check-workflow-files.sh names each one)." | ci_log_command error || exit "$?"; }
   exit 1
 }

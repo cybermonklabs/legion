@@ -82,7 +82,7 @@ runs:
     # the rest of the job (README.md, "The Go toolchain").
     - name: Remove the Go problem matcher
       shell: bash
-      run: echo "::remove-matcher owner=go::"
+      run: . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"; { ci_log_command remove-matcher owner=go || exit "$?"; }
 
     # The Go release for the cache key: `go env GOVERSION` stripped of its `go` prefix, which
     # is the same form as setup-go's go-version output. It reads with GOTOOLCHAIN=local,

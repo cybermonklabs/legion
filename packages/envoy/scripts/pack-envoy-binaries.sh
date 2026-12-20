@@ -17,12 +17,13 @@
 #
 # Exits 1 when the target list names no envoy target, and with the failing command's status when
 # a build, a notices file or an archive fails.
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 out=${1:?usage: scripts/pack-envoy-binaries.sh <out>}
 archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
 [ -n "$archs" ] || {
-  echo "::error::.github/go-release-targets.json lists no envoy target"
+  { printf '%s' '.github/go-release-targets.json lists no envoy target' | ci_log_command error || exit "$?"; }
   exit 1
 }
 mkdir -p "$out"

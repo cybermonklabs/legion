@@ -11,6 +11,7 @@
 #   spec-files.sh <spec-check binary>
 # Exits with check.sh's status (0 a valid or empty tree, 1 a refused tree, 2 not judged), or 1 when
 # the count it hands on is not a whole number.
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 binary=$(readlink -f "${1:?usage: spec-files.sh <spec-check binary>}")
@@ -24,7 +25,7 @@ GITHUB_ACTION_PATH="$PWD/.github/actions/spec-check" RUNNER_TEMP="$work" GITHUB_
 # The step output the action hands on is the last count= line its step wrote.
 count=$(sed -n 's/^count=//p' "$work/output" | tail -n 1)
 if ! [[ $count =~ ^(0|[1-9][0-9]*)$ ]]; then
-  echo "::error::the spec-check action's count output is '$count', not a whole number"
+  { printf '%s' "the spec-check action's count output is '$count', not a whole number" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 echo "The spec-check action read $count statements."

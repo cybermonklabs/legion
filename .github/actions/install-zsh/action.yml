@@ -7,6 +7,7 @@ runs:
       id: zsh
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         if version=$(zsh --version 2>/dev/null); then
           printf 'Using existing zsh: %s\n' "$version"
@@ -17,7 +18,7 @@ runs:
         case "$machine" in
           aarch64 | arm64) ;;
           *)
-            printf '::error::Cannot install zsh on %s. The pinned packages require Ubuntu 24.04 arm64.\n' "$machine" >&2
+            { printf 'Cannot install zsh on %s. The pinned packages require Ubuntu 24.04 arm64.' "$machine" | ci_log_command error || exit "$?"; }
             exit 1
             ;;
         esac
@@ -38,6 +39,7 @@ runs:
       env:
         CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         dir=$RUNNER_TEMP/zsh-debs
         # A restore that fails part way reports a miss and can leave files that are no saved entry.
@@ -45,7 +47,7 @@ runs:
         output=$(bash "$GITHUB_ACTION_PATH/install.sh" "$dir")
         mapfile -t packages <<<"$output"
         if ! sudo dpkg -i "${packages[@]}"; then
-          printf '::error::Could not install the zsh packages: %s\n' "${packages[*]}" >&2
+          { printf 'Could not install the zsh packages: %s' "${packages[*]}" | ci_log_command error || exit "$?"; }
           exit 1
         fi
         zsh --version

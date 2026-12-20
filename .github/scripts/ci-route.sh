@@ -46,6 +46,7 @@
 # Stdout holds the route and nothing else; the line that says why goes to stderr.
 #
 # Usage: .github/scripts/ci-route.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # The jobs of ci.yaml a dispatch may name: the test jobs.
@@ -62,7 +63,7 @@ job=${CI_JOB:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 
 refuse() {
-  echo "::error::ci-route refuses this run, so no job of it starts: $*" >&2
+  { printf '%s' "ci-route refuses this run, so no job of it starts: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

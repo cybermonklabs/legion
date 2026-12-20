@@ -15,6 +15,7 @@
 # Run from the repository root: .github/scripts/tool-fallback-final-state.sh
 # CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Print what every tool
 # answers now".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -29,14 +30,14 @@ ci_tools_verify jj "$HOME/.local/bin/jj" "the tool this job leaves on the runner
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
 for taken in "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"; do
   if [ -e "$taken" ]; then
-    echo "::error::$taken is still here, and no case of this job may leave one: the bun-primary case's refusal takes the binary it refused away, and the bun-second-source case's refusal writes none in its place, so a bun here is a refused binary on the PATH of every later step" >&2
+    { printf '%s' "$taken is still here, and no case of this job may leave one: the bun-primary case's refusal takes the binary it refused away, and the bun-second-source case's refusal writes none in its place, so a bun here is a refused binary on the PATH of every later step" | ci_log_command error || exit "$?"; }
     wrong="$wrong $taken"
   else
     echo "$taken is gone: the bun-primary case's refusal took it away, the case after it took the pair away again before its own install, and that case refused the corrupted package before it wrote anything there"
   fi
 done
 if [ -n "$wrong" ]; then
-  echo "::error::$wrong is not what this job must leave on this runner, so one of the twenty refusals did not hold; the lines above say which reading was wrong" >&2
+  { printf '%s' "$wrong is not what this job must leave on this runner, so one of the twenty refusals did not hold; the lines above say which reading was wrong" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 echo "every tool on this runner is its row's pinned bytes and the refused bun is gone: not one of the twenty corrupted payloads was installed"

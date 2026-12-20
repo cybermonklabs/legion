@@ -14,6 +14,7 @@
 #
 # Run from a copy of the repository's root (it rewrites bun.lock where it runs):
 #   .github/scripts/check-bun-lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -24,7 +25,7 @@ cp bun.lock "$committed"
 
 bun install --lockfile-only --ignore-scripts
 if ! diff -u --label 'bun.lock (committed)' --label 'bun.lock (bun install --lockfile-only)' "$committed" bun.lock; then
-  echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+  { printf '%s' "bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing" | ci_log_command error file=bun.lock || exit "$?"; }
   exit 1
 fi
 echo "bun.lock agrees with the workspace manifests"

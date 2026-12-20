@@ -5,6 +5,7 @@
 # when the cache entry is missing and ports.ubuntu.com fails, so nothing else would notice it stop
 # serving the pinned packages.
 # why: .github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source
+. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -12,7 +13,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$here/../../scripts/ci-log-guard.sh"
 if [[ $# != 1 || -z $1 ]]; then
-  printf '::error::launchpad-check: usage: launchpad-check.sh <directory>\n' >&2
+  { printf 'launchpad-check: usage: launchpad-check.sh <directory>' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 dir=$1
@@ -24,7 +25,7 @@ verdict() {
   if [[ $2 == true ]]; then
     printf 'launchpad-check: PASS: %s\n' "$1" >&2
   else
-    printf '::error::launchpad-check: FAIL: %s\n' "$1" >&2
+    { printf 'launchpad-check: FAIL: %s' "$1" | ci_log_command error || exit "$?"; }
     failed=1
   fi
 }

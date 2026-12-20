@@ -113,6 +113,7 @@ runs:
       name: Install Bun from npm when the release asset did not serve it
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
@@ -130,7 +131,7 @@ runs:
             ;;
           aarch64 | arm64) row=bun-linux-aarch64 ;;
           *)
-            echo "::error::setup-bun: .github/ci-tools.yaml holds no Bun row for a $machine runner" >&2
+            { printf '%s' "setup-bun: .github/ci-tools.yaml holds no Bun row for a $machine runner" | ci_log_command error || exit "$?"; }
             exit 1
             ;;
         esac
@@ -192,12 +193,13 @@ runs:
     - name: Check the installed Bun is the pinned binary
       shell: bash
       run: |
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-log-command.sh" || exit "$?"
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
         bun=$(command -v bun) || bun=
         if [ -z "$bun" ]; then
-          echo "::error::setup-bun: no bun is on this job's PATH, so neither source installed one" >&2
+          { printf '%s' "setup-bun: no bun is on this job's PATH, so neither source installed one" | ci_log_command error || exit "$?"; }
           exit 1
         fi
         echo "setup-bun: checking $bun"
@@ -245,6 +247,6 @@ runs:
           if [ -n "$still" ]; then
             message="$message A bun this action did not install is still on this job's PATH at $still."
           fi
-          echo "::error::$message" >&2
+          { printf '%s' "$message" | ci_log_command error || exit "$?"; }
           exit 1
         fi

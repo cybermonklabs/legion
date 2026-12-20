@@ -110,6 +110,7 @@ jobs:
           # commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
         run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-log-command.sh" || exit "$?"
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
           source .github/scripts/gh-read.sh
@@ -243,7 +244,7 @@ jobs:
               cat "$RUNNER_TEMP/train-run-read" >&2
             else
               cat "$RUNNER_TEMP/train-run-read" >&2 || true
-              echo "::error::the read of run $train_run_id, which this push's head names in its Train-Run trailer, failed" >&2
+              { printf '%s' "the read of run $train_run_id, which this push's head names in its Train-Run trailer, failed" | ci_log_command error || exit "$?"; }
               exit 1
             fi
           fi
@@ -265,7 +266,7 @@ jobs:
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
             gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA" >&2
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it" >&2
+            { printf '%s' "$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it" | ci_log_command notice || exit "$?"; }
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

@@ -116,6 +116,7 @@
 # few seconds rather than in minutes; no workflow sets it.
 #
 # Its tests are in harness-pool.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=.github/scripts/ci-log-guard.sh
@@ -124,12 +125,12 @@ shopt -s inherit_errexit
 dir=${HARNESS_POOL_DIR:-${RUNNER_TEMP:?RUNNER_TEMP or HARNESS_POOL_DIR must name the directory of the pool}/harness-pool}
 slots=${HARNESS_POOL_SLOTS:-$(nproc)}
 if ! [[ $slots =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::harness-pool: HARNESS_POOL_SLOTS is '$slots', not a positive whole number" >&2
+  { printf '%s' "harness-pool: HARNESS_POOL_SLOTS is '$slots', not a positive whole number" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 seconds_per_minute=${HARNESS_POOL_SECONDS_PER_MINUTE:-60}
 if ! [[ $seconds_per_minute =~ ^[1-9][0-9]*$ ]]; then
-  echo "::error::harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" >&2
+  { printf '%s' "harness-pool: HARNESS_POOL_SECONDS_PER_MINUTE is '$seconds_per_minute', not a positive whole number" | ci_log_command error || exit "$?"; }
   exit 2
 fi
 poll=${HARNESS_POOL_POLL:-0.5}
@@ -263,12 +264,12 @@ start() {
     minutes=${2:-}
     shift 2 || true
     if ! [[ $minutes =~ ^[1-9][0-9]*$ ]]; then
-      echo "::error::harness-pool: --minutes is '$minutes', not a positive whole number" >&2
+      { printf '%s' "harness-pool: --minutes is '$minutes', not a positive whole number" | ci_log_command error || exit "$?"; }
       exit 2
     fi
   fi
   if (($# < 2)); then
-    echo "::error::harness-pool: start takes a name and a command" >&2
+    { printf '%s' 'harness-pool: start takes a name and a command' | ci_log_command error || exit "$?"; }
     exit 2
   fi
   local name=$1
@@ -469,7 +470,7 @@ wait_all() {
       # The job was cancelled: judge the harnesses as they are now, without waiting for any.
       --now) stopped=1 ;;
       *)
-        echo "::error::harness-pool: wait takes only --allow-none and --now, not '$1'" >&2
+        { printf '%s' "harness-pool: wait takes only --allow-none and --now, not '$1'" | ci_log_command error || exit "$?"; }
         exit 2
         ;;
     esac
@@ -486,7 +487,7 @@ wait_all() {
       echo "harness-pool: no harness was queued under $dir, and --allow-none: nothing to judge"
       exit 0
     fi
-    echo "::error::harness-pool: no harness was queued under $dir, so there is nothing to judge" >&2
+    { printf '%s' "harness-pool: no harness was queued under $dir, so there is nothing to judge" | ci_log_command error || exit "$?"; }
     exit 2
   fi
   echo "${#entries[@]}" > "$dir/judged" 2> /dev/null || true
@@ -527,7 +528,7 @@ wait_all() {
     if [[ -n $stopped ]] && alive "$base"; then
       unfinished=$((unfinished + 1))
       if [[ ! -e $base.started ]]; then
-        echo "::error title=$name::was still waiting for a slot when the wait was stopped, and never ran" >&2
+        { printf '%s' 'was still waiting for a slot when the wait was stopped, and never ran' | ci_log_command error "title=$name" || exit "$?"; }
         if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
           printf '| %s | - | - | ? | never started |\n' "$name" >> "$GITHUB_STEP_SUMMARY"
         fi
@@ -536,20 +537,20 @@ wait_all() {
       if [[ -e $base.ended ]]; then
         read -r ended_at 2> /dev/null < "$base.ended" || ended_at=""
         wall=$(awk -v a="$(< "$base.started")" -v b="$ended_at" 'BEGIN { if (b == "") print "?"; else printf "%.1f", b - a }')
-        echo "::group::$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log" >&2
+        { printf '%s' "$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log" | ci_log_command group || exit "$?"; }
         [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name left no log" >&2
-        echo "::endgroup::" >&2
-        echo "::error title=$name::ended after $wall s, but its recorder had not yet written its status when the wait was stopped; its log is in the group of that name above" >&2
+        { ci_log_command endgroup || exit "$?"; }
+        { printf '%s' "ended after $wall s, but its recorder had not yet written its status when the wait was stopped; its log is in the group of that name above" | ci_log_command error "title=$name" || exit "$?"; }
         if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
           printf '| %s | %s | ? | ? | unfinished |\n' "$name" "$wall" >> "$GITHUB_STEP_SUMMARY"
         fi
         continue
       fi
       wall=$(awk -v a="$(< "$base.started")" -v b="$now" 'BEGIN { printf "%.1f", b - a }')
-      echo "::group::$name: still running after $wall s when the wait was stopped; its log so far" >&2
+      { printf '%s' "$name: still running after $wall s when the wait was stopped; its log so far" | ci_log_command group || exit "$?"; }
       [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name has no log yet" >&2
-      echo "::endgroup::" >&2
-      echo "::error title=$name::was still running after $wall s when the wait was stopped; its log so far is in the group of that name above" >&2
+      { ci_log_command endgroup || exit "$?"; }
+      { printf '%s' "was still running after $wall s when the wait was stopped; its log so far is in the group of that name above" | ci_log_command error "title=$name" || exit "$?"; }
       if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
         printf '| %s | %s | ? | ? | unfinished |\n' "$name" "$wall" >> "$GITHUB_STEP_SUMMARY"
       fi
@@ -572,13 +573,13 @@ wait_all() {
       fi
     fi
     read -r wall cpu waited 2> /dev/null < "$base.seconds" || { wall='?'; cpu='?'; waited='?'; }
-    echo "::group::$name: exit $status, $wall s, $cpu s of CPU, after $waited s waiting for a slot" >&2
+    { printf '%s' "$name: exit $status, $wall s, $cpu s of CPU, after $waited s waiting for a slot" | ci_log_command group || exit "$?"; }
     [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name left no log" >&2
     if [[ -s $base.recorder.log ]]; then
       echo "harness-pool: what the recorder of $name printed:" >&2
       cat "$base.recorder.log" >&2
     fi
-    echo "::endgroup::" >&2
+    { ci_log_command endgroup || exit "$?"; }
     result=pass
     if [[ $status != 0 ]]; then
       failed=$((failed + 1))
@@ -590,9 +591,9 @@ wait_all() {
       fi
       if [[ ($status == 124 || $status == 137) && -n $bound_seconds ]] &&
         awk -v w="$wall" -v s="$bound_seconds" 'BEGIN { exit !(w >= s) }'; then
-        echo "::error title=$name::ran past its bound of $bound_minutes minutes and was stopped (exit $status); its log is in the group of that name above" >&2
+        { printf '%s' "ran past its bound of $bound_minutes minutes and was stopped (exit $status); its log is in the group of that name above" | ci_log_command error "title=$name" || exit "$?"; }
       else
-        echo "::error title=$name::exited $status after $wall s; its log is in the group of that name above" >&2
+        { printf '%s' "exited $status after $wall s; its log is in the group of that name above" | ci_log_command error "title=$name" || exit "$?"; }
       fi
     fi
     if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
@@ -630,7 +631,7 @@ case ${1:-} in
     run "$@"
     ;;
   *)
-    echo "::error::harness-pool: usage: harness-pool.sh start [--minutes <n>] <name> <command> [<argument>...] | harness-pool.sh wait [--allow-none] [--now]" >&2
+    { printf '%s' 'harness-pool: usage: harness-pool.sh start [--minutes <n>] <name> <command> [<argument>...] | harness-pool.sh wait [--allow-none] [--now]' | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac

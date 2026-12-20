@@ -32,6 +32,7 @@
 #                                           packages, or the Go packages, under it outside a Go
 #                                           module of its own below it
 # BAZEL names the Bazel command to run (default: bazel).
+. "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -95,7 +96,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 if ! "$bazel" query --output=package //... > "$scratch/packages" 2> "$scratch/query.err"; then
-  echo "::error::bazel query //... failed, so the packages under each tree are unknown:" >&2
+  { printf '%s' 'bazel query //... failed, so the packages under each tree are unknown:' | ci_log_command error || exit "$?"; }
   cat "$scratch/query.err" >&2
   exit 1
 fi
@@ -106,7 +107,7 @@ for dir in "${GO_TREES[@]}"; do
 done
 if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
-  echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
+  { printf '%s' "bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" | ci_log_command error || exit "$?"; }
   cat "$scratch/query.err" >&2
   exit 1
 fi

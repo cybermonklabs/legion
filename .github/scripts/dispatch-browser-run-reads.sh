@@ -88,6 +88,7 @@
 # `jobs` mode and at the step "Report a refused blob download as a refused read" for
 # `blobs-refused`, and its tests as //.github/scripts:dispatch_browser_run_reads_test, in a test
 # leg of ci.yaml.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -98,11 +99,11 @@ source "$script_dir/gh-read.sh"
 source "$script_dir/ci-log-guard.sh"
 
 usage() {
-  echo "::error::dispatch-browser-run-reads.sh takes a mode and its arguments:" \
-    ".github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, which writes this" \
-    "run's attempt's jobs under the caller <job>, or .github/scripts/dispatch-browser-run-reads.sh" \
-    "blobs-refused, which prints the line for a blob download that could not be completed. It" \
-    "was given: $*" >&2
+  { printf '%s' 'dispatch-browser-run-reads.sh takes a mode and its arguments:' \
+    ' .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, which writes this' \
+    " run's attempt's jobs under the caller <job>, or .github/scripts/dispatch-browser-run-reads.sh" \
+    ' blobs-refused, which prints the line for a blob download that could not be completed. It' \
+    " was given: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -112,7 +113,7 @@ need() {
   local input
   for input in "$@"; do
     if [ -z "${!input:-}" ]; then
-      echo "::error::dispatch-browser-run-reads.sh needs $input in its environment" >&2
+      { printf '%s' "dispatch-browser-run-reads.sh needs $input in its environment" | ci_log_command error || exit "$?"; }
       exit 1
     fi
   done
@@ -272,11 +273,11 @@ case "$mode" in
         fi
       done
       [ -z "$earlier" ] || earlier=", $earlier"
-      echo "::error::this run's jobs could not be read, so the legs this lane owed are" \
-        "unknown: of GET $route, attempt $attempts, which decided the failure," \
-        "$deciding$earlier; the ladder made $attempts attempts, all on run attempt" \
-        "$GITHUB_RUN_ATTEMPT. This error is a failed read of the jobs API, not a failed browser" \
-        "row. Re-running this job reads the list again." >&2
+      { printf '%s' "this run's jobs could not be read, so the legs this lane owed are" \
+        " unknown: of GET $route, attempt $attempts, which decided the failure," \
+        " $deciding$earlier; the ladder made $attempts attempts, all on run attempt" \
+        " $GITHUB_RUN_ATTEMPT. This error is a failed read of the jobs API, not a failed browser" \
+        ' row. Re-running this job reads the list again.' | ci_log_command error || exit "$?"; }
       exit 1
     fi
 
@@ -344,10 +345,10 @@ case "$mode" in
     # the download action did - which call it made, whether anything was retried - is in that
     # step's own error line, which this process cannot read; the head says the rest.
     need GITHUB_RUN_ATTEMPT
-    echo "::error::the legs' blob report artifacts could not be downloaded: the step" \
-      "\"Download every leg's blob report\" failed on run attempt $GITHUB_RUN_ATTEMPT, and" \
-      "that step's own error line in this job's log says why. This error is a failed read of the" \
-      "run's artifacts, not a failed browser row." >&2
+    { printf '%s' "the legs' blob report artifacts could not be downloaded: the step" \
+      " \"Download every leg's blob report\" failed on run attempt $GITHUB_RUN_ATTEMPT, and" \
+      " that step's own error line in this job's log says why. This error is a failed read of the" \
+      " run's artifacts, not a failed browser row." | ci_log_command error || exit "$?"; }
     ;;
   *)
     usage "$@"

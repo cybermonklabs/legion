@@ -25,6 +25,7 @@
 # checkout, which the targets job wrote before its selection and keeps in the ci-targets artifact
 # the legs download; without it the command runs that tool itself. BAZEL names the Bazel command (default: bazel). It exits 1 when any check failed or ran
 # past its ceiling, 2 on a usage error.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -46,7 +47,7 @@ rules=$scratch/rules.jsonl
 if [ -z "$execution" ]; then
   execution=$scratch/ci-executed.json
   if ! ci_log_guard_stderr "$bazel" run //tools/bazelci/cmd/ci-executed -- --workspace "$PWD" > "$execution"; then
-    echo "::error::bazel run //tools/bazelci/cmd/ci-executed failed, so the graph-input audit has no list of what CI executes" >&2
+    { printf '%s' 'bazel run //tools/bazelci/cmd/ci-executed failed, so the graph-input audit has no list of what CI executes' | ci_log_command error || exit "$?"; }
     exit 1
   fi
 fi
@@ -59,10 +60,10 @@ check() {
   timeout --kill-after=10s "$seconds" "$@" || status=$?
   local took=$((SECONDS - start))
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-    echo "::error::$name ran past its $seconds s ceiling and was stopped after $took s, so it is incomplete, not passed" >&2
+    { printf '%s' "$name ran past its $seconds s ceiling and was stopped after $took s, so it is incomplete, not passed" | ci_log_command error || exit "$?"; }
     failed=1
   elif [ "$status" -ne 0 ]; then
-    echo "::error::$name failed (exit $status) after $took s" >&2
+    { printf '%s' "$name failed (exit $status) after $took s" | ci_log_command error || exit "$?"; }
     failed=1
   else
     echo "graph-checks: $name passed in $took s (ceiling $seconds s)"

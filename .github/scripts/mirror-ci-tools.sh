@@ -100,6 +100,7 @@
 # CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
 # copy, under the login that job already holds for the package. Its tests are the Bazel test
 # //.github/scripts:mirror_ci_tools_test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -122,7 +123,7 @@ MEMBER_LAYER=application/octet-stream
 CONFIG_TYPE=application/vnd.oci.image.config.v1+json
 MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 
-error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
+error() { { printf '%s' "$*" | ci_log_command error "file=$manifest" || exit "$?"; }; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
   error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package image-publish.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
@@ -381,8 +382,8 @@ for name in $rows; do
   ci_tools_curl "$asset" "$max_time" "$(ci_tools_github_url "$from")" || status=$?
   if [ "$status" -ne 0 ]; then
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
-    printf '::warning::%s\n' \
-      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
+    { printf '%s' \
+      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." | ci_log_command warning || exit "$?"; }
     rm -f -- "$asset"
     cold=$((cold + 1))
     continue

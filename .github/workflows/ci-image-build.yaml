@@ -200,7 +200,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The $PLATFORM build returned no valid digest." >&2
+            { printf '%s' "The $PLATFORM build returned no valid digest." | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digest-${PLATFORM#*/}"
@@ -280,12 +280,12 @@ jobs:
             for platform in $platforms; do
               file="$RUNNER_TEMP/digests/digest-${platform#*/}"
               if [ ! -f "$file" ]; then
-                echo "::error::No digest artifact for $platform." >&2
+                { printf '%s' "No digest artifact for $platform." | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
                 exit 1
               fi
               child=$(<"$file")
               if [[ ! $child =~ ^sha256:[0-9a-f]{64}$ ]]; then
-                echo "::error::Invalid digest in the $platform artifact." >&2
+                { printf '%s' "Invalid digest in the $platform artifact." | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
                 exit 1
               fi
               sources+=("$REGISTRY@$child")
@@ -301,7 +301,7 @@ jobs:
             fi
           fi
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo '::error::No valid image digest to report for the selected recipe.' >&2
+            { printf '%s' 'No valid image digest to report for the selected recipe.' | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }
             exit 1
           fi
           ref="$REGISTRY@$digest"

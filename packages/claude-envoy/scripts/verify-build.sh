@@ -40,10 +40,11 @@
 # release publishes.
 #
 # Run from packages/claude-envoy: bun run verify-build <tar outside the repository>
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.github/scripts/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 [ $# -eq 1 ] || {
-  echo "::error::verify-build.sh: usage: verify-build.sh <tar outside the repository>" >&2
+  { printf '%s' 'verify-build.sh: usage: verify-build.sh <tar outside the repository>' | ci_log_command error || exit "$?"; }
   exit 2
 }
 tar_file=$1
@@ -54,13 +55,13 @@ repo_root=$(cd "$package_dir/../.." && pwd -P)
 # <tar>, made absolute from the caller's directory, must sit outside the repository, where jj
 # would record it.
 tar_dir=$(CDPATH='' cd "$(dirname -- "$tar_file")" 2>/dev/null && pwd -P) || {
-  echo "::error::verify-build.sh: the directory of $tar_file does not exist" >&2
+  { printf '%s' "verify-build.sh: the directory of $tar_file does not exist" | ci_log_command error || exit "$?"; }
   exit 2
 }
 tar_file=$tar_dir/$(basename -- "$tar_file")
 case $tar_dir/ in
   "$repo_root"/*)
-    echo "::error::verify-build.sh: $tar_file is inside the repository ($repo_root); name a tar outside it, such as under \$TMPDIR" >&2
+    { printf '%s' "verify-build.sh: $tar_file is inside the repository ($repo_root); name a tar outside it, such as under \$TMPDIR" | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac
@@ -74,7 +75,7 @@ cd "$package_dir"
 bun scripts/build.ts --out "$first"
 bun scripts/build.ts --out "$second"
 if ! differ=$(diff -r -q "$first/dist" "$second/dist" && diff -r -q "$first/legion" "$second/legion"); then
-  echo "::error::verify-build.sh: two builds of this tree differ, so its build is not reproducible and the release would publish one run's output: ${differ//$'\n'/; }" >&2
+  { printf '%s' "verify-build.sh: two builds of this tree differ, so its build is not reproducible and the release would publish one run's output: ${differ//$'\n'/; }" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 
