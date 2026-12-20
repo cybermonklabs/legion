@@ -119,13 +119,14 @@ func (r *rig) restarted(t *testing.T) {
 	r.admin = admin
 }
 
-// awaitConnected waits until the reader is connected and the hub has taken every subscription it
-// sent before a flush: the server answers a PING after the SUBs before it.
+// awaitConnected waits until the reader's own handlers say it is connected (Reader.connected), so
+// the epoch of that connect has moved, and the hub has taken every subscription it sent before a
+// flush: the server answers a PING after the SUBs before it.
 func (r *rig) awaitConnected(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the reader connected, its subscriptions taken", func() (string, bool) {
-		if !r.reader.Conn().IsConnected() {
-			return r.reader.Conn().Status().String(), false
+		if !r.reader.connected.Load() {
+			return "the reader's handlers have not said it is connected; nats.go reads " + r.reader.Conn().Status().String(), false
 		}
 		if err := r.reader.Conn().Flush(); err != nil {
 			return err.Error(), false

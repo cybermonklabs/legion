@@ -134,8 +134,8 @@ func (r *Reader) Begin(o Object) Stamp {
 
 // Fresh reports whether an answer about o stamped s is still fresh at now, which holds only when
 // all of these do:
-//  1. the reader is connected, and its epoch is s's: no disconnect, reconnect or slow consumer
-//     since the stamp;
+//  1. the reader is connected, as its own handlers last said (Reader.connected), and its epoch is
+//     s's: no connect, disconnect, reconnect or slow consumer since the stamp;
 //  2. no message was dropped since the stamp, which a drop after nats.go's one slow-consumer
 //     callback moves, though it moves no epoch;
 //  3. o's generation is still s's: no event named o since the stamp, a completion that raced the
@@ -143,11 +143,12 @@ func (r *Reader) Begin(o Object) Stamp {
 //  4. an event of o's kind from o's repository reached the reader within CoverageWindow of now;
 //  5. now is after s's time, by less than the limit; a limit of 0 answers nothing fresh.
 //
-// It prunes the states of objects whose last event is older than the limit and pruneMargin at
-// now first: a stamp older than that event is older than the limit, so rule 5 refuses it whatever
-// the prune removed.
+// It takes no lock of nats.go's connection, so a reconnect under way never holds it up. It prunes
+// the states of objects whose last event is older than the limit and pruneMargin at now first: a
+// stamp older than that event is older than the limit, so rule 5 refuses it whatever the prune
+// removed.
 func (r *Reader) Fresh(o Object, s Stamp, now time.Time) bool {
-	if !r.nc.IsConnected() || s.Epoch != r.epoch.Load() || s.Dropped != r.dropped() {
+	if !r.connected.Load() || s.Epoch != r.epoch.Load() || s.Dropped != r.dropped() {
 		return false
 	}
 	r.mu.Lock()

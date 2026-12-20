@@ -82,6 +82,13 @@ type Reader struct {
 	log   *slog.Logger
 	limit time.Duration
 	epoch atomic.Uint64
+	// connected is whether the connection is up, as its connect, disconnect and reconnect handlers
+	// last said, each moving the epoch before it sets the flag up. Fresh reads it rather than
+	// nats.Conn.IsConnected, which takes the connection's lock: a reconnect holds that lock through
+	// its dial and its wait for the server's INFO, up to the connect timeout (2 s), so a request on
+	// the store's path would wait that long. The handlers run on nats.go's callback goroutine, in
+	// the order of the events, a moment after each.
+	connected atomic.Bool
 
 	events *metrics.Counter
 	lag    *metrics.Histogram
@@ -143,13 +150,23 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		// found within about three seconds, and its disconnect moves the epoch, rather than reading
 		// as connected while it receives nothing.
 		nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2),
-		nats.ConnectHandler(func(*nats.Conn) { r.log.Info(connectionMessage, "event", "connected", "epoch", r.epoch.Load()) }),
+		// The first connect moves the epoch too, so no answer stamped before it is fresh: events
+		// published before the reader connected never reached it.
+		nats.ConnectHandler(func(*nats.Conn) {
+			epoch := r.epoch.Add(1)
+			r.connected.Store(true)
+			r.log.Info(connectionMessage, "event", "connected", "epoch", epoch)
+		}),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+			r.connected.Store(false)
 			epoch := r.epoch.Add(1)
 			r.log.Warn(connectionMessage, "event", "disconnected", "epoch", epoch, "error", errorText(err))
 		}),
+		// The epoch moves before the flag goes up, so an answer stamped while the reader was away
+		// is never fresh between the two.
 		nats.ReconnectHandler(func(*nats.Conn) {
 			epoch := r.epoch.Add(1)
+			r.connected.Store(true)
 			r.log.Info(connectionMessage, "event", "reconnected", "epoch", epoch)
 		}),
 		nats.ErrorHandler(func(_ *nats.Conn, sub *nats.Subscription, err error) {
