@@ -17,6 +17,11 @@ import (
 // errGraphQLSyntax is a document this reader does not read as GraphQL.
 var errGraphQLSyntax = errors.New("the GraphQL document does not parse")
 
+// graphqlMaxDepth bounds how deep selection sets and values nest before a document is read as one
+// that does not parse (an unmarked write): each level is a frame of the reader's own, and a body
+// of a mebibyte of "{" or "[" would otherwise take half a million of them.
+const graphqlMaxDepth = 64
+
 // blockStringValue is the specification's BlockStringValue of raw, a block string's text with
 // its escaped `\"""` read as `"""` (graphQLTokens): its common indent, and its blank first and
 // last lines, removed.
@@ -187,7 +192,20 @@ type graphqlParser struct {
 	tokens   []graphQLToken
 	document string
 	at       int
+	// depth is how many selection sets and list or object values the reader is inside.
+	depth int
 }
+
+// enter takes one level of nesting, or refuses the document past graphqlMaxDepth; leave gives it
+// back.
+func (p *graphqlParser) enter() error {
+	if p.depth++; p.depth > graphqlMaxDepth {
+		return errGraphQLSyntax
+	}
+	return nil
+}
+
+func (p *graphqlParser) leave() { p.depth-- }
 
 func (p *graphqlParser) done() bool { return p.at >= len(p.tokens) }
 
@@ -262,6 +280,10 @@ func (p *graphqlParser) directives() error {
 // marks the set as holding one: graphQLTokens reads "..." and what follows it with no space
 // ("...on", "...Name") as one token.
 func (p *graphqlParser) selection() (*graphqlSelection, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	open, err := p.expect("{")
 	if err != nil {
 		return nil, err
@@ -377,6 +399,10 @@ func (p *graphqlParser) argument() (graphqlArgument, error) {
 // value reads one value. A string's value is its token's text (graphQLTokens decodes its escapes),
 // and a block string's is that text's BlockStringValue.
 func (p *graphqlParser) value() (graphqlValue, error) {
+	if err := p.enter(); err != nil {
+		return graphqlValue{}, err
+	}
+	defer p.leave()
 	if p.done() {
 		return graphqlValue{}, errGraphQLSyntax
 	}
