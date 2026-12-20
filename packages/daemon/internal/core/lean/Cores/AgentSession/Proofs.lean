@@ -246,7 +246,7 @@ private theorem recoverCalls_mem (s : State) (found : List String) (cs : List Ca
     · exact ih x h
 
 /-- Recovering a call never ends a turn: the end comes from the phase, not from a call's record. -/
-private theorem recoverCalls_no_endTurn (s : State) (found : List String) (cs : List Call) :
+@[simp] private theorem recoverCalls_no_endTurn (s : State) (found : List String) (cs : List Call) :
     ∀ c ins y, .endTurn c ins y ∉ (recoverCalls s found cs).2 := by
   induction cs with
   | nil => simp [recoverCalls]
