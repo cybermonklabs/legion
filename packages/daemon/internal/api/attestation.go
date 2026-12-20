@@ -32,13 +32,11 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
-// The read is of the entry of role's run where the task stands (roleEntry), the run the workflow
-// core holds it to, never the entry the claim serves: a claim still on the entry before, whose
-// completion at the recorded head the core takes, would otherwise send a read no core accepts
-// (INFRA-9239). Where that run is of an earlier generation, which roleEntry answers for a role
-// that raised no entry at this one (record.EntryRunAt's fallback, the number the next raise rises
-// above), the read is of entry 0: the core reads the step's own run there, and a boot's open of an
-// uncounted run raised none, so an earlier generation's number is no entry of it (readEntry).
+// The read is of the entry of the run the workflow core holds it to, never the entry the claim
+// serves: a claim still on the entry before, whose completion at the recorded head the core takes,
+// would otherwise send a read no core accepts (INFRA-9239). That run is the completion's own where
+// it is the step's, whatever its start raised (readEntry), else role's run where the task stands
+// (roleEntry).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -112,18 +110,13 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	return proof, true
 }
 
-// readEntry is the entry an ancestry read names for run, the run of role's step where the task
-// stands (roleEntry): the entry of the position's own run where that run is the step's, since the
-// core reads the report against it, whatever its start raised (a run a restore left uncounted
-// raised none, record.RunEntry); else run's own, and 0 where run is of another generation than the
-// issue's, which roleEntry answers for a role that raised no entry at this one, or where the store
-// holds no such run.
+// readEntry is the entry an ancestry read names: the entry of the position's own run where that run
+// is the step's at place, since the core reads the report against it, whatever its start raised (a
+// run a restore left uncounted raised none, record.RunEntry); else the entry of run, role's run
+// where the task stands (roleEntry).
 func (p completionPosition) readEntry(run record.Run, place int) int64 {
 	if own := p.run.Ref.Place(); own.Task == p.task && own.Kind == record.PlaceStep && own.Place == place {
 		return p.run.Entry.Entry
-	}
-	if run.Ref.Generation() != p.issue.Generation {
-		return 0
 	}
 	return run.Entry.Entry
 }
