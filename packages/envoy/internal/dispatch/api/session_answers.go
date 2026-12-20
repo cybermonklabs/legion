@@ -56,8 +56,9 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // plus one item. A read of the present that names no max_chars, whose list is the window whole,
 // carries a cursor: the position at the event log's horizon (sinceHorizon,
 // sessionanswers.PositionAt), taken before the list is read, from which ?after= answers what
-// changed (listSessionAnswerChanges). A read with max_chars, which every agent host's read of the
-// release before names, answers as it did, with no cursor and no wait for the horizon.
+// changed (listSessionAnswerChanges). A read with max_chars carries none: changes merged into a
+// list it cut would leave out what the cut left out, so it neither waits for the horizon nor reads
+// a position.
 //
 // At a cut the window counts from the cut (decision 12 of INFRA-4620's plan): since defaults to
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later

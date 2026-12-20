@@ -2,12 +2,17 @@ package sessionanswers
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The tests of an after read (Changes) hold it to the full read (List): each item an after read
@@ -325,6 +330,91 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 	for _, malformed := range []string{"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5"} {
 		if parsed, err := ParseCursor(malformed); err == nil {
 			t.Errorf("cursor %q parses to %+v, want it refused", malformed, parsed)
+		}
+	}
+}
+
+// touchedItemIndexes are the indexes an after read's render may read events through: each kind's
+// index of its events' payload ids (touchedDestinations), the asks' own for answer_events too,
+// and the session's failed receipts (failed_receipt_ids).
+var touchedItemIndexes = []string{
+	askPayloadIndex, "events_comment_created_id", "events_message_state", "events_session_failed_message_deliveries",
+}
+
+// readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
+// events only by the ids of the touched items (touchedItemIndexes), never the session's window
+// through its topic, and every relation under an index condition. Each failure names subject and
+// prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan) {
+		// A Bitmap Index Scan names its index and no relation; each index of events is named events_.
+		onEvents := node.Relation == "events" || strings.HasPrefix(node.Index, "events_")
+		if node.Index == "" || !onEvents {
+			continue
+		}
+		if !slices.Contains(touchedItemIndexes, node.Index) {
+			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
+				subject, node, touchedItemIndexes, plan)
+		}
+	}
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
+	}
+}
+
+// An after read renders the items it touched by their ids, so its cost follows what changed
+// rather than the session's window: under the generic plan a prepared statement settles on and
+// under the plan made for its values, both run, the render and the reach read events only through
+// the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
+// fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
+// deliveries of a week. The control is the full read (query), which reads the session's window
+// through its topic: the same check must fail on it.
+func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	since := time.Now().Add(-7 * 24 * time.Hour)
+	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
+	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
+	touched := []any{
+		answersReader, since, agentTopic(answersReader),
+		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
+	}
+	full := []any{answersReader, since, agentTopic(answersReader)}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"an after read's render", changed, touched, false},
+		{"an after read's render with command outcomes", commandChanged, touched, false},
+		{"an after read's reach", reached, touched, false},
+		{"an after read's reach with command outcomes", commandReached, touched, false},
+		{"the full read", query, full, true},
+	} {
+		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
+		for _, plan := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("after_read_%d", number),
+				text.statement, parameters, literals, "set local enable_seqscan = off")},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+				[]string{"set local enable_seqscan = off"}, text.arguments...)},
+		} {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of the session's window from a read of the touched items",
+					plan.plan, func(t testing.TB) { readsTheTouchedItemsByID(t, plan.plan, subject) })
+				continue
+			}
+			readsTheTouchedItemsByID(t, plan.plan, subject)
 		}
 	}
 }
