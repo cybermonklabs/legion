@@ -1292,6 +1292,7 @@ go_test(
         "event_horizon_helpers_test.go",
         "event_list_bounds_test.go",
         "event_stream_relay_cadence_test.go",
+        "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",
         "events_exclude_test.go",
         "events_identity_test.go",
