@@ -441,7 +441,7 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 	}{
 		{"moves", `[{"test":"TestMoved","from":"internal/base","to":"internal/head"}]`},
 		{"pull_request", `{"number":12,"base_ref":"main"}`},
-		{"suites", `[{"suite":"envoy-go","slow":false}]`},
+		{"suites", `[{"suite":"envoy-go"}]`},
 		{"input_exceptions", `[{"reports":["head"],"keys":["migration-base"]}]`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

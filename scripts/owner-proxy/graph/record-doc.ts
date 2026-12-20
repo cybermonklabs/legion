@@ -69,16 +69,8 @@ const MAX_SENDS = 3;
  */
 const TOO_LARGE = /^CAP_EXCEEDED: document too large to store\b/;
 
-/**
- * Whether an entry goes to its day's record document. An `in_progress` entry stays in the runner's
- * own log: every judgement writes one, and an item that never settles would fill the document.
- */
-export function inRecord(entry: GraphEntry): boolean {
-  return entry.state !== "in_progress";
-}
-
 /** The UTC day of an entry's `at`, which names the record document it belongs to. */
-export function recordDay(at: string): string {
+function recordDay(at: string): string {
   return at.slice(0, 10);
 }
 
@@ -320,31 +312,12 @@ export async function appendRecordEntry(
       return failed("the send was accepted, but the entry does not read back");
     }
     const tooLarge = answer.text.split("\n").find((line) => TOO_LARGE.test(line.trim()));
-    // The runner sends a full day nothing more (FullRecords in the runner says why); it is no retry.
+    // A document at Dispatch's size limit is no retry: a smaller insert may still fit, but each try
+    // reads the whole document again, so the caller sends that day nothing more.
     if (tooLarge !== undefined)
       return failed(`${recordName(day)} is full: ${tooLarge.trim()}`, true);
     refused = answer.text.split("\n")[0] as string;
   }
-}
-
-/** The entries their day's document lacks, in their order; a day with no document lacks them all. */
-export async function missingFromRecord(
-  get: DispatchGet,
-  project: string,
-  entries: readonly GraphEntry[]
-): Promise<GraphEntry[]> {
-  const days = new Map<string, Set<string>>();
-  const missing: GraphEntry[] = [];
-  for (const entry of entries.filter(inRecord)) {
-    const day = recordDay(entry.at);
-    let have = days.get(day);
-    if (have === undefined) {
-      have = held(await readRecordDocument(get, project, day));
-      days.set(day, have);
-    }
-    if (!have.has(JSON.stringify(parseGraphEntry(entry)))) missing.push(entry);
-  }
-  return missing;
 }
 
 /** What the audit reads of one day: its entries, or null when the project holds no document. */

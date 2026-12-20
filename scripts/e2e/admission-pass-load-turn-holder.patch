@@ -1,26 +1,26 @@
 diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
-index ca41254..018d043 100644
+index 1c84d64..a6f7f73 100644
 --- a/packages/daemon/internal/intake/facts.go
 +++ b/packages/daemon/internal/intake/facts.go
-@@ -3508,2 +3508,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
+@@ -4103,2 +4103,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
  	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 +	ctx = noteTurnHolder(ctx, source, eventID, fact)
- 	joins := store.CommitScoped(ctx)
-@@ -3561,3 +3562,3 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
- 		result = applied
+ 	hooks := hooksFor(fact)
+@@ -4278,3 +4279,3 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
+ 		result.OutdatedBy = outdatedBy
 -		if err := settle(ctx, tx); err != nil {
 +		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
  			return err
-@@ -3593,3 +3594,5 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
+@@ -4362,3 +4363,5 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
  	for _, handler := range handlers {
 +		began := turnNow()
  		applied, err := handler.Apply(ctx, tx, fact)
 +		noteHandler(ctx, handler, began)
  		if err != nil {
-@@ -3739,2 +3742,3 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
+@@ -4725,2 +4728,3 @@ const ownWriteSettleWait = time.Second
  func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
 +	defer noteLockWait(ctx, turnNow())
- 	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
+ 	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 diff --git a/packages/daemon/internal/intake/turn_hold.go b/packages/daemon/internal/intake/turn_hold.go
 new file mode 100644
 index 0000000..6218529
@@ -135,10 +135,10 @@ index 0000000..6218529
 +	return err
 +}
 diff --git a/packages/daemon/internal/store/pool.go b/packages/daemon/internal/store/pool.go
-index 6987ebc..322783b 100644
+index e43b948..8435976 100644
 --- a/packages/daemon/internal/store/pool.go
 +++ b/packages/daemon/internal/store/pool.go
-@@ -245,3 +245,4 @@ func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
+@@ -66,3 +66,4 @@ func (p *Pool) FactTurn(ctx context.Context) (func(), error) {
  	case p.factTurn <- struct{}{}:
 -		return sync.OnceFunc(func() { <-p.factTurn }), nil
 +		end := heldTurn(ctx)

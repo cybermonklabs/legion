@@ -211,6 +211,7 @@ go_test(
         "cleared_merge_test.go",
         "close_doors_test.go",
         "close_events_test.go",
+        "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
         "close_wait_failed_read_test.go",

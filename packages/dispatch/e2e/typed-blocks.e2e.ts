@@ -8,21 +8,21 @@ import {
   userHeaders,
 } from "./api";
 import {
-  builtSchemaVersion,
-  makeStagedTypeCreatable,
+  newerSchemaVersion,
   restoreStagedType,
   STAGED_TYPE_REFUSAL,
   servedStagedCreatableSince,
   shippedStagedCreatableSince,
+  stageType,
 } from "./block-schema";
 import { documentEditor } from "./editor";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 /** Puts plan_role back at the creatable_since the store ships it with, and waits until the server
- *  serves it so. The last two rows have the store create plan_role (makeStagedTypeCreatable), and
- *  the reset keeps the schema's own nodes (e2e/reset.ts), so every row does this before and after:
- *  a row that failed before its end must not leave the next one on another schema. */
+ *  serves it so. The last two rows stage plan_role in the store (stageType), and the reset keeps
+ *  the schema's own nodes (e2e/reset.ts), so every row does this before and after: a row that
+ *  failed before its end must not leave the next one on another schema. */
 async function shipStagedType(): Promise<void> {
   await restoreStagedType();
   await expect.poll(() => servedStagedCreatableSince()).toBe(shippedStagedCreatableSince());
@@ -126,13 +126,15 @@ const PLAN_ROLE_BLOCK =
   ':::plan_role{#prober type="testing" model="prober-model"}\nProbe the change.\n:::\n';
 
 /**
- * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build reads plan_role and
- * creates it only from a block schema version later than its own (blocks.json's creatable_since,
- * `shippedStagedCreatableSince`), so the document's write is refused first, 400 INVALID_MARKDOWN.
- * The store then creates plan_role from this build's version (`makeStagedTypeCreatable`), and once
- * the server serves that schema the write is taken.
+ * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build creates plan_role from
+ * its own block schema version, blocks.json's creatable_since (`shippedStagedCreatableSince`). The
+ * store first creates it only from the version after (`stageType`), so the document's write is
+ * refused, 400 INVALID_MARKDOWN. The store then creates it as it ships (`shipStagedType`), and
+ * once the server serves that schema the write is taken.
  */
 async function createPlanRoleDocument(): Promise<void> {
+  await stageType();
+  await expect.poll(() => servedStagedCreatableSince()).toBe(newerSchemaVersion);
   const refused = await fetch(new URL("/api/v1/projects/CORE/artifacts", baseUrl), {
     body: JSON.stringify({ content: PLAN_ROLE_BLOCK, name: "Typed blocks" }),
     headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
@@ -143,8 +145,7 @@ async function createPlanRoleDocument(): Promise<void> {
     code: "INVALID_MARKDOWN",
     error: expect.stringContaining(STAGED_TYPE_REFUSAL),
   });
-  await makeStagedTypeCreatable();
-  await expect.poll(() => servedStagedCreatableSince()).toBe(builtSchemaVersion);
+  await shipStagedType();
   await createProjectDocument("CORE", { content: PLAN_ROLE_BLOCK, name: "Typed blocks" });
 }
 
@@ -152,11 +153,11 @@ async function createPlanRoleDocument(): Promise<void> {
 // typography (`.prose`, in a document and in a body alike) gives every `dt` a top margin and
 // every `dd` an indent, which drew each value above its label and far to its right.
 //
-// The row stores a plan role (`createPlanRoleDocument`), its write refused first, and reads the
-// block the store then takes.
+// The row stores a plan role (`createPlanRoleDocument`), its write refused first while the store
+// stages plan_role, and reads the block the store then takes.
 // SLOW(>=2s): 3.7 s in one one-worker run on this pod: it draws the block twice, in a document and
-// in a comment's body, and waits for the store's creating plan_role and for the afterEach putting
-// it back.
+// in a comment's body, and waits for two schema installs, the store's staging plan_role and its
+// putting it back.
 test("a typed block's attribute values sit beside their labels, in a document and in a body", async ({
   browser,
 }) => {
@@ -201,11 +202,11 @@ test("a typed block's attribute values sit beside their labels, in a document an
 // type's header hides its own, would show `plan_role / type / model` and name no role at all.
 //
 // As in the row above, the row stores a plan role (`createPlanRoleDocument`), its write refused
-// first.
+// first while the store stages plan_role.
 // SLOW(>=2s): 2.1 s and 1.8 s over two one-worker runs on this pod, each after another row warmed
 // the worker. Its trace spends 1.2 s loading the document and waiting for the live editor to draw
-// the block, and 0.1 s in each of the two schema installs it waits for: the store's creating
-// plan_role, and the afterEach putting it back.
+// the block, and 0.1 s in each of the two schema installs it waits for: the store's staging
+// plan_role, and its putting it back.
 test("a plan role's header shows its id as the role's name, beside its type and model", async ({
   browser,
 }) => {

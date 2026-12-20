@@ -611,6 +611,20 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			return answer
 		}
 	}
+	// entryNoProjectToken is an entry's token naming alice and no project (named::alice), and
+	// personPodToken the broker's token for a person's pod that acts for alice, whose trade named
+	// brokerTestProject: the person scope, that project, and no credential time
+	// (internal/cipher/oauth's TestAPersonsPodTradesForItsPersonsToken pins its shape).
+	entryNoProjectToken := func(jkt string) ciphertoken.Introspection {
+		answer := liveNamedToken(jkt)
+		answer.Projects = nil
+		return answer
+	}
+	personPodToken := func(jkt string) ciphertoken.Introspection {
+		answer := personScopedTokenAnswer(jkt)
+		answer.Projects = []string{brokerTestProject}
+		return answer
+	}
 	const (
 		alice        = "person:" + brokerTestPerson
 		aliceOnEntry = "named:" + brokerTestProject + ":" + brokerTestPerson
@@ -625,7 +639,9 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 		{name: "case: the successor's token acts for another person", named: alice, answer: personToken("bob"), forbidden: true},
 		{name: "case: the successor's token acts for a service", named: alice, answer: personlessAccountToken, forbidden: true},
 		{name: "case: the successor's token is a project entry's acting for the person whose own session the listener names", named: alice, answer: liveNamedToken, forbidden: true},
+		{name: "case: the successor's token is an entry's naming the person and no project, whose box session the listener names", named: alice, answer: entryNoProjectToken, forbidden: true},
 		{name: "control: the successor's token acts for the person the listener names", named: alice, answer: personToken(brokerTestPerson)},
+		{name: "control: the successor is the person's pod, whose token acts as the person whose box session the listener names", named: alice, answer: personPodToken},
 		{name: "control: the successor's token acts for the service the listener names", named: account, answer: personlessAccountToken},
 		{name: "control: the successor's token is the project entry's the listener names", named: aliceOnEntry, answer: liveNamedToken},
 		{name: "control: the shared agent token, which proves no session", named: alice, shared: true},

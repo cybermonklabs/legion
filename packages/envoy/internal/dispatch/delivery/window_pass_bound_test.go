@@ -1,0 +1,413 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Each file's confirming GitHub read costs 50 seconds on the fake clock.
+const windowSlowRead = 50 * time.Second
+
+// windowCodeOwnersRule is a base rule that requires one approval and a code owner's review.
+var windowCodeOwnersRule = codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
+
+// windowReviewsRead reports, for each of repos, whether a complete read of this release recorded
+// its review rules (merge_window_repositories.reviews_read), false for one with no complete read.
+func windowReviewsRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]bool {
+	t.Helper()
+	read := map[string]bool{}
+	for _, repo := range repos {
+		read[repo] = false
+	}
+	rows, err := r.pool.Query(t.Context(), `select repo, reviews_read from merge_window_repositories where repo = any($1)`, repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var repo string
+		var reviews bool
+		if err := rows.Scan(&repo, &reviews); err != nil {
+			t.Fatal(err)
+		}
+		read[repo] = reviews
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return read
+}
+
+// windowFilesRead is, by "owner/repo#number", the open pull requests of repos whose changed files a
+// read recorded at their head row's head and base, with the reason it left them unread, "" for a
+// list it read.
+func windowFilesRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]string {
+	t.Helper()
+	rows, err := r.pool.Query(t.Context(), `
+		select f.repo, f.number, f.unread from pull_request_window_files f
+		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+			and h.head_sha = f.head_sha and h.base_ref = f.base_ref
+		where f.repo = any($1)`, repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	read := map[string]string{}
+	for rows.Next() {
+		var repo, unread string
+		var number int
+		if err := rows.Scan(&repo, &number, &unread); err != nil {
+			t.Fatal(err)
+		}
+		read[fmt.Sprintf("%s#%d", repo, number)] = unread
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return read
+}
+
+// Each repository has six pull requests whose file reads exceed one repository's pass bound.
+// A deadline in either repository must not starve the other, and later passes must retain each
+// completed head's files rather than list them again.
+func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFiles(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, files: map[int][]any{}}
+	r := newCodeOwnersReconcileOf(t, g, repos...)
+	g.mu.Lock()
+	for n := 9; n <= 12; n++ {
+		for _, repo := range repos {
+			seedWindowHead(t, t.Context(), r.pool, repo, n, "main")
+		}
+		g.pulls = append(g.pulls, windowTestPull(n, "main"))
+	}
+	for n := 7; n <= 12; n++ {
+		g.files[n] = []any{file("skills/x/SKILL.md", "")}
+	}
+	clock := r.clock.(*clocktest.Fake)
+	g.slow = func() { clock.Advance(windowSlowRead) }
+	g.mu.Unlock()
+
+	completed := map[string]int{}
+	for pass := 1; pass <= 4; pass++ {
+		_ = r.Pass(t.Context()) // A deadline is expected while the file backlog is being read.
+		g.mu.Lock()
+		for key, count := range completed {
+			if g.listed[key] != count {
+				t.Errorf("pass %d re-read the completed file list of %s", pass, key)
+			}
+		}
+		files := windowFilesRead(t, r, repos...)
+		for key := range files {
+			completed[key] = g.listed[key]
+		}
+		g.mu.Unlock()
+		if pass == 2 {
+			count := 0
+			for key := range files {
+				if strings.HasPrefix(key, "acme/other#") {
+					count++
+				}
+			}
+			if count < 3 {
+				t.Fatalf("after two passes only %d files of acme/other are recorded; want its turn", count)
+			}
+		}
+		read := windowReviewsRead(t, r, repos...)
+		if read["acme/widgets"] && read["acme/other"] {
+			break
+		}
+		if pass == 4 {
+			t.Fatalf("after four passes reviews_read = %v; want both repositories read", read)
+		}
+	}
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/other", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.PullRequests {
+		requireOwners(t, "acme/other after the passes", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, sjawharOwns("skills/x/SKILL.md"), false)
+	}
+}
+
+// A repository whose read always exhausts the deadline must not starve another, even when the
+// next pass is run by a new replica taking the same lease. The attempt record, not process-local
+// state or a successful read of the first repository, orders the second pass. A repository the
+// deadline left unstarted is a named failure of the pass, never a silent success.
+func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+	onInstallationTwo(t, r, fake)
+	clock := r.clock.(*clocktest.Fake)
+	fake.mu.Lock()
+	fake.beforeQueueOf = func(repo string) {
+		if repo == "acme/widgets" {
+			clock.Advance(windowPassTimeout)
+		}
+	}
+	fake.mu.Unlock()
+	replica := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, nil)
+	replica.clock = r.clock
+	leasesA, leasesB := storetest.Leases(t, r.pool), storetest.Leases(t, r.pool)
+	for i, instance := range []*WindowReconcile{r, replica} {
+		leases := leasesA
+		if i == 1 {
+			leases = leasesB
+		}
+		var passErr error
+		if !duty.Exclusive(t.Context(), instance.logger, leases, windowReconcileLease, time.Time{}, 0, func(ctx context.Context) {
+			passErr = instance.Pass(ctx)
+		}) {
+			t.Fatalf("replica %d did not take the lease", i+1)
+		}
+		err := ""
+		if passErr != nil {
+			err = passErr.Error()
+		}
+		widgets := strings.Contains(err, "merge window acme/widgets: ") && strings.Contains(err, "queue") && strings.Contains(err, "POST /graphql")
+		otherSkipped := strings.Contains(err, "merge window acme/other: not started")
+		if want := i == 0; !widgets || otherSkipped != want || (!want && strings.Contains(err, "acme/other")) {
+			t.Fatalf("pass %d = %v; want the deadline at acme/widgets' queue POST /graphql, and acme/other not started %t", i+1, passErr, want)
+		}
+	}
+	if read := windowReviewsRead(t, r, "acme/widgets", "acme/other"); read["acme/widgets"] || !read["acme/other"] {
+		t.Fatalf("after two passes the complete reads are %v; want acme/other's recorded and acme/widgets' none", read)
+	}
+}
+
+type windowSlowCI struct{ clock *clocktest.Fake }
+
+func (c windowSlowCI) Head(_ context.Context, _, repo, _, _ string) (cistore.State, bool, error) {
+	if repo == "widgets" {
+		c.clock.Advance(237 * time.Second)
+	} else {
+		c.clock.Advance(5 * time.Second)
+	}
+	return windowGreenRecord, true, nil
+}
+
+// A repository entered with only seconds left must lead the next pass, even if the first
+// repository completed. A new reconcile instance shares only the database and its lease.
+func TestRepositoryStartedAtDeadlineGetsFirstTurnAfterHandoff(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(windowTestStart)
+	r, fake := newWindowTestReconcile(t, windowSlowCI{clock}, "acme/widgets", "acme/other")
+	r.clock = clock
+	onInstallationTwo(t, r, fake)
+	for pass := 1; pass <= 2; pass++ {
+		_ = r.Pass(t.Context())
+		if pass == 1 {
+			var started bool
+			var first *time.Time
+			if err := r.pool.QueryRow(t.Context(), `select attempted_at is not null, first_at from merge_window_reconcile_attempts where repo = 'acme/other'`).Scan(&started, &first); err != nil {
+				t.Fatalf("acme/other's attempt after pass 1: %v; want it started", err)
+			}
+			if read := windowReviewsRead(t, r, "acme/widgets", "acme/other"); !started || first != nil || !read["acme/widgets"] || read["acme/other"] {
+				t.Fatalf("after pass 1 acme/other started %t with first turn %v, complete reads %v; want acme/widgets read and acme/other started, unread, with no first turn", started, first, read)
+			}
+			next := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, nil)
+			next.clock = clock
+			r = next
+		}
+	}
+	if read := windowReviewsRead(t, r, "acme/widgets", "acme/other"); !read["acme/other"] {
+		t.Fatalf("after two passes, reviews_read = %v; acme/other must finish when it takes the first turn", read)
+	}
+}
+
+// A repository whose repair batch takes the repair's whole minute must not keep another
+// repository's stale head from its turn: the next repair sends first the batch whose head it
+// selected first, the one nobody tried since.
+func TestARepairThatTakesItsMinuteLeavesTheOtherRepositoryItsTurn(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+	onInstallationTwo(t, r, fake)
+	clock := r.clock.(*clocktest.Fake)
+	for _, repo := range []string{"acme/widgets", "acme/other"} {
+		if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha) values ($1, 7, 'head-7')
+			on conflict (repo, number) do update set head_sha = excluded.head_sha`, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	fake.mu.Lock()
+	fake.beforeDirectOf = func(repo string) {
+		if repo == "acme/other" {
+			clock.Advance(time.Minute)
+		}
+	}
+	fake.mu.Unlock()
+	for range 2 {
+		ctx, cancel := r.clock.WithTimeout(t.Context(), time.Minute)
+		_ = r.readStaleMergeability(ctx, &windowPassCost{})
+		cancel()
+	}
+	var attempted bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (select from merge_window_mergeable_attempts where repo = 'acme/widgets' and number = 7)`).Scan(&attempted); err != nil {
+		t.Fatal(err)
+	}
+	if !attempted {
+		t.Fatal("after two repairs acme/widgets' stale head was never attempted; want its turn after acme/other's slow batch")
+	}
+}
+
+// A slow mergeability repair must not take the time a repository needs: a repository whose read
+// takes 3m20s, inside the four-minute pass alone, completes though the repair would take its
+// whole minute and more.
+func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	clock := r.clock.(*clocktest.Fake)
+	r.share = time.Minute
+	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7') on conflict do nothing`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	entered := make(chan struct{})
+	fake.mu.Lock()
+	fake.beforeDirectContext = func(ctx context.Context) {
+		timer := clock.NewTimer(239 * time.Second)
+		defer timer.Stop()
+		close(entered)
+		select {
+		case <-timer.C():
+		case <-ctx.Done():
+		}
+	}
+	fake.beforeQueueOf = func(string) { clock.Advance(200 * time.Second) }
+	fake.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- r.Pass(t.Context()) }()
+	testwait.Receive(t, "mergeability query", entered)
+	armed := clock.Armed()
+	if len(armed) == 0 {
+		t.Fatal("no deadline or GitHub timer armed")
+	}
+	clock.Set(armed[0])
+	_ = testwait.Receive(t, "bounded reconcile", done)
+	if read := windowReviewsRead(t, r, "acme/widgets"); !read["acme/widgets"] {
+		t.Fatalf("slow mergeability query left repository unread: %v", read)
+	}
+}
+
+// Missing aliases do not advance mergeability freshness. They must not monopolize the batch and
+// keep a later stale head from ever being attempted.
+func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	for n := 1; n <= windowMergeableReads+1; n++ {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha)
+			values ('acme/widgets', $1, $2) on conflict (repo, number) do update set head_sha = excluded.head_sha`,
+			n, fmt.Sprintf("head-%d", n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{}
+	for n := 1; n <= windowMergeableReads; n++ {
+		fake.omitDirect[n] = true
+	}
+	fake.direct[windowMergeableReads+1] = windowTestPull(windowMergeableReads+1, "main")
+	fake.mu.Unlock()
+	for range 2 {
+		if err := r.readStaleMergeability(t.Context(), &windowPassCost{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if count := fake.initialReads[windowMergeableReads+1]; count != 1 {
+		t.Fatalf("later head attempted %d times; want once after the missing aliases", count)
+	}
+}
+
+// The repair treats every spelling of a pull request's repository in its head rows alike, as
+// main does and as the evaluator does. With a legacy second head row (acme/WIDGETS) beside the
+// first, both at the facts' head: where the row a sort by spelling puts first (whichever that is
+// under the database's collation) is closed, the other open row is read once and stamps the
+// observation fresh; where both are open, both are read and the batch's one attempt record does
+// not fail the repository's batch.
+func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
+	t.Parallel()
+	for _, firstOpen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first spelling open %t", firstOpen), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
+				t.Fatal(err)
+			}
+			wantReads := 2
+			if !firstOpen {
+				var first string
+				if err := r.pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = 'acme/widgets' and number = 7 order by repo limit 1`).Scan(&first); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1 and number = 7`, first); err != nil {
+					t.Fatal(err)
+				}
+				wantReads = 1
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
+				on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
+				t.Fatal(err)
+			}
+			r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.mu.Unlock()
+			if err := r.readStaleMergeability(ctx, &windowPassCost{}); err != nil {
+				t.Fatalf("the repair = %v; want no failure", err)
+			}
+			var stamped bool
+			if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stamped); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			reads := fake.initialReads[7]
+			fake.mu.Unlock()
+			if !stamped || reads != wantReads {
+				t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want %d reads, one per open spelling, and the stamp, as main does", reads, stamped, wantReads)
+			}
+		})
+	}
+}
+
+// A repository whose attempt record cannot be written is still read and logs its outcome; the
+// pass names the failed record, and the rotation of the other repositories goes on.
+func TestAPassReadsARepositoryWhoseAttemptWriteFails(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+	onInstallationTwo(t, r, fake)
+	if _, err := r.pool.Exec(t.Context(), `
+		create function refuse_other_attempt() returns trigger language plpgsql as $$
+		begin
+			if new.repo = 'acme/other' then raise exception 'attempt refused for the test'; end if;
+			return new;
+		end $$;
+		create trigger refuse_other_attempt before insert or update on merge_window_reconcile_attempts
+			for each row execute function refuse_other_attempt()`); err != nil {
+		t.Fatal(err)
+	}
+	err := r.Pass(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "merge window acme/other: record attempt") {
+		t.Fatalf("the pass = %v; want acme/other's attempt record named as failed", err)
+	}
+	if read := windowReviewsRead(t, r, "acme/widgets", "acme/other"); !read["acme/widgets"] || !read["acme/other"] {
+		t.Fatalf("after a failed attempt record the complete reads are %v; want both repositories read", read)
+	}
+}
