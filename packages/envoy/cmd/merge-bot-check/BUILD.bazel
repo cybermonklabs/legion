@@ -15,6 +15,9 @@ go_library(
         "required_set.go",
         "staging.go",
         "untouched.go",
+        "verdict_time.go",
+        "verdict_time_collect.go",
+        "verdict_time_rules.go",
         "writer.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
@@ -24,6 +27,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -37,6 +41,7 @@ go_binary(
 go_test(
     name = "merge-bot-check_test",
     srcs = [
+        "dispatch_test.go",
         "evidence_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
@@ -49,6 +54,8 @@ go_test(
         "required_set_test.go",
         "staging_test.go",
         "untouched_test.go",
+        "verdict_time_rules_test.go",
+        "verdict_time_test.go",
         "writer_test.go",
     ],
     data = glob(["testdata/**"]),
