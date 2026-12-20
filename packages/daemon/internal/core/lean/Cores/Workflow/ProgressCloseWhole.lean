@@ -1000,7 +1000,7 @@ theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Ti
     (hK : Kept (closeFact step s «at» mid post)) (hX : Excluded (closeFact step s «at» mid post))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
     Progressing reaches (closeFact step s «at» mid post) := by
-  refine progressing_of_settled reaches _ hS hX.mergeAtClosedPull ?_ hR (close_heldBlocked s «at» mid post hs hM)
+  refine progressing_of_settled reaches _ hS hX ?_ hR (close_heldBlocked s «at» mid post hs hM)
   rcases closeRel s «at» mid post hs hM with ⟨hRel, -⟩ | hno
   · rcases fixRel s «at» mid post hs hM with hF | hno
     · exact attestSettled_of_rel hS hK.passReadHead hK.passedNoMerge hX hRel hF

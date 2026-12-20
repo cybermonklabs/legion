@@ -24,7 +24,13 @@ so the guarantee states only the rest (`Close.StatedExcluded`):
 - `ownAttestationStale` and `failedAtHead` (an attester that implements holds stale or failed evidence of itself) by
   `SelfCovStep.excludes_of_frame` (`ProgressSelfCoveredStep9.lean`).
 
-`ProgressKeptAll.excluded_of_stated` gives `Close.Excluded` back from them.
+`ProgressKeptAll.excluded_of_stated` gives `Close.Excluded` back from them. Of the fields left, three come with M3's
+binding to a completion the core takes (LEGION 2026-12-20 11:08:59Z, `ReportOpen`): `nothingToMerge`, the merger whose
+every completion gets 409 MERGE_NO_PULL_REQUEST (closed later by plan task t-g1-mr); `onMain`, temporary, a reviewer's
+owed report refused 409 FAILED_INPUTS_ON_MAIN (deleted when t-g1-f3's rule is in the copy, LEGION 13:02:12Z (2)); and
+`pending`, LEGION's rulings of 13:02:12Z (1), (3) and (4) that this branch has yet to carry out, none of which survives
+it. Before the binding the guarantee read the M3 that counted a refused report (`Faults/ReportRefusedM3.lean`:
+`progressing_before`).
 
 The statements live here, apart from their proof (`ProgressFact.lean`), so that a planted fault can refute them
 without building the proof of the close.

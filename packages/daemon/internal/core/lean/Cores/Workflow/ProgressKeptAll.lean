@@ -174,7 +174,8 @@ theorem excluded_of_stated {s : State} (hI : Inv s) (h : KeptAll s) (hS : ∀ u 
   ⟨noMergeAtClosedPull_of_pullKept h.pull, (SelfCovStep.excludes_of_frame h.frame).1,
     (SelfCovStep.excludes_of_frame h.frame).2, hX.finishedAttesterUncovered, hX.workNotStanding,
     Heads.headsRecorded_of_keptOrEnded (h.heads.resolve_left (by rw [hout]; decide)) hS (Close.nodup_of_inv hI)
-      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h])⟩
+      fun t ht hA => (Close.carried_of_inv hI ht).2.2.2.1 (by rcases hA with h | ⟨-, h⟩ <;> simp [h]),
+    hX.nothingToMerge, hX.onMain, hX.pending⟩
 
 /-! ## Deciding the invariants and the loads on a concrete state
 

@@ -671,6 +671,25 @@ def NoReviewInputsOnMainStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ Review
 def NoAttestingInputStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ AttestingInputStall s t
 def NoApprovalHeadlessStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ApprovalHeadlessStall s t
 
+instance (s : State) (t : Task) (role : String) : Decidable (ReviewFailsOnMain s t role) := by
+  unfold ReviewFailsOnMain; infer_instance
+instance (s : State) (t : Task) : Decidable (AttestingInputUnpassed s t) := by
+  unfold AttestingInputUnpassed; infer_instance
+instance (s : State) (t : Task) (role : String) : Decidable (ApprovalHeadless s t role) := by
+  unfold ApprovalHeadless; infer_instance
+instance (s : State) (t : Task) (P : OpenRun → Prop) [DecidablePred P] : Decidable (OwedRefused s t P) := by
+  unfold OwedRefused; infer_instance
+instance (s : State) : Decidable (NoNothingToMerge s) := by unfold NoNothingToMerge; infer_instance
+instance (s : State) : Decidable (NoReviewOnMainRefused s) := by unfold NoReviewOnMainRefused; infer_instance
+instance (s : State) : Decidable (NoImplementationPullStall s) := by
+  unfold NoImplementationPullStall ImplementationPullStall; infer_instance
+instance (s : State) : Decidable (NoReviewInputsOnMainStall s) := by
+  unfold NoReviewInputsOnMainStall ReviewInputsOnMainStall; infer_instance
+instance (s : State) : Decidable (NoAttestingInputStall s) := by
+  unfold NoAttestingInputStall AttestingInputStall; infer_instance
+instance (s : State) : Decidable (NoApprovalHeadlessStall s) := by
+  unfold NoApprovalHeadlessStall ApprovalHeadlessStall; infer_instance
+
 /-- The exclusions M3's report path reads: the named stall `NothingToMerge`, the temporary `ReviewOnMainRefused`, and
 the four findings with LEGION. -/
 structure ReportExcluded (s : State) : Prop where

@@ -124,7 +124,8 @@ theorem control (reaches : Notice → Prop) (hR : ∀ t n, NoticeOwed result t n
     FactActs step 300 [] [] mergeOwedOpen [] acts ∧ { retroRun with retroOpen := true } ∈ result.openRuns ∧
       Inv result ∧ Close.StatedExcluded result ∧ Progressing reaches result := by
   have hX : Close.StatedExcluded result :=
-    ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel⟩
+    ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel⟩
   have h := fact_keeps_progress_step reaches mergeOwedOpen acts 300 [] [] before_inv before_keptAll acts_ok acts_loads
   exact ⟨acts_ok, by decide +kernel, h.1, hX, h.2 hX hR⟩
 

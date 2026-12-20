@@ -1,6 +1,7 @@
 import Cores.Workflow.Progress
 import Cores.Workflow.C5Frames
 import Cores.Workflow.Rows.InputsOf
+import Cores.Workflow.ProgressReportOpen
 
 /-!
 # The close of a fact leaves a next move for each open task: the reading of the result (INFRA-6532)
@@ -227,6 +228,23 @@ structure Excluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
+  nothingToMerge : NoNothingToMerge s
+  onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
+  pending : PendingRulings s
+
+/-- The rulings of LEGION (2026-12-20 13:02:12Z) on the states of a refused report that this branch has yet to carry
+out, each excluded until it does: (1) the implementer's report while the issue's pull request closed moves by M7, its
+close notice widened to every phase (`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6,
+widened (`AttestingInputStall`); (4) a recorded approval names its head, a Contract clause (`ApprovalHeadlessStall`).
+No field of this structure survives the branch. -/
+structure PendingRulings (s : State) : Prop where
+  implementationPull : NoImplementationPullStall s
+  attestingInput : NoAttestingInputStall s
+  approvalHeadless : NoApprovalHeadlessStall s
+
+instance (s : State) : Decidable (PendingRulings s) :=
+  decidable_of_iff (NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
+    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
 
 /-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the four fields the invariants
 of the evidence and the plan give on a state that keeps them (`KeptAll`, `ProgressKeptAll.excluded_of_stated`):
@@ -235,10 +253,17 @@ of the evidence and the plan give on a state that keeps them (`KeptAll`, `Progre
 `failedAtHead` (`SelfCovStep.excludes_of_frame`). Each field left names a configuration the copy leaves with no next
 move: `finishedAttesterUncovered`, the rerun's guard (a) as LEGION decided it (2026-12-18 15:08Z,
 `Cx.cx_finishedAttesterVerifying`); `workNotStanding`, a wait for attestation of a task that implements at a step whose
-work does not stand (`Cx.cx_workNotStandingImpl`). -/
+work does not stand (`Cx.cx_workNotStandingImpl`); `nothingToMerge`, the merger at a merge the record holds no pull
+request of, every completion refused 409 MERGE_NO_PULL_REQUEST (LEGION 2026-12-20 11:08:59Z; closed later by plan task
+t-g1-mr; `Witnesses/ReportRefusals.lean`, `NothingToMerge`); `onMain`, temporary, a reviewer's owed report refused 409
+FAILED_INPUTS_ON_MAIN where its task's own work, or every input its step attests, is on main (LEGION 2026-12-20
+13:02:12Z (2); deleted when t-g1-f3's rule, `infra-6532/g1-f3-on-r2-wip` d9909934, is in the copy). -/
 structure StatedExcluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   workNotStanding : ¬ WorkNotStanding s
+  nothingToMerge : NoNothingToMerge s
+  onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
+  pending : PendingRulings s
 
 /-! ## What the close leaves of the attesting tasks -/
 
@@ -295,10 +320,10 @@ theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWa
 
 /-! ## A task that waits for nothing and has started -/
 
-theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
     (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by
-  obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
+  obtain ⟨-, -, hstp, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
   have merged : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged → NextMove reaches s t := by
     intro hp hmg
     rcases hMg hi hp hmg with hb | hh
@@ -311,7 +336,14 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
   rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | hz
   · exact NextMove.owed hi ho
   · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
-    · exact NextMove.report hi hu ⟨r, hr, h1, h2, h3, hc⟩
+    · by_cases hso : StartOwed s t
+      · exact NextMove.owed hi hso
+      by_cases hacc : phaseAt t = Accepting
+      · exact NextMove.notice _ (NoticeOwed.acceptance hi hacc) (hR _ _ (NoticeOwed.acceptance hi hacc))
+      have hs : (stepAt t t.«at»).2 = true := (hstp hi.1).resolve_right fun h => hu ⟨hi.1, hi.2, h.1⟩
+      exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hr h1 h2 h3 hc
+        (runsLoaded_of_inv hI) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull, hC.onMain.2,
+          hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
@@ -326,7 +358,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
           · by_cases hcl : s.pullRequest.state = PullRequestClosed
             · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
                 (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
-            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC t ht)
+            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC.mergeAtClosedPull t ht)
   · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
   · exact merged hm hpm
   · exact absurd ⟨hi.1, hi.2, hz⟩ hu
@@ -343,7 +375,7 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 /-- M2, by induction on the index of the held start in the queue: its agent is held (`HeldBlocked`, which the close's
 `AgentAvailable` leaves); an occupant that holds the agent names a task that waits for nothing at a step or for a join
 (`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
-theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
   have hN := nodup_of_inv hI
@@ -378,7 +410,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
 through M2: it waits for nothing at a step, for its agent, or for a join. -/
-theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
@@ -555,7 +587,7 @@ def ByRank (t : Task) : Prop :=
 /-- M9 and M6 for a task that has yet to start, and M4 and M6 for one that waits for its attestation and does not merge,
 by induction on the rank the needs lower: a need not done has not passed (`open_of_not_needDone`) and does not merge,
 and a waiting task's need or input that has not passed is lower than it. -/
-theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
@@ -610,7 +642,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 /-- M4 and M6 over what the close leaves of the attesting tasks: a waiting task that does not merge by rank
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
 merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
-theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
@@ -665,12 +697,12 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 
 /-! ## The guarantee from the result -/
 
-/-- **The reading of the close's result.** A state that keeps the invariant, holds no merge at rest on a closed pull
-request (the finding `MergeAtClosedPull`), whose attesting tasks are settled (`AttestSettled`) and whose held starts'
-agents are held (`HeldBlocked`, what the close's `AgentAvailable` leaves), has a next move for each of its open tasks,
-where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to start by
-`byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
-theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
+/-- **The reading of the close's result.** A state that keeps the invariant, outside the exclusions (`Excluded`: among
+them the merge at rest on a closed pull request and the states of a refused report), whose attesting tasks are settled
+(`AttestSettled`) and whose held starts' agents are held (`HeldBlocked`, what the close's `AgentAvailable` leaves), has a
+next move for each of its open tasks, where each notice it owes reaches its recipient: an attesting task by
+`attest_next`, a task that has yet to start by `byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
+theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     Progressing reaches s := by
   intro _ t ⟨ht, hF⟩
