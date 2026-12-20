@@ -1,11 +1,13 @@
 package store
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/routing"
 )
 
@@ -199,4 +201,64 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	}
 	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", topic, 0)
 	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", "notifications.agent.ses_idx", 0)
+}
+
+// A CI delivery's copy is matched only by a topic that names its kind, ci: of each machine's live
+// rows and of the stopped rows, by every read the listener decides on (Match, MatchAllMachines,
+// MatchStopped, AnyStopped). A topic with a wildcard at or in the kind's place matches the copy as
+// routing.Match reads it, and is no match here, while it still matches the lane's other subjects,
+// a pull request's among them.
+func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
+	t.Parallel()
+	copied := contracts.GithubCICopySubject("acme", "widgets", contracts.GithubWorkflowJob, "completed")
+	pr := contracts.GithubSubject("acme", "widgets", "pr.7")
+	wildcards := []string{
+		"notifications.github.acme.widgets.>", "notifications.github.acme.>", "notifications.github.>", "notifications.>", ">",
+		"notifications.github.acme.widgets.*.>", "notifications.github.*.*.*.workflow_job.completed", "notifications.*.acme.widgets.>",
+	}
+	named := []string{
+		"notifications.github.acme.widgets.ci.>", "notifications.github.*.*.ci.>", copied, "notifications.github.acme.*.ci.*.completed",
+	}
+	interests := map[string]Interest{}
+	for index, topic := range slices.Concat(wildcards, named) {
+		interests[fmt.Sprintf("live-%02d", index)] = Interest{SessionID: fmt.Sprintf("live-%02d", index), MachineID: "m1", Topics: []string{topic}}
+		interests[fmt.Sprintf("stopped-%02d", index)] = Interest{SessionID: fmt.Sprintf("stopped-%02d", index), Stopped: true, Topics: []string{topic}}
+	}
+	r := holding(t, interests)
+	var wantLive, wantStopped, wantPR []string
+	for index, topic := range slices.Concat(wildcards, named) {
+		if !routing.Match(topic, copied) {
+			t.Fatalf("routing.Match does not match %s with %s, so this proves nothing", topic, copied)
+		}
+		if index >= len(wildcards) {
+			wantLive = append(wantLive, fmt.Sprintf("live-%02d", index))
+			wantStopped = append(wantStopped, fmt.Sprintf("stopped-%02d", index))
+		} else if routing.Match(topic, pr) {
+			wantPR = append(wantPR, fmt.Sprintf("live-%02d", index))
+		}
+	}
+	if got := interestIDs(r.Match("m1", copied)); !slices.Equal(got, wantLive) {
+		t.Errorf("Match of the copy = %v, want the live rows that name ci, %v", got, wantLive)
+	}
+	if got := interestIDs(r.MatchStopped(copied)); !slices.Equal(got, wantStopped) {
+		t.Errorf("MatchStopped of the copy = %v, want the stopped rows that name ci, %v", got, wantStopped)
+	}
+	if got := interestIDs(r.MatchAllMachines(copied)); !slices.Equal(got, slices.Sorted(slices.Values(slices.Concat(wantLive, wantStopped)))) {
+		t.Errorf("MatchAllMachines of the copy = %v, want every row that names ci", got)
+	}
+	var stopped []string
+	r.AnyStopped(copied, func(sessionID string) bool {
+		stopped = append(stopped, sessionID)
+		return false
+	})
+	slices.Sort(stopped)
+	if !slices.Equal(stopped, wantStopped) {
+		t.Errorf("AnyStopped weighs the stopped rows %v for the copy, want those that name ci, %v", stopped, wantStopped)
+	}
+	live := interestIDs(r.Match("m1", pr))
+	for _, id := range wantPR {
+		if !slices.Contains(live, id) {
+			t.Errorf("Match of %s = %v, which leaves out %s: a wildcard of the lane still follows its other subjects", pr, live, id)
+		}
+	}
 }

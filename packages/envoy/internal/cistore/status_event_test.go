@@ -17,7 +17,7 @@ import (
 )
 
 // statusSHA is the commit the `status` deliveries of these tests name, and statusApp the App whose
-// webhook the listener serves (webhook.WithWebhookApp).
+// webhook the listener serves (webhook.WithStatusApp).
 const (
 	statusSHA = "0123456789abcdef0123456789abcdef01234567"
 	statusApp = "901"
@@ -43,7 +43,7 @@ func newStatusRig(t *testing.T) *statusRig {
 	t.Cleanup(client.Close)
 	store := openListener(t, client.Conn)
 	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithWebhookApp(statusApp))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithStatusApp(statusApp))
 	return &statusRig{client: client, store: store, post: func(t *testing.T, event, delivery, app, body string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))

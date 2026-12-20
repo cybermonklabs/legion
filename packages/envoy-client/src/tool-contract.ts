@@ -111,7 +111,9 @@ const TOPIC_GUIDE =
   'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
   "when new runs appear, or a commit status is new or changes state, for the same commit). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
+  "runs without an associated PR), ci.<event>.<action> (a CI delivery's body whole, where the listener " +
+  "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
+  "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
 

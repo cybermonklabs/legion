@@ -195,6 +195,7 @@ go_test(
         "held_durable_backoff_test.go",
         "intake_burst_test.go",
         "intake_checks_test.go",
+        "intake_ci_copies_test.go",
         "intake_ci_results_test.go",
         "intake_consumer_test.go",
         "intake_delivery_id_test.go",
