@@ -139,12 +139,8 @@ theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r)
   · exact hF h
   · exact h (attestCode_plain hI hp ha hf)
   · exact hB h
-  · -- rule 16b (LEGION 2026-12-18 08:34Z, item (8)) records no head on a plan that does not attest
-    rcases h with h | h | h | h
+  · rcases h with h | h | h
     · exact hRt h
-    · obtain ⟨-, h⟩ := h
-      unfold passesHeadless passRecordsHead at h
-      simp [ha] at h
     · -- rule 16a (LEGION 2026-12-18 23:26Z) reads a merger's report at the merge
       exact absurd (h.2.1.symm.trans hI) (by decide)
     · exact hW h
@@ -409,7 +405,7 @@ theorem held_valid_cx :
   have hV := h joinNoPull implementer (by decide +kernel) hW.1 (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
-  exact hV.1.2 (by unfold RefusedLater; right; right; right; right; right; right; right; right; right; exact hW)
+  exact hV.1.2 (by unfold RefusedLater; right; right; right; right; right; right; right; right; exact hW)
 
 /-- `SettledRefusedRule` as it stood before rule 9a: its premises without `¬ JoinWaiting`. -/
 def SettledRefusedBefore9a (stepFn : State → Event → State × List Effect) : Prop :=

@@ -26,10 +26,6 @@ LEGION's ruling of 2026-12-19 18:27:35Z is rule 9a (`JoinWaitingRules`).
 - `control_stopped`: X stopped (the core reads a stopped task as held, and the stop writes no wait): rule 9a does not
   hold, and the plant and the copy refuse the report alike, 409 HANDOFF_NOT_CURRENT_PHASE, the key spent, X held.
 - `refutes`: `join_waiting_refused_step` refuses the plant.
-- `head_required_cx`: on the merged copy (`infra-6532/progress`, which tests rule 16b, `HeadMissing`), rule 16b's arm of
-  `InvalidOutcome` as it stood before rule 9a (`HeadRequiredBefore9a`) is false: at `headWait` (a plan that attests, X's
-  line its planner's step alone) the late report meets every premise of that arm and is refused 409
-  HANDOFF_JOIN_WAITING. The arm is restated with `¬ JoinWaiting`, as rules 11 to 16a are.
 -/
 
 namespace Workflow.Faults.LateReportJoinWait
@@ -38,16 +34,15 @@ open Workflow Workflow.JoinWaitingRules
 
 /-! ## The plant: today's report -/
 
-/-- Rules 10 to 16b, the refusals past rule 8 that the copy's `report` tested before rule 9a (1921529e's, with rule 16b,
-`HeadMissing`, which the combined copy `infra-6532/progress` b460ad8b tests between rules 16 and 16a). -/
+/-- Rules 10 to 16 and 16a, the refusals past rule 8 that the copy's `report` tests besides rule 9a. -/
 def RefusedLaterToday (s : State) (r : Report) : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ HeadMissing s r ∨ NoPullMerge s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ NoPullMerge s r
 
 instance (s : State) (r : Report) : Decidable (RefusedLaterToday s r) := by
   unfold RefusedLaterToday; infer_instance
 
-/-- What rule 9a alone refuses: a report in rule 9a's case that no rule from 10 to 16b refuses, which rule 17 took. -/
+/-- What rule 9a alone refuses: a report in rule 9a's case that no rule from 10 to 16a refuses, which rule 17 took. -/
 def TakenToday (s : State) (r : Report) : Prop := JoinWaits s r ∧ ¬ RefusedLaterToday s r
 
 instance (s : State) (r : Report) : Decidable (TakenToday s r) := by unfold TakenToday; infer_instance
@@ -102,7 +97,7 @@ def lateReport : Report :=
 
 def e1 : Event := NewReport 200 lateReport
 
-/-- Rule 9a's case holds of the late report at `lateWait`, and no rule from 10 to 16b refuses it. -/
+/-- Rule 9a's case holds of the late report at `lateWait`, and no rule from 10 to 16a refuses it. -/
 theorem case_holds : JoinWaits lateWait lateReport ∧ TakenToday lateWait lateReport := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
@@ -188,41 +183,6 @@ theorem refutes : ¬ JoinWaitingRefused stepToday := by
   rw [ha] at hs
   exact absurd hs (by decide +kernel)
 
-/-! ## The old rule-16b arm, refuted on the merged copy -/
-
-/-- Rule 16b's arm of `InvalidOutcome` as `infra-6532/progress` b460ad8b stated it, before rule 9a: a report that rules
-10 to 16 pass, current or left its phase, whose taking passes a step whose pass records no head (`HeadMissing`), is
-refused 400 HANDOFF_HEAD_REQUIRED. The merged copy restates it with `¬ JoinWaiting` (rule 9a comes first). -/
-def HeadRequiredBefore9a (rep : State → Core.Time → Report → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (r : Report), Judged s r → Current s r ∨ Left s r → s.lingers = false →
-    ¬ ReturnRefused s r → ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r →
-    ¬ RatingMismatch s r → HeadMissing s r → Refused s 400 "HANDOFF_HEAD_REQUIRED" (rep s t r)
-
-/-- `lateWait` on a plan that attests, where X's line is its planner's step alone: the pass of X's place is the last
-step of its line, so it records a head (`passRecordsHead`), and the late report carries no commit (`HeadMissing`). -/
-def headWait : State :=
-  { lateWait with attests := true, tasks := [taskA, { taskX with line := [plannerStep] }] }
-
-/-- **The old rule-16b arm is false on the merged copy** (the kernel's counterexample to `HeadRequiredBefore9a`): at
-`headWait` the late report meets every premise of the old arm, rule 9a's case among them, and the copy refuses it 409
-HANDOFF_JOIN_WAITING, not 400 HANDOFF_HEAD_REQUIRED. -/
-theorem head_required_cx :
-    JoinWaits headWait lateReport ∧ HeadMissing headWait lateReport ∧
-      (report headWait 200 lateReport).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
-        [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] ∧
-      ¬ HeadRequiredBefore9a report := by
-  have hj : JoinWaits headWait lateReport := by decide +kernel
-  have hh : HeadMissing headWait lateReport := by decide +kernel
-  have he : (report headWait 200 lateReport).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
-      [(EffectRefuse, 409, "HANDOFF_JOIN_WAITING")] := by decide +kernel
-  refine ⟨hj, hh, he, fun h => ?_⟩
-  obtain ⟨-, f, hf, -, -, -, hc⟩ := h headWait 200 lateReport hj.1 (Or.inl hj.2.1) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) hh
-  rw [hf] at he
-  simp only [List.map_cons, List.map_nil, List.cons.injEq, Prod.mk.injEq, and_true] at he
-  rw [hc] at he
-  exact absurd he.2.2 (by decide)
-
 /-- info: 'Workflow.Faults.LateReportJoinWait.case_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_holds
 /-- info: 'Workflow.Faults.LateReportJoinWait.route_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -237,7 +197,5 @@ theorem head_required_cx :
 #guard_msgs in #print axioms control_stopped
 /-- info: 'Workflow.Faults.LateReportJoinWait.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.LateReportJoinWait.head_required_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms head_required_cx
 
 end Workflow.Faults.LateReportJoinWait

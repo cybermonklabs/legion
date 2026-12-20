@@ -2688,35 +2688,15 @@ func TestLean_Faults_ApprovalBehindWaits_refutes(t *testing.T) {
 }
 
 var faultsHeadsUnrecorded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeadsUnrecorded",
-	"Workflow.Faults.HeadsUnrecorded.rule",
-	"Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case",
-	"Workflow.Faults.HeadsUnrecorded.old_rule_refuted",
-	"Workflow.Faults.HeadsUnrecorded.facts",
-	"Workflow.Faults.HeadsUnrecorded.controls",
-	"Workflow.Faults.HeadsUnrecorded.refutes")
+	"Workflow.Faults.HeadsUnrecorded.taken",
+	"Workflow.Faults.HeadsUnrecorded.controls")
 
-func TestLean_Faults_HeadsUnrecorded_rule(t *testing.T) {
-	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.rule")
-}
-
-func TestLean_Faults_HeadsUnrecorded_join_waiting_refused_case(t *testing.T) {
-	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case")
-}
-
-func TestLean_Faults_HeadsUnrecorded_old_rule_refuted(t *testing.T) {
-	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.old_rule_refuted")
-}
-
-func TestLean_Faults_HeadsUnrecorded_facts(t *testing.T) {
-	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.facts")
+func TestLean_Faults_HeadsUnrecorded_taken(t *testing.T) {
+	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.taken")
 }
 
 func TestLean_Faults_HeadsUnrecorded_controls(t *testing.T) {
 	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.controls")
-}
-
-func TestLean_Faults_HeadsUnrecorded_refutes(t *testing.T) {
-	faultsHeadsUnrecorded.Check(t, "Workflow.Faults.HeadsUnrecorded.refutes")
 }
 
 var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
@@ -4365,8 +4345,7 @@ var faultsLateReportJoinWait = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Faults.LateReportJoinWait.route_attests",
 	"Workflow.Faults.LateReportJoinWait.control_open",
 	"Workflow.Faults.LateReportJoinWait.control_stopped",
-	"Workflow.Faults.LateReportJoinWait.refutes",
-	"Workflow.Faults.LateReportJoinWait.head_required_cx")
+	"Workflow.Faults.LateReportJoinWait.refutes")
 
 func TestLean_Faults_LateReportJoinWait_case_holds(t *testing.T) {
 	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.case_holds")
@@ -4390,10 +4369,6 @@ func TestLean_Faults_LateReportJoinWait_control_open(t *testing.T) {
 
 func TestLean_Faults_LateReportJoinWait_control_stopped(t *testing.T) {
 	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.control_stopped")
-}
-
-func TestLean_Faults_LateReportJoinWait_head_required_cx(t *testing.T) {
-	faultsLateReportJoinWait.Check(t, "Workflow.Faults.LateReportJoinWait.head_required_cx")
 }
 
 func TestLean_Faults_LateReportJoinWait_refutes(t *testing.T) {
@@ -4445,8 +4420,7 @@ var witnessesReportRefusals = leanlink.NewTheorems("../../lean", "Cores.Workflow
 	"Workflow.Witnesses.ReportRefusals.Running.refused",
 	"Workflow.Witnesses.ReportRefusals.Running.moves",
 	"Workflow.Witnesses.ReportRefusals.Running.control",
-	"Workflow.Witnesses.ReportRefusals.Headless.refused",
-	"Workflow.Witnesses.ReportRefusals.Headless.stuck",
+	"Workflow.Witnesses.ReportRefusals.Headless.taken",
 	"Workflow.Witnesses.ReportRefusals.Headless.control",
 	"Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck",
 	"Workflow.Witnesses.ReportRefusals.NothingToMerge.refused",
@@ -4624,12 +4598,8 @@ func TestLean_AgentInputCycle_close_fixed(t *testing.T) {
 	witnessesAgentInputCycle.Check(t, "Workflow.Witnesses.AgentInputCycle.close_fixed")
 }
 
-func TestLean_ReportRefusals_Headless_refused(t *testing.T) {
-	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.refused")
-}
-
-func TestLean_ReportRefusals_Headless_stuck(t *testing.T) {
-	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.stuck")
+func TestLean_ReportRefusals_Headless_taken(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.Headless.taken")
 }
 
 var witnessesRefusedStartOwe = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RefusedStartOwe",

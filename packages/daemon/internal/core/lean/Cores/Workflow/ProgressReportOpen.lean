@@ -17,9 +17,9 @@ is none of the configurations whose every completion `report` refuses whatever t
   will never have;
 - `ReviewOnMainRefused`: rule 14c's first clause, 409 FAILED_INPUTS_ON_MAIN (`AttestRules.OwnOnMain`: a review whose
   row requests changes on a task on main), a temporary exclusion until t-g1-f3's rule is in the copy;
-- `ImplementationPullSettled`, `ReviewFailsOnMain`, `AttestingInputUnpassed`, `ApprovalHeadless`: the other
-  configurations reading `report` rule by rule leaves (rule 14c's `HANDOFF_NO_PULL_REQUEST`, `FAILED_TASKS_REQUIRED`
-  or `FAILED_INPUTS_ON_MAIN`, `ATTESTATION_INPUT_RUNNING`, and rule 16b's `HANDOFF_HEAD_REQUIRED`), each with LEGION.
+- `ImplementationPullSettled`, `ReviewFailsOnMain`, `AttestingInputUnpassed`: the other configurations reading
+  `report` rule by rule leaves (rule 14c's `HANDOFF_NO_PULL_REQUEST`, `FAILED_TASKS_REQUIRED` or
+  `FAILED_INPUTS_ON_MAIN`, and `ATTESTATION_INPUT_RUNNING`), each with LEGION.
 
 The completion carries the run's own task, role, claim, entry and generation (`RunSends`), so the proof reads the run
 contracts of `RunsCurrent.lean` (`RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent`, whose run is
@@ -100,14 +100,6 @@ def AttestingInputUnpassed (s : State) (t : Task) : Prop :=
   s.attests = true ∧ isStepPlace t t.«at» = true ∧
     ¬ (attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false) ∧
     (completionInputs s t t.«at»).2 = false
-
-/-- Rule 16b's `HANDOFF_HEAD_REQUIRED` for every completion: the task's pass records a head, it stands at its review
-whose row holds an approval at no head, and it has no pull request head to fall back on (`passHeadOf`). With
-LEGION. -/
-def ApprovalHeadless (s : State) (t : Task) (role : String) : Prop :=
-  passRecordsHead s t = true ∧ phaseAt t = Reviewing ∧
-    (rowAt s.rows t.id t.«at» role).decision.state = DecisionApproved ∧
-    (rowAt s.rows t.id t.«at» role).decision.head = "" ∧ (t.pullState = "" ∨ t.pullHead = "")
 
 /-! ## The completion -/
 
@@ -344,28 +336,6 @@ theorem attest_open {s : State} {t : Task} {u : Run} {r : Report} {role : String
     · exact h rcommit.symm
     · exact h rfl
 
-/-- Rule 16b passes the completion: its row's commit is not empty, so its pass's head is empty only at an approval at no
-head with no pull request head to fall back on (`ApprovalHeadless`). -/
-theorem head_open {s : State} {t : Task} {step : LineStep} {role : String} {r : Report}
-    (hstep : stepAt t t.«at» = (step, true)) (hph : phaseAt t = step.phase) (rcommit : r.commit = openCommit s)
-    (hX4 : ¬ ApprovalHeadless s t role) :
-    passesHeadless s t (phaseAt t) { rowAt s.rows t.id t.«at» role with commit := r.commit } r ≠ true := by
-  intro h
-  have hc : r.commit ≠ "" := by rw [rcommit]; exact openCommit_ne s
-  unfold passesHeadless at h
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨hrec, hhead⟩, -⟩ := h
-  by_cases h1 : step.phase = Reviewing
-  · by_cases h2 : (rowAt s.rows t.id t.«at» role).decision.state = DecisionApproved
-    · by_cases hdh : (rowAt s.rows t.id t.«at» role).decision.head = ""
-      · by_cases hps : t.pullState = ""
-        · exact hX4 ⟨hrec, hph.trans h1, h2, hdh, Or.inl hps⟩
-        · simp [passHeadOf, hstep, h1, h2, hdh, hps] at hhead
-          exact hX4 ⟨hrec, hph.trans h1, h2, hdh, Or.inr hhead⟩
-      · simp [passHeadOf, hstep, h1, h2, hdh] at hhead
-    · simp [passHeadOf, hstep, h1, h2, hc] at hhead
-  · simp [passHeadOf, hstep, h1, hc] at hhead
-
 theorem taskNamed_self {tasks : List Task} {t : Task} (hN : (tasks.map (·.id)).Nodup) (ht : t ∈ tasks) :
     taskNamed tasks t.id = some t := by
   unfold taskNamed
@@ -457,7 +427,7 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
     (hNT : NamedTasks s)
     (hX0 : ¬ NothingToMerge s t) (hX5 : ¬ ReviewOnMainRefused s t)
     (hX1 : ¬ ImplementationPullSettled s t) (hX2 : ¬ ReviewFailsOnMain s t o.role)
-    (hX3 : ¬ AttestingInputUnpassed s t) (hX4 : ¬ ApprovalHeadless s t o.role) :
+    (hX3 : ¬ AttestingInputUnpassed s t) :
     Taken s (openCompletion s t o) := by
   obtain ⟨hrun, hwait⟩ := hi
   have hroles := hR1 o ho h3 t ht h1.symm (by rw [h2]; exact hs)
@@ -587,12 +557,12 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
     · rintro ⟨⟨-, -, -, hne⟩, -⟩
       exact hne (by rw [hent, rentry, hue])
   refine ⟨hJudged, ?_⟩
-  -- rules 9a and 10 to 16b
+  -- rules 9a, 10 to 16 and 16a
   have hX5' : ¬ (phaseAt t = Reviewing ∧ onMain t = true ∧
       (rowAt s.rows t.id t.«at» o.role).decision.state = DecisionChangesRequested) := by
     rintro ⟨hrv, hon, hch⟩
     exact hX5 ⟨⟨hrun, hwait⟩, hrv, hso, hon, o, ho, h1, h2, h3, hch, hwar (Or.inl hrv)⟩
-  rintro (⟨hnc, -⟩ | hlg | ⟨hrt, -⟩ | hff | hatt | hbody | hrat | ⟨-, hhead⟩ | ⟨-, hm, hmr, hpr⟩ | ⟨-, hjw⟩)
+  rintro (⟨hnc, -⟩ | hlg | ⟨hrt, -⟩ | hff | hatt | hbody | hrat | ⟨-, hm, hmr, hpr⟩ | ⟨-, hjw⟩)
   · exact hnc hcur
   · rw [hl] at hlg; exact absurd hlg (by decide)
   · rw [rret] at hrt; exact absurd hrt (by decide)
@@ -622,9 +592,6 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
     rcases hrat with ⟨-, -, h⟩ | ⟨-, h⟩
     · rw [rmust] at h; exact absurd h (by decide)
     · rw [rrate] at h; exact h rfl
-  · -- rule 16b
-    rw [hrow, hstands, hT] at hhead
-    exact head_open hstep hph rcommit (rrole ▸ hX4) (rrole ▸ hhead)
   · -- rule 16a
     rw [hstands] at hm
     have hmo : o.role = Merger := rrole ▸ hmr
@@ -686,22 +653,14 @@ or holds no passed head: rule 14c refuses every completion, 409 ATTESTATION_INPU
 (`Witnesses/ReportRefusals.lean`, `Running`). -/
 def AttestingInputStall (s : State) (t : Task) : Prop := OwedRefused s t fun _ => AttestingInputUnpassed s t
 
-/-- **Finding, with LEGION (2026-12-20).** A reviewer's owed report at a review whose pass records a head, its row
-holding an approval at no head and no pull request head to fall back on: rule 16b refuses every completion, 409
-HANDOFF_HEAD_REQUIRED. The copy reaches it (`Witnesses/ReportRefusals.lean`, `Headless`). -/
-def ApprovalHeadlessStall (s : State) (t : Task) : Prop := OwedRefused s t fun o => ApprovalHeadless s t o.role
-
 def NoImplementationPullStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ImplementationPullStall s t
 def NoReviewInputsOnMainStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ReviewInputsOnMainStall s t
 def NoAttestingInputStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ AttestingInputStall s t
-def NoApprovalHeadlessStall (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ApprovalHeadlessStall s t
 
 instance (s : State) (t : Task) (role : String) : Decidable (ReviewFailsOnMain s t role) := by
   unfold ReviewFailsOnMain; infer_instance
 instance (s : State) (t : Task) : Decidable (AttestingInputUnpassed s t) := by
   unfold AttestingInputUnpassed; infer_instance
-instance (s : State) (t : Task) (role : String) : Decidable (ApprovalHeadless s t role) := by
-  unfold ApprovalHeadless; infer_instance
 instance (s : State) (t : Task) (P : OpenRun → Prop) [DecidablePred P] : Decidable (OwedRefused s t P) := by
   unfold OwedRefused; infer_instance
 instance (s : State) : Decidable (NoNothingToMerge s) := by unfold NoNothingToMerge; infer_instance
@@ -712,8 +671,6 @@ instance (s : State) : Decidable (NoReviewInputsOnMainStall s) := by
   unfold NoReviewInputsOnMainStall ReviewInputsOnMainStall; infer_instance
 instance (s : State) : Decidable (NoAttestingInputStall s) := by
   unfold NoAttestingInputStall AttestingInputStall; infer_instance
-instance (s : State) : Decidable (NoApprovalHeadlessStall s) := by
-  unfold NoApprovalHeadlessStall ApprovalHeadlessStall; infer_instance
 
 /-- `OpenRunCurrent` read through `entryRun`'s found flag, which decides. -/
 theorem openRunCurrent_iff (s : State) : OpenRunCurrent s ↔
@@ -738,14 +695,13 @@ theorem openRunCurrent_iff (s : State) : OpenRunCurrent s ↔
 instance (s : State) : Decidable (OpenRunCurrent s) := decidable_of_iff _ (openRunCurrent_iff s).symm
 
 /-- The exclusions M3's report path reads: the named stall `NothingToMerge`, the temporary `ReviewOnMainRefused`, and
-the four findings with LEGION. -/
+the three findings with LEGION. -/
 structure ReportExcluded (s : State) : Prop where
   nothingToMerge : NoNothingToMerge s
   reviewOnMainRefused : NoReviewOnMainRefused s
   implementationPull : NoImplementationPullStall s
   reviewInputsOnMain : NoReviewInputsOnMainStall s
   attestingInput : NoAttestingInputStall s
-  approvalHeadless : NoApprovalHeadlessStall s
 
 /-- The loader's facts on runs M3's report path reads. -/
 structure RunsLoaded (s : State) : Prop where
@@ -783,10 +739,6 @@ theorem completionInputs_loadFor (s : State) (u : Task) (p : Int64) (t : Task) :
     completionInputs (loadFor s t) u p = completionInputs s u p := by
   unfold completionInputs; rw [loadFor_tasks]; simp only [attestedInputs_loadFor]
 
-theorem passRecordsHead_loadFor (s : State) (u : Task) (t : Task) :
-    passRecordsHead (loadFor s t) u = passRecordsHead s u := by
-  unfold passRecordsHead; rw [loadFor_attests]
-
 theorem reviewOnMainRefused_loadFor {s : State} {t : Task} :
     ReviewOnMainRefused (loadFor s t) t ↔ ReviewOnMainRefused s t := by
   simp only [ReviewOnMainRefused, loadFor_openRuns, loadFor_rows, loadFor_generation, startOwed_loadFor]
@@ -798,10 +750,6 @@ theorem reviewFailsOnMain_loadFor {s : State} {t : Task} {role : String} :
 theorem attestingInputUnpassed_loadFor {s : State} {t : Task} :
     AttestingInputUnpassed (loadFor s t) t ↔ AttestingInputUnpassed s t := by
   simp only [AttestingInputUnpassed, loadFor_attests, attestedInputs_loadFor, completionInputs_loadFor]
-
-theorem approvalHeadless_loadFor {s : State} {t : Task} {role : String} :
-    ApprovalHeadless (loadFor s t) t role ↔ ApprovalHeadless s t role := by
-  simp only [ApprovalHeadless, passRecordsHead_loadFor, loadFor_rows]
 
 /-- **M3's report path is open** (INFRA-6532 (i)): an owed report of the open run of a task idle at a step, started,
 owed no start and not accepting, is ended by a completion its run can send (`ReportOpen`), outside the excluded states. -/
@@ -822,8 +770,7 @@ theorem report_open {s : State} {t : Task} {o : OpenRun}
       (fun h => hX.reviewOnMainRefused t ht (reviewOnMainRefused_loadFor.mp h))
       (fun h => hX.implementationPull t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, pullSettledElsewhere_of hown h⟩)
       (fun h => hX.reviewInputsOnMain t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, reviewFailsOnMain_loadFor.mp h⟩)
-      (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, attestingInputUnpassed_loadFor.mp h⟩)
-      (fun h => hX.approvalHeadless t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, approvalHeadless_loadFor.mp h⟩)⟩
+      (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, attestingInputUnpassed_loadFor.mp h⟩)⟩
 
 /-- The key a concrete witness's completion carries. `openCompletion`'s fresh key is built from the lengths of the keys
 applied, which the kernel does not reduce (`String.length`), so the decided form names its own key instead. -/

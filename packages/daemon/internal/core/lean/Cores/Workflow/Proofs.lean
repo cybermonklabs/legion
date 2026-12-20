@@ -413,9 +413,8 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rules 5 and 6 (doc.go:443-445), r's scope no task of the state, or T passed: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
 - rule 9a (LEGION 2026-12-19 18:27:35Z; `Step.lean:720-725` at da1894cd): a current report of a task that waits for
   its join (`JoinWaiting`) is refused 409 HANDOFF_JOIN_WAITING, with the key unspent and the state unchanged except
-  for the effect allocator (`JoinWaitingRules.join_waiting_refused`). It comes before rules 11 to 16b, so each of
-  their clauses below reads a report rule 9a passes (`¬ JoinWaiting`); rule 10 reads only a report that is not current.
-  The old rule-16b arm without this exclusion is refuted by `Faults.LateReportJoinWait.head_required_cx`;
+  for the effect allocator (`JoinWaitingRules.join_waiting_refused`). It comes before rules 11 to 16a, so each of
+  their clauses below reads a report rule 9a passes (`¬ JoinWaiting`); rule 10 reads only a report that is not current;
 - rule 10 (doc.go:465-469), neither current nor left its phase: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
 - rule 11 (doc.go:472), Lingers: 409 TREE_LINGERING, spent;
 - rule 13 (doc.go:475-477): 409 RETURN_REFUSED, spent;
@@ -424,12 +423,8 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 15 (doc.go:514-515): 400 HANDOFF_REPORT_REQUIRED where reported ends with r.Role's handoff record and r has no
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
 - rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent;
-- rule 16b (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8), #10082; `local/review-handler-for-go.md`): 400
-  HANDOFF_HEAD_REQUIRED where r is current, its taking passes T's step where that pass records a head, and that head
-  is empty (`passesHeadless`), unspent;
 - rule 16a (LEGION 2026-12-18 23:26Z; not yet in doc.go): the merger's current report at T's merge while the record
-  holds no pull request of T (`NoPullMerge`): 409 MERGE_NO_PULL_REQUEST, unspent, so the merger's report stays owed.
-  Rules 16a and 16b never meet: 16b reads a planning, implementing, testing or reviewing step, 16a the merge. -/
+  holds no pull request of T (`NoPullMerge`): 409 MERGE_NO_PULL_REQUEST, unspent, so the merger's report stays owed. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (r.write = WriteFailed → Refused s 502 "DISPATCH_WRITE_FAILED" out) ∧
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
@@ -454,9 +449,6 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
   (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
-    ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
-    Refused s 400 "HANDOFF_HEAD_REQUIRED" out) ∧
   (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
     Refused s 409 "MERGE_NO_PULL_REQUEST" out) ∧
@@ -1332,7 +1324,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
   refine ⟨fun hw => ?_, fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hjw hl => ?_, fun hJ hcl hjw hl hRet => ?_, fun hJ hcl hjw hl hRet hF => ?_,
     fun hJ hcl hjw hl hRet hF hAt => ?_, fun hJ hcl hjw hl hRet hF hAt hB => ?_,
-    fun hJ hcl hjw hl hRet hF hAt hB hRat => ?_, fun hJ hcl hjw hl hRet hF hAt hB hRat hHd => ?_,
+    fun hJ hcl hjw hl hRet hF hAt hB hRat => ?_,
     fun hJ _ hjw hl hRet hF hAt hB hRat hN => ?_, fun hJ hW => ?_⟩
   -- rule 2: the write failed
   · rcases h with h | ⟨hS, -⟩ | ⟨hJ, -⟩
@@ -1524,30 +1516,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl,
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
-  -- rule 16b: a pass that would record no head (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8))
-  · obtain ⟨hc, hh⟩ := hHd
-    obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-    have fwk := OfTheWorker.bool hJ.1
-    simp only [Case.worker] at fwk
-    have fe := hJ.entry_bools
-    have hw := returnBool_not hRet
-    obtain ⟨hb1, hb2⟩ := body_bools_not hB
-    obtain ⟨hr1, hr2⟩ := rating_bools_not hRat
-    have fc : Case.current s r = true := hc
-    have hj := joinWaiting_bool_not hjw hc
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at hw
-    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hr1 hr2
-    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
-      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
-        (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
-      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-        Decidable.not_not] using hAt
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hj, hl,
-      hF', hAt', hb1, hb2, hr1, hr2, hh]
-    exact refused_refuse s t _ _ _
   -- rule 16a: the merger's report of a merge the record holds no pull request of
   · rw [report_noPull hJ hjw hl hRet hF hAt hB hRat hN]
     exact refused_refuse s t _ _ _
@@ -9731,12 +9699,6 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 /-- Rule 16 refuses r (doc.go:516-517). -/
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rule 16b refuses r (HeadsRecorded's rule, LEGION 2026-12-18 08:34Z, item (8), #10082): r is current, and its
-taking passes T's step where that pass records a head, and names none (`passesHeadless`, the row r writes its commit
-into). -/
-def HeadMissing : Prop :=
-  Current s r ∧ passesHeadless s (task s r) (stands s r) { row s r with commit := r.commit } r = true
-
 /-- Rule 16a (LEGION 2026-12-18 23:26Z; not yet in doc.go): r is current, T stands at its merge, r.Role is the merger,
 and the record holds no pull request of T (PullRequest has no State). -/
 def NoPullMerge : Prop :=
@@ -9745,13 +9707,12 @@ def NoPullMerge : Prop :=
 /-- Rule 9a (LEGION 2026-12-19 18:27:35Z; not yet in doc.go): r is current and T waits for its join. -/
 def JoinWaiting : Prop := Current s r ∧ (task s r).wait = WaitJoin
 
-/-- Rules 9a and 10 to 16b refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
+/-- Rules 9a, 10 to 16 and 16a refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ HeadMissing s r ∨ NoPullMerge s r ∨
-    JoinWaiting s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ NoPullMerge s r ∨ JoinWaiting s r
 
-/-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 9a and 10 to 16b. -/
+/-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 9a, 10 to 16 and 16a. -/
 def Invalid : Prop :=
   0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed ∨
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
@@ -9816,15 +9777,13 @@ theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
   simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
 theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
-theorem headMissing_iff : HeadMissing s r ↔ Workflow.HeadMissing s r := by
-  simp only [HeadMissing, Workflow.HeadMissing, current_iff, task_eq, stands_eq, row_eq]
 theorem noPullMerge_iff : NoPullMerge s r ↔ Workflow.NoPullMerge s r := by
   simp only [NoPullMerge, Workflow.NoPullMerge, current_iff, stands_eq]
 theorem joinWaiting_iff : JoinWaiting s r ↔ Workflow.JoinWaiting s r := by
   simp only [JoinWaiting, Workflow.JoinWaiting, current_iff, task_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, headMissing_iff, noPullMerge_iff, joinWaiting_iff]
+    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, noPullMerge_iff, joinWaiting_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -9924,9 +9883,6 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
   (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
-    ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → HeadMissing s r →
-    Refused s 400 "HANDOFF_HEAD_REQUIRED" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → ¬ RatingMismatch s r → NoPullMerge s r →
     Refused s 409 "MERGE_NO_PULL_REQUEST" out) ∧
   (Judged s r → JoinWaiting s r → Refused s 409 "HANDOFF_JOIN_WAITING" out)
@@ -9969,7 +9925,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, headMissing_iff, noPullMerge_iff, joinWaiting_iff,
+    takes_iff, ratingMismatch_iff, endsRetro_iff, noPullMerge_iff, joinWaiting_iff,
     Bool.not_eq_true]
 
 end StepsEqual

@@ -1061,19 +1061,6 @@ def passRecordsHead (s : State) (t : Task) : Bool :=
   s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
     (t.«at» == lastImplementation t || !isStepPlace t (t.«at» + 1))
 
-/-- LEGION's decision of 2026-12-18 08:34Z, item (8) (#10082): a role completes without a commit today (the planner,
-and a tester or reviewer at a step that attests nothing: `api/handoff.go:351` holds the implementer, the merger and a
-role of the deployment or the plan to a commit, `api/attestation.go:63-66` an attesting step), so no contract on the
-report's commit stands, and the report is refused instead where its taking passes `t`'s step at a place whose pass
-records a head (`passRecordsHead`) and that head is empty (`passHeadOf`, `row` the report's row with its commit): the
-planner's and implementer's completions pass, a tester's and a role's of a step pass on the verdict pass, and a
-reviewer's on its round's approval. -/
-def passesHeadless (s : State) (t : Task) (stands : Phase) (row : Row) (r : Report) : Bool :=
-  passRecordsHead s t && passHeadOf t row == "" &&
-    (stands == Planning || stands == Implementing ||
-      (stands == Testing || stands == StepPhase) && r.verdict == VerdictPass ||
-      stands == Reviewing && row.decision.state == DecisionApproved)
-
 def firstAttesting (t : Task) : Int64 := Id.run do
   let mut p : Int64 := 1
   for step in t.line do

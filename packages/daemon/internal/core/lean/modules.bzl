@@ -924,7 +924,6 @@ MODULES = {
         "Cores.Workflow.StartRunOnce",
     ],
     "Cores.Workflow.Faults.HeadsUnrecorded": [
-        "Cores.Workflow.Faults.LateReportJoinWait",
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [

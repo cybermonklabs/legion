@@ -12,8 +12,9 @@ import Cores.Workflow.OutOfWorkflowFrame
 
 `Close.HeadsRecorded` (`ProgressClose.lean`) is one of the configurations `Close.Excluded` names: every input an open
 attesting task reads that passed has a non-empty passed head. LEGION's rule of 2026-12-18 08:34Z, item (8) (#10082),
-refuses a completion whose taking would pass a step at no head (rule 16b, `passesHeadless`, `Step.lean`). This file
-makes the exclusion an invariant the copy keeps, under the hypotheses it names.
+refused a completion whose taking would pass a step at no head (rule 16b); the owner withdrew it on 2026-12-20 (LEGION
+18:28Z), and the copy takes that pass as Go does (`headless_route`). This file makes the exclusion an invariant the copy
+keeps, under the hypotheses it names.
 
 `HeadsKept s`: the rows are sorted strictly by task, place and role (`RowsSorted`); on a plan that attests, each task
 whose line has the shape `Shape` carries a passed head where its pass has recorded one (`Good`: its steps passed, or it
@@ -39,8 +40,8 @@ closes, facts and runs, with the tasks' distinct ids, every engine write admitte
 
 Routes, each kernel-checked:
 
-- `cx_foreignRoleReport` (breaks `HeadsRecorded`): rule 16b checks the head a completion's taking records on the row
-  of the reporting role (`rowAt s.rows t.id (rolePlace t r.role) r.role`), and `passAttested` records it from the row of
+- `cx_foreignRoleReport` (breaks `HeadsRecorded`): a completion's taking writes its commit into the row of the
+  reporting role (`rowAt s.rows t.id (rolePlace t r.role) r.role`), and `passAttested` records the head from the row of
   the step the task stands at. A worker of role `y`, serving its own run on task `u`, completes naming task `t`, whose
   step is of role `x`: `t` passes at `""`. The Go core reads the worker the same way (`core/workflow/step.go:115-130` at
   1f57adef). `ReportOfStep` excludes it.
@@ -213,12 +214,13 @@ def AgentWaitsPlaced (s : State) : Prop := ∀ t ∈ s.tasks, t.wait = WaitAgent
 def StartsKept (s : State) : Prop := NeedsStarted s ∧ AgentWaitsPlaced s
 
 /-- **The completion route's input contract the report case reads** (until StepOwnWorker's rule (b) lands): a report of
-the phase its task stands at is of the role of the step it stands at, so the row rule 16b reads (`rolePlace t r.role`)
-is the row `passAttested` reads. Neither engine's API sends any other: the completion names the task of the claim's own
-run (`api/handoff.go:577`, `Task: position.task`, at 1f57adef; `api/handoff.go:598` through `handoff_position.go:290-336`
-at main 689380f4). The core's own worker check does not hold it: where the task's line has no step of the role it reads
-the run of that role of any task (`core/workflow/step.go:115-130` at 1f57adef; `report`, `Step.lean`), which
-`cx_foreignRoleReport` takes. ProgressProof puts it in `EventOK` as `e.kind = EventReport → ReportOfStep s e.report`. -/
+the phase its task stands at is of the role of the step it stands at, so the row the report writes its commit into
+(`rolePlace t r.role`) is the row `passAttested` reads. Neither engine's API sends any other: the completion names the
+task of the claim's own run (`api/handoff.go:577`, `Task: position.task`, at 1f57adef; `api/handoff.go:598` through
+`handoff_position.go:290-336` at main 689380f4). The core's own worker check does not hold it: where the task's line
+has no step of the role it reads the run of that role of any task (`core/workflow/step.go:115-130` at 1f57adef;
+`report`, `Step.lean`), which `cx_foreignRoleReport` takes. ProgressProof puts it in `EventOK` as
+`e.kind = EventReport → ReportOfStep s e.report`. -/
 def ReportOfStep (s : State) (r : Report) : Prop :=
   let T := s.tasks.getD (taskIndex s.tasks (scopeTask s r)).1 default
   T.state = TaskRunning → (stepAt T T.«at»).2 = true → reportedPhase s r (standing T) = standing T →
@@ -329,16 +331,17 @@ theorem control_emptyHead :
       HeadsKept (controlState "u1") ∧ HeadsRecorded (controlState "u1") := by
   decide +kernel
 
-/-! ## The case rule 16b removes (`Faults/HeadsUnrecorded.lean`, e35f4e35) -/
+/-! ## The headless pass the copy takes (`Faults/HeadsUnrecorded.lean`) -/
 
 open Faults.HeadsUnrecorded in
-/-- **The planner's headless completion breaks `HeadsKept` without rule 16b, and the copy refuses it.** On
-`before ""` (task `p` implements nothing, needs the done `u`, and runs its one step, the planner's, with no pull
-request of its own), the report of e35f4e35 takes the planner's completion naming no commit and leaves `p` passed at
-`""`, which `HeadsKept` refuses; the copy refuses the completion (`HANDOFF_HEAD_REQUIRED`) and keeps `HeadsKept`. -/
+/-- **The copy takes the planner's headless completion, which `HeadsKept` refuses.** On `before ""` (task `p`
+implements nothing, needs the done `u`, and runs its one step, the planner's, with no pull request of its own), the
+copy's `step` takes the planner's completion naming no commit and leaves `p` passed at `""`: the owner withdrew rule
+16b on 2026-12-20 (LEGION 18:28Z), so no rule refuses a pass at no head (`Faults.HeadsUnrecorded.taken`). -/
 theorem headless_route :
-    HeadsKept (before "") ∧ ¬ HeadsKept (Faults.HeadsUnrecorded.report (before "") 200 (planReport "")).1 ∧
-      HeadsKept (step (before "") (NewReport 200 (planReport ""))).1 := by
+    HeadsKept (before "") ∧
+      ((step (before "") (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "" ∧
+      ¬ HeadsKept (step (before "") (NewReport 200 (planReport ""))).1 := by
   decide +kernel
 
 /-! ## Finding: a completion of another role's run passes a task at no head -/
@@ -413,7 +416,7 @@ macro "heads_inv_dec " r:term : tactic =>
   `(tactic| (unfold Inv; exact ⟨by unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy, rule 16b in place.** The start
+/-- **Finding `cx_foreignRoleReport`: `HeadsRecorded` is not an invariant of the copy.** The start
 state keeps `Inv`, `HeadsKept` and `HeadsRecorded`, and its lines have the shape `Shape`; the fact of `y`'s completion
 naming `t` (the report, then the close) meets its contract (`FactActs`: the report meets `EventOK`) and keeps `Inv`.
 The report is not of the role of the step `t` stands at (`ReportOfStep` fails). Its result passes `t` at the head
@@ -427,7 +430,7 @@ changes no task). `t`'s read stays due (M4 of `NextMove`), so `Progressing` does
 The rows that make the head empty: the state holds no row at all, so `t`'s own row at its place (`rowAt s.rows "t" 1
 "x"`, the row `passAttested` reads) is the zero row, with no commit, and `t` has no own pull request (`pullState = ""`),
 so no pull request head stands in; the report writes its commit `c1` into `u`'s row (`rolePlace t "y" = 0`, so the
-report's row is `rowAt s.rows "u" 1 "y"`, `roleEntryRun`'s run), which is the row 16b reads. -/
+report's row is `rowAt s.rows "u" 1 "y"`, `roleEntryRun`'s run), not the row `passAttested` reads. -/
 theorem cx_foreignRoleReport :
     Inv foreignState ∧ HeadsKept foreignState ∧ HeadsRecorded foreignState ∧
       (∀ u ∈ foreignState.tasks, Shape u) ∧ ¬ ReportOfStep foreignState (foreignReport "LEG-7/y" "y") ∧

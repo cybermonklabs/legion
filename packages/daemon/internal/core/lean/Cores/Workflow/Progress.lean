@@ -126,8 +126,7 @@ the copy rebuilds from `t.pull*` instead of keeping `s`. The defaulted fields (`
 empty `linked` are harmless for `Taken`: the report step reads the pull request only through `state`, `head`,
 `mergeForward` and `mergedIntoIssueBase` (rule 14a `mergedForwardRefusal`, rule 14c `AttestRules.Settled`, rule 16a
 `NoPullMerge`; `Step.lean:217-259`), each of which the copy holds, and no refusal rule reads `linked`, the review
-`decision` of the state's pull request, its merge state, its checks or its draft flag. Rule 16b reads `t.pullState` and
-`t.pullHead` of the task, not the state's pull request, so it is unaffected. -/
+`decision` of the state's pull request, its merge state, its checks or its draft flag. -/
 def loadFor (s : State) (t : Task) : State :=
   if s.pullRequest.task = t.id then s
   else { s with

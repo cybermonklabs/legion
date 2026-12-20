@@ -78,10 +78,10 @@ theorem other_fields :
     NoMergeAtClosedPull after ∧ ¬ OwnAttestationStale after ∧ ¬ FailedAtHead after ∧
       ¬ FinishedAttesterUncovered after ∧ ¬ WorkNotStanding after ∧ HeadsRecorded after ∧ NoNothingToMerge after ∧
       (NoReviewOnMainRefused after ∧ NoReviewInputsOnMainStall after) ∧ OpenRunCurrent after ∧
-      NoImplementationPullStall after ∧ NoApprovalHeadlessStall after := by
+      NoImplementationPullStall after := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, not_finishedAttesterUncovered (by decide +kernel),
     by decide +kernel, by decide +kernel, by decide +kernel, ⟨by decide +kernel, by decide +kernel⟩, by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
+    by decide +kernel⟩
 
 /-- info: 'Workflow.Witnesses.AgentInputCycle.other_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms other_fields

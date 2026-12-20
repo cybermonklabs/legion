@@ -209,16 +209,17 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
 /-- The rulings of LEGION (2026-12-20 13:02:12Z) this branch has yet to carry out, each excluded until it does: (1) an
 implementer's report refused while the issue's pull request is another task's and closed, or merged at no head
 (`ImplementationPullStall`; of its own closed pull request M7's close notice moves it, widened to every phase);
-(3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`); (4) a recorded approval names
-its head (`ApprovalHeadlessStall`). No field of this structure survives the branch. -/
+(3) an attester whose input has not passed moves by M6, widened (`AttestingInputStall`). Ruling (4), a recorded
+approval names its head, went with rule 16b (withdrawn by the owner, LEGION 2026-12-20 18:28Z): the copy takes the
+reviewer's report on an approval of no head, as Go does (`Witnesses/ReportRefusals.lean`, `Headless.taken`). No field
+of this structure survives the branch. -/
 structure PendingRulings (s : State) : Prop where
   implementationPull : NoImplementationPullStall s
   attestingInput : NoAttestingInputStall s
-  approvalHeadless : NoApprovalHeadlessStall s
 
 instance (s : State) : Decidable (PendingRulings s) :=
-  decidable_of_iff (NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
-    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
+  decidable_of_iff (NoImplementationPullStall s ∧ NoAttestingInputStall s)
+    ⟨fun ⟨a, b⟩ => ⟨a, b⟩, fun ⟨a, b⟩ => ⟨a, b⟩⟩
 
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
 next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean` build each). The settle's
@@ -355,7 +356,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           (hR _ _ (NoticeOwed.pullRequestClosed hi (Or.inr hown.2) hown.1))
       exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hown hr h1 h2 h3 hc
         (runsLoaded_of_inv hI hC.runsCurrent) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull,
-          hC.onMain.2, hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
+          hC.onMain.2, hC.pending.attestingInput⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩

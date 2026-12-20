@@ -766,11 +766,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  -- HeadsRecorded's rule (LEGION 2026-12-18 08:34Z, item (8), #10082): a completion whose taking passes the task's step
-  -- where that pass records a head, and that names none, is refused, unspent, so the same completion naming its commit
-  -- is taken (`passesHeadless`).
-  if current && passesHeadless s t stands { row with commit := r.commit } r then
-    return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
   -- The merger's completion of a merge while the record holds no pull request of its task: no merged event can move
   -- the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays owed
   -- (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).

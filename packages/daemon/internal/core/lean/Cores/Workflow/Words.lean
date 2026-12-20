@@ -99,11 +99,6 @@ def ratingRequiredWords (what : String) : String :=
 def ratingUnexpectedWords (what : String) : String :=
   s!"{what} names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded"
 
-/-- `HANDOFF_HEAD_REQUIRED`'s words (`passesHeadless`): `what` passes task `task`'s step where its pass records a head,
-and names none. -/
-def headRequiredWords (task what : String) : String :=
-  s!"{what} names no commit, and it passes task {task}'s step, whose pass records the head the task's work stands on: no review approved a head and the task has no pull request of its own; send it again naming the commit as commit; nothing was recorded"
-
 def invalidReturnToWords (returnTo : Int64) : String :=
   s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"
 

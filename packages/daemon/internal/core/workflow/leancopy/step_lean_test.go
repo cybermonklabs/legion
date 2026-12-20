@@ -3629,28 +3629,29 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// Rule 16b (LEGION 2026-12-18 08:34Z, item (8); the owner's ruling of 2026-12-20 14:20:07Z keeps it, and plan
-			// task t-head-required adds it to Go): on a plan that attests, p implements nothing and runs its one step, the
-			// planner's, with no pull request of its own, so that step's pass records p's passed head; its planner
-			// completes with no commit. The completion is refused 400 HANDOFF_HEAD_REQUIRED, its key unspent, p still
-			// running at place 1 (the copy's Faults/HeadsUnrecorded.lean, `controls` on `before ""`). Go agrees once
-			// t-head-required lands.
-			name:   "headless_planner_pass_refused",
+			// The owner withdrew rule 16b on 2026-12-20 (LEGION 18:28Z): no Go refuses a pass at no commit. On a plan
+			// that attests, p implements nothing and runs its one step, the planner's, with no pull request of its own,
+			// so that step's pass records p's passed head; its planner completes with no commit. The completion is
+			// taken as Go takes it: no refusal, its key spent, p passed at the head "" (the copy's
+			// Faults/HeadsUnrecorded.lean, `taken` on `before ""`).
+			name:   "headless_planner_pass_taken",
 			start:  headlessPlanner(true),
 			events: []workflow.Event{workflow.NewReport(200, headlessPlannerReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Errorf("the planner's completion with no commit was refused %+v; want it taken", f.Refuse)
+					}
+				}
 				p := states[0].Tasks[1]
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 400 ||
-					effects[0][0].Refuse.Code != "HANDOFF_HEAD_REQUIRED" || len(states[0].Applied) != 0 ||
-					p.State != workflow.TaskRunning || p.At != 1 {
-					t.Errorf("the planner's completion with no commit answered %+v, leaving applied %+v and p %q at %d; want "+
-						"one refusal 400 HANDOFF_HEAD_REQUIRED, its key unspent, p running at 1",
-						effects[0], states[0].Applied, p.State, p.At)
+				if len(states[0].Applied) != 1 || p.State != workflow.TaskPassed || p.PassedHead != "" {
+					t.Errorf("the planner's completion with no commit left applied %+v and p %q at the head %q; want its "+
+						"key spent and p passed at the head \"\"", states[0].Applied, p.State, p.PassedHead)
 				}
 			},
 		},
 		{
-			// The control of headless_planner_pass_refused: p's planner step comes before an implementation step of p,
+			// The control of headless_planner_pass_taken: p's planner step comes before an implementation step of p,
 			// so its pass records no head (it is neither p's last implementation step nor the last step of its line).
 			// The same completion with no commit is taken, its key spent.
 			name:   "headless_planner_no_head_recorded_taken",

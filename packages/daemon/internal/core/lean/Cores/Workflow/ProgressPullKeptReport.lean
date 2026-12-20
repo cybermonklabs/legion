@@ -125,7 +125,7 @@ theorem taken_row_safe {s : State} {r : Report} (hT : Taken s r) (hp : s.pullReq
   have hC := merger_taken_current hT hr hmem hst hph hrole
   apply hT.2
   unfold RefusedLater
-  right; right; right; right; right; right; right; right
+  right; right; right; right; right; right; right
   exact Or.inl ⟨hC, (standing_of_merging hst hph).1, hr, hp⟩
 
 /-! ## A taken report's stepping, with the rows it writes (`PreQ`, `ReachQ`)

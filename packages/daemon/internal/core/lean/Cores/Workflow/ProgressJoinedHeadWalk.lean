@@ -1772,7 +1772,7 @@ theorem hasHead_report {s : State} {r : Report} (hK : Progress.JoinedHead.Joined
   intro hr hj
   rcases hK.2.1 _ hmem hr with h | ⟨hw, -⟩ | ⟨hw, -, -, hai⟩ | hU | hd | hd
   · exact h hj
-  · exact hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hc, hw⟩))))))))) 
+  · exact hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hc, hw⟩))))))))
   · refine hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl fun hcode => ?_)))))
     have ha := (attested_ok hai).2
     have hpl := hK.2.2.2.2.2 _ hmem _ (SelfCovStep.stepAt_mem_of_attests ha) ha

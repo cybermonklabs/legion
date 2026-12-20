@@ -20,9 +20,9 @@ parameters (`reportWith`, `settleRoundWith`) and `step` over its `report` (`step
 are the copy's (`reportWith_copy`, `settleRoundWith_copy`, `stepRep_copy`), and the plant `stepWith` is `stepRep` over
 s2's. The fix's other changes (`settlePass`'s and `pullRequestEvent`'s guards on a task whose own pull request merged
 to main) are left as the copy has them: they read only such a task, which `c` is not. So are the copy's later rules on
-the same path (rule 16b's refusal of a completion that passes at no head, `passesHeadless`; the refusal of a merger's
-completion with no pull request, `MERGE_NO_PULL_REQUEST`; a completion written as at least 1; the settle's rerun of the
-done attesters, `rerunDone`; its rejoin of an attester whose work does not stand).
+the same path (the refusal of a merger's completion with no pull request, `MERGE_NO_PULL_REQUEST`; a completion
+written as at least 1; the settle's rerun of the done attesters, `rerunDone`; its rejoin of an attester whose work does
+not stand).
 
 On the copy before the stale-evidence rerun (LEGION 2026-12-18 07:39Z) the plant stalled: once the read of `c`'s head
 answered, `c`'s gate needed a pass of `a` that nothing could bring (`refutes` and `run_refutes`, up to c777f042). The
@@ -287,8 +287,6 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  if current && passesHeadless s t stands { row with commit := r.commit } r then
-    return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
   if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
     return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 

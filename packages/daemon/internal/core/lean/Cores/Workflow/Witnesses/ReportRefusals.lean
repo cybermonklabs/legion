@@ -44,7 +44,7 @@ macro_rules
   | `(tactic| rr_inv $r) =>
     `(tactic| (unfold Workflow.Progress.Inv; exact ⟨by rr_contract $r, by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-! ## Rule 14c and rule 16b, whatever the worker gives -/
+/-! ## Rule 14c, whatever the worker gives -/
 
 /-- Rule 14c refuses every current completion of an implementation while the issue's pull request is closed:
 `FAILED_INPUTS_ON_MAIN` where its task's own work is on main, else `HANDOFF_NO_PULL_REQUEST` (`Settled`). -/
@@ -171,25 +171,6 @@ theorem attestCode_running {s : State} {t : Task} {row : Row} {entry : Run} {r :
 info: 'Workflow.Witnesses.ReportRefusals.attestCode_running' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms attestCode_running
-
-/-- Rule 16b's test holds of every completion of a reviewer, whatever commit it names, where its row holds an approval
-of no head and its task has no pull request of its own: the head the pass records is the approval's
-(`passHeadOf`, `Attest.lean:1053-1056`), so the completion's commit is never read. -/
-theorem headless_approval {s : State} {t : Task} {row : Row} {c : String} {r : Report}
-    (hp : passRecordsHead s t = true) (hph : (stepAt t t.«at»).1.phase = Reviewing)
-    (hd : row.decision.state = DecisionApproved) (hh : row.decision.head = "") (hps : t.pullState = "") :
-    passesHeadless s t Reviewing { row with commit := c } r = true := by
-  have hrv : (Reviewing == Reviewing && DecisionApproved == DecisionApproved) = true := by decide
-  have hhead : passHeadOf t { row with commit := c } = "" := by
-    unfold passHeadOf
-    simp only [hph, hd, hrv, ↓reduceIte, hh, hps, bne_self_eq_false, Bool.and_false, Bool.false_eq_true]
-  unfold passesHeadless
-  simp only [hp, hhead, hd, beq_self_eq_true, Bool.true_and, Bool.or_true]
-
-/--
-info: 'Workflow.Witnesses.ReportRefusals.headless_approval' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms headless_approval
 
 /-! ## The run contracts, decided -/
 
@@ -747,14 +728,13 @@ theorem control (reaches : Notice → Prop) :
 
 end Running
 
-/-! ## 4. `HANDOFF_HEAD_REQUIRED`: a person's approval with no head
+/-! ## 4. A person's approval with no head: the reviewer's report is taken
 
-Rule 16b stays in the copy (the owner's answer of 2026-12-20 14:20:07Z,
-dispatch://INFRA-6532/ask/d7ac437a-6480-4429-98db-84d028967abc): Go refuses a pass that records no head from the
-first release, which plan task t-head-required adds to Go. Go today takes the headless approval's pass: it records a
-person's review at the commit its webhook carried (`workflow/review.go:1175`, `:1323-1328`), which the intake reads
-with no check (`intake/decode.go:1510`). `violates_approvalsHeaded` shows the state is the one `ApprovalsHeaded` rules
-out once it joins the contract.
+The owner withdrew rule 16b on 2026-12-20 (LEGION 18:28Z): no Go refuses a pass at no head, so the copy takes the
+reviewer's report at a review whose row holds a person's approval of no head, as Go does. Go records a person's review
+at the commit its webhook carried (`workflow/review.go:1175`, `:1323-1328`), which the intake reads with no check
+(`intake/decode.go:1510`). `violates_approvalsHeaded` shows the state is the one `ApprovalsHeaded` rules out once it
+joins the contract.
 -/
 
 namespace Headless
@@ -860,50 +840,6 @@ info: 'Workflow.Witnesses.ReportRefusals.Headless.configuration' depends on axio
 -/
 #guard_msgs in #print axioms configuration
 
-/-- (b) Every completion `m`'s run can send is refused by rule 16b, whatever commit it names: the pass records the
-approval's head, which is empty (`headless_approval`). -/
-theorem refused : ∀ r, RunSends mRun r → ¬ Taken after r := by
-  intro r hr hT
-  have hne : r.task ≠ "" := by rw [hr.1]; decide
-  obtain ⟨ht, hrow, -, hst, hc⟩ := case_same after (sameRun_of_sends hr) hne
-  have hcur : Case.current after (sendOf mRun) = true := by decide +kernel
-  have hst' : Case.stands after (sendOf mRun) = Reviewing := by decide +kernel
-  apply hT.2
-  refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨?_, ?_⟩)))))))
-  · show Case.current after r = true
-    rw [hc, hcur]
-  · show passesHeadless after (Case.task after r) (Case.stands after r) { Case.row after r with commit := r.commit } r =
-      true
-    rw [ht, hst, hst', hrow]
-    exact headless_approval (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
-
-/-- info: 'Workflow.Witnesses.ReportRefusals.Headless.refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused
-
-/-- (c) `m` has no next move. -/
-theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer := by
-  have hruns : after.openRuns = [mRun] := by decide +kernel
-  refine not_nextMove_idle (by decide) (by decide) (by decide +kernel) (not_reportOpen ?_) (by decide) (by decide)
-    (by decide +kernel) (by decide +kernel) (ready_inputs_no_moves (by decide +kernel))
-  intro o ho _ _ _
-  rw [hruns] at ho
-  have ho' : o = mRun := List.mem_singleton.mp ho
-  subst ho'
-  rw [loadFor_eq_self (by decide +kernel)]
-  exact refused
-
-/-- info: 'Workflow.Witnesses.ReportRefusals.Headless.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stuck
-
-theorem not_progressing (reaches : Notice → Prop) : ¬ Progressing reaches after := fun hp =>
-  stuck reaches (hp (by decide +kernel) reviewer ⟨by decide +kernel, by decide⟩)
-
-/--
-info: 'Workflow.Witnesses.ReportRefusals.Headless.not_progressing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms not_progressing
-
 /-- The approval without a head violates the proposed loader contract. -/
 theorem violates_approvalsHeaded : ¬ ApprovalsHeaded after := by
   unfold ApprovalsHeaded
@@ -917,13 +853,33 @@ info: 'Workflow.Witnesses.ReportRefusals.Headless.violates_approvalsHeaded' depe
 #guard_msgs in #print axioms violates_approvalsHeaded
 
 
-/-- (d) The state before and the result keep the contracts on open runs; the fact's one act is a write. -/
+/-- (c) The state before and the result keep the contracts on open runs; the fact's one act is a write. -/
 theorem contracts : RunsContract before ∧ RunsContract after ∧ ActsOweRunOpen step before acts :=
   ⟨⟨by decide +kernel, by decide +kernel, by decide +kernel, openRunCurrent_of (by decide +kernel)⟩,
     ⟨by decide +kernel, by decide +kernel, by decide +kernel, openRunCurrent_of (by decide +kernel)⟩, trivial⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Headless.contracts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms contracts
+
+/-- The reviewer's completion at `m1`. -/
+def approve : Report :=
+  { sendOf mRun with
+    key := "review-m1", commit := "m1", summary := "approved", body := "{\"review\":1}", write := WriteWritten,
+    record := "rec-m", version := 1, session := "s-m" }
+
+/-- (b) The reviewer's report on the approval of no head is taken, and `m` moves (M3): no rule refuses a pass at no
+head. -/
+theorem taken (reaches : Notice → Prop) :
+    RunSends mRun approve ∧ Taken after approve ∧ ReportOpen after reviewer ∧ NextMove reaches after reviewer := by
+  have hs : RunSends mRun approve := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hT : Taken after approve := by decide +kernel
+  have hTL : Taken (loadFor after reviewer) approve := by decide +kernel
+  have hO : ReportOpen after reviewer :=
+    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), approve, hs, hTL⟩
+  exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
+
+/-- info: 'Workflow.Witnesses.ReportRefusals.Headless.taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms taken
 
 /-- The same person's approval, of the pull request's head `m1`. -/
 def approvalAtHead : ReviewFact := { approvalNoHead with head := "m1" }
@@ -933,13 +889,7 @@ def headedActs : List Act := [.write (reviewHandler before 200 approvalAtHead).1
 /-- The state the fact with the approval of `m1` leaves. -/
 def headed : State := factOf step before headedActs 300 [] []
 
-/-- The reviewer's completion at `m1`. -/
-def approve : Report :=
-  { sendOf mRun with
-    key := "review-m1", commit := "m1", summary := "approved", body := "{\"review\":1}", write := WriteWritten,
-    record := "rec-m", version := 1, session := "s-m" }
-
-/-- (e) The control: the same fact with the approval of `m1` meets its contract, the core takes `approve` and `m`
+/-- (d) The control: the same fact with the approval of `m1` meets its contract, the core takes `approve` and `m`
 moves (M3). -/
 theorem control (reaches : Notice → Prop) :
     FactActs step 300 [] [] before [] headedActs ∧ RunSends mRun approve ∧ Taken headed approve ∧
@@ -1148,7 +1098,7 @@ theorem refused : ∀ r, RunSends mergerOpenRun r → ¬ Taken (loadFor mergeOwe
   have hne : r.task ≠ "" := by rw [hr.1]; decide
   obtain ⟨-, -, -, hst, hc⟩ := case_same (loadFor mergeOwed mergeTask) (sameRun_of_sends hr) hne
   apply hT.2
-  refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))))))
+  refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))))
   refine ⟨?_, ?_, hr.2.1, by decide +kernel⟩
   · change Case.current (loadFor mergeOwed mergeTask) r = true
     rw [hc]
