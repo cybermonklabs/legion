@@ -26,6 +26,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -98,8 +99,10 @@ import {
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
-// Bun holds `setDefaultTimeout` only for the rows registered after it.
+// Bun holds `setDefaultTimeout` only for the rows registered after it. Each row's waits end by it
+// (`useRowGuard`), naming what they waited for.
 setDefaultTimeout(ROW_GUARD_MS)
+beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 isolatePaneEnvironment()
 
@@ -1702,6 +1705,7 @@ const NEVER_ENDING_START_GUARD_MS = 10_000
 test(
   "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
   async () => {
+    useRowGuard(NEVER_ENDING_START_GUARD_MS)
     const record = join(scratchState(), "turn-record.json")
     expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
     const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
