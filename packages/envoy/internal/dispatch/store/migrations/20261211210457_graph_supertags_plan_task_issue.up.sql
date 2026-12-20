@@ -1,5 +1,6 @@
 -- Reader release: block schema 17 reads plan_task.issue; creation stays at 18.
--- The issue scalar is exactly dispatch://<KEY>, not a block pointer or plain string.
+-- The issue scalar is exactly dispatch://<KEY>, not a block pointer or plain string: no
+-- document, block, ask, tab, suffix or version pin. It may name a different child issue.
 -- Document writing creates no execution assignment. Only a later writer release activates it.
 -- Every unrelated schema raise must defer still-staged elements to its version plus one.
 -- This release also defers plan_role and check.ci_repo from 17 to 18; it activates neither.
@@ -25,6 +26,7 @@
 -- Never run an incapable writer over activated content. A return to this image applies nothing.
 -- One transaction publishes the new schema at commit. All tuples retain history, use sentinel
 -- source_event 0 and this migration's writer; now() orders them after earlier migrations.
+-- replaces: 20261211210457_graph_supertags_plan_task_issue.up.sql sha256:be0045070e748f708182a7e94879828616bb138e8977f22787b418c18e9f47f7
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/issue', 'attribute', 'project', 'live',
