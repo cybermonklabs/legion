@@ -15,6 +15,8 @@ create table merge_window_reconcile_attempts (
 -- repository spelling or base branch, ranks by the same attempt.
 create table merge_window_mergeable_attempts (
     repo text not null,
+    -- Pull-request numbers already use integer in pull_request_heads.number.
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     head_sha text not null,
     attempted_at timestamptz not null,

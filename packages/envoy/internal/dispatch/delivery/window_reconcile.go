@@ -784,12 +784,13 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	// requests, so one that fails on every pass keeps none of them unread; the repository's read
 	// still fails, and read_at stays at its last complete read.
 	retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost)
-	if err != nil || retainedErr != nil {
+	if err == nil && retainedErr != nil {
+		stage = "retained pull requests"
+		return retainedErr
+	}
+	if err != nil {
 		if retainedErr != nil {
 			retainedErr = fmt.Errorf("retained pull requests: %w", retainedErr)
-		}
-		if err == nil {
-			stage = "retained pull requests"
 		}
 		return errors.Join(err, retainedErr)
 	}
