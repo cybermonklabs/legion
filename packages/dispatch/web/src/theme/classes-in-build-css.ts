@@ -87,7 +87,7 @@ export function classStringsOf(
 }
 
 /** Every class token an export of `classes.ts` or `shell-classes.ts` can produce. */
-function collectClassTokens(): Set<string> {
+export function collectClassTokens(): Set<string> {
   const tokens = new Set<string>();
   for (const [, classString] of [
     ...classStringsOf(classes),

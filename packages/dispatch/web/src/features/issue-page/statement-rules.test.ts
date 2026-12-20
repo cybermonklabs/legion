@@ -332,6 +332,18 @@ test("a graph check on the default branch whose program is not named reads Canno
   expect(rowReading(unnamed)).toEqual({ state: "unmarked", word: "Cannot tell" });
 });
 
+test("a production check after the merge whose deploy does not hold the merge reads Cannot tell over a pass at its basis", () => {
+  const unmerged = liveCheck({ pass_stands: { answer: "unknown", reason: "deploy_not_merged" } });
+
+  expect(rowReading(unmerged)).toEqual({ state: "unmarked", word: "Cannot tell" });
+});
+
+test("a production check after the merge whose deploy could not be read reads Cannot tell over a pass at its basis", () => {
+  const unread = liveCheck({ pass_stands: { answer: "unknown", reason: "read_failed" } });
+
+  expect(rowReading(unread)).toEqual({ state: "unmarked", word: "Cannot tell" });
+});
+
 // A check of production before the merge reads no deploy, so its pass at the pull request's
 // head is read at its basis as every other check's is.
 test("a production check before the merge reads Passed on a pass at its head", () => {
