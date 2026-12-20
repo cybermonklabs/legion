@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -166,7 +167,7 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := &factRecorder{}
-			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{facts}, o.Handlers...) })
 			seedReassessment(t, h, "LEGION-208", true)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			before := recordedCheck(t, h, "LEGION-208")
