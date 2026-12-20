@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -161,7 +162,9 @@ func changedPaths(p event.ToolPlanned) []string {
 // publishChildEnd is the outbox of a child's end: it appends the end to the parent's log as an
 // input that wakes it, kept once by its delivery id, hands it to the deployment's publisher, then
 // marks the end published in the child's log. A driver that dies before the mark does both again
-// on its next acquire, and the parent's log keeps the first input.
+// on its next acquire, and the parent's log keeps the first input. A parent that has ended takes
+// no input and nobody reads the end there, so the end is marked published all the same: else the
+// child keeps owing it and is picked up again every lease.
 func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	parent, err := uuid.Parse(e.Parent)
 	if err != nil {
@@ -183,17 +186,22 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err := s.log().AppendInput(s.ctx(), parent, in, sessionlog.AppendOpts{}); err != nil {
+	switch _, _, err := s.log().AppendInput(s.ctx(), parent, in, sessionlog.AppendOpts{}); {
+	case errors.Is(err, sessionlog.ErrEnded):
+		s.d.cfg.Logger.Info("driver: the parent has ended; the child's end is marked published", "session", s.id, "parent", parent)
+	case err != nil:
 		return fmt.Errorf("append the end to parent %s: %w", parent, err)
-	}
-	if err := s.d.publisher.PublishChildEnd(s.ctx(), ChildEnd{Parent: parent, Child: s.id, DeliveryID: delivery, Ended: end}); err != nil {
-		return fmt.Errorf("publish the end to parent %s: %w", parent, err)
+	default:
+		if err := s.d.publisher.PublishChildEnd(s.ctx(), ChildEnd{Parent: parent, Child: s.id, DeliveryID: delivery, Ended: end}); err != nil {
+			return fmt.Errorf("publish the end to parent %s: %w", parent, err)
+		}
 	}
 	return s.write(event.KindChildEndPublished, event.ChildEndPublished{Parent: parent, DeliveryID: delivery})
 }
 
 // closeChildren asks every child of an ended session that was not started detached to end, once
-// per child by the delivery id that names this session's end.
+// per child by the delivery id that names this session's end. A child that has ended already is
+// skipped.
 func (s *session) closeChildren() error {
 	children, err := s.log().Children(s.ctx(), s.id)
 	if err != nil {
@@ -205,7 +213,7 @@ func (s *session) closeChildren() error {
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.log().AppendInput(s.ctx(), child, req, sessionlog.AppendOpts{}); err != nil {
+		if _, _, err := s.log().AppendInput(s.ctx(), child, req, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
 			return fmt.Errorf("ask child %s to end: %w", child, err)
 		}
 	}

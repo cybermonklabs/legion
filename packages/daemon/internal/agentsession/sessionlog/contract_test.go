@@ -455,7 +455,12 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: "closed"}))
+	ended := mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))[0]
+	if evs, err := l.Range(ctx, closing, ended, ended); err != nil || len(evs) != 1 {
+		t.Fatalf("range the end: %v, %v", evs, err)
+	} else if back, err := event.Decode[event.SessionEnded](evs[0].Body); err != nil || back.Code != event.CodeClosed {
+		t.Fatalf("the closed session's end read back %+v, %v; want code closed", back, err)
+	}
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
