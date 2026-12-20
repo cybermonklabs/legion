@@ -68,8 +68,9 @@ func TestHarnessHooksRunPrintsEachHooksDecisionAndExitsByTheCombinedOne(t *testi
 	}
 }
 
-// A configuration with a hook part the harness does not carry out runs no hook and names the part.
-func TestHarnessHooksRunRefusesAConfigurationWithAPartItCannotRun(t *testing.T) {
+// A configuration with a hook part the harness does not carry out runs no hook and names the part,
+// and so does a SessionStart source no window begins with.
+func TestHarnessHooksRunRefusesAPartItCannotRunAndASourceItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	config := harnessHooksConfigFile(t, map[string]any{
 		"PreToolUse": []any{map[string]any{"matcher": "Bash", "hooks": []any{
@@ -80,6 +81,12 @@ func TestHarnessHooksRunRefusesAConfigurationWithAPartItCannotRun(t *testing.T) 
 	code := run(context.Background(), []string{"legion", "harness", "hooks", "run", "--config", config, "--event", "PreToolUse", "--tool", "bash"}, &stdout, &stderr)
 	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "PreToolUse[0].hooks[0]: if") {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming the if field and no hook run", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"legion", "harness", "hooks", "run", "--config", config, "--event", "SessionStart", "--source", "clear"}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `--source "clear" is none of startup, resume, compact`) {
+		t.Fatalf("--source clear: exit %d, stdout %q, stderr %q; want exit 1 naming the source", code, stdout.String(), stderr.String())
 	}
 }
 

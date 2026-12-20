@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/input.go
++++ b/packages/daemon/internal/agentsession/hooks/input.go
+@@ -159,7 +159,7 @@
+ func marshalJSON(v any) ([]byte, error) {
+ 	var b bytes.Buffer
+ 	enc := json.NewEncoder(&b)
+-	enc.SetEscapeHTML(false)
++	enc.SetEscapeHTML(true)
+ 	if err := enc.Encode(v); err != nil {
+ 		return nil, err
+ 	}

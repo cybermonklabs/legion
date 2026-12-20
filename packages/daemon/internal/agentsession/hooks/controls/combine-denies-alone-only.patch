@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/hooks/parse.go
 +++ b/packages/daemon/internal/agentsession/hooks/parse.go
-@@ -347,7 +347,7 @@
+@@ -355,7 +355,7 @@
  		}
  		label := fmt.Sprintf("%s hook %s (%s): ", ev, d.Hook, d.Source)
  		switch {

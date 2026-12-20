@@ -94,6 +94,9 @@ type harnessCombinedLine struct {
 	Ignored  []string `json:"ignored,omitempty"`
 }
 
+// sessionStartSources are the ways a window begins that a SessionStart hook is told of.
+var sessionStartSources = []string{"startup", "resume", "compact"}
+
 func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "legion harness hooks run: "+format+"\n", a...)
@@ -105,6 +108,9 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 	}
 	if (ev == hooks.PreToolUse || ev == hooks.PostToolUse) && f.tool == "" {
 		return fail("--event %s needs --tool", ev)
+	}
+	if !slices.Contains(sessionStartSources, f.source) {
+		return fail("--source %q is none of %s", f.source, strings.Join(sessionStartSources, ", "))
 	}
 	if f.config == "" {
 		return fail("--config names no file")

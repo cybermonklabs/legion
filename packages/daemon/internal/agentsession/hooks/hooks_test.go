@@ -95,8 +95,9 @@ func run(t *testing.T, s Spec, input []byte) Output {
 	return Run(context.Background(), s, input, Env{Session: childID, Root: rootID, HookID: s.ID}, t.TempDir(), nil)
 }
 
-// TestParseTable runs the fixture for each cell of the output rules (F2's table, from
-// r-extend-cc-hooks.md "Exit code output" and each event's decision control) and reads its run.
+// TestParseTable runs the fixture for each cell of Claude Code's output rules
+// (https://code.claude.com/docs/en/hooks.md#exit-code-output and each event's decision control),
+// as the harness keeps them, and reads its run.
 func TestParseTable(t *testing.T) {
 	t.Parallel()
 	refused := "PreToolUse hook a1b2c3d4e5f6 (test) failed: "
@@ -143,6 +144,7 @@ func TestParseTable(t *testing.T) {
 		{"stop/block", Stop, []string{"stop-block", "run the tests"}, 0, StatusOK, VerdictContinue, "run the tests", "", nil},
 		{"stop/additionalContext", Stop, []string{"context", "one more thing"}, 0, StatusOK, VerdictContinue, "", "one more thing", nil},
 		{"stop/exit 2", Stop, []string{"exit2", "keep going"}, 0, StatusOK, VerdictContinue, "keep going", "", nil},
+		{"stop/exit 2 with no reason", Stop, []string{"print", "2", "", ""}, 0, StatusOK, VerdictContinue, "it exited 2 and gave no reason", "", nil},
 		{"stop/missing script", Stop, []string{"print", "2", "", "/bin/sh: 1: /x/stop.sh: No such file or directory"}, 0, StatusFailed, VerdictNone, "", "", nil},
 		{"stop/cannot open", Stop, []string{"print", "2", "", "sh: 0: Can't open /x/stop.sh"}, 0, StatusFailed, VerdictNone, "", "", nil},
 		{"stop/continue false", Stop, []string{"print", "0", `{"continue":false,"decision":"block","reason":"no"}`}, 0, StatusOK, VerdictNone, "", "", nil},
@@ -171,6 +173,30 @@ func TestParseTable(t *testing.T) {
 			}
 			if d.Hook != s.ID || d.Source != s.Source.Name {
 				t.Fatalf("Parse names hook %q of %q, want %q of %q", d.Hook, d.Source, s.ID, s.Source.Name)
+			}
+		})
+	}
+	// onFailure "block" makes a failed PostToolUse run add its failure as text, as exit 2 does there,
+	// and changes nothing on Stop.
+	for _, row := range []struct {
+		name    string
+		ev      Event
+		args    []string
+		verdict string
+		context string
+	}{
+		{"post/crash with onFailure block", PostToolUse, []string{"crash"}, VerdictNone, "failed: it exited 1: boom"},
+		{"post/json-exit1 with onFailure block", PostToolUse, []string{"print", "1", `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"fields"}}`}, VerdictNone, "failed: it exited 1"},
+		{"post/two objects with onFailure block", PostToolUse, []string{"print", "0", "{\"a\":1}\n{\"b\":2}"}, VerdictNone, "failed: its stdout is not one JSON object"},
+		{"stop/crash with onFailure block", Stop, []string{"crash"}, VerdictNone, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := hook(t, row.ev, row.args...)
+			s.BlockOnFailure = true
+			d := Parse(row.ev, s, run(t, s, writeCall(row.ev)))
+			if d.Status != StatusFailed || d.Verdict != row.verdict || !strings.HasPrefix(d.Context, row.context) || (row.context == "" && d.Context != "") {
+				t.Fatalf("Parse = %+v, want a failure with verdict %s and context starting %q", d, row.verdict, row.context)
 			}
 		})
 	}
@@ -245,7 +271,9 @@ func TestTimeoutCap(t *testing.T) {
 		{"type":"command","command":"guard","timeout":600},
 		{"type":"command","command":"guard"},
 		{"type":"command","command":"guard","timeout":5},
-		{"type":"command","command":"guard","timeout":0.5}]}]}`))
+		{"type":"command","command":"guard","timeout":0.5},
+		{"type":"command","command":"guard","timeout":1e10},
+		{"type":"command","command":"guard","timeout":1e-10}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +281,7 @@ func TestTimeoutCap(t *testing.T) {
 	for _, s := range specs {
 		got = append(got, s.Timeout)
 	}
-	if want := []time.Duration{30 * time.Second, 30 * time.Second, 5 * time.Second, 500 * time.Millisecond}; !slices.Equal(got, want) {
+	if want := []time.Duration{30 * time.Second, 30 * time.Second, 5 * time.Second, 500 * time.Millisecond, 30 * time.Second, time.Nanosecond}; !slices.Equal(got, want) {
 		t.Fatalf("timeouts = %v, want %v", got, want)
 	}
 }
@@ -277,6 +305,9 @@ func TestParseHooks(t *testing.T) {
 	}
 	if specs[0].Placement != PlacementExecutor || specs[1].Placement != PlacementDriver {
 		t.Fatalf("placements = %s, %s", specs[0].Placement, specs[1].Placement)
+	}
+	if !specs[0].BlockOnFailure || specs[1].BlockOnFailure {
+		t.Fatalf("BlockOnFailure = %t, %t; want onFailure block's handler alone", specs[0].BlockOnFailure, specs[1].BlockOnFailure)
 	}
 	ids := map[string]bool{}
 	for _, s := range specs {
@@ -480,7 +511,7 @@ func TestInputShape(t *testing.T) {
 	}
 
 	post := read(t, writeCall(PostToolUse))
-	if string(post["tool_response"]) != `{"content":[{"type":"text","text":"wrote 1 byte"}]}` {
+	if string(post["tool_response"]) != `{"content":[{"text":"wrote 1 byte","type":"text"}]}` {
 		t.Errorf("tool_response = %s", post["tool_response"])
 	}
 	if _, ok := post["legion_tools"]; ok {
@@ -503,6 +534,21 @@ func TestInputShape(t *testing.T) {
 		Call: &Call{Name: "mcp__srv__echo", Args: json.RawMessage(`{"text":"hi"}`), ID: "t1s1_y"}}))
 	if field(t, mcp, "tool_name") != "mcp__srv__echo" || string(mcp["tool_input"]) != `{"text":"hi"}` || string(mcp["mcp_server"]) != `{"name":"srv"}` {
 		t.Errorf("mcp input = %v", mcp)
+	}
+
+	html := run(t, Spec{ID: "a1b2c3d4e5f6", Event: PostToolUse, Type: TypeCommand, Command: "cat"}, Input(PostToolUse, InputCtx{Session: rootID, Root: rootID,
+		Call: &Call{Name: "bash", Args: json.RawMessage(`{"command":"ls \u0026\u0026 echo x > f"}`), ID: "t1s1_z",
+			Result: json.RawMessage(`{"content":[{"type":"text","text":"x \u003c y"}]}`)}}))
+	mcpHTML := run(t, Spec{ID: "a1b2c3d4e5f6", Event: PreToolUse, Type: TypeCommand, Command: "cat"}, Input(PreToolUse, InputCtx{Session: rootID, Root: rootID,
+		Call: &Call{Name: "mcp__srv__echo", Args: json.RawMessage(`{"text":"a \u003e b & c"}`), ID: "t1s1_w"}}))
+	for _, want := range []struct{ stdin, text []byte }{
+		{html.Stdout, []byte(`"command":"ls && echo x > f"`)},
+		{html.Stdout, []byte(`"text":"x < y"`)},
+		{mcpHTML.Stdout, []byte(`"text":"a > b & c"`)},
+	} {
+		if !bytes.Contains(want.stdin, want.text) {
+			t.Errorf("the hook read %s, want %s: <, > and & as they are, as Claude Code's JSON.stringify writes them", want.stdin, want.text)
+		}
 	}
 }
 
@@ -557,18 +603,19 @@ func TestGoHook(t *testing.T) {
 		ev    Event
 		input []byte
 	}
-	RegisterGo("test-exit2", GoFunc(func(_ context.Context, ev Event, input []byte) (Output, error) {
+	exit2, hang := "test-exit2-"+uuid.NewString(), "test-hang-"+uuid.NewString()
+	RegisterGo(exit2, GoFunc(func(_ context.Context, ev Event, input []byte) (Output, error) {
 		seen.Lock()
 		defer seen.Unlock()
 		seen.ev, seen.input = ev, input
 		return Output{Exit: 2, Stderr: []byte("not with this tool")}, nil
 	}))
-	RegisterGo("test-hang", GoFunc(func(ctx context.Context, _ Event, _ []byte) (Output, error) {
+	RegisterGo(hang, GoFunc(func(ctx context.Context, _ Event, _ []byte) (Output, error) {
 		<-ctx.Done()
 		return Output{}, ctx.Err()
 	}))
-	specs, err := ParseHooks(Source{Kind: SourceDeployment, Name: "test"}, json.RawMessage(`{"PreToolUse":[{"matcher":"Write","hooks":[
-		{"type":"legion","name":"test-exit2"},{"type":"legion","name":"test-hang","timeout":0.2}]}]}`))
+	specs, err := ParseHooks(Source{Kind: SourceDeployment, Name: "test"}, json.RawMessage(fmt.Sprintf(`{"PreToolUse":[{"matcher":"Write","hooks":[
+		{"type":"legion","name":%q},{"type":"legion","name":%q,"timeout":0.2}]}]}`, exit2, hang)))
 	if err != nil {
 		t.Fatal(err)
 	}

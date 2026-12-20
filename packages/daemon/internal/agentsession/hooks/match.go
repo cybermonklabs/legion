@@ -14,11 +14,11 @@ var exactMatcher = regexp.MustCompile(`^[A-Za-z0-9_\- ,|]*$`)
 // matcher is a compiled matcher: nil matches every subject.
 type matcher func(name string) bool
 
-// compileMatcher reads m as Claude Code does (r-extend-cc-hooks.md, "Matcher patterns"): "", "*"
-// or none match all, a list of exact names split on | or , matches any of them, and anything else
-// is a regular expression that matches anywhere in the name. Claude Code runs JavaScript's RegExp;
-// Go's RE2 lacks lookaround and backreferences, so such a matcher is refused here rather than
-// read some other way.
+// compileMatcher reads m as Claude Code does
+// (https://code.claude.com/docs/en/hooks.md#matcher-patterns): "", "*" or none match all, a list
+// of exact names split on | or , matches any of them, and anything else is a regular expression
+// that matches anywhere in the name. Claude Code runs JavaScript's RegExp; Go's RE2 lacks
+// lookaround and backreferences, so such a matcher is refused here rather than read some other way.
 func compileMatcher(m string) (matcher, error) {
 	switch {
 	case m == "" || m == "*":

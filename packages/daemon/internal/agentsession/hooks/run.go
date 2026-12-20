@@ -87,8 +87,9 @@ func (e Env) environ() []string {
 }
 
 // placeholders replaces Claude Code's path placeholders in an exec-form hook's command and args
-// (r-extend-cc-hooks.md, "Reference scripts by path"): there is no shell to expand them, and the
-// workspace is known only when the hook runs. A shell-form hook's shell expands them from environ.
+// (https://code.claude.com/docs/en/hooks.md#reference-scripts-by-path): there is no shell to
+// expand them, and the workspace is known only when the hook runs. A shell-form hook's shell
+// expands them from environ.
 func (e Env) placeholders() *strings.Replacer {
 	return strings.NewReplacer(
 		"${CLAUDE_PROJECT_DIR}", e.ProjectDir,

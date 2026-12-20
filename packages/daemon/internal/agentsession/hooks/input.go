@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -46,8 +48,9 @@ type InputCtx struct {
 }
 
 // hookInput is the JSON a hook reads on stdin: Claude Code's common fields and its events' own
-// (r-extend-cc-hooks.md, "Common input fields" and each event's input), Codex's turn_id, and the
-// harness's legion_tools. There is no transcript_path: the harness keeps no transcript file.
+// (https://code.claude.com/docs/en/hooks.md#common-input-fields and each event's input section),
+// Codex's turn_id, and the harness's legion_tools. There is no transcript_path: the harness keeps
+// no transcript file.
 type hookInput struct {
 	SessionID            string          `json:"session_id"`
 	AgentID              string          `json:"agent_id,omitempty"`
@@ -118,19 +121,47 @@ func Input(ev Event, c InputCtx) []byte {
 	case SessionStart:
 		in.Source = c.Source
 	}
-	// Every raw field is valid JSON (ToolInput, validJSON), so encoding cannot fail.
-	out, _ := json.Marshal(in)
+	// Every raw field is JSON that decoded once (ToolInput, validJSON), so encoding cannot fail.
+	out, _ := marshalJSON(in)
 	return out
 }
 
-// validJSON is raw when it is JSON, raw as one JSON string when it is not, and null when empty.
+// validJSON is raw encoded again by marshalJSON when it is JSON, raw as one JSON string when it is
+// not, and null when empty.
 func validJSON(raw json.RawMessage) json.RawMessage {
-	switch {
-	case len(raw) == 0:
+	if len(raw) == 0 {
 		return json.RawMessage("null")
-	case json.Valid(raw):
-		return raw
 	}
-	quoted, _ := json.Marshal(string(raw))
-	return quoted
+	v, err := decodeJSON(raw)
+	if err != nil {
+		quoted, _ := marshalJSON(string(raw))
+		return quoted
+	}
+	out, _ := marshalJSON(v)
+	return out
+}
+
+// decodeJSON decodes raw, keeping each number's digits (json.Number).
+func decodeJSON(raw json.RawMessage) (any, error) {
+	if !json.Valid(raw) {
+		return nil, errors.New("not JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	return v, dec.Decode(&v)
+}
+
+// marshalJSON is json.Marshal without its escapes of <, > and &: Claude Code writes a hook's input
+// with JSON.stringify, which keeps them, and a guard that reads its stdin as text (grep '> */etc/')
+// would not match `\u003e`. A value that held such escapes when it came in is decoded and encoded
+// again here, so none reaches a hook.
+func marshalJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }

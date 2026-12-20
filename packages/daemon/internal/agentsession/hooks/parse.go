@@ -38,8 +38,8 @@ type Decision struct {
 	Hook, Source string
 }
 
-// hookOutput is the JSON output of a hook (r-extend-cc-hooks.md, "JSON output" and each event's
-// decision control), the fields the harness reads.
+// hookOutput is the JSON output of a hook (https://code.claude.com/docs/en/hooks.md#json-output
+// and each event's decision control), the fields the harness reads.
 type hookOutput struct {
 	Continue *bool           `json:"continue"`
 	Decision string          `json:"decision"`
@@ -73,9 +73,10 @@ func present(raw json.RawMessage) bool {
 	return len(raw) > 0 && string(raw) != "null"
 }
 
-// readStdout reads a hook's stdout as Claude Code does (r-extend-cc-hooks.md, "Exit code 0"): one
-// JSON object with only whitespace around it is JSON output; stdout that does not start with { is
-// plain text, and so is stdout that starts with { and does not end with }, and several lines that
+// readStdout reads a hook's stdout as Claude Code does
+// (https://code.claude.com/docs/en/hooks.md#exit-code-0): one JSON object with only whitespace
+// around it is JSON output; stdout that does not start with { is plain text, and so is stdout that
+// starts with { and does not end with }, and several lines that
 // each parse unless one is an object that sets a field. Anything else that starts with { is a
 // parse failure, the error, and on PreToolUse so is any stdout that starts with { and is not one
 // JSON object. JSON whose fields have the wrong type or name another event is a parse failure too,
@@ -133,37 +134,47 @@ func jsonLines(stdout []byte) bool {
 	return true
 }
 
-// Parse reads one run of the hook s at event ev by Claude Code's output rules (r-extend-cc-hooks.md,
-// "Exit code output" and "Decision control"), with the harness's rule for PreToolUse: a run that
-// fails, as Claude Code's onFailure "block" counts failures, or that asks for what the harness does
-// not do (ask, defer, updatedInput, continue false), refuses the call.
+// Parse reads one run of the hook s at event ev by Claude Code's output rules
+// (https://code.claude.com/docs/en/hooks.md#exit-code-output and #decision-control), with the
+// harness's rule for PreToolUse: a run that fails, as Claude Code's onFailure "block" counts
+// failures, or that asks for what the harness does not do (ask, defer, updatedInput, continue
+// false), refuses the call. A failed run of a PostToolUse spec with BlockOnFailure adds its failure
+// as text, as exit 2 there does (#block-the-action-when-a-hook-fails); on Stop the field changes
+// nothing, as that section says.
 func Parse(ev Event, s Spec, out Output) Decision {
 	d := Decision{Status: StatusOK, Verdict: VerdictNone, Hook: s.ID, Source: s.Source.Name}
 	if ev == PreToolUse {
 		return parsePreToolUse(s, out, d)
 	}
-	switch {
-	case out.StartFailed:
-		d.Status = StatusFailed
-		return d
-	case out.TimedOut:
-		d.Status = StatusTimeout
-		return d
-	}
-	// Exit 2 blocks whatever stdout holds, with stderr as its reason (r-extend-cc-hooks.md, "Exit
-	// code 2"), so only another exit makes stdout that does not parse a failure.
-	o, err := readStdout(ev, out.Stdout)
-	if err != nil && out.Exit != 2 {
-		d.Status = StatusFailed
+	fail := func(status, detail string) Decision {
+		d.Status = status
+		if ev == PostToolUse && s.BlockOnFailure {
+			d.Context = "failed: " + detail
+		}
 		return d
 	}
 	stderr := strings.TrimSpace(string(out.Stderr))
+	switch {
+	case out.StartFailed:
+		return fail(StatusFailed, "it did not start: "+stderr)
+	case out.TimedOut:
+		return fail(StatusTimeout, "it timed out after "+s.deadline().String())
+	}
+	// An exit 2 acts whatever stdout holds: its text is stderr unless valid JSON beside it gives a
+	// block reason, and on Stop a continue false still ends the turn
+	// (https://code.claude.com/docs/en/hooks.md#exit-code-2). So only another exit makes stdout
+	// that does not parse a failure.
+	o, err := readStdout(ev, out.Stdout)
+	if err != nil && out.Exit != 2 {
+		return fail(StatusFailed, err.Error())
+	}
 	sp := o.specific()
 	switch ev {
 	case PostToolUse:
-		if out.Exit != 0 && out.Exit != 2 && o == nil {
-			d.Status = StatusFailed
-			return d
+		// Claude Code counts an exit other than 0 and 2 of an onFailure "block" hook as a failure
+		// even beside valid JSON.
+		if out.Exit != 0 && out.Exit != 2 && (o == nil || s.BlockOnFailure) {
+			return fail(StatusFailed, exitDetail(out.Exit, stderr))
 		}
 		reason := ""
 		if o != nil && o.Decision == "block" {
@@ -183,20 +194,17 @@ func Parse(ev Event, s Spec, out Output) Decision {
 		}
 		switch {
 		case out.Exit == 2 && len(bytes.TrimSpace(out.Stdout)) == 0 && missingScript(stderr):
-			d.Status = StatusFailed
-			return d
+			return fail(StatusFailed, "its script is missing: "+stderr)
 		case out.Exit != 0 && out.Exit != 2 && o == nil:
-			d.Status = StatusFailed
-			return d
+			return fail(StatusFailed, exitDetail(out.Exit, stderr))
 		case out.Exit != 2 && o != nil && o.Decision == "block" && o.Reason == "":
-			d.Status = StatusFailed
-			return d
+			return fail(StatusFailed, "it blocked with no reason")
 		}
 		switch {
 		case o != nil && o.Decision == "block":
 			d.Reason = o.Reason
 		case out.Exit == 2:
-			d.Reason = stderr
+			d.Reason = firstText(stderr, "it exited 2 and gave no reason")
 		}
 		d.Context = sp.AdditionalContext
 		if (o != nil && o.Decision == "block") || out.Exit == 2 || d.Context != "" {

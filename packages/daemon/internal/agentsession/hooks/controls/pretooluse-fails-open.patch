@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/hooks/parse.go
 +++ b/packages/daemon/internal/agentsession/hooks/parse.go
-@@ -226,7 +226,7 @@
+@@ -234,7 +234,7 @@
  // exited 0 or printed valid JSON, and allowed it or said nothing.
  func parsePreToolUse(s Spec, out Output, d Decision) Decision {
  	fail := func(status, detail string) Decision {

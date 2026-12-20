@@ -14,15 +14,16 @@ type hookTool struct {
 	// name is the tool_name hooks get.
 	name string
 	// aliases are further names a matcher matches the tool by: Codex matches apply_patch by Edit
-	// and Write (r-extend-sec-codex.md:58).
+	// and Write (https://github.com/openai/codex/blob/0519eb6b04800c9cecbb94c262f9bb3e9b0c9b51/codex-rs/hooks/src/lib.rs#L46-L61).
 	aliases []string
 	// rename maps a harness argument to its tool_input field; an argument it does not name keeps
 	// its own name.
 	rename map[string]string
 	// msTimeout converts the harness's timeout in seconds to Claude Code's in milliseconds.
 	msTimeout bool
-	// fields are the tool_input fields of Claude Code's tool (r-extend-cc-hooks.md, "PreToolUse
-	// input"), which every required argument of the harness's tool lands in.
+	// fields are the tool_input fields of Claude Code's tool
+	// (https://code.claude.com/docs/en/hooks.md#pretooluse-input), which every required argument
+	// of the harness's tool lands in.
 	fields []string
 }
 
@@ -83,37 +84,37 @@ func mcpServer(tool string) (string, bool) {
 
 // ToolInput is the tool_input hooks get for a call of the harness tool named tool with args: the
 // built-in tools' arguments under Claude Code's names, a bash timeout in milliseconds as Claude
-// Code's Bash takes it, and every other tool's arguments as given. Arguments that are no JSON go
-// as one JSON string.
+// Code's Bash takes it, and every other tool's arguments as given, each encoded again by
+// marshalJSON. Arguments that are no JSON go as one JSON string.
 func ToolInput(tool string, args json.RawMessage) json.RawMessage {
-	if !json.Valid(args) {
-		quoted, _ := json.Marshal(string(args))
+	v, err := decodeJSON(args)
+	if err != nil {
+		quoted, _ := marshalJSON(string(args))
 		return quoted
 	}
-	t, ok := builtinTools[tool]
-	if !ok || (t.rename == nil && !t.msTimeout) {
-		return args
+	if object, ok := v.(map[string]any); ok {
+		if t, ok := builtinTools[tool]; ok {
+			v = t.hookArgs(object)
+		}
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(args, &object); err != nil {
-		return args
-	}
-	out := make(map[string]json.RawMessage, len(object))
-	for k, v := range object {
+	// v came from decodeJSON, so it encodes.
+	out, _ := marshalJSON(v)
+	return out
+}
+
+// hookArgs is a built-in tool's arguments as its tool_input holds them.
+func (t hookTool) hookArgs(args map[string]any) map[string]any {
+	out := make(map[string]any, len(args))
+	for k, v := range args {
 		if renamed, ok := t.rename[k]; ok {
 			k = renamed
 		}
 		out[k] = v
 	}
-	if seconds, ok := out["timeout"]; ok && t.msTimeout {
-		var s float64
-		if err := json.Unmarshal(seconds, &s); err == nil {
-			out["timeout"], _ = json.Marshal(int64(s * 1000))
+	if seconds, ok := out["timeout"].(json.Number); ok && t.msTimeout {
+		if s, err := seconds.Float64(); err == nil {
+			out["timeout"] = int64(s * 1000)
 		}
 	}
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return args
-	}
-	return encoded
+	return out
 }

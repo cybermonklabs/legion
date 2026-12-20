@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/hooks/spec.go
 +++ b/packages/daemon/internal/agentsession/hooks/spec.go
-@@ -215,9 +215,6 @@
- 			s.Timeout = t
+@@ -219,9 +219,6 @@
+ 			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
  		}
  	}
 -	if present(h.If) {

@@ -84,6 +84,9 @@ type Spec struct {
 	// Placement is the handler's legionPlacement, PlacementExecutor when it sets none. A Go hook
 	// runs in the driver.
 	Placement Placement
+	// BlockOnFailure is the handler's onFailure "block": a failed run does what exit 2 does on its
+	// event (Parse). Every PreToolUse spec acts so whatever it sets.
+	BlockOnFailure bool
 }
 
 func (s Spec) deadline() time.Duration {
@@ -180,7 +183,8 @@ func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
 // harness refuses.
 func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []string) {
 	var refused []string
-	s := Spec{Source: src, Event: ev, Matcher: m, Type: h.Type, Timeout: MaxTimeout, Placement: PlacementExecutor}
+	s := Spec{Source: src, Event: ev, Matcher: m, Type: h.Type, Timeout: MaxTimeout, Placement: PlacementExecutor,
+		BlockOnFailure: h.OnFailure == "block"}
 	switch h.Placement {
 	case "":
 	case PlacementExecutor, PlacementDriver:
@@ -206,10 +210,13 @@ func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []stri
 		refused = append(refused, "type "+h.Type)
 	}
 	if h.Timeout != nil {
-		if *h.Timeout <= 0 {
+		// Compared in seconds, so a huge timeout cannot overflow a Duration, and a tiny one is no
+		// zero, which deadline reads as unset.
+		switch {
+		case *h.Timeout <= 0:
 			refused = append(refused, fmt.Sprintf("timeout %v", *h.Timeout))
-		} else if t := time.Duration(*h.Timeout * float64(time.Second)); t < MaxTimeout {
-			s.Timeout = t
+		case *h.Timeout < MaxTimeout.Seconds():
+			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
 		}
 	}
 	if present(h.If) {
