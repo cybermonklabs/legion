@@ -21,47 +21,20 @@ func issueAndWalkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	return issueOf(t, pool, engine, key), walkOf(t, pool, engine, key)
 }
 
-// A failed step is judged by where it stands, not by the first place of its phase: in
-// `implementer checker linter critic` three steps run as step, and the critic at step 4 may
-// name step 3, which the fail then returns the work to, while step 4 itself is not before the
-// step that failed. In `implementer checker linter`, the linter at step 3 may name step 2.
+// A failed step returns to the place the move names, not to the first place of its phase: in
+// `implementer checker linter critic` three steps run as step, and the critic's fail at step 4
+// that names step 3 walks the task back to step 3. Whether a fail may name that step is the
+// workflow core's to judge (internal/core/workflow's returnRefusal).
 func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "review", "critic": "review"}
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
 
-	t.Run("the critic at step 4", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedStepsAt(t, pool, root.Key, root.Generation, 4, types, "implementer", "checker", "linter", "critic")
-
-		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-		from := standingIn(issue.Phase)
-		got, why := returnStep(issue, w, from, 3, failReport)
-		if why != "" || got != stepPlace(3) {
-			t.Fatalf("returnStep(3) at step 4 = %+v, %q; want step 3 and no refusal", got, why)
-		}
-		const refusal = "returnTo is 4, and step 4 (critic) of task a of LEGION-208 is not before step 4 (critic), the step that failed; " +
-			"send the fail again naming an earlier step, or without returnTo; this report moved nothing"
-		if got, why := returnStep(issue, w, from, 4, failReport); why != refusal || got != (record.TaskPlace{}) {
-			t.Fatalf("returnStep(4) at step 4 = %+v, %q; want the refusal %q", got, why, refusal)
-		}
-
-		move(t, pool, engine, root.Key, TriggerStepFailed, stepPlace(3), record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-	})
-
-	t.Run("the linter at step 3", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedStepsAt(t, pool, root.Key, root.Generation, 3, types, "implementer", "checker", "linter")
-
-		issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-		if got, why := returnStep(issue, w, standingIn(issue.Phase), 2, failReport); why != "" || got != stepPlace(2) {
-			t.Fatalf("returnStep(2) at step 3 = %+v, %q; want step 2 and no refusal", got, why)
-		}
-	})
+	move(t, pool, engine, root.Key, TriggerStepFailed, stepPlace(3), record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
 // A failed step with no step of the type implementation before it stops its task, and the stop

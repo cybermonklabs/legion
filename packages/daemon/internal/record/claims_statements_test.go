@@ -24,17 +24,18 @@ import (
 // that issue's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
 // and the plans of three issues at their generation 1, the first an admission mints, whose steps
 // name agents of the fixture's claims, the claims each read of plan steps probes by token
-// (pods.AgentRoleSQL). The first, filled
-// with its repository and its GitHub spelling, runs task a at its tester's step and task b at its
-// implementer's, whose handoff no pull request holds. The second, filled with its repository but not
-// its GitHub spelling, runs task b at its implementer's step, and its task a stopped at its
-// reviewer's. In both plans the implementer, the tester and the reviewer are keyed agents, each one
-// agent across both tasks, and the acceptance is the key owner's. The third, a queued root under
-// another issue and with no repository, runs task a at its keyed implementer's step, task b's step waits for
-// that implementer, and task c runs at the step of an implementer of its own, implementer-2, the
-// name NameAgents gives a second agent of the role. Each step whose start was delivered has its
-// open run, a stop ended its run, and each key holds its name, as PutPlan, StartRun and StopTask
-// write them.
+// (pods.AgentRoleSQL). The first, filled with its repository and its GitHub spelling, runs task a at
+// its tester's step and task b at its implementer's, whose handoff no pull request holds. The second,
+// filled with its repository but not its GitHub spelling, runs task b at its implementer's step,
+// and its task a stopped at its reviewer's. In both plans the implementer, the tester and the
+// reviewer are keyed agents, each one agent across both tasks, and the acceptance is the key
+// owner's. The third, a queued root under another issue and with no repository, runs task a at its
+// keyed implementer's step, task b's step waits for that implementer, and task c runs at the step of
+// an implementer of its own, implementer-2, the name NameAgents gives a second agent of the role.
+// Each step whose start was delivered has its open run, a stop ended its run, and each key holds
+// its name, as PutPlan, StartRun and StopTask write them. The workflow core's obligation table of
+// the first issue's project is the lock a start failure's fence takes before it reads the claim
+// (RecordLiveStartFailure).
 // recordSeed adds slot and session fixtures and kept rows held by a claim of another tree. The
 // kept rows make both ClaimKeptDecisions plans execute their claims lookup.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
@@ -79,8 +80,8 @@ insert into step_starts (issue, generation, task, kind, place, starts, claim, st
 	from (values ('LEGION-7', 'a', 2, 'tester', 'open'), ('LEGION-7', 'b', 1, 'implementer', 'open'),
 		('LEGION-8', 'a', 3, 'reviewer', 'ended'), ('LEGION-8', 'b', 1, 'implementer', 'open'),
 		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
-insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at, step_task, step_place) values
-	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', 0, '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
+insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place) values
+	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
 insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
@@ -88,6 +89,7 @@ insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, he
 		'legion-legion-legion-1-architect', 'plan-delivery');
 insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
+insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
 analyze`
 
 // recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.
@@ -381,6 +383,13 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
 				return err
 			}),
+		// The fence locks LEGION's obligation table, then reads the claim by its token; the
+		// fixture's claim names no start obligation, so the call records no failure.
+		recordOne("internal/record Postgres.RecordLiveStartFailure 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.RecordLiveStartFailure(ctx, tx, recordToken, supervise.StartObligation{Project: "LEGION", Issue: "LEGION-7",
+				Generation: 1, Kind: "step", Subject: "LEGION-7/b/1/implementer/1", Episode: 1}, 1, "the launch failed")
+			return err
+		}),
 	}
 	var keys []string
 	for _, row := range rows {
