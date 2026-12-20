@@ -851,6 +851,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		// The merge bot runner's prefix is under the root from its start.
+		{"merge-bot-runner", natsgrant.MergeBotRunner(), natsgrant.MergeBotRunnerInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -922,7 +924,8 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane, GitHub's lane and the CI lane, and it has no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane, the CI lane and the merge bot runner's lane, and
+// it has no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)
@@ -930,7 +933,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }
@@ -1251,6 +1254,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
+		"MergeBotRunner()":    natsgrant.MergeBotRunner(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),

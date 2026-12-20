@@ -365,6 +365,14 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
+Each architecture's merge bot runner is admitted the same way: the broker's entry
+`merge-bot-runner/-/*=system:serviceaccount:<namespace>:<name>`, one for each runner's account,
+answers its projected token as `merge-bot-runner/<account>` with `natsgrant.MergeBotRunner()`: the
+publish of its runs' events, `notifications.legion.*.mergebot.run.*`, and the subscribe of its
+inbox prefix `_INBOX_envoy._merge_bot_runner` (`natsgrant.MergeBotRunnerInbox`) alone. Every set
+built on the listener grant denies that family, `notifications.legion.*.mergebot.run.>`, so no
+other user publishes it ([Permission sets](../README.md#permission-sets)).
+
 **What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
@@ -974,6 +982,17 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the merge bot runner's lane adds `notifications.legion.*.mergebot.run.>` to
+the publish deny of `ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions` and `EdgePermissions`
+(see [Permission sets](../README.md#permission-sets)). That changes the rendered users of every
+hub with a `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user:
+upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of
+them keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The auth service answers a
+connection with the same sets, deny included, and Dispatch's grant gains a deny the Dispatch grant
+deployed before it lacks, so the deployment's pin mover moves the broker to that release only
+once Dispatch's server pin has reached it.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

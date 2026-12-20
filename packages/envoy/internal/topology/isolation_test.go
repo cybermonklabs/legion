@@ -201,6 +201,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.TopologyInbox
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSMergeBotRunner:
+		inbox = natsgrant.MergeBotRunnerInbox
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:

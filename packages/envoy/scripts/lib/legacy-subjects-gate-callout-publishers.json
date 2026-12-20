@@ -7,6 +7,7 @@
     "jsread": false,
     "listener": true,
     "measure": false,
+    "merge-bot-runner": true,
     "operator": false,
     "ossv-find": false,
     "ossv-find-consumers": false,

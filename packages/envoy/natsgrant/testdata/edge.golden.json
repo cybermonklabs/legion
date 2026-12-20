@@ -76,5 +76,10 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>"
   ],
-  "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]
+  "publish_deny": [
+    "notifications.dispatch.>",
+    "notifications.github.>",
+    "notifications.ci.>",
+    "notifications.legion.*.mergebot.run.>"
+  ]
 }

@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, merge-bot-runner, operator or probe")
 }
 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
@@ -520,6 +520,44 @@ func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(
 	for raw, why := range map[string]string{
 		"topology/m/*=" + account: "names a machine id, which a topology's grant does not take",
 		"topology/-/-=" + account: "holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// A merge bot runner's entry, one for each architecture's runner, is of a kind of its own,
+// merge-bot-runner, read as a topology entry is: no machine id and the whole grant
+// (natsgrant.MergeBotRunner). Each is named merge-bot-runner/<account>, as a server's connection
+// listing reports it, and is asked for with the CONNECT user service (natscred.ServiceUser), as an
+// entry of every kind but stepdown is. A deployment lists one for each runner's account.
+func TestParseNATSServicesReadsTheMergeBotRunnerKind(t *testing.T) {
+	const (
+		x86   = "system:serviceaccount:envoy:merge-bot-runner-x86-64"
+		arm   = "system:serviceaccount:envoy:merge-bot-runner-arm64"
+		first = "merge-bot-runner/-/*=" + x86
+		other = "merge-bot-runner/-/*=" + arm
+	)
+	services, err := ParseNATSServices(first+" "+other, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSMergeBotRunner, Account: inCluster(x86), AllProjects: true, Text: first},
+		{Kind: NATSMergeBotRunner, Account: inCluster(arm), AllProjects: true, Text: other},
+	}, services)
+	require.Equal(t, "merge-bot-runner/"+x86, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+// A merge bot runner's entry is refused at the broker's start, naming the entry, when it names a
+// machine id, which its grant does not take, or holds the runner to its exchange projects (-),
+// which its grant cannot be held to: it publishes the events of runs for every Legion project
+// token, and a project token is no project key an exchange entry lists.
+func TestParseNATSServicesRefusesAMergeBotRunnerEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
+	const account = "system:serviceaccount:envoy:merge-bot-runner-x86-64"
+	for raw, why := range map[string]string{
+		"merge-bot-runner/m/*=" + account: "names a machine id, which a merge-bot-runner's grant does not take",
+		"merge-bot-runner/-/-=" + account: "holds the merge bot runner to its exchange projects, which its grant cannot be held to: it publishes the events of runs for every Legion project token, which no project key names, so write *",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

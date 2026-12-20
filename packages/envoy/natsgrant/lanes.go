@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The three lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
-// names all three. The grant of a lane's own publisher takes that lane off its deny (publishing),
+// The four lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
+// names all four. The grant of a lane's own publisher takes that lane off its deny (publishing),
 // and Dispatch's grant keeps the CI lane open too (Dispatch's comment says why):
 //   - Dispatch's lane: Dispatch's user (Dispatch). envoy-dispatch's outbox publishes every issue,
 //     document and project event there. The Legion daemon trusts an event there as Dispatch's.
@@ -19,27 +19,35 @@ import (
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
 //     publishes each workflow_job and workflow_run delivery there, and the CI events stream
 //     (topology.CIEventsStream) stores it.
+//   - The merge bot runner's lane (mergeBotRunLane), every Legion project token's
+//     notifications.legion.<token>.mergebot.run.> (contracts.MergeBotRunSubject): the runner's
+//     user (MergeBotRunner), which is built on no listener grant and so holds no deny to take it
+//     off. The runner publishes each event of its runs there, and the merge bot falls back to
+//     GitHub, or lands, on an event there.
 //
-// No other program publishes any of the three. A listener without GitHub's webhook publishes
+// No other program publishes any of the four. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again
 // rather than publish it itself. So the deny refuses a direct publish on each lane by a session on
 // a host. A caller of a listener's /v1/messages/publish publishes with the listener's user, so the
 // deny covers that caller too, except on the listener whose user publishes that lane: the one
 // beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. No grant can
-// refuse that caller there, so the publish route refuses a topic under each lane by name on every
-// listener, and publishes nothing (cmd/listener/api.go, publisherLanes).
+// refuse that caller there, so the publish route refuses a topic under each of those three lanes
+// by name on every listener, and publishes nothing (cmd/listener/api.go, publisherLanes). No
+// listener's user publishes the merge bot runner's lane, so every listener's grant refuses that
+// caller, and the route answers it 403 as every publish its grant denies.
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //
-// The deny alone does not stop a session on a shared host user from posing as Dispatch, as GitHub
-// or as the CI lane's publisher. listenerGrant allows the notification stream's create and update
-// ($JS.API.STREAM.CREATE and STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but
-// Edge holds both: Listener, ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host.
-// Edge takes both off its list. No session shares the user of the first five. Host is the grant of
-// the user that a host's listener and every session on the host share. Such a session can update
-// the stream to add a subject transform, or a Sources entry with transforms, and then publish on a
-// subject the deny allows: the stream stores that message under Dispatch's lane or GitHub's, and
-// the Legion daemon trusts it there. It can instead add a republish whose destination is under
+// The deny alone does not stop a session on a shared host user from posing as Dispatch, as GitHub,
+// as the CI lane's publisher or as the merge bot runner. listenerGrant allows the notification
+// stream's create and update ($JS.API.STREAM.CREATE and STREAM.UPDATE on ENVOY_NOTIFICATIONS), so
+// every grant built on it but Edge holds both: Listener, ListenerHost, WebhookListener,
+// WebhookListenerHost, Dispatch and Host. Edge takes both off its list. No session shares the user
+// of the first five. Host is the grant of the user that a host's listener and every session on the
+// host share. Such a session can update the stream to add a subject transform, or a Sources entry
+// with transforms, and then publish on a subject the deny allows: the stream stores that message
+// under Dispatch's lane, GitHub's or the merge bot runner's, and the Legion daemon, or the merge
+// bot, trusts it there. It can instead add a republish whose destination is under
 // notifications.ci.: the CI events stream captures the republished message and stores it as the
 // CI lane's. No other session can: SessionPattern and Session hold no stream call, so neither a
 // session of a hub's shared session user nor a session the auth service admits can change the
@@ -50,6 +58,11 @@ const (
 	githubLane   = contracts.GithubTopicPrefix + ">"
 	ciLane       = contracts.CITopicPrefix + ">"
 )
+
+// mergeBotRunLane is the merge bot runner's lane, every Legion project token's runs' events and
+// any subject deeper than an event, which no reader of the family reads but which no other grant
+// needs either.
+var mergeBotRunLane = contracts.MergeBotRunSubject("*", ">")
 
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener as webhookListener changes it for the stores

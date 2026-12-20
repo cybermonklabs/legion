@@ -6304,7 +6304,7 @@ and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
-Its publish deny names the three lanes of `notifications.>` that one user alone publishes, so the
+Its publish deny names the four lanes of `notifications.>` that one user alone publishes, so the
 server refuses each to every other set built on these entries:
 
 - `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
@@ -6325,6 +6325,14 @@ server refuses each to every other set built on these entries:
   of the CI lane, so Dispatch's grant keeps the lane open until Dispatch's server pin passes this
   release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
   the lane (below).
+- `notifications.legion.*.mergebot.run.>`, the merge bot runner's lane: the events of its runs,
+  `notifications.legion.<project token>.mergebot.run.<started|finished|unavailable|published>`
+  (`contracts.MergeBotRunSubject`). Only a merge bot runner publishes it, as the auth service's
+  `merge-bot-runner` kind (`natsgrant.MergeBotRunner`), and the merge bot falls back to GitHub, or
+  lands, on an event there. No set here takes this lane off its deny, `DispatchPermissions`
+  included: Dispatch publishes nothing there. By the pin mover's rule above, the broker moves to
+  the release that adds this deny only once Dispatch's server pin has reached that release, since
+  the Dispatch grant deployed before it holds no such deny.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -6333,7 +6341,9 @@ user, so the deny covers that caller too, except on the two listeners whose user
 lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
 No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`,
 `notifications.github.` or `notifications.ci.` on every listener: it answers `400` naming the lane
-and publishes nothing. No grant reads an envelope's `source` either, and a session shows a message
+and publishes nothing. No listener's user publishes the merge bot runner's lane, so every
+listener's grant refuses a caller of the route there, and the route answers `403` as it answers
+every publish its grant denies. No grant reads an envelope's `source` either, and a session shows a message
 under source `dispatch` or `github` as that publisher's own, so the listener's routes refuse those sources on
 every topic: `/v1/messages/publish` answers `400` naming `source`, but for two publishes under
 source `dispatch` from Dispatch's own principal, its delivery of a post (`dispatch_post`) and a
@@ -6442,10 +6452,11 @@ itself, which keeps a shared host user's sessions at today's reach until the aut
 per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
-GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
-session on the host can still have a message stored under each lane, by a stream update that adds
-a subject transform or a republish, until the host's sessions connect through the auth service
-(see the base entries' deny above). Its subscribe direction denies the CI lane,
+GitHub's lane, the CI lane and the merge bot runner's lane, so no session on the host publishes
+directly on any of them. A session on the host can still have a message stored under each lane,
+by a stream update that adds a subject transform or a republish, until the host's sessions
+connect through the auth service (see the base entries' deny above). Its subscribe direction
+denies the CI lane,
 `notifications.ci.>`, the one subscribe deny of any set here: without it `notifications.>` would
 hand every session on the host each raw `workflow_job` and `workflow_run` body, and a session subscribed to the lane
 could answer the webhook listener's CI publish with a forged acknowledgement that the webhook route
@@ -6478,7 +6489,8 @@ subscribe stays rather than being dropped because a change to a set rewrites eve
 authorization, which replaces a VM hub's instance and reaches a clustered hub only as a live
 reload. This repository's listener runs under this set against the real servers below: it answers
 a registration `consumer` and relays a send on the session's relay subject, with no refusal. It
-keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
+keeps the base entries' deny of Dispatch's lane, GitHub's lane, the CI lane and the merge bot
+runner's lane.
 
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
@@ -6492,9 +6504,9 @@ and creates the stream when it is absent, and reads and creates each declared du
 lane has a stream before the provisioning Job applies the table. The set holds no update of the
 stream, so the listener changes nothing of a stream the provisioning Job made, and no
 stored-message get of it. A durable's update goes on its create subject, so the set cannot refuse
-it; the listener sends none. A CI publish that
-no stream answers ("no responders") reads `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set
-adds, and `$JS.API.STREAM.NAMES`, which the base entries hold. It still denies Dispatch's lane. A
+it; the listener sends none. A CI publish that no stream answers ("no responders") reads
+`$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, which this set adds, and `$JS.API.STREAM.NAMES`, which the
+base entries hold. It still denies Dispatch's lane and the merge bot runner's lane. A
 `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
@@ -6505,10 +6517,10 @@ its CI-lane publishes alike.
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
-every set built on the listener grant does, since an edge listener publishes none of them. Its
-publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
-lane refused if the list grows.
+no other, its publish deny included: it denies Dispatch's lane, GitHub's lane, the CI lane and the
+merge bot runner's lane, as every set built on the listener grant does, since an edge listener
+publishes none of them. Its publish list names none of them, so the deny refuses nothing that list
+admits today; it keeps each lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
 bucket `envoy_last_seen`, which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
@@ -6747,8 +6759,11 @@ Its publish deny is the base entries' with Dispatch's lane, `notifications.dispa
 lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
 publishes every event there. It keeps the CI lane open for the release pins the base entries' deny
 above names. It still denies GitHub's lane: Dispatch publishes nothing there, and its redelivery
-sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
-listener's resume lane, `notifications.envoy.resume.>`, which holds each session's resume record:
+sweep asks GitHub to send a missed delivery to the webhook listener again. It denies the merge bot
+runner's lane too, which Dispatch never publishes: its merge bot reads the runner's events there,
+so the broker waits for Dispatch's server pin, as the base entries' deny above says. It also
+denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
+resume record:
 the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
 user that could would write a whole record, a floor and the stream's id, which
@@ -6775,9 +6790,9 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
-`BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
-user. List `operator` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `merge-bot-runner` and `proof-frontier` entries
+of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a
+static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
@@ -6787,7 +6802,12 @@ once for each account of the provisioning Job that runs `envoy-infra topology ap
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
-two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List at
+two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List
+`merge-bot-runner/-/*=<account>` once for the account of each architecture's merge bot runner
+(`natsgrant.MergeBotRunner`: the publish of its runs' events,
+`notifications.legion.*.mergebot.run.*`, which no other grant may publish, and the subscribe of
+its inbox prefix `_INBOX_envoy._merge_bot_runner` alone); a machine id or `-` is refused, since
+the runner publishes for every Legion project token. List at
 most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is

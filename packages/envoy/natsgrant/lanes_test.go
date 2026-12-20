@@ -11,10 +11,11 @@ import (
 )
 
 // listenerDeny is the publish deny of every grant built on the listener grant: Dispatch's lane,
-// which Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
-// listener that receives GitHub's webhook alone publishes. Each of those grants takes its own
-// lanes off, and Dispatch's grant takes the CI lane off too.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+// which Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the
+// listener that receives GitHub's webhook alone publishes, and the merge bot runner's lane, which
+// the runner alone publishes. Each of those grants takes its own lanes off, and Dispatch's grant
+// takes the CI lane off too.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
@@ -113,9 +114,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // built on it, Edge's included, the lanes of each lane's one publisher taken off its own, the CI
 // lane taken off Dispatch's too and the resume lane added to it, the CI lane denied in Host's
 // subscribe alone, and no deny in a session's, the daemon's, the measurement job's, the JetStream
-// reader's, the leader step-down service's, the OSS Verify find-index runner's or the grant of the
-// Job that makes its durable. The webhook listener's grants differ from the listener's in that
-// deny and in the CI events stream's calls after the listener's publish list
+// reader's, the leader step-down service's, the OSS Verify find-index runner's, the grant of the
+// Job that makes its durable or the merge bot runner's. The webhook listener's grants differ from
+// the listener's in that deny and in the CI events stream's calls after the listener's publish list
 // (webhook_ci_stream_test.go holds those).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -128,9 +129,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny, nil},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, nil},
 			"Host":                {natsgrant.Host(id), listenerDeny, []string{"notifications.ci.>"}},
-			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, nil},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
+			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}, nil},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}, nil},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -157,6 +158,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"MergeBotRunner()":    natsgrant.MergeBotRunner(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)
@@ -175,10 +177,10 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }

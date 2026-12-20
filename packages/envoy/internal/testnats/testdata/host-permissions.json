@@ -96,7 +96,8 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.legion.*.mergebot.run.>"
     ]
   },
   "subscribe": {

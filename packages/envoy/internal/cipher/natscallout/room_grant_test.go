@@ -181,6 +181,7 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		config.NATSOperator:          false,
 		config.NATSProbe:             false,
 		config.NATSEdgeListener:      false,
+		config.NATSMergeBotRunner:    false,
 	}
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)

@@ -19,7 +19,7 @@ import (
 
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
-// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
+// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the four
 // lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
 // its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
 // bucket in turn, then the listener state bucket's stream info,
@@ -153,10 +153,11 @@ var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish,
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
-// Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
-// listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
-// off, and Dispatch's set takes the CI lane off too.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+// Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the listener
+// that receives GitHub's webhook alone publishes, and the merge bot runner's lane, which the
+// runner alone publishes. Each of those sets takes its own lanes off, and Dispatch's set takes the
+// CI lane off too.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -188,7 +189,7 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
-			Deny: []string{"notifications.dispatch.>"}},
+			Deny: []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -405,7 +406,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -551,7 +552,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -565,7 +566,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// next call of either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 

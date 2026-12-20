@@ -15,9 +15,10 @@ type Permissions struct {
 // rules wraps a natsgrant grant as the rules of a User: its allow lists, then its deny lists. A hub
 // renders each deny list as the user's "deny" list, which nats-server applies after the allow
 // list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
-// GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
-// the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
-// denies the listener's resume lane. HostPermissions alone has a subscribe deny, the CI lane.
+// GitHub's lane, on the CI lane and on the merge bot runner's lane, but the lanes its own user
+// publishes, and Dispatch's set keeps the CI lane open too (the comment on natsgrant's
+// dispatchLane says which). Dispatch's set also denies the listener's resume lane. HostPermissions
+// alone has a subscribe deny, the CI lane.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},

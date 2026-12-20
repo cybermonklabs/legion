@@ -61,7 +61,7 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
 // the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
 // Dispatch what Dispatch itself needs, and Host the session's entries. Publish, in this order:
-//   - every notification topic (bus.NotificationTopicPrefix) but the three lanes the deny below
+//   - every notification topic (bus.NotificationTopicPrefix) but the four lanes the deny below
 //     names: the stream's subjects, the role lanes, every exception lane, the session relay
 //     subjects (bus.DeliverSubjectPrefix), and any other topic the listener publishes over core
 //     NATS, a role lane's forward among them (/v1/messages/publish refuses by name a
@@ -101,10 +101,10 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     the whole bucket; a user that holds the bucket's writes can already delete or roll up every
 //     key of it, so neither removes a record that user could not.
 //
-// The publish deny names Dispatch's lane, GitHub's lane and the CI lane (dispatchLane, githubLane,
-// ciLane), on which one user alone publishes directly each; the comment on dispatchLane says what
-// the deny does not stop. Each call builds the deny afresh, so a grant that takes a lane off
-// (publishing) changes no other call's.
+// The publish deny names Dispatch's lane, GitHub's lane, the CI lane and the merge bot runner's
+// lane (dispatchLane, githubLane, ciLane, mergeBotRunLane), on which one user alone publishes
+// directly each; the comment on dispatchLane says what the deny does not stop. Each call builds
+// the deny afresh, so a grant that takes a lane off (publishing) changes no other call's.
 //
 // Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
 // which a listener of an earlier release subscribes in, and in the queue group every listener
@@ -142,7 +142,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: []string{dispatchLane, githubLane, ciLane},
+		PublishDeny: []string{dispatchLane, githubLane, ciLane, mergeBotRunLane},
 	}
 }
 
@@ -330,10 +330,11 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
-// githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
-// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
-// nothing that list admits today. It keeps each lane refused if the list grows.
+// Its publish deny is Listener's: Dispatch's lane, GitHub's lane, the CI lane and the merge bot
+// runner's lane (dispatchLane, githubLane, ciLane, mergeBotRunLane). An edge listener publishes
+// none of them, and only Dispatch's user and the webhook listener's take a lane off. Its publish
+// list names none of them, so the deny refuses nothing that list admits today. It keeps each lane
+// refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
@@ -672,8 +673,12 @@ func DispatchDurables() []string {
 // CI lane: this grant keeps the lane open until Dispatch's server pin passes this release. No
 // session connects as this user, so no session publishes on the CI lane through it. It still
 // denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to send a
-// missed delivery to the webhook listener again. It also denies the listener's resume lane
-// (resumeLane).
+// missed delivery to the webhook listener again. It denies the merge bot runner's lane
+// (mergeBotRunLane), which Dispatch never publishes either: the runner alone publishes its runs'
+// events, and the merge bot reads them on its durable. Under the pin mover's rule above, the
+// broker moves to the release that adds this deny only once Dispatch's server pin has reached it,
+// since the Dispatch grant deployed before it holds no such deny. It also denies the listener's
+// resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -843,11 +848,12 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have a
-// message stored under each of them: this set keeps the notification stream's update, and an
-// update that adds a subject transform stores its publish under Dispatch's lane or GitHub's, and
-// one that adds a republish into notifications.ci. has the CI events stream store the republished
-// message. The comment on dispatchLane says which grants hold that update and what closes the gap.
+// directly on Dispatch's lane, GitHub's, the CI lane or the merge bot runner's. A session on a host
+// can still have a message stored under each of them: this set keeps the notification stream's
+// update, and an update that adds a subject transform stores its publish under Dispatch's lane,
+// GitHub's or the merge bot runner's, and one that adds a republish into notifications.ci. has the
+// CI events stream store the republished message. The comment on dispatchLane says which grants
+// hold that update and what closes the gap.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one
@@ -1259,6 +1265,27 @@ func declaredConsumerCalls(store topology.Store) []string {
 		)
 	}
 	return calls
+}
+
+// MergeBotRunnerInbox is the merge bot runner's inbox prefix (nats.CustomInboxPrefix), the one
+// subscribe of its grant (MergeBotRunner), on which the notification stream acknowledges each
+// event the runner publishes. It sits under ReplyRoot.
+const MergeBotRunnerInbox = ReplyRoot + "._merge_bot_runner"
+
+// MergeBotRunner is the grant of a merge bot runner (cmd/merge-bot-runner), a BROKER_NATS_SERVICES
+// entry of kind merge-bot-runner, one for each architecture's runner. Publish: the events of its
+// runs, notifications.legion.<project token>.mergebot.run.<event> for every token
+// (contracts.MergeBotRunSubject), the family no other grant of this package may publish
+// (mergeBotRunLane), which the notification stream stores and acknowledges, each publish a
+// request whose reply comes back under its inbox. It holds no JetStream API request: it reads,
+// creates and changes no stream or consumer, and publishes no other notification. Subscribe: its
+// own inbox prefix alone (MergeBotRunnerInbox), never _INBOX.>, where other clients' replies
+// arrive. It has no deny list.
+func MergeBotRunner() Permissions {
+	return Permissions{
+		Publish:   []string{contracts.MergeBotRunSubject("*", "*")},
+		Subscribe: []string{MergeBotRunnerInbox + ".>"},
+	}
 }
 
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves

@@ -478,6 +478,26 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+// A merge bot runner's platform token, from the account its merge-bot-runner entry lists, sent
+// with the CONNECT user service (natscred.ServiceUser), is answered with exactly
+// natsgrant.MergeBotRunner(), named merge-bot-runner/<account>, expiring with its token. The entry
+// is listed beside exampleServices' own, as config.ParseNATSServices reads
+// merge-bot-runner/-/*=<account>: no machine id, every project.
+func TestAMergeBotRunnerIsAnsweredWithTheRunnersGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const runnerAccount = "system:serviceaccount:envoy:merge-bot-runner-x86-64"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSMergeBotRunner, Account: inCluster(runnerAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"runner-token": {account: runnerAccount, issued: now, expiry: now.Add(50 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("runner-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "merge-bot-runner/" + runnerAccount, Grant: natsgrant.MergeBotRunner(), Expires: now.Add(50 * time.Minute)}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as
@@ -529,12 +549,12 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 }
 
 // The lane deny reaches the services the auth service admits: a listener's grant denies a publish
-// on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
-// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
-// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
-// is in the grant's PublishDeny, which the answer's user carries
-// (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
-// listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
+// on Dispatch's lane, on GitHub's lane, on the CI lane and on the merge bot runner's lane, the
+// webhook listener's, the listener that receives GitHub's webhook, denies Dispatch's lane and the
+// runner's, and Dispatch's denies GitHub's lane, the runner's lane and the listener's resume lane,
+// keeping the CI lane open (natsgrant.Dispatch says why). The deny is in the grant's PublishDeny,
+// which the answer's user carries (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant
+// denies all four lanes, as a listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -544,9 +564,9 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
-		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"},
+		"webhook-listener-token": {"notifications.dispatch.>", "notifications.legion.*.mergebot.run.>"},
+		"dispatch-token":         {"notifications.github.>", "notifications.legion.*.mergebot.run.>", "notifications.envoy.resume.>"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -618,7 +638,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
+			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(decision.Grant))
 		})
 	}
@@ -649,7 +669,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, grant.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.legion.*.mergebot.run.>"}, grant.PublishDeny)
 	require.Nil(t, guard(grant))
 }
 
