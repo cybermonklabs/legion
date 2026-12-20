@@ -7,8 +7,8 @@
      } else if (ex.records.get(cmd.call) != "none") all {
        log' = log,
        ex' = { ...ex, inbox: inbox, newest: newestWith(cmd) },
--    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call)))) all {
-+    } else if (fenceOk(cmd.epoch)) all {
+-    } else if (fenceOk(cmd.epoch) and not(cancelled(turnOf(cmd.call))) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
++    } else if (fenceOk(cmd.epoch) and not(startedIn(cmd.call)) and not(finished(cmd.call))) all {
        log' = log.append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: cmd.call, epoch: cmd.epoch }),
        ex' = { ...ex,
          inbox: inbox,

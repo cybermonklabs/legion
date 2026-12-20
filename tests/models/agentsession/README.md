@@ -43,12 +43,16 @@ A crash can happen at every step, and a lease can run out at every step of its h
 
 Each witness shows that the runs reach a state a property must survive: `duplicateAcknowledged`, `staleDriverActive`, `attachedAfterReconcile`, `attachedWhileStarting`, `mayHaveRunMarked`, `checkpointCoversCall`, `cancelKilledRunning` and `notStartedReported`.
 The `run` definitions at the end of the file are fixed traces of the same paths.
+`runAfterResultRefusedTest` is the 15-step trace PlanA13 found at `77f53b1`. A `Run` dies before its fenced write and leaves its call a `not_started` result; the executor deletes the record; a newer epoch's queued `Run` of the call then reached the executor and started the tool, breaking `NoSecondStart` and `NotStartedOnlyWithoutStart`. The fenced write now refuses a call whose `tool_started` or result the log holds, as the session log does (`ErrStarted`, `ErrResultExists`), and the scripted run holds both properties to its end.
+
+Random simulation did not find this trace, before or after the fix's fault was planted. On the model with `start-without-log-refusals` applied, no run broke `NoSecondStart` in 10,000 samples of 40 steps on seeds 0x51a7, 0x1 and 0x2, in 10,000 samples of 60 and of 80 steps, or in 50,000 samples of 40 steps (seed 0x51a7); nor `NotStartedOnlyWithoutStart` in 10,000 samples of 40 steps. Two other weightings (`exRunCrash` listed three times; also `toolwrapGateClosed` and `toolwrapDie` among the executor's steps) missed it on all three seeds, and the second stopped reaching `attachedWhileStarting`. A probe counted how far 10,000 runs got along the path: a `Run` crashed before its fenced write in 102, a newer epoch held the lease with that call unstarted in 51, a newer epoch's `Run` of the call was queued in 5, the call then had its result in 1, and the record was also gone in 0. A sampled run is no evidence for a path this narrow; an inductive check over every state is.
 
 ## Fault patches
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
-| `start-without-fenced-write` | The executor writes `tool_started` without the lease fence. | `NoStartAfterNewerReconcile`, and as `start-without-fenced-write-runs-twice`, `NoSecondStart` (one call run under each epoch's `Run`) |
+| `start-without-fenced-write` | The executor writes `tool_started` without the lease fence. | `NoStartAfterNewerReconcile` |
+| `start-without-log-refusals` | The fenced `tool_started` write no longer refuses a call whose `tool_started` or result the log holds. | `NoSecondStart`, in `runAfterResultRefusedTest` (not a manifest fault; see below) |
 | `reconcile-during-run` | The executor answers a newer epoch's `Reconcile` between a `Run`'s fenced write and the tool's release. | `NoStartAfterNewerReconcile` |
 | `ack-before-commit` | The gateway acknowledges an input before it commits it. | `NoLostInput` |
 | `reply-unfenced` | A driver saves a model reply without the lease fence. | `FencedWrites` |
@@ -59,11 +63,13 @@ The `run` definitions at the end of the file are fixed traces of the same paths.
 | `kill-running-as-not-started` | `Kill` records a call whose tool was released as not started. | `NotStartedOnlyWithoutStart` |
 | `mark-may-have-run-after-result` | A driver marks may-have-run every call its `Reconcile` answered missing, also one whose result is in the log and whose record the executor deleted. | `OneResultPerCall` |
 
+`start-without-log-refusals` has no entry in `tests/models/manifest.json`. The runner decides a `ci` fault only by simulation, which misses it (above), and `validate` refuses a fault bound to the `exhaustive` stage while `depths.ci` has no exhaustive bounds. Its control is the scripted run: with the patch applied, `quint test` fails `runAfterResultRefusedTest`, and on the model as committed it passes, in the `ci` leg's `test` stage. The patch that once ran as `start-without-fenced-write-runs-twice` refuted `NoSecondStart` only through this same missing refusal; with the refusal in the model it no longer does, so that entry is gone.
+
 ## Rules the implementation must keep
 
 The properties hold for this protocol, so the Go code must keep each rule the model takes as given:
 
-- The fenced `tool_started` write fails when the lease moved, and also when the call's turn has `cancel_applied`.
+- The fenced `tool_started` write fails when the lease moved, when the call's turn has `cancel_applied`, and when the log already holds the call's `tool_started` or result (the session log's `ErrStarted` and `ErrResultExists`).
 - The executor writes the starting record and holds the tool at `toolwrap`'s gate before the fenced write, and releases it only after the write commits.
 - The executor handles one command at a time per session; a `Run` holds the session from its fenced write until the tool is released.
 - The executor refuses a command whose epoch is older than the newest it has seen for the session, and a `Run` of a call it already has a record of.
