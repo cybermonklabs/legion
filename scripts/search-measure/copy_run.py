@@ -251,8 +251,8 @@ def _validate_build(build, source):
         raise Refused(f"{name}.scripts: expected an array")
     scripts = []
     for script in build["scripts"]:
-        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files"))
-        script = {"args": [], "starts_server": False, **script}
+        _object(script, f"{name}.script", required=("path",), optional=("args", "starts_server", "files", "snippet_safe"))
+        script = {"args": [], "starts_server": False, "snippet_safe": False, **script}
         path = script["path"]
         _string(path, f"{name}.script.path")
         if PurePosixPath(path).is_absolute() or any(part in ("", ".", "..") for part in path.split("/")):
@@ -260,6 +260,8 @@ def _validate_build(build, source):
         _strings(script["args"], f"{name}.script.args")
         if type(script["starts_server"]) is not bool:
             raise Refused(f"{name}.script.starts_server: expected a boolean")
+        if type(script["snippet_safe"]) is not bool:
+            raise Refused(f"{name}.script.snippet_safe: expected a boolean")
         if script["starts_server"] and build["rows"].get("DISPATCH_DEV_SIGNIN", "").strip() == "1":
             raise Refused(f"{name}: {path} starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
         if "files" in script:
@@ -1018,7 +1020,7 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     ]
     kinds = {"healthz", "coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
              "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
-             "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
+             "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready", "keyword_hits"}
     for row in records:
         kind = row["kind"]
         if kind == "probe_chunk":
