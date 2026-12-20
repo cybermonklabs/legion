@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `scripts/airlock-check.sh routed` runs AGC-1's acceptance of the airlock's GitHub chooser on the
+  local stack: one grant of the routed profiles `GITHUB_ROUTED_TEST` (an App installed on
+  `acme-org` and `beta-org`) and `GITHUB_PUBLIC_TEST` (a stored token serving `upstream/*`) drives
+  gh release 2.104.0, fetched and held to its SHA-256, at the GitHub stand under GitHub's own
+  names, and reads which installation or token each call reached the stand with. `dev-airlock.sh`
+  declares the two profiles, the kind `githubswap` (GitHub's three names, `Authorization`, swap),
+  a second installation and a repository of each installation, and exports their names and
+  `AIRLOCK_GITHUB_DROP_URL`. `dev-airlock-stands` takes `--repository <owner>/<repo>=<id>` and
+  `--personal-token <owner>/<repo>=<token>`, a token no installation minted that reads that
+  repository.
+time: 2026-12-20T08:38:51Z
+custom:
+  Issue: INFRA-3663

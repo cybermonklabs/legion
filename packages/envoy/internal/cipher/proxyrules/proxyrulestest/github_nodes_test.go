@@ -3,10 +3,13 @@
 // The GitHub stand-in's routes that read a repository by its id (github_nodes.go): GET
 // /repositories/{id}, POST /graphql for the four fields the airlock's account choice is tested
 // with, and GET /rate_limit, each answered by which installation's token the request carried, and
-// the node ids the stand mints, which are GitHub's own form.
+// the node ids the stand mints, which are GitHub's own form; and a personal token, which no
+// installation minted, on those routes and on a repository read by name.
 package proxyrulestest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"testing"
@@ -171,5 +174,60 @@ func TestTheGitHubStandAnswersTheRateLimitToALiveToken(t *testing.T) {
 	}
 	if status, body := standCall(t, service, http.MethodGet, "/rate_limit", "", "ghs_minted_by_nobody"); status != http.StatusUnauthorized {
 		t.Errorf("the rate limit under a credential the stand never minted answered %d %s; want 401", status, body)
+	}
+}
+
+// TestTheGitHubStandAnswersAPersonalTokenItsRepositories: a token GitHub knows that no
+// installation of the App minted - the personal access token a stored GitHub secret holds
+// (GitHubOptions.PersonalTokens) - reads the repositories named for it, by name in any case, by id
+// and on /graphql, and is shown nothing else: another repository of the same owner and a
+// repository of an installation's owner are 404, and a node of one NOT_FOUND, as GitHub shows a
+// token nothing it cannot read. It holds contents and metadata at read, so a route that needs more
+// refuses it 403; no installation minted it, so the revoke an installation token makes of itself
+// refuses it 401 and leaves it reading; and a credential GitHub knows nothing of is 401. The
+// private repositories it reads are no public ones, so what answers is the token and not the
+// repository's visibility. Each call is recorded under the token's SHA-256, minted by nobody and
+// of no installation.
+func TestTheGitHubStandAnswersAPersonalTokenItsRepositories(t *testing.T) {
+	const personal, nobody = "the-stand-in-personal-token", "the-stand-in-token-of-nobody"
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{
+		Installations:  map[string]int64{"acme": 7},
+		RepositoryIDs:  map[string]int64{"acme/widget": 101, "upstream/u": 303, "upstream/x": 304},
+		PersonalTokens: map[string][]string{personal: {"upstream/u"}},
+	})
+	service.AnswerWith(stand.Answer)
+	sum := sha256.Sum256([]byte(personal))
+	node := func(repository int64) string {
+		return graphQLBody(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+GitHubNodeID("PR", repository, 1)+`"}`)
+	}
+	for _, c := range []struct {
+		name, method, path, body, token, data string
+		status                                int
+	}{
+		{"a repository named for the token", http.MethodGet, "/repos/upstream/u", "", personal, `"full_name":"upstream/u"`, http.StatusOK},
+		{"that repository in another case", http.MethodGet, "/repos/UPSTREAM/U", "", personal, `"full_name":"UPSTREAM/U"`, http.StatusOK},
+		{"its commits", http.MethodGet, "/repos/upstream/u/commits", "", personal, GitHubCommitSHA, http.StatusOK},
+		{"another repository of the same owner", http.MethodGet, "/repos/upstream/x", "", personal, `"Not Found"`, http.StatusNotFound},
+		{"a repository of an installation's owner", http.MethodGet, "/repos/acme/widget", "", personal, `"Not Found"`, http.StatusNotFound},
+		{"a route that needs statuses at write", http.MethodPost, "/repos/upstream/u/statuses/" + GitHubCommitSHA, `{"state":"success"}`, personal, `"needs":"statuses:write"`, http.StatusForbidden},
+		{"its repository by id", http.MethodGet, "/repositories/303", "", personal, `"full_name":"upstream/u"`, http.StatusOK},
+		{"another repository by id", http.MethodGet, "/repositories/101", "", personal, `"Not Found"`, http.StatusNotFound},
+		{"a node of its repository", http.MethodPost, "/graphql", node(303), personal, `"node":{"id":"PR_`, http.StatusOK},
+		{"a node of another repository", http.MethodPost, "/graphql", node(304), personal, `"type":"NOT_FOUND"`, http.StatusOK},
+		{"the rate limit", http.MethodGet, "/rate_limit", "", personal, `"core"`, http.StatusOK},
+		{"an installation token's revoke of itself", http.MethodDelete, "/installation/token", "", personal, `"Bad credentials"`, http.StatusUnauthorized},
+		{"the repository again after that revoke", http.MethodGet, "/repos/upstream/u", "", personal, `"full_name":"upstream/u"`, http.StatusOK},
+		{"a credential GitHub knows nothing of", http.MethodGet, "/repos/upstream/u", "", nobody, `"Bad credentials"`, http.StatusUnauthorized},
+	} {
+		status, body := standCall(t, service, c.method, c.path, c.body, c.token)
+		if status != c.status || !strings.Contains(body, c.data) {
+			t.Errorf("%s: %s %s answered %d %s; want %d holding %s", c.name, c.method, c.path, status, body, c.status, c.data)
+		}
+		calls := stand.Calls()
+		last := calls[len(calls)-1]
+		if c.token == personal && (last.TokenSHA256 != hex.EncodeToString(sum[:]) || last.Minted || last.Installation != 0 || last.Status != c.status) {
+			t.Errorf("%s: the stand recorded %+v; want the personal token's SHA-256, minted by nobody, of no installation, answered %d", c.name, last, c.status)
+		}
 	}
 }
