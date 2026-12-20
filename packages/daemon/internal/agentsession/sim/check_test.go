@@ -92,8 +92,7 @@ func (v violation) String() string { return v.property + ": " + v.detail }
 //   - MayHaveRunOnlyWithoutRecord: a call is marked may-have-run only while the executor holds no
 //     record of its process (a starting record whose toolwrap lives is one), and the next model
 //     request shows it so.
-//   - NotStartedOnlyWithoutStart: a result that says the tool did not run is for a tool that
-//     never ran.
+//   - NotStartedOnlyWithoutStart: a result of status not_started is for a tool that never ran.
 //   - NoStartAfterNewerReconcile: no tool starts after a newer epoch reconciled its call or wrote.
 //   - NoStartAfterCancel: no tool_started commits after its turn's cancel_applied.
 //   - OneRunPerEpoch: a driver sends Run for a call at most once per lease epoch, and never once
@@ -101,7 +100,7 @@ func (v violation) String() string { return v.property + ": " + v.detail }
 //   - NoWriteBeforeReconcile: a driver that acquired a session with started calls and no result
 //     writes nothing under that epoch until its Reconcile answered.
 //   - SavedBeforeActed: a call is planned only after the model reply that asks for it is saved.
-//   - CancelEndsTurn: a cancelled turn takes no model reply and ends cancelled.
+//   - CancelEndsTurn: a cancelled turn takes no model reply and ends, with code cancelled.
 func checkTrace(evs []event.Event, o *observed) []violation {
 	var out []violation
 	add := func(property, format string, args ...any) {
@@ -219,7 +218,10 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		}
 	}
 	for turn, at := range cancelledAt {
-		if code, ok := endedCode[turn]; ok && code != event.CodeCancelled {
+		switch code, ok := endedCode[turn]; {
+		case !ok:
+			add("CancelEndsTurn", "turn %d, cancelled at seq %d, has no turn_ended", turn, at)
+		case code != event.CodeCancelled:
 			add("CancelEndsTurn", "turn %d, cancelled at seq %d, ended %s", turn, at, code)
 		}
 	}
