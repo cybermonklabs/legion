@@ -132,13 +132,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 // transaction back, readies the rebuild (readyRebuild) and writes again. A write neither prepared
 // asks the other processes inside its transaction.
 func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
-	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
-		if prepared.rebuild == nil || !prepared.rebuild.ready {
-			prepared.rebuild = &preparedRebuild{}
-			return "", prepared.stale("its rebuild has not yet asked the other processes whether they hold its room")
-		}
-		return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
-	}
 	if steps, ok := ctx.Value(stepRebuildsKey{}).(stepRebuilds); ok {
 		r := steps[artifactID]
 		if r == nil || !r.ready {
