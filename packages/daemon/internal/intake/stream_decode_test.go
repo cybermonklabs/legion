@@ -20,9 +20,9 @@ import (
 )
 
 // The messages of cipher's GitHub Event Streams subscriber, on
-// notifications.github.<owner>.<name>.stream.<number>.<type> (C5 of dispatch://INFRA-3663's plan
-// plan-daemon-polls-md): GitHub's five event types with source github, whose payload is GitHub's
-// CloudEvent, and cipher's own `read` and `unwatched` with source envoy.
+// notifications.github.<owner>.<name>.stream.<number>.<type>: GitHub's five event types with source
+// github, whose payload is GitHub's CloudEvent, and cipher's own `read` and `unwatched` with source
+// envoy.
 
 // cipherStreamSources is the source cipher publishes each stream type under, written out here
 // rather than read from the decoder's table, so a change of that table fails the test.
@@ -82,9 +82,6 @@ var wantStreamRead = PullRequestStreamRead{Repo: "sjawhar/legion", Number: 7, Wh
 // of a heard repository, decodes to the read's fact and is applied, and the intake records no
 // give-up of it. Cipher watches the pull requests other readers ask it to watch as well, so every
 // daemon that hears the repository receives its reads.
-//
-// Negative control: at main b13e819d the decoder refuses a GitHub subject whose envelope source is
-// not github, and the consumer gives the message up at its first delivery.
 func TestAnEnvoySourcedStreamReadDecodesAndIsNotGivenUp(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.stream.7.read"
@@ -124,8 +121,6 @@ func TestAnEnvoySourcedStreamReadDecodesAndIsNotGivenUp(t *testing.T) {
 // subject ambiguous: it is refused, and the intake gives it up with that reason. A subject under no
 // heard repository's prefix is no fact, as a webhook event of a repository the daemon does not hear
 // is.
-//
-// Negative control: at main b13e819d no stream subject decodes to a fact.
 func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 	t.Parallel()
 	heard := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("Acme/Widgets.Go")}
@@ -221,9 +216,6 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 // five event types, envoy for cipher's own read and unwatched. Any other pairing, and a type cipher
 // does not publish, is refused. Of GitHub's five, merge_conflict is a fact; the other four are
 // acknowledged with no fact.
-//
-// Negative control: at main b13e819d an envoy-sourced stream message is refused whatever its type,
-// and a github-sourced one is no fact whatever its type.
 func TestStreamSourcesAreCheckedByType(t *testing.T) {
 	t.Parallel()
 	facts := map[string]string{"merge_conflict": "intake.PullRequestConflictSeen", "read": "intake.PullRequestStreamRead",
@@ -316,10 +308,6 @@ func TestAStreamPayloadThatBreaksCiphersContractIsRefused(t *testing.T) {
 // each stream message the daemon decodes to a fact is that fact on its stream subject and none of
 // the stream facts on a webhook subject of the same pull request, and a webhook event's payload on a
 // stream subject is no webhook fact.
-//
-// Negative control: at main b13e819d none of the payloads decodes to a stream fact on its stream
-// subject, and the opened event on a stream subject decodes to a PullRequestOpened, read from its
-// payload's repo and kind.
 func TestAStreamMessageIsNotAWebhookEvent(t *testing.T) {
 	t.Parallel()
 	streamFacts := []string{"intake.PullRequestStreamRead", "intake.PullRequestConflictSeen", "intake.PullRequestUnwatched"}

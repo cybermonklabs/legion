@@ -1317,10 +1317,10 @@ func isJSONObject(raw json.RawMessage) bool {
 const githubSubjectPrefix = "notifications.github."
 
 // streamKind is the fifth token of every subject cipher's GitHub Event Streams subscriber publishes
-// on, notifications.github.<owner>.<name>.stream.<number>.<type> (C5 of dispatch://INFRA-3663's plan
-// plan-daemon-polls-md). No webhook kind is spelled so (Envoy's contracts normalize.go names each
-// kind the listener publishes), so the token alone tells a stream message from a webhook event, and
-// a webhook event's payload on a stream subject is never read as a webhook's.
+// on, notifications.github.<owner>.<name>.stream.<number>.<type>. No webhook kind is spelled so
+// (Envoy's contracts normalize.go names each kind the listener publishes), so the token alone tells
+// a stream message from a webhook event, and a webhook event's payload on a stream subject is never
+// read as a webhook's.
 const streamKind = "stream"
 
 // streamTypeSources is the envelope source of each type cipher publishes on a stream subject: GitHub's
@@ -1432,8 +1432,8 @@ func decodeStreamConflict(repo string, number int, envelope envoyEnvelope) (Fact
 	return fact, nil, nil
 }
 
-// streamRead is the payload of cipher's `.read` (cipher's plan plan-cipher-fresh-cache-md, "The
-// `.read` payload"): every field is one cipher writes on each read, read_at as an RFC 3339 time.
+// streamRead is the payload of cipher's `.read`: every field is one cipher writes on each read,
+// read_at as an RFC 3339 time.
 type streamRead struct {
 	Why              string    `json:"why"`
 	ReadAt           time.Time `json:"read_at"`
