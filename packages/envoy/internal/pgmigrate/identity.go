@@ -55,6 +55,60 @@ func (m Migration) acceptsText(checksum string) bool {
 	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Checksum == checksum })
 }
 
+// AppliedChecksum is the checksum a runner records as the text it applied of the migration
+// (Recorded.Applied): AppliedAs where a store set it, else the file's own.
+func (m Migration) AppliedChecksum() string {
+	if m.AppliedAs != "" {
+		return m.AppliedAs
+	}
+	return m.Checksum
+}
+
+// EarlierTexts says which earlier text of a version a store's runner records as the one it applied
+// (Migration.AppliedAs) when its file was edited after it shipped. A comment changes no statement,
+// so a database that applied the edited file holds what one that applied the earlier text holds.
+// Recording the earlier text keeps each release whose file is that text, or names it, booting on a
+// database this runner created from empty: a release cannot name a text written after it, so it
+// refuses a row that records the edit's own text. A runner holds only the checksums its replaces
+// lines name, not those texts, so it cannot compare the statements itself: the store says which.
+type EarlierTexts struct {
+	// FirstText records, for each file that declares replaces lines and is not in Versions, the
+	// checksum its first replaces line names, the version's first text. It holds only for a set whose
+	// every edit of a landed file kept its statements, as CheckEdits under StatementRule refuses any
+	// other edit; Versions holds each file edited otherwise before that rule.
+	FirstText bool
+	// Versions maps a version to the checksum recorded for its file: the earliest text of its chain
+	// whose statements are the file's, its own checksum where no earlier text's are.
+	Versions map[int]string
+}
+
+// RecordEarlierTexts sets AppliedAs on each migration of set as texts says. It refuses an entry of
+// texts.Versions whose version set holds no file of, and one whose checksum the file neither is nor
+// names in a replaces line, since a runner would record a text no build of the version accepts.
+func RecordEarlierTexts(set []Migration, texts EarlierTexts) error {
+	var problems []error
+	listed := make(map[int]bool, len(texts.Versions))
+	for i := range set {
+		m := &set[i]
+		checksum, ok := texts.Versions[m.Version]
+		switch {
+		case ok && !m.acceptsText(checksum):
+			problems = append(problems, fmt.Errorf("version %d is to record the applied text sha256:%s, which %s neither is nor names in a replaces line", m.Version, checksum, m.Identity()))
+		case ok:
+			m.AppliedAs = checksum
+		case texts.FirstText && len(m.Replaces) > 0:
+			m.AppliedAs = m.Replaces[0].Checksum
+		}
+		listed[m.Version] = ok
+	}
+	for version := range texts.Versions {
+		if !listed[version] {
+			problems = append(problems, fmt.Errorf("version %d is to record an earlier applied text, and the set holds no file of it", version))
+		}
+	}
+	return errors.Join(problems...)
+}
+
 // Checksum is the sha256 of text in lower-case hex: a migration file's, as a runner records it.
 func Checksum(text []byte) string {
 	sum := sha256.Sum256(text)
@@ -550,12 +604,13 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 }
 
 // Record inserts into table on q, once the runner has applied migration, its version, the identity
-// a runner records of it (RecordedIdentity) and the checksum of the text it applied. The insert
-// is sent as RecheckRecorded sends its statements, the version cast as they cast it.
+// a runner records of it (RecordedIdentity) and the checksum of the text it applied
+// (AppliedChecksum). The insert is sent as RecheckRecorded sends its statements, the version cast
+// as they cast it.
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
 	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
-		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.Checksum); err != nil {
+		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum()); err != nil {
 		return fmt.Errorf("record migration %s: %w", migration.Name, err)
 	}
 	return nil
