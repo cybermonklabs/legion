@@ -34,6 +34,10 @@ func main() {
 }
 
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	if os.Getenv("CTL2_UNSET") == "" {
+		_, _ = io.WriteString(stderr, "ctl-2: planted fault: the receiver exits before it starts\n")
+		return 3
+	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	// Dependencies that still use the standard log package must emit JSON too.
 	slog.SetDefault(logger)
