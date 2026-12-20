@@ -188,8 +188,9 @@ step_test(
 # Job test-arm64: the manifest row delivery-promise-notifications-restore-direct, the
 # delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a
 # direct message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
-# simulation and exhaustive check, with no fault patch of its own; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# simulation and exhaustive check, and each of its fault patches, which must break its property, in
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute
+# deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_notifications_restore_direct",
@@ -256,8 +257,8 @@ step_test(
 # delivery-promise model over its profile that restarts the owner's process and then restores both
 # streams, publishing a direct message alone, with a snapshot that keeps the owner's mailbox fence
 # in force, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and
-# exhaustive check, with no fault patch of its own; the data of formal_model_delivery_promise,
-# exclusive, with a 25-minute deadline.
+# exhaustive check, and each of its fault patches, which must break its property, in a copy of the
+# tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_kept",
@@ -360,8 +361,8 @@ step_test(
 # model over its profile that restarts the owner's process and then restores both streams,
 # publishing a B message alone, with a snapshot that keeps the owner's mailbox fence in force, with
 # copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive
-# check, with no fault patch of its own; the data of formal_model_delivery_promise, exclusive, with
-# a 25-minute deadline.
+# check, and each of its fault patches, which must break its property, in a copy of the tree; the
+# data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic_kept",

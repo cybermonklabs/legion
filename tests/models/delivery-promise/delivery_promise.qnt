@@ -319,8 +319,16 @@ module promise {
 
   def stored(w: Item): bool = items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src)
 
+  // Whether the mailbox stream's duplicate window holds w's id: an unexpired message of the same
+  // mailbox, kind and source. A copy expires by its Nats-TTL as the window passes, and the window
+  // holds across a restore: nats-server answers a publish with a restored message's Nats-Msg-Id
+  // as a duplicate at that message's sequence (TestTheDuplicateWindowHoldsAcrossASnapshotRestore
+  // in packages/envoy/internal/testnats).
+  def heldInWindow(w: Item): bool =
+    items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src and not(items[a].expired))
+
   // Whether the mailbox message at list index b repeats an earlier message of its mailbox: the
-  // same kind for the same source, which a rebuild can store once more.
+  // same kind for the same source, which a rebuild stores again once the earlier one expired.
   def isRepeat(b: int): bool =
     items.indices().exists(a => a < b and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and items[a].src == items[b].src)
 
@@ -482,13 +490,13 @@ module promise {
   // the source at rebuildAt, or, once rebuildAt reaches the restore boundary, a rebuild_complete
   // marker in each registered mailbox. The rebuild writes no registration marker again, so after
   // a restore of ENVOY_MAILBOXES a context whose registration fan-out applied before the restore
-  // activates at rebuild_complete, whether the restore kept its marker or lost it. The duplicate
-  // window does not hold across a restore, so a copy the mailbox stream holds is stored once
-  // more, a repeat.
+  // activates at rebuild_complete, whether the restore kept its marker or lost it. The mailbox
+  // stream drops a copy whose id its duplicate window holds, so the rebuild stores again only a
+  // copy that the restore lost, or one that expired, which is then a repeat.
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register")
+    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register" and not(heldInWindow(w)))
       else COPY_ORDER.foldl([], (acc, c) =>
         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
     val out = appendItems(ws)
@@ -1081,6 +1089,13 @@ module promise {
   def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
       sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
+
+  // Each copy once: the mailbox stream drops a write whose id its duplicate window holds, and the
+  // window holds across a restore, so no mailbox holds two unexpired messages of one kind for one
+  // source; only a copy that expired is stored again, as a repeat.
+  def copiesOnceHolds: bool = items.indices().forall(a => items.indices().forall(b =>
+    (a < b and items[a].src > 0 and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
+      items[a].src == items[b].src) implies items[a].expired))
 }
 
 // The model of the manifest's row delivery-promise: its initial states over the profiles without
@@ -1092,7 +1107,7 @@ module deliveryPromise {
   action init = nondet p = Set("window", "takeover", "move", "authority", "absence").oneOf() initProfile(p)
   action step = systemStep
 
-  // The seven hold properties, whose bodies module promise defines.
+  // The eight hold properties, whose bodies module promise defines.
   invariant deliveredOrGap = deliveredOrGapHolds
   invariant othersUndelayed = othersUndelayedHolds
   invariant windowNoLoss = windowNoLossHolds
@@ -1100,6 +1115,7 @@ module deliveryPromise {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
 
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
   observation deliveredSeen = settledWith("delivered")
@@ -1153,7 +1169,7 @@ module deliveryPromise {
     .then(registerN).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(startN)
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss")
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss" and copiesOnce)
 
   // A restore lost D3's record, and O's frame of the new stream's stream_replaced marker, at a
   // sequence below O's read_seq on the old stream, waits in O's buffer and starts a read: no
@@ -1166,17 +1182,17 @@ module deliveryPromise {
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .then(readNext("O"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss")
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss" and copiesOnce)
 
   // A restore lost D3's copy, which O had not handled, and kept its record: the rebuild from the
-  // newest source the restored mailbox stream holds stores O's copy of D2 once more, a repeat,
-  // copies D3 again, and O delivers it.
+  // newest source the restored mailbox stream holds stores no copy of D2 again, since the stream
+  // still holds O's, copies D3 again, and O delivers it.
   run rebuiltCopyTest = initProfile("restore")
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(restore(2, 3))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered")
+    .then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and copiesOnce)
 
   // N's registration marker, stored before the restore, is kept at sequence 3, at or below
   // restored_through 4, and activates no context. The restore also keeps O's copy of D4 and loses
@@ -1193,29 +1209,29 @@ module deliveryPromise {
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(client("N").rseq == 3 and not(activated("N")))
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N") and copiesOnce)
 
   // N registers, writing its position under mailbox_stream_id 1, and B follows. The restore loses
   // B's record before fan-out applies N's registration, so O's marker covers nothing, since O does
   // not accept B, and N's mailbox gets no rebuild_complete. N's first read under the new identity
   // is its stream_replaced gap, which covers B as store_loss. Fan-out stores N's registration
-  // marker after the rebuild, at sequence 6, above restored_through 2, and N's own
+  // marker after the rebuild, at sequence 5, above restored_through 2, and N's own
   // stream_replaced marker right after it, since N's registration committed before the restore;
   // N activates at its registration marker.
   run markerAboveRestoreActivationTest = initProfile("restore")
     .then(registerN).then(publish(msg("B"))).then(restore(2, 3)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(startN)
     .expect(client("N").sid == 1 and itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced" and itemAt(3).cover == Set() and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and itemAt(7).cover == Set(4))
+      itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and itemAt(6).cover == Set(4))
     .then(readNext("N"))
     .expect(client("N").restoredThrough == 2 and client("N").streamGaps == 1 and fate.get(("s1", 4)) == "store_loss" and
-      actPoint("N") == 6 and itemAt(6).kind == "register")
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(client("N").rseq == 4 and not(activated("N")))
+      actPoint("N") == 5 and itemAt(5).kind == "register")
+    .then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 3 and not(activated("N")))
     .then(readNext("N"))
-    .expect(client("N").rseq == 6 and activated("N"))
+    .expect(client("N").rseq == 5 and activated("N"))
     .then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1"))
+    .expect(settled and promiseFor("s1") and copiesOnce)
 
   // A restore of ENVOY_NOTIFICATIONS alone loses D4's record after fan-out applied N's
   // registration. The mailbox stream keeps its identity, so no client sees a new one; the
@@ -1229,7 +1245,7 @@ module deliveryPromise {
     .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and
-      client("N").streamGaps == 0 and sourceOrder)
+      client("N").streamGaps == 0 and sourceOrder and copiesOnce)
 
   // A restore of ENVOY_NOTIFICATIONS alone loses B, which only N accepts, before fan-out applies
   // N's registration: O's marker covers nothing, and N sees no new mailbox_stream_id. N's
@@ -1240,11 +1256,11 @@ module deliveryPromise {
     .then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(startN)
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and mailbox.sid == 1 and
       client("N").streamGaps == 0 and itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced" and
-      itemAt(3).cover == Set() and itemAt(6).ctx == "N" and itemAt(6).kind == "register" and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and itemAt(7).cover == Set(4))
+      itemAt(3).cover == Set() and itemAt(5).ctx == "N" and itemAt(5).kind == "register" and
+      itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and itemAt(6).cover == Set(4) and copiesOnce)
 
   // A restore of ENVOY_NOTIFICATIONS alone loses N's registration record and B after it, before
   // fan-out applies the registration; the source lands the record again at 5, above
@@ -1256,11 +1272,11 @@ module deliveryPromise {
     .expect(src(3).lost and src(4).lost and src(5).kind == "register" and src(5).rev == 3 and not(src(5).lost))
     .then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
-    .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "register" and itemAt(6).src == 5 and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and itemAt(7).cover == Set(4))
+    .expect(itemAt(5).ctx == "N" and itemAt(5).kind == "register" and itemAt(5).src == 5 and
+      itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and itemAt(6).cover == Set(4))
     .then(startN)
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 3)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 3 and copiesOnce)
 
   // The same restore loses N's registration R1 and B, but the library registers N again before
   // the source lands R1 again, so the source lands the replacing registration alone, at 5 with
@@ -1274,29 +1290,30 @@ module deliveryPromise {
       not(src(5).lost) and stream.length() == 5 and affectedBy("N", 4) and fanout.contextRecordsThrough == 4)
     .then(rebuildStep(1)).then(rebuildStep(1))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
-    .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "register" and itemAt(6).src == 5 and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and itemAt(7).cover == Set(4))
+    .expect(itemAt(5).ctx == "N" and itemAt(5).kind == "register" and itemAt(5).src == 5 and
+      itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and itemAt(6).cover == Set(4))
     .then(startN)
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 5)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "store_loss" and client("N").reg == 5 and copiesOnce)
 
   // A restore of envoy_fanout returns its checkpoint and context state to before N's
-  // registration: the rebuild stores O's copy of D2 once more, a repeat, applies N's
-  // registration again, and N gets its own copy of D4.
+  // registration: the rebuild stores no copy of D2 again, since the mailbox stream holds O's,
+  // applies N's registration again, and N gets its own copy of D4.
   run fanoutRestoreTest = initProfile("restore")
     .then(registerN).then(copyStep(1)).then(commitStep(1))
     .then(restoreFanout(1)).then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
     .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
-      items.indices().exists(b => isRepeat(b)))
+      not(items.indices().exists(b => isRepeat(b))) and copiesOnce)
 
   // The owner copied D3 past its checkpoint, then restarted, installing a new mailbox fence: its
   // position returns to the checkpoint. A restore that keeps two messages loses O's copy of D3,
   // keeps its record and puts back the fence from before the restart, so the owner's
   // stream_replaced write is refused and it restarts from its checkpoint again. The rebuild stores
-  // O's copy of D2 once more, a repeat, and stops at the checkpoint, not at the position the owner
-  // had reached before the restart; normal copying after rebuild_complete copies D3 again.
+  // no copy of D2 again, since the restored stream holds O's, and stops at the checkpoint, not at
+  // the position the owner had reached before the restart; normal copying after rebuild_complete
+  // copies D3 again.
   run restartRestoreTest = initProfile("restartRestore")
     .then(publish(msg("D"))).then(copyStep(1)).then(restartOwner).then(restore(2, 3))
     .expect(proc(1).role == "stopped" and items.length() == 2)
@@ -1304,15 +1321,15 @@ module deliveryPromise {
     .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
     .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and sourceOrder)
+    .then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and sourceOrder and copiesOnce)
 
   // The owner stored N's registration marker and restarted before its checkpoint took the
   // registration: its position and context state return to the checkpoint. The restore of
-  // envoy_fanout then rebuilds from the restored checkpoint, storing O's copy of D2 once more, up
-  // to the restarted owner's checkpoint, not to the position it had reached before the restart;
-  // normal copying after rebuild_complete applies N's registration again, dropping the marker the
-  // mailbox stream holds, and N gets its own copy of D4.
+  // envoy_fanout then rebuilds from the restored checkpoint, storing no copy of D2 again, since the
+  // mailbox stream holds O's, up to the restarted owner's checkpoint, not to the position it had
+  // reached before the restart; normal copying after rebuild_complete applies N's registration
+  // again, dropping the marker the mailbox stream holds, and N gets its own copy of D4.
   run restartFanoutRestoreTest = initProfile("restartFanoutRestore")
     .then(registerN).then(copyStep(1)).then(restartOwner).then(restoreFanout(1))
     .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
@@ -1320,7 +1337,7 @@ module deliveryPromise {
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
     .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
-      items.indices().exists(b => isRepeat(b)))
+      not(items.indices().exists(b => isRepeat(b))) and copiesOnce)
 
   // N registered above the checkpoint, and the owner restarted after it stored N's registration
   // marker, then passed the registration again. A restore that keeps two messages puts back the
@@ -1340,23 +1357,25 @@ module deliveryPromise {
       itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced")
     .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
-    .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "register" and
-      itemAt(7).ctx == "N" and itemAt(7).kind == "stream_replaced" and
-      itemAt(9).ctx == "N" and itemAt(9).kind == "copy" and itemAt(9).src == 4)
+    .expect(itemAt(5).ctx == "N" and itemAt(5).kind == "register" and
+      itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and
+      itemAt(8).ctx == "N" and itemAt(8).kind == "copy" and itemAt(8).src == 4)
     .then(readNext("N"))
     .expect(client("N").sid == mailbox.sid and client("N").restoredThrough == 2 and
       client("N").rseq == 0 and client("N").mseq == 0 and client("N").srcSeq == 0 and
-      client("N").accAt == -1 and client("N").streamGaps == 1 and actPoint("N") == 6)
-    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(client("N").rseq == 6 and activated("N"))
+      client("N").accAt == -1 and client("N").streamGaps == 1 and actPoint("N") == 5)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 5 and activated("N"))
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and formerOwnerRefused)
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and formerOwnerRefused and
+      copiesOnce)
 
   // A restore that keeps the fence the restart installed, at sequence 3, leaves the owner's writes
   // landing: it stores O's stream_replaced marker at once and stays active.
   run keptFenceTest = initProfile("restartRestore")
     .then(publish(msg("D"))).then(copyStep(1)).then(restartOwner).then(restore(3, 3))
-    .expect(proc(1).role == "active" and mboxFence == { term: 1, at: 3 } and holdsMboxFence(1) and formerOwnerRefused)
+    .expect(proc(1).role == "active" and mboxFence == { term: 1, at: 3 } and holdsMboxFence(1) and formerOwnerRefused and
+      copiesOnce)
 
   // The new owner recovers a quiet follow from the checkpoint and copies the next B message;
   // the former owner's next state batch is refused.
@@ -1401,7 +1420,7 @@ module deliveryPromise {
     .then(restore(3, 2)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .then(readNext("O"))
-    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention")
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)
 }
 
 // The rows of the restore profiles: each declares deliveryPromise's properties over one split
@@ -1423,6 +1442,7 @@ module restoreStreamsDirectUnregisteredRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1441,6 +1461,7 @@ module restoreStreamsDirectRegisteredRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1459,6 +1480,7 @@ module restoreStreamsTopicRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1478,6 +1500,7 @@ module restoreFanoutRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1495,6 +1518,7 @@ module notificationsRestoreDirectRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1513,6 +1537,7 @@ module notificationsRestoreTopicRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1531,6 +1556,7 @@ module restartRestoreDirectKeptRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1549,6 +1575,7 @@ module restartRestoreDirectOlderUnregisteredRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1567,6 +1594,7 @@ module restartRestoreDirectOlderRegisteredRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1585,6 +1613,7 @@ module restartRestoreTopicKeptRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1603,6 +1632,7 @@ module restartRestoreTopicOlderRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
   observation storeLossGapSeen = settledWith("store_loss")
@@ -1621,6 +1651,7 @@ module restartFanoutRestoreDirectRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }
@@ -1638,6 +1669,7 @@ module restartFanoutRestoreTopicRow {
   invariant formerOwnerRefused = formerOwnerRefusedHolds
   invariant ackAfterDurable = ackAfterDurableHolds
   invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
 }

@@ -270,6 +270,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "contextRetiredGapSeen", "kind": "witness" },
@@ -366,6 +367,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -380,6 +382,11 @@
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -415,6 +422,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -429,6 +437,11 @@
           "name": "activation-at-kept-marker",
           "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -464,6 +477,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -473,6 +487,11 @@
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -508,6 +527,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -516,6 +536,11 @@
           "name": "fanout-rebuild-from-newer-position",
           "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -551,11 +576,18 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
       "depths": {
         "ci": {
           "limit": "5m",
@@ -589,6 +621,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -613,6 +646,11 @@
           "name": "affected-by-replacing-registration",
           "patch": "tests/models/delivery-promise/faults/affected-by-replacing-registration.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -648,11 +686,18 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
       "depths": {
         "ci": {
           "limit": "5m",
@@ -686,6 +731,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -695,6 +741,11 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -730,6 +781,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -739,6 +791,11 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -774,11 +831,18 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
       "depths": {
         "ci": {
           "limit": "5m",
@@ -812,6 +876,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -821,6 +886,11 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -856,6 +926,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -864,6 +935,11 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -899,6 +975,7 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -907,6 +984,11 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
