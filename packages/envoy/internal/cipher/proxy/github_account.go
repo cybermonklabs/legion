@@ -673,13 +673,16 @@ func nodeIDNames(body []byte) []githubName {
 }
 
 // repositoryIDOfNodeID is the repository id a GitHub node id holds. An id of today's form is a
-// type of capital letters, "_", and the URL-safe base64 of a MessagePack array: one of 3 whose
-// first element is 0 holds the repository id as its second (PR_kwDOUCdo884AAAAB, a pull request
-// of repository 1344760051), and, after R_ alone, one of 2, [0, id], is a repository's own id
-// (R_kgDOVFq3KA, 1415231272, the repositoryId gh's create documents send). The older form is the
-// standard base64 of "<length>:<Type><id>", and only "010:Repository<id>" holds a repository's.
-// Every other string holds none - the arrays of 2 of a user, an organization or a bot among them.
-// Each number may be any of MessagePack's integer forms.
+// type of capital letters, "_", and the URL-safe base64 of a MessagePack array. Of a type GitHub
+// keeps inside one repository (repositoryScopedNodeTypes), one of 3 whose first element is 0 holds
+// the repository id as its second (PR_kwDOUCdo884AAAAB, a pull request of repository 1344760051),
+// and, after R_ alone, one of 2, [0, id], is a repository's own id (R_kgDOVFq3KA, 1415231272, the
+// repositoryId gh's create documents send). Every other type holds none whatever its array holds:
+// a ProjectV2's (PVT_), a project item's, a team's, an organization's or a user's holds an owner's
+// or a project's number where a repository's id would be, and read as one it would name whatever
+// repository has that id, a guess. The older form is the standard base64 of "<length>:<Type><id>",
+// and only "010:Repository<id>" holds a repository's. Each number may be any of MessagePack's
+// integer forms.
 func repositoryIDOfNodeID(id string) (int64, bool) {
 	kind, packed, current := strings.Cut(id, "_")
 	if !current {
@@ -688,7 +691,7 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
 		repository, parsed := strconv.ParseInt(number, 10, 64)
 		return repository, err == nil && isRepository && parsed == nil && repository > 0
 	}
-	if kind == "" || strings.TrimLeft(kind, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+	if kind != "R" && !repositoryScopedNodeTypes[kind] {
 		return 0, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
@@ -716,6 +719,20 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
 		return 0, false
 	}
 	return numbers[1], true
+}
+
+// repositoryScopedNodeTypes is the node id types of the objects GitHub keeps inside one
+// repository, whose array [0, repository, object] holds that repository's id: a pull request and
+// its reviews, review comments and review threads; an issue and its comments; a label and a
+// milestone; a check run and a check suite; a release and its assets; a workflow run; a
+// discussion and its comments; and a commit comment. Read from GitHub's own ids where this
+// repository holds them (each one's second number is its repository's) and from GitHub's object
+// model for the rest. A type outside it names no repository.
+var repositoryScopedNodeTypes = map[string]bool{
+	"PR": true, "PRR": true, "PRRC": true, "PRRT": true,
+	"I": true, "IC": true, "LA": true, "MI": true,
+	"CR": true, "CS": true, "RE": true, "RA": true, "WFR": true,
+	"D": true, "DC": true, "CC": true,
 }
 
 // msgpackInt reads one MessagePack integer at the start of b, in any of its forms - a positive or

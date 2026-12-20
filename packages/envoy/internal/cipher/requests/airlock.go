@@ -89,8 +89,9 @@ const (
 
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
-// slot with it and the proxy reads the slot of the account a request's path names with it
-// (internal/cipher/proxy's accountSlot), so the release and proxy cannot fold one owner two ways.
+// slot with it and the proxy reads the slot of the account a request names with it
+// (internal/cipher/proxy's chooseGitHubAccount), so the release and proxy cannot fold one owner
+// two ways.
 func GitHubSlot(owner string) string {
 	return SlotGitHubPrefix + fold.ASCII(owner)
 }

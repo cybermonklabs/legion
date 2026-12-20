@@ -240,8 +240,9 @@ type profileEntry struct {
 // Who decides a request, and the guidance the judge reads whole, are the source key's tags, not
 // fields of the block. Each refusal names the kind or the profile by its index and name and the
 // field it refuses. Then it holds the routed profiles, those with serves, to one another
-// (checkRouted): each takes requesters the file names, its own or its source's entry's, and no two
-// whose requesters intersect serve one repository, a refusal that names both and the repository.
+// (checkRouted): each names requesters of its own, and no two whose requesters intersect serve one
+// repository, a refusal that names both and the repository. A profile with no serves is held to
+// neither.
 //
 // It reads no secret: whether a profile fits its source, and is no looser than it, is the policy
 // load's question, and so is whether a profile's allow fits its kind, since the kind of a profile
@@ -856,52 +857,34 @@ func servesForm(serves []string) []string {
 // checkRouted holds the routed profiles, those with serves, to one another, which the airlock
 // proxy's choice rests on: it uses the one secret of a grant whose serves covers the repository a
 // request names, so no principal may hold two secrets that serve one repository. A routed
-// profile's principals are those the file names for it (routedRequesters), and a routed profile
-// the file names none for is refused, since the load reads no secret and so could not see whom it
-// serves. Then each two routed profiles whose serves overlap (servesOverlap) and whose principals
-// intersect (sharedRequester) refuse the file, naming both, the repository they serve alike and a
-// principal they share. A principal of both only through a group, which the file cannot tell, is
-// the proxy's to refuse at the request (GITHUB_REPOSITORY_SERVED_TWICE).
+// profile's principals are its own requesters, and a routed profile that names none is refused:
+// the principals one that leaves them out is served to are its source's requesters tag, which the
+// file does not hold, so the load could not see whom it serves. Profiles that declare no serves are
+// held to nothing here, so a file of none loads as it did before routed profiles. Then each two
+// routed profiles whose serves overlap (servesOverlap) and whose principals intersect
+// (sharedRequester) refuse the file, naming both, the repository they serve alike and a principal
+// they share. A principal of both only through a group, which the file cannot tell, is the proxy's
+// to refuse at the request (GITHUB_REPOSITORY_SERVED_TWICE).
 func (p Profiles) checkRouted() error {
 	var routed []int
-	principals := map[int][]string{}
 	for i, profile := range p.list {
 		if profile.Serves == nil {
 			continue
 		}
-		listed, named := p.routedRequesters(i)
-		if !named {
-			return refusal(i, profile.Name, "serves", fmt.Sprintf("needs requesters the file names, the profile's own or those of its source %s's entry: the load checks that no two secrets serve one repository for one principal, and reads no requesters tag of a source", profile.Source))
+		if profile.Requesters == nil {
+			return refusal(i, profile.Name, "serves", "needs requesters of the profile's own: the load checks that no two secrets serve one repository for one principal, and a profile with none is served to its source "+profile.Source+"'s requesters tag, which the file does not hold")
 		}
 		for _, j := range routed {
 			other := p.list[j]
 			entry, overlap := servesOverlap(other.Serves, profile.Serves)
-			requester, shared := sharedRequester(principals[j], listed)
+			requester, shared := sharedRequester(other.Requesters, profile.Requesters)
 			if overlap && shared {
 				return fmt.Errorf("profiles[%d] %q and profiles[%d] %q: serves both cover %s for the requester %s: the airlock proxy uses the one secret of a grant that serves a repository, so two secrets one principal may hold serve no repository alike; narrow one's serves, or keep their requesters apart", j, other.Name, i, profile.Name, entry, requester)
 			}
 		}
 		routed = append(routed, i)
-		principals[i] = listed
 	}
 	return nil
-}
-
-// routedRequesters is the principals of the routed profile at index i as the file names them: its
-// own requesters, or, where it leaves them out, those of its source's entry, and false where
-// neither is in the file. A profile that leaves its requesters out takes its source's requesters
-// tag, which the file does not hold; its source's entry, the profile of the source's own name,
-// names requesters no wider than that tag (looser), so it stands for the tag here, and a principal
-// the tag adds beyond it is the proxy's to refuse at the request (GITHUB_REPOSITORY_SERVED_TWICE).
-func (p Profiles) routedRequesters(i int) ([]string, bool) {
-	profile := p.list[i]
-	if profile.Requesters != nil {
-		return profile.Requesters, true
-	}
-	if j, held := p.index[profile.Source]; held && j != i && p.list[j].Requesters != nil {
-		return p.list[j].Requesters, true
-	}
-	return nil, false
 }
 
 // servesOverlap is a repository two serves lists, each in servesForm, both cover, and true; "" and

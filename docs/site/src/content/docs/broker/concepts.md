@@ -1033,7 +1033,8 @@ A profile's `serves` names the GitHub repositories the airlock proxy chooses tha
 `OWNER/*` (every repository of the owner) or `OWNER/REPO`, compared without regard to case; such a
 profile is *routed*. The profiles file is refused for `serves` beside `github.value` `token` or
 `app`, an entry of another shape, an entry of an owner `github.accounts` does not name, an empty
-list, a routed profile with no `requesters` of its own and none on its source's entry in the file,
+list, a routed profile with no `requesters` of its own (its source's requesters tag is not in the
+file, so whom it serves could not be checked; a profile with no `serves` is held to nothing new),
 and two routed profiles that serve one repository (`acme/*` and `acme/a`, or one entry twice) for a
 requester both name, naming both profiles and the repository. A routed profile behind no kind is
 `profile-source-not-proxied`. A request's target narrows a routed profile within its `serves`, and
