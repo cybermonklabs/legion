@@ -2534,6 +2534,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		read.referencedByCount, countSource = &count, accesslog.CountSourceLive
 	}
 	accesslog.NoteCountSource(ctx, countSource)
+	if countSource == accesslog.CountSourceStored && parts.countForm == backlinkCountStored {
+		time.Sleep(300 * time.Millisecond)
+	}
 	return read, nil
 }
 
