@@ -330,7 +330,7 @@ func (o *watchOnlyRecords) takeHold(ctx context.Context) *duty.Hold {
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
 	hold, err := duty.TryHold(bounded, o.leases, ciRecordWatchHoldName, o.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: log,
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: log, TakeIdle: o.watch.tuning.takeIdle,
 	})
 	o.unsettled.Record(err)
 	switch {

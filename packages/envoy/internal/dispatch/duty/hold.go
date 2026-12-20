@@ -375,14 +375,17 @@ type UnsettledTake struct {
 	pending bool
 }
 
-// Record notes a take's outcome: a take whose cleanup could not settle its row stays pending; any
-// other outcome, including a clean take, clears it.
+// Record notes a take's outcome: a take whose cleanup could not settle its row stays pending, and a
+// clean take clears it. A take that failed for another reason leaves the flag as it was, so a lapse
+// an earlier take left pending is still retried before the next take and at stop: the database
+// trouble that loses a commit answer often lasts into the next take, which then fails too.
 func (u *UnsettledTake) Record(err error) {
-	if errors.Is(err, ErrTakeUnsettled) {
+	switch {
+	case errors.Is(err, ErrTakeUnsettled):
 		u.pending = true
-		return
+	case err == nil:
+		u.pending = false
 	}
-	u.pending = false
 }
 
 // Settle retries the pending lapse, on a context of its own bounded by renew on clk, so it reaches

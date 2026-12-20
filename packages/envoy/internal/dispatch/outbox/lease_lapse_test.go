@@ -6,9 +6,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -77,9 +80,11 @@ func (t *losingCommitTx) Commit(ctx context.Context) error {
 // stop must retry that lapse, so the committed row is free rather than kept for the hold's whole TTL.
 //
 // The per-caller control for the outbox arm of the shared duty.UnsettledTake fix, through the inert
-// takePool seam. The dial blocks, so nothing wakes the standby between the failed take and the stop:
-// the stop alone frees the row. On the pre-fix caller (950e7299^, which neither records nor settles
-// an unsettled take), the run stops without retrying and the committed row stays live: this fails.
+// takePool seam. The dial blocks, so no connection event wakes the standby, and its clock is a fake
+// nothing advances, so its holdRetry timer never fires: between the failed take and the stop nothing
+// retries the lapse but the stop. On the pre-fix caller (950e7299^, which neither records nor
+// settles an unsettled take), the run stops without retrying and the committed row stays live: this
+// fails.
 func TestAnOutboxStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -91,6 +96,7 @@ func TestAnOutboxStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	})
 	leases := newUnsettledHolds(database.Pool)
 	o.takePool = leases
+	o.clock = clocktest.New(time.Time{})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); o.Run(ctx) }()
