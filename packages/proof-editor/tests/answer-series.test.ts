@@ -517,22 +517,40 @@ describe("a reconnect's answer series", () => {
     expect([copied(earlier, 0), copied(earlier, answered)]).toEqual([false, true]);
   });
 
-  test("drops at the marker what the next socket's messages added before it, which read as live frames, from the record that goes on from an answer with no marker whose socket closed before its SyncStep2: the series answers for that answer's items alone, as the marker drops them where no answer was dropped (a contrast)", () => {
-    const read: boolean[][] = [];
-    for (const drops of [true, false]) {
+  test("keeps at the marker what that socket's messages added before it, which only frames applied after the bound do, beside the record that goes on from an answer with no marker whose socket closed before its SyncStep2: the series answers for both through its end and past a drop of it; with that record ended at the marker (a control), it answers for the dropped answer's items alone", () => {
+    const play = (late: boolean) => {
       const { clock, copied, message, series, typed } = connection();
       series.syncStep1Written(SOCKET);
-      message(typed("ab"), !drops);
-      if (drops) series.socketClosed(SOCKET);
+      message(typed("ab"));
+      series.socketClosed(SOCKET);
       series.syncStep1Written(NEXT_SOCKET);
       const live = clock();
       message(typed("c"));
       const earlier = (transaction: Y.Transaction) => series.earlierCopies(transaction);
-      expect(copied(earlier, live)).toBe(true);
+      const ended = late
+        ? undefined
+        : spyOn(
+            series as unknown as { addedBeforeTheMarker: () => unknown[] },
+            "addedBeforeTheMarker"
+          ).mockReturnValue([]);
       series.opened(NEXT_SOCKET);
+      ended?.mockRestore();
+      const read = [[copied(earlier, 0), copied(earlier, live)]];
+      series.socketClosed(NEXT_SOCKET);
+      series.syncStep1Written(SOCKET);
+      series.opened(SOCKET);
       read.push([copied(earlier, 0), copied(earlier, live)]);
-    }
-    expect(read).toEqual([
+      message(typed("d"), true);
+      read.push([copied(earlier, 0), copied(earlier, live)]);
+      return read;
+    };
+    expect(play(true)).toEqual([
+      [true, true],
+      [true, true],
+      [false, false],
+    ]);
+    expect(play(false)).toEqual([
+      [true, false],
       [true, false],
       [false, false],
     ]);
