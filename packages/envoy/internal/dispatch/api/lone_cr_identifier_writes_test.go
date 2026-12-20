@@ -250,8 +250,9 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads and session groups keep their trims; deploys, markers and broadcast recovery points
-// keep their stored bytes. Delivery settings retain each field's existing trim or lack of one.
+// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
+// session id outside a session route's grammar; deploys and markers keep their stored bytes.
+// Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
 	logs := identifierWarnings(t)
@@ -460,9 +461,17 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
+					before := countRows(t, database, `select count(*) from broadcasts`)
 					response := identifierWrite(t, logs, "POST "+prefix+"/broadcasts", "session_ids", sent, func() *httptest.ResponseRecorder {
 						return keyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
 					})
+					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+						expectRefusal(t, "the session route grammar", response, http.StatusBadRequest, "BROADCAST_INPUT")
+						if countRows(t, database, `select count(*) from broadcasts`) != before {
+							t.Fatal("a refused broadcast was stored")
+						}
+						continue
+					}
 					id := idOf(t, wantStatus(t, "broadcast", response, http.StatusCreated))
 					awaitBroadcastDeliveries(t, handler, id)
 					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {

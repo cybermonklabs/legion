@@ -7,8 +7,9 @@
 # written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
-# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
-# the whole tree, so a test leg of ci.yaml runs it on every change.
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`. Its data is
+# every file under .github/ and the pins outside it that a row answers to
+# (families/tree_checks.bzl), so a test leg of ci.yaml runs it on every change to one of them.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
 # .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.

@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The secrets broker's token exchange mints a Dispatch token for a person's pod: a pod of a role
+  namespace's shared account that no setting names (`BROKER_PERSON_ROSTER_GROUPS`), whose cluster
+  says it acts for the person its `agent-session/owner` label names, while the namespace's roster
+  group lists that person. The exchange asks the same decision as the pod's login and enrolment,
+  so a deleted pod's token and a person the roster drops trade for nothing. The token acts as the
+  person, as a token of the person's own machine login does: the person project scope and the
+  projects the trade names, each one Dispatch says the person sees. Envoy reads it as the person's
+  own, as it reads the person's dev box token. The trade of a person that Dispatch calls a
+  restricted member is refused. While Dispatch cannot say what kind of member the person is, or
+  the pod's cluster cannot be asked, the trade is refused `temporarily_unavailable` and mints
+  nothing. The token records no credential creation time. Its session is the one the trade names.
+  The broker holds that session name for the person, as it holds the names of the person's machine
+  logins, so the pod needs no pod-session registration, and a session that moves between the
+  person's pods, or from the person's dev box into a pod, keeps its Dispatch name and its Envoy
+  principal. The token is marked as a person's pod's, and Dispatch refuses it the person's
+  decisions on their asks, `403 PERSON_POD_TOKEN`: the answer, the approval, the decline and the
+  hand-on to another person, and the close without an answer of an approval request another
+  session asked for, on both routes that make each. An agent in the person's pod acts for them,
+  and each is the person's own decision. Everything else such a token writes stands. An account
+  that an exchange entry lists trades as before.
+time: 2026-12-19T20:38:50Z
+custom:
+  Issue: INFRA-9191

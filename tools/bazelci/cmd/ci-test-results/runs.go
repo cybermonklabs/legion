@@ -18,65 +18,32 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// eventFields is ci.yaml's event-fields.json: the event, commit, pull request and dispatch
-// inputs a run selected its suites by. The ref is read but not retained: a branch name can hold a
-// private identifier.
+// eventFields is ci.yaml's event-fields.json, which the targets job writes on each pull-request
+// run and each dispatch: the event, the commit the run checked out (GITHUB_SHA, a pull request's
+// merge commit), the pull request's number and the dispatch inputs. The ref is read but not
+// retained: a branch name can hold a private identifier.
 type eventFields struct {
-	EventName            string                     `json:"event_name"`
-	SHA                  string                     `json:"sha"`
-	MergeGroup           json.RawMessage            `json:"merge_group"`
-	PullRequest          *pullRequestFields         `json:"pull_request"`
-	SelectsAsPullRequest bool                       `json:"selects_as_pull_request"`
-	Inputs               map[string]json.RawMessage `json:"inputs"`
-	ref                  string
+	EventName   string                     `json:"event_name"`
+	SHA         string                     `json:"sha"`
+	PullRequest *pullRequestFields         `json:"pull_request"`
+	Inputs      map[string]json.RawMessage `json:"inputs"`
+	ref         string
 }
 
-// pullRequestFields are the fields of the recorded pull request the reader keeps; the rest of the
-// pull request ci.yaml records is not decoded.
 type pullRequestFields struct {
-	Number  *int64     `json:"number"`
-	Draft   bool       `json:"draft"`
-	BaseSHA *string    `json:"base_sha"`
-	Labels  labelNames `json:"labels"`
+	Number *int64 `json:"number"`
 }
 
-// labelNames are a recorded pull request's label names. ci.yaml since #8936 records GitHub's
-// label objects, each with its name; the producer before it recorded the names alone. The labels
-// are a list, possibly empty, and each label is one of those shapes, all of one shape, with a
-// nonempty name; any other shape, null included, is refused, naming the field.
-type labelNames []string
-
-func (l *labelNames) UnmarshalJSON(b []byte) error {
-	var labels []json.RawMessage
-	// null decodes into a nil slice with no error, and an empty list into an empty one.
-	if err := json.Unmarshal(b, &labels); err != nil || labels == nil {
-		return fmt.Errorf("pull_request.labels is no list: %s", b)
-	}
-	names := make(labelNames, 0, len(labels))
-	var objects int
-	for i, raw := range labels {
-		var name string
-		var object struct {
-			Name *string `json:"name"`
-		}
-		switch {
-		case raw[0] == '"' && json.Unmarshal(raw, &name) == nil:
-		case raw[0] == '{' && json.Unmarshal(raw, &object) == nil && object.Name != nil:
-			name = *object.Name
-			objects++
-		default:
-			return fmt.Errorf("pull_request.labels[%d] is neither a label name nor a label object with a name: %s", i, raw)
-		}
-		if name == "" {
-			return fmt.Errorf("pull_request.labels[%d] names no label: %s", i, raw)
-		}
-		names = append(names, name)
-	}
-	if objects != 0 && objects != len(labels) {
-		return fmt.Errorf("pull_request.labels mixes label names and label objects: %s", b)
-	}
-	*l = names
-	return nil
+// appliedSelection is the selection a run's targets job applied, ci-targets/selection.json
+// (.github/scripts/ci-targets/targets.py): the route .github/scripts/ci-route.sh gave the run and
+// the test jobs that route started, with the run, attempt and commit (GITHUB_SHA) it was written
+// in.
+type appliedSelection struct {
+	RunID   json.Number `json:"run_id"`
+	Attempt json.Number `json:"run_attempt"`
+	HeadSHA string      `json:"head_sha"`
+	Route   string      `json:"route"`
+	Started []string    `json:"started"`
 }
 
 type checkoutRecord struct {
@@ -105,16 +72,17 @@ type candidateRecord struct {
 // runRecord is one run attempt joined to the commit it claims, its event and selection, the
 // checkout of each counted job, its jobs and the executed reports it supplied.
 type runRecord struct {
-	RunID      int64        `json:"run_id"`
-	Attempt    int          `json:"attempt"`
-	Side       string       `json:"side"`
-	Commit     string       `json:"commit"`
-	Tree       string       `json:"tree,omitempty"`
-	Path       string       `json:"path,omitempty"`
-	Event      string       `json:"event"`
-	Conclusion string       `json:"conclusion,omitempty"`
-	CreatedAt  *time.Time   `json:"created_at,omitempty"`
-	Selection  *eventFields `json:"selection,omitempty"`
+	RunID      int64             `json:"run_id"`
+	Attempt    int               `json:"attempt"`
+	Side       string            `json:"side"`
+	Commit     string            `json:"commit"`
+	Tree       string            `json:"tree,omitempty"`
+	Path       string            `json:"path,omitempty"`
+	Event      string            `json:"event"`
+	Conclusion string            `json:"conclusion,omitempty"`
+	CreatedAt  *time.Time        `json:"created_at,omitempty"`
+	Selection  *eventFields      `json:"selection,omitempty"`
+	Applied    *appliedSelection `json:"applied_selection,omitempty"`
 	// InputsCommit is the run's creation commit, whose ci.yaml declares its inputs' defaults.
 	InputsCommit string             `json:"inputs_commit,omitempty"`
 	Inputs       map[string]string  `json:"effective_inputs,omitempty"`
@@ -250,52 +218,28 @@ func readEventFields(name string) (*eventFields, error) {
 	return &fields, nil
 }
 
+func readAppliedSelection(name string) (*appliedSelection, error) {
+	content, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	var s appliedSelection
+	if err := json.Unmarshal(content, &s); err != nil {
+		return nil, fmt.Errorf("selection.json: %w", err)
+	}
+	if !positiveInteger(s.RunID) || !positiveInteger(s.Attempt) || !commitPattern.MatchString(s.HeadSHA) || s.Route == "" || s.Started == nil {
+		return nil, fmt.Errorf("selection.json names no run, attempt, commit, route or started jobs")
+	}
+	return &s, nil
+}
+
+func positiveInteger(n json.Number) bool {
+	i, err := strconv.ParseInt(n.String(), 10, 64)
+	return err == nil && i > 0
+}
+
 func (f *eventFields) input(name string) string {
 	return strings.Trim(string(f.Inputs[name]), `"`)
-}
-
-// everyJob is ci.yaml's own every-job rule for a dispatch that runs no job alone: the every-job
-// input, or a dispatch of main or of a ref that is not a branch.
-func (f *eventFields) everyJob() bool {
-	if f.EventName != "workflow_dispatch" || f.input("two-builds-previous") != "" || f.input("formal-models-deep") == "true" {
-		return false
-	}
-	return f.input("every-job") == "true" || f.ref == "refs/heads/main" || !strings.HasPrefix(f.ref, "refs/heads/")
-}
-
-func (f *eventFields) labels() []string {
-	if f.PullRequest == nil {
-		return []string{}
-	}
-	labels := slices.Clone([]string(f.PullRequest.Labels))
-	slices.Sort(labels)
-	return slices.Compact(labels)
-}
-
-// The selections a run's recorded event fields name, read from those fields alone.
-const (
-	// pullRequestSelection is a pull request's own run.
-	pullRequestSelection = "pull request"
-	// selectedDispatch is a dispatch that selected as a pull request with the labels it was given,
-	// which only the producer before #8936 recorded, as a pull request with no number.
-	selectedDispatch = "selected dispatch"
-	// fullPopulation is an ordinary dispatch: one that records no pull request and does not select
-	// as one, which since #8936 requests the full eligible population.
-	fullPopulation = "full population"
-)
-
-// selection names the population a run's recorded event fields select, or "" for a shape that is
-// none of those.
-func (f *eventFields) selection() string {
-	switch {
-	case f.EventName == "pull_request" && f.SelectsAsPullRequest && f.PullRequest != nil && f.PullRequest.Number != nil:
-		return pullRequestSelection
-	case f.EventName == "workflow_dispatch" && f.SelectsAsPullRequest && f.PullRequest != nil && f.PullRequest.Number == nil:
-		return selectedDispatch
-	case f.EventName == "workflow_dispatch" && !f.SelectsAsPullRequest && f.PullRequest == nil:
-		return fullPopulation
-	}
-	return ""
 }
 
 // dispatchDefaults reads the workflow_dispatch inputs a ci.yaml declares, each with its default
@@ -338,12 +282,17 @@ func effectiveInputs(defaults map[string]string, sel *eventFields) map[string]st
 	return effective
 }
 
-// differentInputs names the inputs whose effective values differ between two runs.
+// differentInputs names the inputs whose effective values differ between two runs, but for
+// request_id: legion gh gives each dispatch its own, and it only titles the run (ci.yaml's
+// run-name).
 func differentInputs(a, b map[string]string) []string {
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
 	slices.Sort(keys)
 	var differ []string
 	for _, k := range slices.Compact(keys) {
+		if k == "request_id" {
+			continue
+		}
 		x, xok := a[k]
 		y, yok := b[k]
 		if xok != yok || x != y {
@@ -353,18 +302,12 @@ func differentInputs(a, b map[string]string) []string {
 	return differ
 }
 
+// reportSuite is the ci.yaml job that ran a report: its job name without the matrix suffix
+// GitHub gives each matrix job, as in `test-arm64 (7)`.
 func reportSuite(s sourceInput) string {
-	suite, _, _ := strings.Cut(s.JobName, " / ")
+	suite, _, _ := strings.Cut(s.JobName, " (")
 	return suite
 }
-
-func laneLabel(suite string) string {
-	return "lane:" + strings.ReplaceAll(suite, "-", "_")
-}
-
-// nativeLeg is a native leg job of envoy-go or envoy-go-race-docs, the only reports whose base and
-// head dispatch inputs an input exception may let differ.
-var nativeLeg = regexp.MustCompile(`^(envoy-go|envoy-go-race-docs) / .* \(leg [1-9][0-9]*\)$`)
 
 func readCandidate(ctx context.Context, m *proofManifest, live bool, src *sourceRepo) (candidateRecord, error) {
 	pr := m.PullRequest
@@ -395,10 +338,9 @@ func readCandidate(ctx context.Context, m *proofManifest, live bool, src *source
 	return c, nil
 }
 
-// runsRecorded joins each bound run attempt to the commit it claims and checks its route: a head
-// run is a pull request run or a dispatch of the exact head, a base run a dispatch of the exact
-// base or of the bound measurement commit whose sole parent is the base, never a merge group,
-// push, schedule or every-job run. Each counted job checked out the tree of the run's commit and
+// runsRecorded joins each bound run attempt to the commit it claims and checks its route: each run
+// is a one-job dispatch of the exact head, of the exact base or of the bound measurement commit
+// whose sole parent is the base. Each counted job checked out the tree of the run's commit and
 // supplied an executed report of a declared suite.
 func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]*runRecord, error) {
 	var runs []*runRecord
@@ -415,7 +357,6 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			return nil, fmt.Errorf("run %d attempt %d sources declare two head commits", s.RunID, s.Attempt)
 		}
 	}
-	slow, _ := declaredSuites(m)
 	for _, r := range runs {
 		switch r.Commit {
 		case m.HeadSHA:
@@ -458,6 +399,17 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			if r.Selection, err = readEventFields(name); err != nil {
 				return nil, fmt.Errorf("event-fields source %s: %w", s.Key, err)
 			}
+		case s.Artifact != nil && s.Artifact.Name == "ci-targets":
+			if r.Applied != nil {
+				return nil, fmt.Errorf("run %d attempt %d binds two ci-targets artifacts", s.RunID, s.Attempt)
+			}
+			name, err := files.get(inputRef{s.Key, "selection.json"})
+			if err != nil {
+				return nil, fmt.Errorf("ci-targets source %s: %w", s.Key, err)
+			}
+			if r.Applied, err = readAppliedSelection(name); err != nil {
+				return nil, fmt.Errorf("ci-targets source %s: %w", s.Key, err)
+			}
 		case s.Log != nil:
 			name, err := files.get(inputRef{Source: s.Key})
 			if err != nil {
@@ -497,7 +449,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		if !slices.Contains(r.Suites, suite) {
 			r.Suites = append(r.Suites, suite)
 		}
-		if _, ok := slow[suite]; !ok {
+		if !slices.ContainsFunc(m.Suites, func(s suiteInput) bool { return s.Suite == suite }) {
 			r.Problems = append(r.Problems, fmt.Sprintf("report %s comes from suite %s, which is not a declared suite", p.input.Name, suite))
 		}
 		if !slices.ContainsFunc(r.Checkouts, func(c checkoutRecord) bool { return c.JobID == p.source.JobID }) {
@@ -515,7 +467,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		}
 		sel := r.Selection
 		if sel == nil {
-			r.Problems = append(r.Problems, "no bound event-fields artifact proves its selection")
+			r.Problems = append(r.Problems, "no bound event-fields artifact records its event")
 			continue
 		}
 		if r.Event == "" {
@@ -523,16 +475,7 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 		} else if r.Event != sel.EventName {
 			r.Problems = append(r.Problems, fmt.Sprintf("event-fields names event %s, the run is %s", sel.EventName, r.Event))
 		}
-		r.Problems = append(r.Problems, selectionProblems(m, r)...)
-		if r.Event == "pull_request" && r.Side == "head" {
-			info, err := src.commit(ctx, sel.SHA)
-			if err != nil {
-				return nil, err
-			}
-			if info.Tree != r.Tree {
-				r.Problems = append(r.Problems, "its pull request commit's tree is not the head's tree")
-			}
-		}
+		r.Problems = append(r.Problems, selectionProblems(r)...)
 		// The run's creation commit is the commit its event fields name: a dispatch's own commit, or
 		// a pull-request run's merge commit, whose ci.yaml the run read.
 		r.InputsCommit = sel.SHA
@@ -571,87 +514,69 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 	return runs, nil
 }
 
-// declaredSuites are the consumer's declared suites, each with its declared slow class, and the
-// lane labels of the slow ones, sorted.
-func declaredSuites(m *proofManifest) (map[string]bool, []string) {
-	slow := make(map[string]bool)
-	var slowLabels []string
-	for _, s := range m.Suites {
-		slow[s.Suite] = s.Slow
-		if s.Slow {
-			slowLabels = append(slowLabels, laneLabel(s.Suite))
-		}
+// selectionProblems are what a run's event fields and applied selection refuse: each run is a
+// one-job dispatch. The selection must be the run's own: of its run, of its attempt or an earlier
+// one, since a re-run of failed jobs keeps the selection that an earlier attempt's targets job
+// wrote, and of the commit its event fields record.
+func selectionProblems(r *runRecord) []string {
+	sel, applied := r.Selection, r.Applied
+	if applied == nil {
+		return []string{"no bound ci-targets artifact proves its applied selection"}
 	}
-	slices.Sort(slowLabels)
-	return slow, slowLabels
+	var problems []string
+	if applied.RunID.String() != strconv.FormatInt(r.RunID, 10) {
+		problems = append(problems, fmt.Sprintf("it binds the selection.json of run %s", applied.RunID))
+	}
+	if attempt, err := strconv.Atoi(applied.Attempt.String()); err != nil || attempt < 1 || attempt > r.Attempt {
+		problems = append(problems, fmt.Sprintf("it binds the selection.json of attempt %s, after its own %d", applied.Attempt, r.Attempt))
+	}
+	if applied.HeadSHA != sel.SHA {
+		problems = append(problems, fmt.Sprintf("it binds the selection.json of commit %s, not of %s, the commit its event fields record", applied.HeadSHA, sel.SHA))
+	}
+	if r.Event != "workflow_dispatch" {
+		return append(problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
+	}
+	return append(problems, oneJobProblems(r)...)
 }
 
-// selectionProblems are what a run's recorded event fields refuse in the route its side takes: a
-// merge-group or every-job run, a full-population dispatch in any route, a selection no shape
-// ci.yaml records names, a dispatch of another commit or one that names a pull request, a pull
-// request run of another pull request, any other event, and for a head run the route each declared
-// suite needs by its class.
-func selectionProblems(m *proofManifest, r *runRecord) []string {
-	sel := r.Selection
+// oneJobProblems are what refuse a dispatch as a one-job dispatch: one of a branch other than main,
+// at the run's commit, that records no pull request and ran on the named route, whose one started
+// job is the job it requested and the suite of each of its reports. The ref is compared exactly,
+// as ci-route.sh compares it in the shell, and is not printed: a branch name can hold a private
+// identifier.
+func oneJobProblems(r *runRecord) []string {
+	sel, applied := r.Selection, r.Applied
 	var problems []string
-	if len(sel.MergeGroup) != 0 && string(sel.MergeGroup) != "null" {
-		problems = append(problems, "it is a merge-group run")
+	if sel.SHA != r.Commit {
+		problems = append(problems, "its event-fields commit is not the run's commit")
 	}
-	if sel.everyJob() {
-		problems = append(problems, "it is an every-job dispatch")
+	if sel.PullRequest != nil {
+		problems = append(problems, "a dispatch that records a pull request")
 	}
-	switch sel.selection() {
-	case fullPopulation:
-		route := map[string]string{"head": "selective head proof", "base": "base proof", "measurement": "measurement proof"}[r.Side]
-		if route == "" {
-			route = "proof"
-		}
-		problems = append(problems, "it is an ordinary dispatch, which runs the full eligible population, so it is no "+route)
-	case "":
-		number := "no pull request"
-		if pr := sel.PullRequest; pr != nil && pr.Number != nil {
-			number = fmt.Sprintf("pull request %d", *pr.Number)
-		} else if pr != nil {
-			number = "a pull request with no number"
-		}
-		problems = append(problems, fmt.Sprintf("its recorded selection (a %s event, %s, selects_as_pull_request %t) matches no selection ci.yaml records", sel.EventName, number, sel.SelectsAsPullRequest))
+	switch branch, ok := strings.CutPrefix(sel.ref, "refs/heads/"); {
+	case !ok || branch == "":
+		problems = append(problems, "a dispatch of a ref that is no branch")
+	case branch == "main":
+		problems = append(problems, "a dispatch of refs/heads/main")
 	}
-	switch {
-	case r.Event == "workflow_dispatch":
-		if sel.SHA != r.Commit {
-			problems = append(problems, "its event-fields commit is not the run's commit")
-		}
-		if sel.PullRequest != nil && sel.PullRequest.Number != nil {
-			problems = append(problems, "a dispatch that names a pull request")
-		}
-	case r.Event == "pull_request" && r.Side == "head":
-		if sel.PullRequest == nil || sel.PullRequest.Number == nil || *sel.PullRequest.Number != m.PullRequest.Number {
-			problems = append(problems, "a pull request run whose event-fields names another pull request")
-		}
-	default:
-		problems = append(problems, fmt.Sprintf("a %s run supplies no %s evidence", r.Event, r.Side))
+	if applied.Route != "named" {
+		problems = append(problems, fmt.Sprintf("it ran on route %s, not named, so it is no one-job dispatch", applied.Route))
 	}
-	// The route each head suite takes, by the class the consumer declares for it.
-	if r.Side == "head" {
-		slow, slowLabels := declaredSuites(m)
-		for _, suite := range r.Suites {
-			isSlow, declared := slow[suite]
-			switch {
-			case !declared:
-			case isSlow && (r.Event != "workflow_dispatch" || !slices.Equal(sel.labels(), slowLabels)):
-				problems = append(problems, fmt.Sprintf("slow suite %s needs an exact-head dispatch selecting exactly %v, not a %s run selecting %v", suite, slowLabels, r.Event, sel.labels()))
-			case !isSlow && r.Event != "pull_request":
-				problems = append(problems, fmt.Sprintf("fast suite %s needs the pull request's own run, not a %s run", suite, r.Event))
-			}
+	job := sel.input("job")
+	if !slices.Equal(applied.Started, []string{job}) {
+		problems = append(problems, fmt.Sprintf("its selection started %v, not the one job %q it requested", applied.Started, job))
+	}
+	for _, suite := range r.Suites {
+		if suite != job {
+			problems = append(problems, fmt.Sprintf("report suite %s is not its one job %s", suite, job))
 		}
 	}
 	return problems
 }
 
-// checkInputs requires equal effective inputs between each head run, a pull-request run or a
-// dispatch, and each base dispatch that supply reports of one suite. A difference stands only in
-// keys an input exception names, for the native envoy-go and envoy-go-race-docs leg reports it
-// names.
+// checkInputs requires equal effective inputs between each head run and each base or measurement
+// run that supply reports of one suite. A difference stands only in the keys an input exception
+// names for the report.
 func checkInputs(m *proofManifest, runs []*runRecord) {
 	for _, h := range runs {
 		if h.Side != "head" || h.Inputs == nil {
@@ -666,7 +591,8 @@ func checkInputs(m *proofManifest, runs []*runRecord) {
 				continue
 			}
 			for _, p := range append(slices.Clone(b.reports), h.reports...) {
-				if !slices.Contains(h.Suites, reportSuite(p.source)) || !slices.Contains(b.Suites, reportSuite(p.source)) {
+				suite := reportSuite(p.source)
+				if !slices.Contains(h.Suites, suite) || !slices.Contains(b.Suites, suite) {
 					continue
 				}
 				covered := slices.ContainsFunc(m.InputExceptions, func(e inputException) bool {
@@ -674,8 +600,6 @@ func checkInputs(m *proofManifest, runs []*runRecord) {
 				})
 				if !covered {
 					h.Problems = append(h.Problems, fmt.Sprintf("report %s: inputs %v differ from base run %d with no exception", p.input.Name, differ, b.RunID))
-				} else if len(p.input.NativeCommand) == 0 || !nativeLeg.MatchString(p.source.JobName) {
-					h.Problems = append(h.Problems, fmt.Sprintf("report %s: an input exception covers only native envoy-go and envoy-go-race-docs leg reports", p.input.Name))
 				}
 			}
 		}
@@ -700,13 +624,9 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 	}
 	var suites []string
 	for _, s := range m.Suites {
-		class := "fast"
-		if s.Slow {
-			class = "slow"
-		}
-		suites = append(suites, s.Suite+"="+class)
+		suites = append(suites, s.Suite)
 	}
-	lines = append(lines, "SUITES "+strings.Join(suites, " ")+" (each class is the consumer's declaration, not read from ci.yaml)")
+	lines = append(lines, "SUITES "+strings.Join(suites, " "))
 	for _, r := range runs {
 		// The live API lists every job of the attempt, kept whole in runs.json; a diagnostic has none.
 		jobs := "unread"
@@ -732,10 +652,8 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 		BaseSHA   string          `json:"base_sha"`
 		HeadSHA   string          `json:"head_sha"`
 		Candidate candidateRecord `json:"candidate"`
-		// Suites are the consumer's declared suites; their fast/slow class is declared, not read
-		// from ci.yaml.
-		Suites []suiteInput `json:"declared_suites"`
-		Runs   []*runRecord `json:"runs"`
+		Suites    []suiteInput    `json:"declared_suites"`
+		Runs      []*runRecord    `json:"runs"`
 	}{m.BaseSHA, m.HeadSHA, candidate, m.Suites, runs}
 	return writeModel(output, "runs-model", "runs.json", model, lines, failed, record)
 }

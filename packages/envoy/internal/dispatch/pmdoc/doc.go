@@ -110,10 +110,10 @@
 //   - testdata/task-form-near/ keeps near misses outside the corpus: a near miss
 //     that Go refuses cannot be a corpus document, and inline-escaped-box and
 //     inline-two-spaces wait for a later fix of the live writer.
-//     task-form-typed-plan_role holds a plan_role block, a type the live editor
-//     cannot create yet, so its setMarkdown refuses the document;
+//     task-form-typed-plan_role holds a plan_role block in a task, a type the
+//     live editor of gen/task-form-live.ts's MAIN refused and this one creates;
 //     plan-role-outside-task holds the same block outside a task, the control
-//     that the refusal is the type's and not the task form's.
+//     that MAIN's refusal was the type's and not the task form's.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
