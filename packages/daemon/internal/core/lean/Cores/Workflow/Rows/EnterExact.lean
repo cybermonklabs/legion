@@ -1278,8 +1278,9 @@ theorem readyAfter_shape (q : Stepping) (t : Task) (step : LineStep) (claim : St
   rw [hM]
   subst hY
   obtain ⟨ot, op, tail, h1, h2, h3, h4, h5, h6, h7, h8⟩ := readyTail_shape
-    { { { q with s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length,
-          effects := q.effects ++ ws } with s.rows := rows } with
+    { { { q with
+          s.agentWaiters := F, s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length, effects := q.effects ++ ws } with
+        s.rows := rows } with
       s.owed := ow, s.lastEffect := L, effects := q.effects ++ ws ++ ms2 }
     t step claim mb c reason ended
   refine ⟨ws ++ ms2, ot, op, tail, h1.trans (by simp only [List.append_assoc]), fun x hx => ?_, h2, h3, h4, h5, h6,
