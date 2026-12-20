@@ -21,3 +21,9 @@ BASE_COMMIT=62110c253b58ea2c852b60b85a7cd371f4951eac
 # tag twobuild) reads from DISPATCH_RETRY_ROLLBACK_BUILD: a newer previous release cannot exercise
 # the deployed rollback reader. retryRollbackCommit in that file holds the same commit.
 RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
+# RANK_FIRST_COMMIT: the rank-first build, the release tagged legion-envoy-v35.129.0, which takes its
+# project's board rank lock before the issues' owner locks and registers no rank lock order. The
+# rows of packages/envoy/cmd/dispatch/twobuild_ranks_across_projects_test.go (tag twobuild) read it
+# from DISPATCH_RANK_FIRST_BUILD. The tag is lightweight and can move, so the commit is the pin;
+# rankFirstRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
+RANK_FIRST_COMMIT=4cf2bd80d2bb68ead8850588867fa1cc707a0461
