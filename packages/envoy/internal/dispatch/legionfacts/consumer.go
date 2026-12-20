@@ -1038,13 +1038,16 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	}, nil
 }
 
-// wholeReadFloor and wholeReadShare are where a computation's walk of its keys' trees costs more
-// than reading the project whole (projectSize.readsWhole). TestTheScopeWalkCrossesMainsWholeReads
-// measures both on INFRA's size (legiontest.Seed, 9,192 issues in trees of six): the walk costs
-// each issue it reaches several index probes, the whole reads a scan of the project's issues and
-// of the daemon's report, and the two meet near a key for every 30 rows the project holds. Below
-// 64 keys a walk reaches a few hundred issues at most, under the whole reads of any project large
-// enough for the choice to matter.
+// wholeReadFloor and wholeReadShare are where a computation's walk of its keys' trees costs about
+// what reading the project whole does (projectSize.readsWhole). TestTheScopeWalkCrossesMainsWholeReads
+// measures both on INFRA's size (legiontest.Seed, 9,192 issues in trees of six, 7,660 rows): the
+// walk costs each issue it reaches several index probes, the whole reads one scan of the project's
+// issues and one of the daemon's report, about 95 to 130 ms there. On 2026-12-20 the walk cost
+// 0.46 of the whole reads at 128 keys (a 60th of the rows), 0.91 at 256 (a 30th), 1.06 at 384 (a
+// 20th) and 5.36 at 1,532, every open row's. A 32nd of the rows is 240 keys there, just below the
+// crossover, so each read is at most about the other's cost on either side, and never above the two
+// of each that main sent. The floor keeps a computation of a few keys of a small project on the
+// walk, where both cost a few milliseconds.
 const (
 	wholeReadFloor = 64
 	wholeReadShare = 32
