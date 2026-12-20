@@ -9,7 +9,6 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
 var (
@@ -378,7 +379,7 @@ func lineOf(t *testing.T, src, prefix string) int {
 }
 
 // vet writes files into a module, example.com/m, beside a package lib of it and the module
-// example.org/other it replaces with a directory of its own, and runs go vet on every package, so
+// example.org/other it replaces with a directory of its own, and builds and vets every package, so
 // files compile together, with no download.
 func vet(t *testing.T, files map[string]string) {
 	t.Helper()
@@ -401,17 +402,7 @@ func vet(t *testing.T, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := goVet(dir, "./...").CombinedOutput(); err != nil {
-		t.Fatalf("go vet of %v: %v\n%s", slices.Sorted(maps.Keys(files)), err, out)
-	}
-}
-
-// goVet is go vet of the packages pattern selects in the module at dir, which downloads nothing.
-func goVet(dir, pattern string) *exec.Cmd {
-	cmd := exec.Command("go", "vet", pattern)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local")
-	return cmd
+	testrepo.GoBuildVet(t, dir)
 }
 
 // compiles checks that each of records is a whole Go file as go/format writes it, and that they
@@ -720,8 +711,9 @@ func TestALineDirectiveMovesNoLine(t *testing.T) {
 
 // A //go:embed directive in the doc comment of a var needs its file to import "embed": the part
 // that takes such a var holds the blank embed import, and the skeleton keeps that import only while
-// it holds such a var too. The split compiles, with the embedded files beside it, and joins back
-// into the file's bytes.
+// it holds such a var too, while a part that selects from embed imported by name holds that
+// import. The split compiles, with the embedded files beside it, and joins back into the file's
+// bytes.
 func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 	const head = "package model\n\nimport (\n\t_ \"embed\"\n\t\"fmt\"\n)\n\n" +
 		"// Keep stays in the skeleton.\nfunc Keep() string { return fmt.Sprint(\"keep\") }\n\n"
@@ -749,6 +741,16 @@ func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 				{shared, head + "// The embedded files.\nvar (\n\t//carry:part v.go\n\t//go:embed notes.txt\n\tNotes string\n)\n"},
 			},
 			starts: []start{{"pkg/model/v.go", 13}},
+		},
+		{
+			name: "a part selects from embed imported by name",
+			tab:  "v.go Notes\n",
+			src:  "package model\n\nimport (\n\t\"embed\"\n)\n\n// Keep stays in the skeleton.\nfunc Keep() {}\n\n// Notes are the embedded notes.\n//\n//go:embed notes.txt\nvar Notes embed.FS\n",
+			want: []record{
+				{"pkg/model/v.go", "package model\n\nimport (\n\t\"embed\"\n)\n\n// Notes are the embedded notes.\n//\n//go:embed notes.txt\nvar Notes embed.FS\n"},
+				{shared, "package model\n\n// Keep stays in the skeleton.\nfunc Keep() {}\n\n//carry:part v.go\n"},
+			},
+			starts: []start{{"pkg/model/v.go", 10}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -779,6 +781,10 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:5: the file is not as go/format writes it from this line on"}},
 		{name: "a last line with no newline", src: "package model\n\nvar a = 1", table: "a.go a",
 			says: []string{"pkg/model/model.go:3: the file is not as go/format writes it from this line on"}},
+		{name: "a run on the first line of a file go/format would change", src: "package model; var A = 1\n", table: "a.go A",
+			says: []string{"pkg/model/model.go:1: the file is not as go/format writes it from this line on"}},
+		{name: "a run after a declaration on the first line of a file go/format would change", src: "package model; var A = 1; var B = 2\n", table: "- A\nb.go B",
+			says: []string{"pkg/model/model.go:1: the file is not as go/format writes it from this line on"}},
 		{name: "a build constraint", src: "//go:build linux\n\n" + small, table: "a.go A",
 			says: []string{"pkg/model/model.go:1: a build constraint"}},
 		{name: "a file name only some systems build", shared: "pkg/model/model_linux.go", src: small, table: "a.go A",
@@ -787,6 +793,11 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:4: cgo"}},
 		{name: "a dot import", src: "package model\n\nimport (\n\t. \"fmt\"\n)\n\n// A is a.\nfunc A() { Println() }\n", table: "a.go A",
 			says: []string{"pkg/model/model.go:4: a dot import"}},
+		{name: "a //go:embed var that a part takes where the file imports embed by name",
+			src: "package model\n\nimport (\n\t\"embed\"\n)\n\n// Files are the embedded notes.\n//\n//go:embed notes\nvar Files embed.FS\n\n" +
+				"// Version is the version file's text.\n//\n//go:embed version.txt\nvar Version string\n",
+			table: "v.go Version",
+			says:  []string{`pkg/model/model.go:14: a //go:embed directive that part v.go takes, where the file imports embed by name, not blank: a part that selects nothing from embed needs _ "embed"`}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
 			says: []string{`pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 4 holds "\t\"os\"", and the canonical form holds "\t\"fmt\"" there`}},
 		{name: "an import with no parentheses", src: "package model\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint()\n", table: "a.go A",

@@ -198,7 +198,9 @@ The joiner reads a split on standard input as the splitter writes it: a path and
 It writes, each followed by a NUL byte, the shared file, then, for each entry in the order it read the entries, a path and a start line for each run of the entry.
 A run is a stretch of the entry's content that stands in one place of the shared file: an entry of one run names its path once, and an entry of several runs names it once for each run, in ascending order of their start lines.
 A start line is the line of the shared file, counted from 1 and written in decimal, at which the run starts.
-It is deterministic, and the skeleton it reads keeps the real syntax of its file: a Python skeleton, for one, keeps its `import` lines.
+For an empty entry at the end of the file, a joiner would write a start after the last line, at no line of the file, and the carry refuses that start as output of another form, so the join fails.
+The carry then refuses the split of the merge base's or the branch's copy as `malformed-split` (below), and where only the target's join names such a start, the target does not join, so the carry merges that map entry by entry (below).
+The joiner is deterministic, and the skeleton it reads keeps the real syntax of its file: a Python skeleton, for one, keeps its `import` lines.
 `tools/moves/internal/splittest/testdata/join.go` is one: it puts each entry back at the skeleton line that names it.
 
 Where the map names a joiner, the carry joins each split of the merge base's copy and of the branch's, a split of a file with no entry included.
@@ -306,7 +308,7 @@ A split joins back into the shared file's bytes, and the skeleton split again is
 A copy whose declarations are not in the table's order, such as a branch's copy that moves a declaration past one of another part, may not join back: the carry then refuses its split as `malformed-split`.
 
 The go command presents a package's files to the compiler sorted by name, so part files, whose names sort apart from the shared file's, can change the order in which Go initializes the package's independent variables and runs its `init` functions.
-Check that the split file's initializers and `init` functions do not depend on that order.
+Check that no initializer or `init` function of the package depends on that order.
 
 The shared file's import declaration must be the canonical one, which `split.go` checks before it splits, naming the first line that differs, so you can fix the file before the move.
 The canonical import declaration is one parenthesized `import (...)` block after the package clause and a blank line, with the standard library's paths (whose first element holds no dot), then the other paths, then the paths under `-local`, each group sorted by path and then by name, and a blank line between two groups; each import keeps its own line text, a trailing comment included.
@@ -315,6 +317,7 @@ Any blank `_` import but `embed`'s, and an import no code uses, stays in the ske
 Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
 A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
 A `//go:embed` directive in the doc comment of a declaration or spec uses the blank import of `embed`: a part that takes such a declaration imports it, and the skeleton keeps it only while it holds one too.
+A part may take such a declaration where the shared file imports `embed` blank, or where the part selects from `embed` imported by name; otherwise `split.go` refuses it, naming the directive's line, since the part would need the blank import of `embed`, which would not join back into the shared file's own import line.
 
 A run of a part, and a run after one, must begin after a blank line: a `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
 `split.go` refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.

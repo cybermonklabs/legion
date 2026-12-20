@@ -45,7 +45,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 		onBranch["docs/index.md"] = "index, by the branch\n"
 		s := newSplitHistory(t,
 			map[string]string{splitShared: splitGuide, "docs/index.md": "index\n", "README.md": "readme\n"},
-			onBranch, []wholeMap{{m: m, main: edited(t, splitGuide, "  value 1\n", "  value 1 on main\n")}}, nil)
+			onBranch, []mainSplit{{m: m, main: edited(t, splitGuide, "  value 1\n", "  value 1 on main\n")}}, nil)
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not carry clean:\n%s", o)
@@ -72,7 +72,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 	t.Run("merged whole", func(t *testing.T) {
 		s := newSplitHistory(t,
 			map[string]string{splitShared: wholeGuide, "docs/index.md": "index\n", "README.md": "readme\n"},
-			map[string]string{splitShared: boundaryBranch, "docs/index.md": "index, by the branch\n"}, []wholeMap{{m: m, main: boundaryMain}}, nil)
+			map[string]string{splitShared: boundaryBranch, "docs/index.md": "index, by the branch\n"}, []mainSplit{{m: m, main: boundaryMain}}, nil)
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not merge clean:\n%s", o)
@@ -98,7 +98,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 		}
 		s := newSplitHistory(t,
 			map[string]string{splitShared: wholeGuide, "lib/zeta/notes.md": "zeta\n", "README.md": "readme\n"},
-			map[string]string{splitShared: boundaryBranch}, []wholeMap{{m: m, main: boundaryMain}}, []manifest.Manifest{later})
+			map[string]string{splitShared: boundaryBranch}, []mainSplit{{m: m, main: boundaryMain}}, []manifest.Manifest{later})
 		o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 		if o.err != nil || o.code != 2 || !slices.Contains(o.result.Conflicted, "docs/entry-alpha") {
 			t.Fatalf("want exit 2 with docs/entry-alpha in conflict, as the merge entry by entry leaves it:\n%s\nConflicted: %v", o, o.result.Conflicted)

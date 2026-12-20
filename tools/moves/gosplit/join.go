@@ -30,14 +30,11 @@
 package main
 
 import (
-	"flag"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
-	"io"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -45,25 +42,7 @@ import (
 
 const command = "join"
 
-func main() {
-	local := flag.String("local", "", "the module path prefix whose imports form the last import group")
-	flag.Parse()
-	if flag.NArg() != 2 {
-		fail("usage: go run join.go common.go -local <module path prefix> <table> <shared path>")
-	}
-	input, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		fail("read the split: " + err.Error())
-	}
-	rows, problems := readTable(flag.Arg(0))
-	out, more := join(input, rows, flag.Arg(1), *local)
-	if problems = append(problems, more...); len(problems) > 0 {
-		fail(problems...)
-	}
-	if _, err := os.Stdout.Write(out); err != nil {
-		fail("write the join: " + err.Error())
-	}
-}
+func main() { run(join, "the split") }
 
 // record is one <path> <content> pair of the split protocol.
 type record struct{ path, content string }

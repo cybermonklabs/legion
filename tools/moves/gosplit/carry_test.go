@@ -114,14 +114,6 @@ func carried(t *testing.T, dir string, want map[string]string) {
 	}
 }
 
-// vetCarried runs go vet on the carried packages of dir, so they compile.
-func vetCarried(t *testing.T, dir string) {
-	t.Helper()
-	if out, err := goVet(dir, "./pkg/...").CombinedOutput(); err != nil {
-		t.Fatalf("go vet of the carried package: %v\n%s", err, out)
-	}
-}
-
 // A carry across a move made with split.go and join.go, which a map author copied into the map's
 // registry directory beside its table, takes the branch's edit inside one run of the shared
 // file to that run's part file, with the import the branch added for it, and keeps main's edit
@@ -161,7 +153,7 @@ func TestCarryAcrossAGoSplit(t *testing.T) {
 			"// Label names a task.\nfunc Label(t Task) string {\n\treturn fmt.Sprint(\"task: \", t.Name)\n}\n",
 		"pkg/model/other.go": otherFile,
 	})
-	vetCarried(t, dir)
+	testrepo.GoBuildVet(t, dir)
 }
 
 // The whole-file merge anchors at the start of each run of a part, not only at its first. A
@@ -250,5 +242,5 @@ func TestCarryAcrossACutBlock(t *testing.T) {
 			"\tErrTaskOverdueForLong = errors.New(\"task overdue\")\n)\n\n" +
 			"// Late names a late task.\nfunc Late(name string) error {\n\treturn errors.Join(errors.New(name), ErrTaskLate)\n}\n",
 	})
-	vetCarried(t, dir)
+	testrepo.GoBuildVet(t, dir)
 }
