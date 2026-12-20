@@ -14,22 +14,25 @@ import (
 // waited for, each list's figures, the sizes, and the judge's verdict once it ran. It is written
 // again as each phase ends, after each wait and after each reading of issues' pages.
 type continuationCostSummary struct {
-	Phase                 string                     `json:"phase"`
-	Started               time.Time                  `json:"started"`
-	BaseURL               string                     `json:"base_url"`
-	Caller                string                     `json:"caller"`
-	Node                  string                     `json:"node,omitempty"`
-	ExpectTotal           int                        `json:"expect_total,omitempty"`
-	Projects              []continuationProjectCount `json:"projects"`
-	QuietWaitBoundSeconds int64                      `json:"quiet_wait_bound_s"`
-	QuietWaits            []quietWait                `json:"quiet_waits,omitempty"`
-	IssuesVisibility      []issuesVisibility         `json:"issues_visibility,omitempty"`
-	GroupWAL              []groupWAL                 `json:"first_page_group_wal,omitempty"`
-	IssuesAutovacuum      *issuesAutovacuum          `json:"issues_autovacuum,omitempty"`
-	Lists                 []continuationListSummary  `json:"lists"`
-	Largest               *continuationSize          `json:"largest_continuation,omitempty"`
-	SizePeak              *continuationSizes         `json:"tables_size_at_peak,omitempty"`
-	Judge                 *continuationVerdict       `json:"judge,omitempty"`
+	Phase                 string                      `json:"phase"`
+	Started               time.Time                   `json:"started"`
+	BaseURL               string                      `json:"base_url"`
+	Caller                string                      `json:"caller"`
+	Node                  string                      `json:"node,omitempty"`
+	ExpectTotal           int                         `json:"expect_total,omitempty"`
+	Projects              []continuationProjectCount  `json:"projects"`
+	QuietWaitBoundSeconds int64                       `json:"quiet_wait_bound_s"`
+	QuietWaits            []quietWait                 `json:"quiet_waits,omitempty"`
+	IssuesVisibility      []issuesVisibility          `json:"issues_visibility,omitempty"`
+	GroupWAL              []groupWAL                  `json:"first_page_group_wal,omitempty"`
+	IssuesAutovacuum      *issuesAutovacuum           `json:"issues_autovacuum,omitempty"`
+	Lists                 []continuationListSummary   `json:"lists"`
+	Largest               *continuationSize           `json:"largest_continuation,omitempty"`
+	Filters               []continuationFilter        `json:"filters,omitempty"`
+	Limited               *continuationLimitedCaller  `json:"limited_caller,omitempty"`
+	FilteredGroups        []continuationFilteredGroup `json:"filtered_groups,omitempty"`
+	SizePeak              *continuationSizes          `json:"tables_size_at_peak,omitempty"`
+	Judge                 *continuationVerdict        `json:"judge,omitempty"`
 }
 
 // continuationListSummary is one list's figures: its SQL count and the first page's total, its
@@ -208,6 +211,21 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 		}{{"second", l.Reads.Second}, {"last", l.Reads.Last}} {
 			fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %d | %d | %d |\n", l.Name, page.name, page.read.Header.Rows, page.read.Header.Bytes,
 				page.read.Keys.Rows, page.read.Keys.Bytes, page.read.Total.Rows, page.read.Total.Bytes)
+		}
+	}
+	if len(s.Filters) > 0 {
+		b.WriteString("\nThe filtered groups' filters, their values chosen from the seeded database:\n\n")
+		for _, f := range s.Filters {
+			fmt.Fprintf(&b, "- `%s`: `%s`\n", f.Name, f.Query)
+		}
+	}
+	if s.Limited != nil {
+		fmt.Fprintf(&b, "\nThe limited caller %s may read %d issues and may not read %d.\n", s.Limited.Caller, s.Limited.Readable, s.Limited.Unreadable)
+	}
+	if len(s.FilteredGroups) > 0 {
+		b.WriteString("\n| filtered group | caller | keys | first pages | unanswered | made a continuation | relpages | relallvisible |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+		for _, g := range s.FilteredGroups {
+			fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %d |\n", g.Form, g.Caller, g.Keys, g.Sent, g.Unanswered, g.Continuations, g.Pages.Pages, g.Pages.AllVisible)
 		}
 	}
 	if s.Largest != nil {

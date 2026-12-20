@@ -145,6 +145,7 @@ type costDatabase interface {
 	issuesPages(ctx context.Context) (relationVisibility, error)
 	execIssues(ctx context.Context, statement string) (int64, error)
 	autovacuum(ctx context.Context) (autovacuumReading, error)
+	filterValues(ctx context.Context) (label string, updatedFrom time.Time, priorities []string, err error)
 }
 
 // vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so
@@ -166,6 +167,26 @@ func (d continuationDB) issuesPages(ctx context.Context) (relationVisibility, er
 		return pages, fmt.Errorf("read relpages and relallvisible of public.issues in pg_class: %w", err)
 	}
 	return pages, nil
+}
+
+// continuationFilterValuesStatement reads what the filtered groups' filters take from the seeded
+// database: the label most issues hold, the updated_at that nine in ten issues are at or after
+// (percentile_disc 0.1), and every priority's id, by its id.
+const continuationFilterValuesStatement = `
+	select (select l from issues, unnest(labels) l group by l order by count(*) desc, l limit 1),
+	       (select percentile_disc(0.1) within group (order by updated_at) from issues),
+	       array(select id from priority_nodes where kind = 'priority' order by id)`
+
+// filterValues reads continuationFilterValuesStatement.
+func (d continuationDB) filterValues(ctx context.Context) (label string, updatedFrom time.Time, priorities []string, err error) {
+	var held *string
+	if err = d.conn.QueryRow(ctx, continuationFilterValuesStatement).Scan(&held, &updatedFrom, &priorities); err != nil {
+		return "", time.Time{}, nil, fmt.Errorf("read the filtered groups' values: %w", err)
+	}
+	if held == nil || len(priorities) == 0 {
+		return "", time.Time{}, nil, fmt.Errorf("read the filtered groups' values: the database holds no label (%v) or no priority (%d)", held != nil, len(priorities))
+	}
+	return *held, updatedFrom, priorities, nil
 }
 
 // execIssues runs statement, one of the cost run's statements on issues (the constants above that

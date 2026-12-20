@@ -155,6 +155,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 // far; summary holds its inputs, the measured caller among them.
 type continuationCost struct {
 	client  *continuationClient
+	limited *continuationClient
 	db      costDatabase
 	gate    *quietGate
 	sleep   func(time.Duration)
@@ -655,6 +656,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			r.summary.Largest = &largest
 		}
 	}
+	if err := r.filteredGroups(ctx); err != nil {
+		return err
+	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
 		// A new continuation for the measurements, walked to its end, so each window reads a live
@@ -692,6 +696,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	}
 	verdict.addGrowth(growth)
 	verdict.requireContinuations(r.summary.GroupWAL)
+	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
 	r.summary.Judge = &verdict
 	if err := r.writeSummary("judged"); err != nil {
 		return err
@@ -753,6 +758,8 @@ func runContinuationCost(args []string) error {
 	out := fs.String("out", "", "the directory of summary.json, report.md, table-counters.tsv, pg-stat-wal.tsv and sizes.tsv")
 	quietWait := fs.Duration("quiet-wait", defaultQuietWait, "the most the run waits, over all its waits together, for the database to be quiet before its timed phases; a database still busy after it ends the run with no timing")
 	node := fs.String("node", "", "the node the run's pod runs on (the Job's spec.nodeName), which summary.json and report.md name")
+	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
+	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -776,6 +783,15 @@ func runContinuationCost(args []string) error {
 	); err != nil {
 		return err
 	}
+	if (*limitedFile == "") != (*limitedCaller == "") {
+		return errors.New("-limited-token-file and -limited-caller come together")
+	}
+	var limitedToken string
+	if *limitedFile != "" {
+		if err := readRequiredCredentials(credentialFile{"-limited-token", "-limited-token-file", *limitedFile, &limitedToken}); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
@@ -794,6 +810,10 @@ func runContinuationCost(args []string) error {
 		},
 		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, Node: *node, ExpectTotal: *expectTotal,
 			QuietWaitBoundSeconds: int64(*quietWait / time.Second)},
+	}
+	if limitedToken != "" {
+		cost.limited = newContinuationClient(baseURL, limitedToken)
+		cost.summary.Limited = &continuationLimitedCaller{Caller: *limitedCaller}
 	}
 	if err := cost.run(ctx, *expectTotal); err != nil {
 		return err

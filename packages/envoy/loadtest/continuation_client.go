@@ -50,12 +50,15 @@ type continuationClient struct {
 	afterEach func(ctx context.Context, sent int) error
 }
 
+// continuationClientTimeout is the most a request of the cost run waits for its answer.
+const continuationClientTimeout = 2 * time.Minute
+
 // newContinuationClient is a client of the Dispatch at base, whose pages share connections.
 func newContinuationClient(base, token string) *continuationClient {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &continuationClient{
 		base: strings.TrimRight(base, "/"), token: token,
-		http: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect},
+		http: &http.Client{Timeout: continuationClientTimeout, CheckRedirect: noRedirect},
 	}
 }
 
