@@ -81,10 +81,12 @@ type HeadCheck struct {
 	Read   bool
 }
 
-// Commit is a commit's root tree and parents.
+// Commit is a commit's root tree and parents, and when it was committed (its committer date, zero
+// where GitHub answered none): a squash merge's commit is committed when its pull request merges.
 type Commit struct {
-	Tree    string
-	Parents []string
+	Tree        string
+	Parents     []string
+	CommittedAt time.Time
 }
 
 // The actions of the merge journal: each is the last step a unit's row records. A unit's row is
@@ -122,12 +124,13 @@ const (
 var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
 
 // MergeLayer is one layer of a journalled unit: pull request Number at Head, the head its staging
-// tested, and Commit, the squash commit its merge made on the default branch, "" while it has not
-// merged.
+// tested, Commit, the squash commit its merge made on the default branch, "" while it has not
+// merged, and LandedAt, when it merged, zero where it did not or no release recorded it.
 type MergeLayer struct {
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Commit string `json:"commit"`
+	Number   int       `json:"number"`
+	Head     string    `json:"head"`
+	Commit   string    `json:"commit"`
+	LandedAt time.Time `json:"landed_at,omitzero"`
 }
 
 // MergeAction is one row of the bot's merge journal: one unit of a staging, a pull request or a
@@ -184,15 +187,16 @@ type LandStore interface {
 	// PostedSuccess records that merge-bot success went out on every head of row id.
 	PostedSuccess(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
-	// ConfirmMerge confirms row id's merge with each layer's squash commit, found where the bot
-	// found it merged rather than read its own call's answer.
-	ConfirmMerge(ctx context.Context, id int64, commits []string, found bool) error
+	// ConfirmMerge confirms row id's merge with each layer's squash commit and when it landed,
+	// found where the bot found it merged rather than read its own call's answer.
+	ConfirmMerge(ctx context.Context, id int64, commits []string, landed []time.Time, found bool) error
 	// RefuseMerge records the refusal of row id's merge, of kind, one of RefusalKinds, and with
 	// reason, its words, once: a row already refused so takes it again and keeps its first time.
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	// PostedFailure records that merge-bot failure went out on each head of row id that did not
-	// merge, with commits, each layer's squash commit or "" where it did not merge.
-	PostedFailure(ctx context.Context, id int64, commits []string) error
+	// merge, with commits, each layer's squash commit or "" where it did not merge, and landed,
+	// when each merged layer landed, zero where it did not merge.
+	PostedFailure(ctx context.Context, id int64, commits []string, landed []time.Time) error
 	// Drained is whether the latest row of repo's journal is drained.
 	Drained(ctx context.Context, repo string) (bool, error)
 	// JournalDrained writes repo's drained row, unless the journal's latest row is one.

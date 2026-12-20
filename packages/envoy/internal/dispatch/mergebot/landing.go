@@ -179,11 +179,11 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err != nil {
 		return unitOpen, "", err
 	}
-	commits := make([]string, len(pulls))
+	commits, landedAt := make([]string, len(pulls)), make([]time.Time, len(pulls))
 	for i, pull := range pulls {
-		commits[i] = pull.MergeCommit
+		commits[i], landedAt[i] = pull.MergeCommit, pull.MergedAt
 	}
-	if err := l.store.ConfirmMerge(ctx, id, commits, found); err != nil {
+	if err := l.store.ConfirmMerge(ctx, id, commits, landedAt, found); err != nil {
 		return unitOpen, "", err
 	}
 	return unitLanded, commits[len(commits)-1], nil
@@ -209,24 +209,28 @@ func (l *landing) ownMerge(ctx context.Context, merges []MergeAction, unit []Mem
 	for i, m := range unit {
 		numbers[i], commits[i] = m.Number, pulls[i].MergeCommit
 	}
-	return chainedOn(ctx, l.reads, l.s.Repo, parent, numbers, commits)
+	own, reason, _, err := chainedOn(ctx, l.reads, l.s.Repo, parent, numbers, commits)
+	return own, reason, err
 }
 
 // chainedOn is whether commits, the squash commits of the pull requests numbers bottom first, are
 // each one commit on the one before it, the first on parent, as the bot's merge of a unit makes
-// them. reason says which is not.
-func chainedOn(ctx context.Context, reads LandReads, repo, parent string, numbers []int, commits []string) (bool, string, error) {
+// them. reason says which is not, and committed is each commit's committer date, zero for one it
+// did not read: the commits are read in order up to the first that is not so.
+func chainedOn(ctx context.Context, reads LandReads, repo, parent string, numbers []int, commits []string) (bool, string, []time.Time, error) {
+	committed := make([]time.Time, len(commits))
 	for i, number := range numbers {
 		commit, err := reads.Commit(ctx, repo, commits[i])
 		if err != nil {
-			return false, "", err
+			return false, "", nil, err
 		}
+		committed[i] = commit.CommittedAt
 		if len(commit.Parents) != 1 || commit.Parents[0] != parent {
-			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commits[i], parent), nil
+			return false, fmt.Sprintf("#%d's merge %s is not one commit on %s", number, commits[i], parent), committed, nil
 		}
 		parent = commits[i]
 	}
-	return true, "", nil
+	return true, "", committed, nil
 }
 
 // journalled is the id of unit's open journal row, journalling one on main at mainAt where none is
@@ -341,12 +345,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	// GitHub squashes onto main as it stands at the call, so a push after the bot's read puts the
 	// bot's merge on a tree no staging tested. An unread parent leaves the row unconfirmed, for the
-	// next step to judge (landed).
-	onMain, reason, err := chainedOn(ctx, l.reads, l.s.Repo, mainAt, []int{top.Number}, []string{commit})
+	// next step to judge (landed). The squash commit's committer date is when the merge landed.
+	onMain, reason, committed, err := chainedOn(ctx, l.reads, l.s.Repo, mainAt, []int{top.Number}, []string{commit})
 	if err != nil {
 		return false, "", err
 	}
-	if err := l.store.ConfirmMerge(ctx, id, []string{commit}, false); err != nil {
+	if err := l.store.ConfirmMerge(ctx, id, []string{commit}, committed, false); err != nil {
 		return false, "", err
 	}
 	if !onMain {
@@ -441,12 +445,12 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 	if i < 0 {
 		return errors.Join(cause, fmt.Errorf("merge %d is not in the landing's journal", id))
 	}
-	commits, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, merges[i])
+	commits, landedAt, unmerged, err := layerMerges(ctx, l.reads, l.s.Repo, merges[i])
 	if err != nil {
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], commits, unmerged, reason); err != nil {
+		if err := failUnmerged(ctx, l.store, l.writes, l.s.Repo, merges[i], commits, landedAt, unmerged, reason); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -526,7 +530,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.merged[a.Request] = true
 			}
 		}
-		commits, unmerged, err := layerMerges(ctx, reads, repo, a)
+		commits, landedAt, unmerged, err := layerMerges(ctx, reads, repo, a)
 		if err != nil {
 			return settlement{}, err
 		}
@@ -538,12 +542,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			for i, layer := range a.Layers {
 				numbers[i] = layer.Number
 			}
-			own, reason, err := chainedOn(ctx, reads, repo, a.Main, numbers, commits)
+			own, reason, _, err := chainedOn(ctx, reads, repo, a.Main, numbers, commits)
 			if err != nil {
 				return settlement{}, err
 			}
 			if own {
-				if err := store.ConfirmMerge(ctx, a.ID, commits, !found.merged[a.Request]); err != nil {
+				if err := store.ConfirmMerge(ctx, a.ID, commits, landedAt, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
 				continue
@@ -551,7 +555,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "merged outside the landing: "+reason); err != nil {
 				return settlement{}, err
 			}
-			if err := store.PostedFailure(ctx, a.ID, commits); err != nil {
+			if err := store.PostedFailure(ctx, a.ID, commits, landedAt); err != nil {
 				return settlement{}, err
 			}
 			continue
@@ -563,7 +567,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			found.failed, reason = failed, failed
 		}
-		if err := failUnmerged(ctx, store, writes, repo, a, commits, unmerged, reason); err != nil {
+		if err := failUnmerged(ctx, store, writes, repo, a, commits, landedAt, unmerged, reason); err != nil {
 			return settlement{}, err
 		}
 	}
@@ -571,35 +575,36 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 }
 
 // layerMerges reads the pull request of each layer of journal row a: commits holds each layer's
-// squash commit where it merged at its tested head, and unmerged each layer that did not.
-func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]string, []MergeLayer, error) {
-	commits := make([]string, len(a.Layers))
+// squash commit where it merged at its tested head, landed when it merged (GitHub's merged_at),
+// and unmerged each layer that did not.
+func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]string, []time.Time, []MergeLayer, error) {
+	commits, landed := make([]string, len(a.Layers)), make([]time.Time, len(a.Layers))
 	var unmerged []MergeLayer
 	for i, layer := range a.Layers {
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if pull.Merged && pull.Head == layer.Head {
-			commits[i] = pull.MergeCommit
+			commits[i], landed[i] = pull.MergeCommit, pull.MergedAt
 			continue
 		}
 		unmerged = append(unmerged, layer)
 	}
-	return commits, unmerged, nil
+	return commits, landed, unmerged, nil
 }
 
 // failUnmerged posts merge-bot failure on each head of unmerged, the layers of journal row a that
 // did not merge, and then records the failure posted, with commits, each layer's squash commit or
-// "" where it did not merge. Any holder of a write token of the bot's App could merge a head that
-// keeps a success the bot did not merge.
-func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, commits []string, unmerged []MergeLayer, reason string) error {
+// "" where it did not merge, and landed, when each merged layer landed. Any holder of a write
+// token of the bot's App could merge a head that keeps a success the bot did not merge.
+func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, commits []string, landed []time.Time, unmerged []MergeLayer, reason string) error {
 	for _, layer := range unmerged {
 		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
 			return err
 		}
 	}
-	return store.PostedFailure(ctx, a.ID, commits)
+	return store.PostedFailure(ctx, a.ID, commits, landed)
 }
 
 // mergeBotPost is the merge-bot check run the landing posts on head for journal row id: success

@@ -47,12 +47,14 @@ type mergeBotJournalEntryV2 struct {
 }
 
 // mergeBotJournalLayerV2 is one layer of a journalled unit: the pull request at the head its
-// staging tested, and the squash commit its merge made on the base branch, "" while it has not
-// merged.
+// staging tested, the squash commit its merge made on the base branch, "" while it has not merged,
+// and landed_at, when it merged (GitHub's merged_at, or the committer date of the squash commit the
+// bot's own merge call made), null where it did not merge or a release before it confirmed it.
 type mergeBotJournalLayerV2 struct {
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Commit string `json:"commit"`
+	Number   int        `json:"number"`
+	Head     string     `json:"head"`
+	Commit   string     `json:"commit"`
+	LandedAt *time.Time `json:"landed_at"`
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +83,7 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		layers := make([]mergeBotJournalLayerV2, len(a.Layers))
 		for j, l := range a.Layers {
-			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit}
+			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),

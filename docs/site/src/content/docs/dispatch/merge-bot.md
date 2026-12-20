@@ -614,9 +614,9 @@ derive infrastructure retry deadlines; the current staging API does not return t
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the
 default branch's commit read before the post (`main_before`), its layers bottom first with each
-tested head and squash commit, its refusal's kind and words, the stack merge request, and when the
-row was written, its success posted, its merge confirmed, its refusal recorded and its failure
-posted. Migrations document their own tables and columns in SQL headers.
+tested head, squash commit and the time it landed, its refusal's kind and words, the stack merge
+request, and when the row was written, its success posted, its merge confirmed, its refusal
+recorded and its failure posted. Migrations document their own tables and columns in SQL headers.
 The loop reads the staging it just advanced by repository and staging id, not by sorting
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
@@ -640,10 +640,12 @@ from the operation descriptions and response schemas:
   when that day has none. Bound members contain only public pull-request identities, not private
   issue rank fields.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
-  refused or whose failure was posted on that day, oldest written first. An entry names its `id`
-  (the row's id, the same on each day that lists it), its `staging` (empty for a `drained` row),
-  its `action`, `main_before` (the commit the bot read before its post), `layers` (each layer
-  bottom first: `number`, tested `head`, and `commit`, its squash commit, empty until it merged),
+  refused or whose failure was posted on that day, or a layer of which landed that day, oldest
+  written first. An entry names its `id` (the row's id, the same on each day that lists it), its
+  `staging` (empty for a `drained` row), its `action`, `main_before` (the commit the bot read
+  before its post), `layers` (each layer bottom first: `number`, tested `head`, `commit`, its
+  squash commit, empty until it merged, and `landed_at`, when it merged: GitHub's `merged_at`, or
+  the committer date of the squash commit the bot's own merge call made),
   `refused_kind` (empty for none: `github_refused` where GitHub refused the bot's merge call,
   `stack_merge_failed` where GitHub failed a stack's merge, `merged_outside_landing` where every
   layer merged, but not as the bot's merge lands it), `refused_reason` (the refusal's words),

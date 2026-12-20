@@ -71,10 +71,10 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
 }
 
-// ConfirmMerge confirms row id's merge with commits, each layer's squash commit, once: a row
-// already confirmed keeps its commits. found says the bot found the unit merged rather than read
-// its own call's answer.
-func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, found bool) error {
+// ConfirmMerge confirms row id's merge with commits, each layer's squash commit, and landed, when
+// each layer landed, once: a row already confirmed keeps its commits and times. found says the bot
+// found the unit merged rather than read its own call's answer.
+func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, landed []time.Time, found bool) error {
 	if len(commits) == 0 || slices.Contains(commits, "") {
 		return errors.New("a confirmed merge needs each layer's commit")
 	}
@@ -82,7 +82,7 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, commits []string, fo
 	if found {
 		action = mergebot.MergeFoundDone
 	}
-	return s.updateMerge(ctx, id, commits, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
+	return s.updateMerge(ctx, id, commits, landed, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
 		if !a.ConfirmedAt.IsZero() {
 			if slices.Equal(commitsOf(a.Layers), commits) {
 				return nil
@@ -111,10 +111,10 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 }
 
 // PostedFailure records that merge-bot failure went out on each head of row id that did not
-// merge, with commits, each layer's squash commit or "" where it did not merge, and when it first
-// recorded so.
-func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string) error {
-	return s.updateMerge(ctx, id, commits, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
+// merge, with commits, each layer's squash commit or "" where it did not merge, and landed, when
+// each merged layer landed, and when it first recorded so.
+func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string, landed []time.Time) error {
+	return s.updateMerge(ctx, id, commits, landed, func(tx pgx.Tx, a mergebot.MergeAction, layers string) error {
 		if !a.ConfirmedAt.IsZero() {
 			return fmt.Errorf("merge %d is confirmed", id)
 		}
@@ -123,9 +123,12 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string) e
 	})
 }
 
-// updateMerge runs update on unit row id, locked, with its layers carrying commits, one for each
-// layer, as JSON.
-func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
+// updateMerge runs update on unit row id, locked, with its layers carrying commits and landed, one
+// of each for each layer, as JSON: a layer with no commit lands at no time.
+func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, landed []time.Time, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
+	if len(landed) != len(commits) {
+		return fmt.Errorf("merge %d: %d landing times for %d commits", id, len(landed), len(commits))
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -144,7 +147,10 @@ func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, upd
 	}
 	layers := slices.Clone(a.Layers)
 	for i := range layers {
-		layers[i].Commit = commits[i]
+		layers[i].Commit, layers[i].LandedAt = commits[i], time.Time{}
+		if commits[i] != "" {
+			layers[i].LandedAt = landed[i].UTC()
+		}
 	}
 	encoded, err := json.Marshal(layers)
 	if err != nil {
@@ -250,13 +256,14 @@ func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.Merge
 	})
 }
 
-// DayMergeJournal is every row of repo's journal written, posted, confirmed, refused or whose
-// failure was posted on the UTC day of day, oldest write first.
+// DayMergeJournal is every row of repo's journal written, posted, confirmed, refused, whose
+// failure was posted, or a layer of which landed on the UTC day of day, oldest write first.
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
 	start, end := dayBounds(day)
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
 		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
-		or (refused_at >= $2 and refused_at < $3) or (failure_posted_at >= $2 and failure_posted_at < $3))
+		or (refused_at >= $2 and refused_at < $3) or (failure_posted_at >= $2 and failure_posted_at < $3)
+		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3))
 		order by intended_at,id`, repo, start, end))
 }
 
