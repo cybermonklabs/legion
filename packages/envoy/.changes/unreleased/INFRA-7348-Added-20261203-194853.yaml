@@ -13,16 +13,19 @@ body: |-
   (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>` and
   exits 1 unless the last three are 0). `GET /v1/roles/<role>` reads the claim from the role bucket
   stream's leader and names `holder_epoch` on its 200 and on its lapsed-holder 404; `POST
-  /v1/roles/set` names it on its 200 and on each 409 that names the holder; `POST
+  /v1/roles/set` and `POST /v1/roles/set-if-holder` name it on their 200 and on each 409 that names
+  the holder, `holder_condition_failed` included; `POST
   /v1/messages/publish` names the stored forward's on a role publish's 200 that answers with that
-  forward and names the holder, and none on one that names no holder; each role message the
+  forward and names the holder it went to, and none on one that names no holder or another holder
+  (a sender's repeat after it took the role); each role message the
   listener stores for a holder on its own agent subject carries it in the envelope; a copy on a
   role's kept lane, and a role frame that Dispatch's outbox stores itself, carries none. `POST
   /v1/interests/subscribe` and `/unsubscribe` take an optional `holder_epochs` map and answer
   `role_refusals` with the reason `superseded` for a renewal, release, hand-back mark or
   deregistration that states an older epoch than the claim's, writing nothing for that role; a
   request that states none gets the checks it got before, an entry of 0 or null states none, and at
-  an edge listener an entry for a role of no project of the token is dropped. A grant whose wait for
+  an edge listener an entry for a role of no project of the token is dropped, and an entry over a
+  claim whose holder the edge hides from the caller is weighed as no entry. A grant whose wait for
   the clock outlasts its budget is answered 503 with `Retry-After: 1`, and the listener logs it at
   WARN. The role read's 200 and lapsed-holder 404 also carry the claim's `claimed_at`, the moment in
   milliseconds of the grant that wrote it, which no renewal changes, and leave it out for an

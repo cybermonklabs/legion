@@ -67,6 +67,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
+  Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
@@ -105,6 +107,8 @@ The three share one module, which pins their dependency versions, and one image;
   `cmd/role-notice-probe` stores the dead letters `internal/rolenotice` builds from controlled facts, for the role proof's notice-meaning capture alone (`scripts/e2e/envoy-role-proof.sh capture --kind notice-meaning`): no image, release or installation carries it.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 
 ## Where to start
 

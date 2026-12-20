@@ -458,17 +458,21 @@ type NoLiveSessionRefusal struct {
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
 // message's holder and the state its own record puts it in, as GET /v1/roles/<role> names them
 // and under the same two field names, so a client reads one shape from every role answer: on a
-// 200, the live holder the message was stored for; on a 202 kept for a claim whose holder is not
-// live, that holder and its state, unresponsive or gone, with LastSeen beside them as the 404
-// holder_lapsed names it. Kept, KeptReason and KeptUntil name a role send the listener could not
-// deliver and kept on the role's kept lane instead (the listener's roleSend.kept), and are absent
-// from every other answer, a delivered role send's included. A sender tells the answers apart
-// by status: 200, a live holder took the message or a daemon took its hand-off; 202, the message
-// waits on the role's kept lane until KeptUntil for the next session that holds it live; 404,
-// nothing was kept; 409, a connected-only publish found no live holder and was neither handed
-// off nor kept. Each field is left out when it is empty, so
-// a role send carries no recipient count and a publish to a topic the stream captures carries the
-// envelope and its counts alone, and Duplicate where the stream already held the message.
+// 200, the live holder the message was stored for, with the envelope's holder_epoch that holder's
+// claim's, which a 200 leaves out where the forward it answers went to another holder (a sender's
+// repeat after it took the role, answered from the forward stored for the earlier holder); on a
+// 202 kept for a claim whose holder is not live, that holder and its state, unresponsive or gone,
+// with LastSeen beside them as the 404 holder_lapsed names it, though with no holder_epoch, which
+// that 404 carries: the 202's envelope is the kept copy, and a kept copy carries none. Kept,
+// KeptReason and KeptUntil name a role send the listener could not deliver and kept on the role's
+// kept lane instead (the listener's roleSend.kept), and are absent from every other answer, a
+// delivered role send's included. A sender tells the answers apart by status: 200, a live holder
+// took the message or a daemon took its hand-off; 202, the message waits on the role's kept lane
+// until KeptUntil for the next session that holds it live; 404, nothing was kept; 409, a
+// connected-only publish found no live holder and was neither handed off nor kept. Each field is
+// left out when it is empty, so a role send carries no recipient count and a publish to a topic the
+// stream captures carries the envelope and its counts alone, and Duplicate where the stream already
+// held the message.
 type PublishResponse struct {
 	Envelope
 	// ExpectsReply is this answer's expects_reply: the answered envelope's, written in the
@@ -737,8 +741,11 @@ type SubscribeRequest struct {
 	// renews, keyed by the role's name as POST /v1/roles/set takes it: the epoch of the claim its
 	// holder was granted (RoleHolder.HolderEpoch). A renewal of a role named here whose claim
 	// carries a later epoch writes nothing and is answered in RoleRefusals with reason
-	// superseded; a role not named here is renewed as before. A role stated as 0 or as null
-	// states no epoch, since no holder epoch is 0, and is handled as a role not named here.
+	// superseded. A role stated as 0 or as null states no epoch, since no holder epoch is 0, and
+	// is handled as a role not named here. At an edge listener a stated epoch is weighed only
+	// against a claim of this session or of a holder the edge shows the caller; over any other
+	// claim the role is handled as a role not named here, so the answer tells nothing of an epoch
+	// no answer of the edge names.
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
@@ -843,7 +850,8 @@ type UnsubscribeRequest struct {
 	// SubscribeRequest.HolderEpochs is. A role named here whose claim carries a later epoch is
 	// neither released nor marked, keeps its lane topic, and is answered in RoleRefusals. A
 	// role stated as 0 or as null states no epoch, since no holder epoch is 0, and is handled as
-	// a role not named here.
+	// a role not named here, as is, at an edge listener, a role whose claim's holder the edge does
+	// not show the caller (SubscribeRequest.HolderEpochs).
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 

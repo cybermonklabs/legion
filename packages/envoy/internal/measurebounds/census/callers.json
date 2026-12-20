@@ -1725,7 +1725,7 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
-    "Source": "INFRA-8537"
+    "Source": "INFRA-7348"
   },
   {
     "Package": "internal/store",

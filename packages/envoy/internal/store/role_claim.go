@@ -234,26 +234,25 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		epoch    uint64
 	)
 	for {
-		var (
-			holderEpoch uint64
-			nowTime     time.Time
-		)
+		var holderEpoch uint64
 		sameHolder := oldClaim.Revision != 0 &&
 			oldClaim.HolderSessionID == req.SessionID &&
 			oldClaim.HeldByProcess(req.ClientInstanceID)
 		if sameHolder && oldClaim.HolderEpoch() > 0 {
 			holderEpoch = oldClaim.HolderEpoch()
-			nowTime = r.now()
 		} else {
-			var raiseErr error
-			holderEpoch, nowTime, raiseErr = r.raiseHolderEpoch(tries, floorEpoch)
+			var (
+				raiseErr error
+				epochAt  time.Time
+			)
+			holderEpoch, epochAt, raiseErr = r.raiseHolderEpoch(tries, floorEpoch)
 			if raiseErr != nil {
 				aheadErr := fmt.Errorf("%w: role %s: %w", ErrRoleEpochAheadOfClock, req.Role, raiseErr)
 				r.logger().Warn("registry role claim gave up: the role's holder epoch stayed ahead of this listener's clock for the claim's whole budget",
 					slog.String("role", req.Role),
 					slog.String("session_id", req.SessionID),
 					slog.Uint64("floor_epoch", floorEpoch),
-					slog.Int64("clock_epoch", nowTime.UnixMicro()),
+					slog.Int64("clock_epoch", epochAt.UnixMicro()),
 					slog.String("error", aheadErr.Error()))
 				r.rollBackClaimTopic(ctx, req, roleTopic)
 				return Interest{}, RoleClaim{}, aheadErr
@@ -268,10 +267,10 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
 		// in it that this build does not know. It is stamped at the registration time its request
 		// wrote, where the caller states one (RoleClaimRequest.RegisteredAt), and otherwise at the
-		// clock reading this try took.
+		// registry's clock.
 		now := req.RegisteredAt
 		if now == 0 {
-			now = nowTime.UnixMilli()
+			now = r.now().UnixMilli()
 		}
 		claim = RoleClaim{
 			HolderSessionID:   req.SessionID,

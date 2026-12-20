@@ -85,8 +85,9 @@ type replayer struct {
 	t    *testing.T
 	conn *natsgo.Conn
 	js   natsgo.JetStreamContext
-	// clock is the registry's clock, which each step of the trace sets. Only its Now reaches the
-	// registry (store.WithClock), so nothing arms a timer on it.
+	// clock is the registry's clock and its epoch clock, which each step of the trace sets. Only
+	// its Now reaches the registry (store.WithClock, store.WithEpochClock), so nothing arms a timer
+	// on it, and the model's clock is the one reading of both.
 	clock *clocktest.Fake
 	reg   *store.Registry
 	// backup is each role's last message on the bucket stream when the model copied the store,
@@ -122,7 +123,7 @@ func replayTrace(t *testing.T, url string, states []decodedState, taken map[stri
 
 func (r *replayer) open() {
 	r.t.Helper()
-	reg, err := store.Open(r.t.Context(), r.conn, store.WithClock(r.clock.Now))
+	reg, err := store.Open(r.t.Context(), r.conn, store.WithClock(r.clock.Now), store.WithEpochClock(r.clock.Now))
 	if err != nil {
 		r.t.Fatalf("open the registry: %v", err)
 	}
@@ -276,7 +277,7 @@ func (r *replayer) renew(session, process, role string) (store.RoleRenewal, erro
 	if err != nil {
 		return store.RoleRenewal{}, err
 	}
-	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) bool { return name == storeRole(role) }, nil)
+	return r.reg.RenewRoleClaims(ctx, storeSession(session), storeProcesses[process], row, 0, func(name string) bool { return name == storeRole(role) }, nil, nil)
 }
 
 func (r *replayer) lastMessage(role string) (*natsgo.RawStreamMsg, error) {

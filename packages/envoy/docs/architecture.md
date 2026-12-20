@@ -273,8 +273,11 @@ the revision its conditional `Update` names (0 only where no message stands, so 
 over a marker), and the floor epoch `E`, which is the standing claim's `RoleClaim.epochFloor` (the
 higher of `HolderEpoch` and `holder_epoch`, so a `holder_epoch` copied from a former holder's claim
 still floors grants, renewals, adoptions and `RaiseHolderEpochs`) or a marker's
-`Envoy-Holder-Epoch`, else 0. A raise reads the clock until it passes `E`, waiting on a timer within
-the write's budget (`raiseHolderEpoch`). One whose budget ends first fails the write with
+`Envoy-Holder-Epoch`, else 0. A raise reads the listener's clock until it passes `E`, waiting on a
+timer within the write's budget (`raiseHolderEpoch`); the claim it writes is stamped from the
+store's own clock, so the store's tests can hold that one still (`store.WithClock`) while each
+change of holder still gets an epoch above the last (`store.WithEpochClock`, the wall clock unless a
+test sets it). One whose budget ends first fails the write with
 `store.ErrRoleEpochAheadOfClock`, which says the record's epoch stayed ahead of this listener's
 clock and nothing was written, and which `errors.Is` matches to `store.ErrRoleClaimContended`, so
 `POST /v1/roles/set` answers it `503` with `Retry-After: 1` and writes no claim, and the claim logs
@@ -324,10 +327,17 @@ carries the `holder_epoch` of the forward the stream stored (`sendToRole`, and `
 a repeat that reads that forward back); a repeat that may not read the stored forward is answered
 with the envelope it built itself (`requestSender.answer`), which carries none. A copy stored on a
 role's kept lane (`storeKeptRoleCopy`, `keepTakenRoleFrame`, `withdrawnFrame`) carries none, since
-the walk writes the epoch of the claim it reads when it forwards the copy, and an answer that names
-no holder (an unclaimed role's 404, the edge's 409 `roleHeldElsewhere`, and a role publish's 200
-for an edge listener's holder the scope hides or for a frame of another role, `roleSend.delivered`)
-or a claim that carries no epoch leaves `holder_epoch` out. The envelope declares the field in
+the walk writes the epoch of the claim it reads when it forwards the copy. An answer carries a
+claim's epoch only where it names that claim's holder: an answer that names no holder (an
+unclaimed role's 404, the edge's 409 `roleHeldElsewhere`, and a role publish's 200 for an edge
+listener's holder the scope hides or for a frame of another role, `roleSend.delivered`), a role
+publish's 200 that answers a forward stored for another holder than the one it names (a sender's
+repeat after it took the role, an echo, answered from the forward stored for the earlier holder),
+and a claim that carries no epoch leave `holder_epoch` out. For the same reason an edge listener
+weighs a request's `holder_epochs` only against a claim of the request's own session or of a
+holder its scope shows (`epochHolderShown`, `store.HolderShown`): over a claim whose holder it
+hides, the request is answered as if it stated no epoch for that role, so neither `superseded` nor
+its absence tells the session that claim's epoch. The envelope declares the field in
 `packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts` (`EnvelopeSchema`) as an
 optional positive integer (`HolderEpoch *int64` in `listenerwire/envelope_generated.go`, which
 `internal/contracts` aliases), left out of every message that is no role frame.

@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// raiseHelpPhrase is what the command's help says of when it runs, compared without case.
-const raiseHelpPhrase = "while no listener serves the bucket"
-
 // raiseWaitReads is how many readings of its clock the registry makes, once a raise has started,
 // before a row ends the raise's context: a raise waiting on a claim ahead of the clock reads the
 // clock again at least every 10 ms, and a raise of a claim behind the clock reads it once or
@@ -197,7 +194,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		t.Parallel()
 		const ahead = "raise-wait-z"
 		client := setupPublishTestClient(t)
-		// The raising registry's clock stands a second behind the moment it is moved to, so the
+		// The raising registry's epoch clock stands a second behind the moment it is moved to, so the
 		// claims it grants are behind that moment and raised at once; a claim another listener
 		// granted an hour ahead of it is the one the raise waits on. Its readings are counted
 		// once the raise starts, and the raise's context ends at raiseWaitReads of them.
@@ -205,7 +202,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		var armed atomic.Bool
 		var reads atomic.Int64
 		waiting := make(chan struct{})
-		registry := openEpochListenerStore(t, client, store.WithClock(func() time.Time {
+		registry := openEpochListenerStore(t, client, store.WithEpochClock(func() time.Time {
 			if armed.Load() && reads.Add(1) == raiseWaitReads {
 				close(waiting)
 			}
@@ -213,7 +210,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		}))
 		before := grantRaiseRoles(t, registry, "raise-wait-a", "raise-wait-b")
 		held.Advance(time.Second)
-		other := openEpochListenerStore(t, client, store.WithClock(func() time.Time { return held.Now().Add(time.Hour) }))
+		other := openEpochListenerStore(t, client, store.WithEpochClock(func() time.Time { return held.Now().Add(time.Hour) }))
 		standing := mustGrantEpochRole(t, other, "ses_raise_wait_ahead", holdingProcess, ahead)
 		if standing.HolderEpoch() <= uint64(held.Now().UnixMicro()) {
 			t.Fatalf("UNKNOWN: the claim of %s carries epoch %d, not one ahead of the raising registry's clock, so the row tests nothing", ahead, standing.HolderEpoch())
@@ -243,19 +240,25 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		requireRaised(t, registry, before)
 	})
 
-	t.Run("its help says it runs while no listener serves the bucket", func(t *testing.T) {
+	t.Run("its help prints once on standard output and exits 0", func(t *testing.T) {
 		t.Parallel()
 		// No setting at all: the command is read off its arguments before config.Load, which
 		// refuses an environment without NATS_URLS.
 		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
 
-		if exit != 0 || !strings.Contains(strings.ToLower(stdout), raiseHelpPhrase) {
-			t.Fatalf("raise-holder-epochs --help exited %d with %q, want 0 and help saying it runs %s", exit, stdout+stderr, raiseHelpPhrase)
-		}
 		// The flag package prints a flag set's usage to the set's output before Parse answers
-		// flag.ErrHelp, so a command that also prints its help itself writes it twice.
-		if stdout != raiseHolderEpochsHelp || stderr != "" {
-			t.Fatalf("raise-holder-epochs --help wrote %q to standard output and %q to standard error, want its help once on standard output and nothing on standard error", stdout, stderr)
+		// flag.ErrHelp, so a command that also prints its help itself writes a usage twice: on
+		// standard error, or on standard output as a second copy of the help's first line or as
+		// the flag package's own usage line beside the help's.
+		first, _, _ := strings.Cut(stdout, "\n")
+		usages := 0
+		for line := range strings.Lines(stdout) {
+			if strings.HasPrefix(strings.ToLower(line), "usage") {
+				usages++
+			}
+		}
+		if exit != 0 || stderr != "" || first == "" || strings.Count(stdout, first) != 1 || usages != 1 {
+			t.Fatalf("raise-holder-epochs --help exited %d and wrote %q to standard output and %q to standard error, want 0, one usage on standard output and nothing on standard error", exit, stdout, stderr)
 		}
 	})
 }

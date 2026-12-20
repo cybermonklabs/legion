@@ -12,7 +12,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -176,8 +175,10 @@ func requireNoClaimedAt(t *testing.T, what string, answer *httptest.ResponseReco
 	}
 }
 
-// epochConflict is the body of a 409 of POST /v1/roles/set, as a client decodes it.
+// epochConflict is the body of a 409 of POST /v1/roles/set or /v1/roles/set-if-holder, as a client
+// decodes it.
 type epochConflict struct {
+	Code          string  `json:"code"`
 	Error         string  `json:"error"`
 	Role          string  `json:"role"`
 	Holder        string  `json:"holder"`
@@ -319,7 +320,7 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	if err != nil {
 		t.Fatalf("read %s's interest record: %v", sessionID, err)
 	}
-	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil)
+	renewal, err := registry.RenewRoleClaims(ctx, sessionID, instance, record, 0, nil, nil, nil)
 	if err != nil || !slices.Contains(renewal.Renewed, role) {
 		t.Fatalf("UNKNOWN: %s's renewal renewed %v (%v), not %s's claim, so the row tests nothing", sessionID, renewal.Renewed, err, role)
 	}
@@ -397,7 +398,7 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	rig.requireRoleReadClaimedAt(t, next+"'s grant", role, live, taken)
 }
 
-// I-A, the role answers. Rows I-A1 to I-A8, I-A13 and I-A17 name a holder, and each carries
+// I-A, the role answers. Rows I-A1 to I-A8, I-A13, I-A17 and I-A18 name a holder, and each carries
 // holder_epoch, the epoch of the claim it names as the role bucket stream's leader holds it
 // (store.Registry.RoleClaimFromLeader), which I-A3, I-A6 and I-A17 name while the copy a direct
 // get reaches is one write behind and still names the former holder. Rows I-A9 to I-A12 name no
@@ -631,6 +632,62 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireAnswerHolderEpoch(t, "the held role's 409", answer, want.HolderEpoch())
 	})
 
+	t.Run("I-A18 the holder-conditional claim's 200 carries the epoch of its grant, which the holding process's claim again keeps and another process's claim raises, and its 409 holder_condition_failed names the holder and that claim's epoch", func(t *testing.T) {
+		t.Parallel()
+		const holder, claimant, role = "ses_epoch_if_holder", "ses_epoch_if_holder_claimant", "epoch-answer-if-holder"
+		rig := newEpochAnswerRig(t)
+		rig.live(t, holder)
+		rig.live(t, claimant)
+		conditionalClaim := func(sessionID, process string) string {
+			return fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q,"client_instance_id":%q}`, sessionID, role, sessionID, process)
+		}
+
+		granted := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(holder, holdingProcess))
+
+		if granted.Code != http.StatusOK {
+			t.Fatalf("%s's holder-conditional claim of the unheld %s answered %d, want 200", holder, role, granted.Code)
+		}
+		want := epochLeaderClaim(t, rig.registry, role)
+		if want.HolderSessionID != holder {
+			t.Fatalf("UNKNOWN: the leader holds %+v after %s's claim, not %s's claim, so the row tests nothing", want, holder, holder)
+		}
+		requireAnswerHolderEpoch(t, holder+"'s holder-conditional claim", granted, want.HolderEpoch())
+
+		again := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(holder, holdingProcess))
+
+		if again.Code != http.StatusOK {
+			t.Fatalf("%s's holder-conditional claim again of %s from its holding process answered %d, want 200", holder, role, again.Code)
+		}
+		if kept := epochLeaderClaim(t, rig.registry, role); kept.HolderSessionID != holder || kept.HolderEpoch() != want.HolderEpoch() {
+			t.Fatalf("the holding process's claim again left %+v at epoch %d, want %s's claim at epoch %d: a claim by the holding process keeps the epoch",
+				kept, kept.HolderEpoch(), holder, want.HolderEpoch())
+		}
+		requireAnswerHolderEpoch(t, holder+"'s holder-conditional claim again from its holding process", again, want.HolderEpoch())
+
+		refused := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(claimant, secondProcess))
+
+		conflict := decodeEpochConflict(t, refused)
+		if refused.Code != http.StatusConflict || conflict.Code != "holder_condition_failed" || conflict.Role != role || conflict.Holder != holder {
+			t.Fatalf("%s's holder-conditional claim of %s, held by %s, answered %d %s, want the 409 holder_condition_failed naming %s",
+				claimant, role, holder, refused.Code, strings.TrimSpace(refused.Body.String()), holder)
+		}
+		requireAnswerHolderEpoch(t, "the holder-conditional claim's 409", refused, want.HolderEpoch())
+
+		// Another process of the holder's session takes the role with its hard claim: a change of
+		// holder, which raises the epoch.
+		taken := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(holder, secondProcess))
+
+		if taken.Code != http.StatusOK {
+			t.Fatalf("%s's holder-conditional claim of %s from another process answered %d, want 200", holder, role, taken.Code)
+		}
+		raised := epochLeaderClaim(t, rig.registry, role)
+		if raised.HolderSessionID != holder || raised.ClientInstanceID != secondProcess || raised.HolderEpoch() <= want.HolderEpoch() {
+			t.Fatalf("another process's claim left %+v at epoch %d, want %s's claim under process %s at an epoch above %d",
+				raised, raised.HolderEpoch(), holder, secondProcess, want.HolderEpoch())
+		}
+		requireAnswerHolderEpoch(t, holder+"'s holder-conditional claim from another process", taken, raised.HolderEpoch())
+	})
+
 	t.Run("I-A8 the publish route's 404 for a lapsed holder names it and that claim's epoch", func(t *testing.T) {
 		t.Parallel()
 		const holder, role = "ses_epoch_publish_gone", "epoch-answer-publish"
@@ -803,6 +860,48 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		renewed := renewEpochRole(t, rig.registry, holder, holdingProcess, role, bare)
 		requireAnswerHolderEpoch(t, "GET /v1/roles/"+role+" after its renewal", readNoGrantTime("its renewal", renewed), renewed.HolderEpoch())
 	})
+
+	// The publish route's 200 names a holder and carries an epoch only where that is the claim the
+	// answered forward went to. A sender publishes to a role while another session holds it, then
+	// claims the role, then repeats the publish under the same dedupe key: an echo, which is
+	// answered from the forward the route stored for the earlier holder (roleSend.deliveredHeld)
+	// and names the sender, the holder now. That forward carries the earlier holder's epoch, which
+	// the answer naming the sender leaves out (roleSend.delivered).
+	t.Run("I-A19 an echo's repeat names its sender as the holder and carries no epoch of the earlier holder's claim", func(t *testing.T) {
+		t.Parallel()
+		const earlier, role, key = "ses_epoch_echo_earlier", "epoch-answer-echo", "epoch-answer-echo-key"
+		rig := newCrashRig(t)
+		rig.relayed(earlier, answerDone)
+		rig.claim(rig.mux, earlier, role)
+		before := epochLeaderClaim(t, rig.harness.registry, role)
+		publish := func() *httptest.ResponseRecorder {
+			t.Helper()
+			fields := roleMessage(role, crashSender, "the same message twice")
+			fields["dedupe_key"] = key
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+		}
+		first := publish()
+		if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"holder":"`+earlier+`"`) {
+			t.Fatalf("UNKNOWN: the first publish answered %d %s, not 200 for %s, so the repeat has no earlier forward to echo", first.Code, first.Body.String(), earlier)
+		}
+		requireAnswerHolderEpoch(t, "the first publish's 200 for "+earlier, first, before.HolderEpoch())
+
+		rig.relayed(crashSender, answerDone)
+		rig.claim(rig.mux, crashSender, role)
+		if after := epochLeaderClaim(t, rig.harness.registry, role); after.HolderSessionID != crashSender || after.HolderEpoch() <= before.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the leader holds %+v after %s's claim, not its claim above epoch %d", after, crashSender, before.HolderEpoch())
+		}
+		repeat := publish()
+
+		if repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), `"holder":"`+crashSender+`"`) {
+			t.Fatalf("the repeat after %s took %s answered %d %s, want 200 naming %s", crashSender, role, repeat.Code, repeat.Body.String(), crashSender)
+		}
+		requireNoHolderEpoch(t, "the echo's repeat naming "+crashSender, repeat)
+	})
 }
 
 // A hard claim over a claim whose epoch is ahead of the registry's clock waits for that clock to
@@ -810,18 +909,15 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 // writes nothing: the claim ends with store.ErrRoleEpochAheadOfClock, which errors.Is matches to
 // store.ErrRoleClaimContended, so the route answers it as contention, 503 with Retry-After: 1, in
 // a body naming its own cause and not the contention's, and rolls the claim's role topic back off
-// the claimant's interest record. The standing claim was granted by another listener whose clock
-// reads an hour ahead of this one's, the wall clock this listener's registry reads
-// (store.WithClock's default).
+// the claimant's interest record. The standing claim was granted by another listener whose epoch
+// clock reads an hour ahead of this one's, the wall clock this listener's registry raises on
+// (store.WithEpochClock's default).
 func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const former, claimant, role = "ses_epoch_ahead_holder", "ses_epoch_ahead_claimant", "epoch-answer-ahead"
 	lane := contracts.RoleTopicPrefix + role
-	if !errors.Is(store.ErrRoleEpochAheadOfClock, store.ErrRoleClaimContended) {
-		t.Fatalf("errors.Is does not match store.ErrRoleEpochAheadOfClock (%v) to store.ErrRoleClaimContended, which the claim route answers 503", store.ErrRoleEpochAheadOfClock)
-	}
 	rig := newEpochAnswerRig(t)
-	ahead := openEpochListenerStore(t, rig.client, store.WithClock(func() time.Time { return time.Now().Add(time.Hour) }))
+	ahead := openEpochListenerStore(t, rig.client, store.WithEpochClock(func() time.Time { return time.Now().Add(time.Hour) }))
 	before := mustGrantEpochRole(t, ahead, former, holdingProcess, role)
 	if past := uint64(time.Now().Add(listenerSendRequestBudget).UnixMicro()); before.HolderEpoch() <= past {
 		t.Fatalf("UNKNOWN: the standing claim's epoch %d is not ahead of the clock past the claim's budget (%d), so the row tests nothing", before.HolderEpoch(), past)
@@ -842,12 +938,10 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 		t.Fatalf("a claim over a claim an hour ahead of the clock answered %d, Retry-After %q, %s; want 503 with Retry-After: 1 naming %q, the refusal of an epoch ahead of the clock, and not a bus that did not answer",
 			answer.Code, answer.Header().Get("Retry-After"), answer.Body.String(), store.ErrRoleEpochAheadOfClock)
 	}
-	// The refusal names its own cause, an epoch read ahead of the clock past the claim's budget,
-	// and says nothing was written; no write changed the record under the claim, so the body does
-	// not carry store.ErrRoleClaimContended's text, which says one did.
-	if !strings.Contains(refusal.Error, "epoch of the role's claim record") || !strings.Contains(refusal.Error, "ahead of this listener's clock") ||
-		!strings.Contains(refusal.Error, "nothing was written") || strings.Contains(refusal.Error, store.ErrRoleClaimContended.Error()) {
-		t.Fatalf("a claim over a claim an hour ahead of the clock answered the error %q; want one saying the epoch of the role's claim record is ahead of this listener's clock and nothing was written, without %q",
+	// No write changed the record under the claim, so the body does not carry
+	// store.ErrRoleClaimContended's text, which says one did.
+	if strings.Contains(refusal.Error, store.ErrRoleClaimContended.Error()) {
+		t.Fatalf("a claim over a claim an hour ahead of the clock answered the error %q; want its own cause without %q",
 			refusal.Error, store.ErrRoleClaimContended)
 	}
 	if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, before) {

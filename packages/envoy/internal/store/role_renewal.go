@@ -146,8 +146,10 @@ type RoleRenewal struct {
 // after a write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
 // RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role epochs does not
 // name, or maps to 0, is renewed as the paragraphs above say and is never refused as superseded
-// (HolderEpochs.of, renewRoleClaim).
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs) (RoleRenewal, error) {
+// (HolderEpochs.of, renewRoleClaim). shown is whose claims epochs is weighed against
+// (HolderShown): a claim whose holder it does not show gets the renewal's own checks alone. Nil
+// shows every holder.
+func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs, shown HolderShown) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -157,7 +159,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role))
+		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, epochs.of(role, shown))
 		if errors.Is(err, errRoleEffectSuperseded) {
 			renewal.Superseded = append(renewal.Superseded, role)
 			continue
@@ -393,8 +395,8 @@ func roleOfTopic(topic string) (string, bool) {
 // also write a raised epoch (raiseHolderEpoch, applyRaisedEpoch): into the grant id's prefix
 // where the grant id carries one, else into BoundEpoch (holder_epoch) paired with BoundGrantID
 // (holder_epoch_grant_id), raising from claim.epochFloor(), with RenewedAt registeredAt as for
-// any renewal, or where registeredAt is zero the clock reading that raised it. A raise whose clock
-// wait outlasts ctx writes nothing and is a failure
+// any renewal, or where registeredAt is zero the registry's clock. A raise whose clock wait
+// outlasts ctx writes nothing and is a failure
 // of the renewal (ErrRoleEpochAheadOfClock). HolderSessionID, ClaimedAt, PreviousSessionID and
 // the grant id's random part are the claim's own provenance and are carried over untouched, so a
 // renewal never re-dates a claim, rewrites who took it from whom, or reads as a grant of its own
@@ -453,15 +455,13 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			renewed.RenewedAt = registeredAt
 			if adopting || claim.HolderEpoch() == 0 {
-				newEpoch, nowTime, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
+				newEpoch, _, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
 					return 0, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
 				}
 				applyRaisedEpoch(&renewed, newEpoch)
-				if registeredAt == 0 {
-					renewed.RenewedAt = nowTime.UnixMilli()
-				}
-			} else if registeredAt == 0 {
+			}
+			if registeredAt == 0 {
 				renewed.RenewedAt = r.now().UnixMilli()
 			}
 			data, err := encodeRoleClaim(renewed)

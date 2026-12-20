@@ -26,9 +26,9 @@ const (
 // changed the record; errors.Is matches it to ErrRoleClaimContended too, so
 // POST /v1/roles/set answers it as contention (503 with Retry-After: 1).
 // SetRoleWithPrevious logs it at WARN where the claim gives up, with the floor
-// epoch it waited to pass (floor_epoch) and the clock reading it stopped at
-// (clock_epoch), the last raiseHolderEpoch took; a renewal's is its caller's to
-// log.
+// epoch it waited to pass (floor_epoch) and the epoch clock's reading it stopped
+// at (clock_epoch, WithEpochClock), the last raiseHolderEpoch took; a renewal's
+// is its caller's to log.
 var ErrRoleEpochAheadOfClock error = roleEpochAheadOfClockError{}
 
 // roleEpochAheadOfClockError is ErrRoleEpochAheadOfClock's type: its Error is
@@ -120,14 +120,15 @@ func applyRaisedEpoch(claim *RoleClaim, newEpoch uint64) {
 	claim.BoundGrantID = claim.GrantID
 }
 
-// raiseHolderEpoch reads the registry clock in microseconds until it reads
-// strictly above floor, waiting on a real timer (clock.Real) for at most 10 ms
-// at a time inside ctx. It returns the raised epoch and the clock reading that
-// produced it, or, if ctx ends before the clock passes floor, ctx.Err() with the
-// last clock reading it took, the one the wait stopped at.
+// raiseHolderEpoch reads the registry's epoch clock (WithEpochClock) in
+// microseconds until it reads strictly above floor, waiting on a real timer
+// (clock.Real) for at most 10 ms at a time inside ctx. It returns the raised
+// epoch and the epoch clock's reading that produced it, or, if ctx ends before
+// that clock passes floor, ctx.Err() with the last reading it took, the one the
+// wait stopped at.
 func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, time.Time, error) {
 	for {
-		now := r.now()
+		now := r.epochNow()
 		micro := now.UnixMicro()
 		if micro > 0 && uint64(micro) > floor {
 			return uint64(micro), now, nil
