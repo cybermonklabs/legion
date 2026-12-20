@@ -2321,9 +2321,9 @@ These arrive as messages on the Dispatch issue:
   commit: its webhook carried no commit_id, so it approves no head`, and where the reviewer completes
   the round after it, the stuck notice names that approval as set aside. A person's approval of the
   head, with its `commit_id`, or the reviewer's own review then ends the round. A persisted approval
-  without a commit also reads as set aside. Where one holds a round whose reviewer has completed,
-  the entry sweep tells the round once, with the summary `the daemon's upgrade set aside a person's
-  approval stored with no commit`. A person's
+  without a commit also reads as set aside. A round that such an approval held open is told once: by
+  the first fact that settles it, or else by the entry sweep, with the summary `the daemon's upgrade
+  set aside a person's approval stored with no commit`. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends

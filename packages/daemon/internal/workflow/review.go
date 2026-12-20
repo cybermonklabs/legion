@@ -1750,7 +1750,11 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // type implementation before the reviewer's; a stuck round is told to the architect, in a notice
 // whose summary is by, the fact that wrote it. A technical handoff can defer its notice to a decisive
 // read or the deadline (finishDeferredReview). Other undecided or mismatched reviews use the prior
-// round for deduplication (stuckAs).
+// round for deduplication (stuckAs). A round that holds a decision the record set aside on this
+// read (record.ReviewDecision.SetAsideOnRead) is also judged as it stood with that decision stored
+// (storedRound): stuck the same way as before the fact but not as the stored round, it is told once,
+// for the setting aside, and the transaction that tells it, or finds it told, writes each such
+// decision back in its new form (writeBackSetAside), so no entry sweep tells it again.
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
@@ -1762,6 +1766,7 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
+	stored, converted := e.storedRound(s, row, pulls)
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
 	// review step's report, which moves the task once each step of the join has reported
 	// (reportJoined).
@@ -1815,6 +1820,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return false, err
 				}
+				row = withoutDeferredReview(row)
 			}
 			if classify.ReviewedConflictingHead(&row, stuckPR) {
 				if _, owed := record.OwedMergeForward(*stuckPR, issue, nil, at); owed {
@@ -1822,11 +1828,22 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 		}
-		if r.stuckAs(before) {
+		if r.stuckAs(before) && (!converted || r.stuckAs(stored)) {
+			if converted {
+				return false, e.writeBackSetAside(ctx, tx, row, pulls)
+			}
 			return false, nil
+		}
+		if r.stuckAs(before) {
+			by = setAsideRoundSummary
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
+		}
+		if converted {
+			if err := e.writeBackSetAside(ctx, tx, row, pulls); err != nil {
+				return false, err
+			}
 		}
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}

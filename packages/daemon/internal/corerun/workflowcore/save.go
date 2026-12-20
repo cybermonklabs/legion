@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -72,10 +73,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	settled, err := c.settledHeadlessApprovals(ctx, tx, issue.Key, was.Rows, next)
+	if err != nil {
+		return err
+	}
 	for _, pr := range next.Linked {
 		if i := slices.IndexFunc(was.Linked, func(before workflow.PullRequest) bool {
 			return before.Repo == pr.Repo && before.Number == pr.Number
-		}); i >= 0 && reflect.DeepEqual(was.Linked[i].Decision, pr.Decision) {
+		}); i >= 0 && reflect.DeepEqual(was.Linked[i].Decision, pr.Decision) && !settled(pr) {
 			continue
 		}
 		if err := c.flow.PutLinkedDecision(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision)); err != nil {
@@ -386,6 +391,41 @@ func rowIn(rows []workflow.Row, task string, place int64, role string) (workflow
 		}
 	}
 	return workflow.Row{}, false
+}
+
+// settledHeadlessApprovals says, of each linked pull request of next, whether its stored decision
+// is a person's approval with no head that the record read as set aside, where next settles a
+// review round: a reviewer's row completed, the one place the core settles a round. Save writes
+// each such decision in the form the core read, in the transaction whose round judged it, so no
+// entry sweep tells that round a second time (the workflow's tellSetAsideRound).
+func (c Core) settledHeadlessApprovals(ctx context.Context, tx pgx.Tx, issue string, was []workflow.Row, next workflow.State) (func(workflow.PullRequest) bool, error) {
+	none := func(workflow.PullRequest) bool { return false }
+	if len(next.Linked) == 0 || !reviewerCompleted(was, next.Rows) {
+		return none, nil
+	}
+	held, err := c.store.StoredHeadlessApprovalPullRequests(ctx, tx, issue)
+	if err != nil || len(held) == 0 {
+		return none, err
+	}
+	return func(pr workflow.PullRequest) bool {
+		return slices.ContainsFunc(held, func(stored record.PullRequest) bool {
+			return strings.EqualFold(stored.Repo, pr.Repo) && int64(stored.Number) == pr.Number
+		})
+	}, nil
+}
+
+// reviewerCompleted says whether next holds a reviewer's row whose completion was holds no such
+// row of, or another one.
+func reviewerCompleted(was, next []workflow.Row) bool {
+	for _, row := range next {
+		if row.Role != workflow.Reviewer || row.Completed == 0 {
+			continue
+		}
+		if before, ok := rowIn(was, row.Task, row.Place, row.Role); !ok || before.Completed != row.Completed {
+			return true
+		}
+	}
+	return false
 }
 
 func taskIn(tasks []workflow.Task, id string) (workflow.Task, bool) {

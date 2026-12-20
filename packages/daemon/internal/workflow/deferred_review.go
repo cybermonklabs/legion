@@ -78,19 +78,28 @@ func deferredReviewOf(row record.PhaseRow, pr *record.PullRequest) *record.Defer
 }
 
 func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.PhaseRow) error {
+	return e.store.PutPhase(ctx, tx, withoutDeferredReview(row))
+}
+
+// withoutDeferredReview is row with its wait for a merge-state answer gone, and with no decision
+// where nothing else is left of it.
+func withoutDeferredReview(row record.PhaseRow) record.PhaseRow {
 	decision := *row.Decision
 	decision.DeferredStuck = nil
 	row.Decision = &decision
 	if decision.Refused == "" && decision.State == "" {
 		row.Decision = nil
 	}
-	return e.store.PutPhase(ctx, tx, row)
+	return row
 }
 
 // finishDeferredReview consumes the wait in the transaction that sends its notice. An open
 // merge request takes the notice's place. A lingering tree leaves the notice pending. s is the
 // scope of the task whose round the wait is of, the one pr's facts are read on (pullRequestScope),
-// and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
+// and the phase its reviewer's step stands at is that task's standing (TaskScope.at). The notice
+// is the round's, so the same transaction writes back each decision of the round the record set
+// aside on this read (writeBackSetAside), and no later sweep tells the round for it
+// (tellSetAsideRound).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
 	issue, at := s.issue, s.at()
 	if !record.InWorkflow(issue) {
@@ -105,8 +114,12 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
+	row = withoutDeferredReview(row)
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
+		return err
+	}
+	if err := e.writeBackSetAside(ctx, tx, row, pulls); err != nil {
 		return err
 	}
 	return e.tellStuckReview(ctx, tx, s, e.reviewRound(s.roundAt(), row, pulls), by)
@@ -154,7 +167,8 @@ func HasDeferredReviewDue(ctx context.Context, tx pgx.Tx, records record.Store, 
 // is of: the row's own task (record.PhaseRow.StepTask, scopeOrNoPlan), or, for a row that names no
 // task, the task where the issue stands (standingScopeOn). found is false where the issue is gone
 // or out of the workflow, or its plan holds no such task. Once heldOn has read (read), pr is the
-// pull request the wait still holds on.
+// pull request the wait still holds on. A row that holds no wait has its open round's pull requests
+// in pulls once readSetAsideRound has read them (open).
 type dueWait struct {
 	row   *record.PhaseRow
 	issue *record.Issue
@@ -162,6 +176,8 @@ type dueWait struct {
 	found bool
 	pr    *record.PullRequest
 	read  bool
+	open  bool
+	pulls roundPulls
 }
 
 // dueWaits is the waits of project due at at, by issue, each with its task's scope, the plan of
@@ -266,7 +282,8 @@ func (w *dueWait) heldOn(ctx context.Context, tx pgx.Tx, records record.Store) (
 // before it changes any: then it clears each dead wait and expires each that still holds, on the
 // scope of the task whose round it is of, so the notice names that task's own reviewer. A due row
 // that holds no wait is one the record read with a person's approval stored with no head
-// (DeferredReviewRows), which tellSetAsideRound settles.
+// (DeferredReviewRows), which tellSetAsideRound settles; its round is read before any wait is
+// changed too (readSetAsideRound).
 func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	waits, err := dueWaits(ctx, tx, e.store, e.cfg.Project, e.now())
 	if err != nil {
@@ -278,6 +295,9 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 		if err == nil && acts {
 			_, err = waits[i].heldOn(ctx, tx, e.store)
 		}
+		if err == nil && acts && holdsNoWait(*waits[i].row) {
+			err = e.readSetAsideRound(ctx, tx, &waits[i])
+		}
 		if err != nil {
 			return err
 		}
@@ -287,7 +307,7 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	}
 	for i := range acted {
 		wait := &acted[i]
-		if wait.row.Decision == nil || wait.row.Decision.DeferredStuck == nil {
+		if holdsNoWait(*wait.row) {
 			if err := e.tellSetAsideRound(ctx, tx, wait); err != nil {
 				return err
 			}
@@ -306,50 +326,144 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// setAsideRoundSummary is the summary of the notice tellSetAsideRound sends.
+// holdsNoWait says whether row, a due reviewer's row, holds no wait for a merge-state answer.
+func holdsNoWait(row record.PhaseRow) bool {
+	return row.Decision == nil || row.Decision.DeferredStuck == nil
+}
+
+// setAsideRoundSummary is the summary of a notice told for a round only because a decision the
+// record set aside on its read made it stuck in a new way (settleRound, tellSetAsideRound).
 const setAsideRoundSummary = "the daemon's upgrade set aside a person's approval stored with no commit"
 
-// tellSetAsideRound settles w, a completed reviewer's row that holds no wait, which the entry
-// sweep reads because it, or a pull request of its issue, holds a person's approval stored with no
-// head (record.HeadlessApprovalRefused). It writes the row and each such pull request as the record
-// reads them, so the sweep reads none of them again, and tells the architect of w's round once
-// where that round is open and stuck: the record's read, not a fact, made it stuck, so no fact's
-// settlement tells it (settleReview).
-func (e *Engine) tellSetAsideRound(ctx context.Context, tx pgx.Tx, w *dueWait) error {
-	if w.row.Decision != nil {
-		if err := e.clearDeferredReview(ctx, tx, *w.row); err != nil {
-			return err
-		}
-	}
-	held, err := e.store.StoredHeadlessApprovalPullRequests(ctx, tx, w.row.Issue)
-	if err != nil {
-		return err
-	}
-	for _, pr := range held {
-		whole, err := e.pullRequest(ctx, tx, pr.Repo, pr.Number)
-		if err != nil {
-			return err
-		}
-		if whole == nil {
-			continue
-		}
-		if err := e.putPullRequest(ctx, tx, *whole); err != nil {
-			return err
-		}
-	}
-	if !w.found || !w.scope.reviewOpen() {
+// readSetAsideRound reads the pull requests of w's round where its review is open (open, pulls),
+// before the sweep writes anything: another wait's settlement may write back a decision of this
+// round, and w's round must still be judged as it stood with that decision stored.
+func (e *Engine) readSetAsideRound(ctx context.Context, tx pgx.Tx, w *dueWait) error {
+	if w.open = w.found && w.scope.reviewOpen(); !w.open {
 		return nil
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, w.scope)
 	if err != nil {
 		return err
 	}
-	pulls, err := e.roundPullsOn(ctx, tx, w.scope, own)
+	w.pulls, err = e.roundPullsOn(ctx, tx, w.scope, own)
+	return err
+}
+
+// tellSetAsideRound settles w, a completed reviewer's row that holds no wait, which the entry
+// sweep reads because it, or a pull request of its issue, holds a person's approval stored with no
+// head (record.HeadlessApprovalRefused). Where w's round is open it settles the round against the
+// round as it stood with those approvals stored (settleRound, storedRound): the record's read, not
+// a fact, moved the round, so the sweep tells it once, only where it is stuck in a new way, and
+// through settleRound's rules. It writes the row and each such pull request of the issue as the
+// record reads them (retireStoredHeadlessApprovals), so the sweep reads none of them again.
+func (e *Engine) tellSetAsideRound(ctx context.Context, tx pgx.Tx, w *dueWait) error {
+	if w.row.Decision != nil {
+		if err := e.clearDeferredReview(ctx, tx, *w.row); err != nil {
+			return err
+		}
+	}
+	if w.open {
+		stored := *w.row
+		stored.Decision = asStoredDecision(stored.Decision)
+		before := e.reviewRound(w.scope.roundAt(), stored, w.pulls.asStored())
+		if _, err := e.settleRound(ctx, tx, w.scope, *w.row, w.pulls, before, setAsideRoundSummary); err != nil {
+			return err
+		}
+	}
+	return e.retireStoredHeadlessApprovals(ctx, tx, w.row.Issue)
+}
+
+// retireStoredHeadlessApprovals writes each pull request of issue that holds a person's approval
+// stored with no head as the record reads it, the refusal record.HeadlessApprovalRefused, so no
+// later entry sweep reads its issue's rows for it (record.Store.DeferredReviewRows).
+func (e *Engine) retireStoredHeadlessApprovals(ctx context.Context, tx pgx.Tx, issue string) error {
+	held, err := e.store.StoredHeadlessApprovalPullRequests(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if r := e.reviewRound(w.scope.roundAt(), *w.row, pulls); r.outcome == roundStuck {
-		return e.tellStuckReview(ctx, tx, w.scope, r, setAsideRoundSummary)
+	for _, pr := range held {
+		if err := e.rewritePullRequest(ctx, tx, pr.Repo, pr.Number); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// rewritePullRequest writes the pull request number of repo as the record reads it.
+func (e *Engine) rewritePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	whole, err := e.pullRequest(ctx, tx, repo, number)
+	if err != nil || whole == nil {
+		return err
+	}
+	return e.putPullRequest(ctx, tx, *whole)
+}
+
+// storedRound is the round of row and pulls with each decision the record set aside on this read
+// as it is stored (asStoredDecision), and whether any decision of them was.
+func (e *Engine) storedRound(s TaskScope, row record.PhaseRow, pulls roundPulls) (round, bool) {
+	setAside := row.Decision != nil && row.Decision.SetAsideOnRead
+	pulls.each(func(pr record.PullRequest) {
+		setAside = setAside || pr.ReviewDecision != nil && pr.ReviewDecision.SetAsideOnRead
+	})
+	if !setAside {
+		return round{}, false
+	}
+	row.Decision = asStoredDecision(row.Decision)
+	return e.reviewRound(s.roundAt(), row, pulls.asStored()), true
+}
+
+// writeBackSetAside writes row and each pull request of pulls whose decision the record set aside
+// on this read in that decision's new form, so the entry sweep reads none of them for it
+// (record.Store.DeferredReviewRows).
+func (e *Engine) writeBackSetAside(ctx context.Context, tx pgx.Tx, row record.PhaseRow, pulls roundPulls) error {
+	if row.Decision != nil && row.Decision.SetAsideOnRead {
+		if err := e.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+	}
+	var err error
+	pulls.each(func(pr record.PullRequest) {
+		if err == nil && pr.ReviewDecision != nil && pr.ReviewDecision.SetAsideOnRead {
+			err = e.rewritePullRequest(ctx, tx, pr.Repo, pr.Number)
+		}
+	})
+	return err
+}
+
+// asStoredDecision is d as it is stored where the record read it as set aside
+// (record.ReviewDecision.SetAsideOnRead): a person's approval with no head. Every other decision
+// is d itself.
+func asStoredDecision(d *record.ReviewDecision) *record.ReviewDecision {
+	if d == nil || !d.SetAsideOnRead {
+		return d
+	}
+	stored := *d
+	stored.State, stored.Person, stored.Refused, stored.SetAsideOnRead = "approved", true, "", false
+	return &stored
+}
+
+// each calls f with the round's own pull request, where it has one, and each other.
+func (p roundPulls) each(f func(record.PullRequest)) {
+	if p.own != nil {
+		f(*p.own)
+	}
+	for _, pr := range p.others {
+		f(pr)
+	}
+}
+
+// asStored is p with each decision as it is stored (asStoredDecision), copied, so p is unchanged.
+func (p roundPulls) asStored() roundPulls {
+	stored := roundPulls{others: make([]record.PullRequest, len(p.others))}
+	if p.own != nil {
+		own := *p.own
+		own.ReviewDecision = asStoredDecision(own.ReviewDecision)
+		stored.own = &own
+	}
+	for i, pr := range p.others {
+		pr.ReviewDecision = asStoredDecision(pr.ReviewDecision)
+		stored.others[i] = pr
+	}
+	return stored
 }

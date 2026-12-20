@@ -45,6 +45,9 @@ import (
 // an older daemon wrote simply has none.
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
 // after a technical handoff, or for the entry sweep to reach its deadline.
+// SetAsideOnRead is never stored: it marks a decision readStoredDecision set aside on this read, so
+// the entry sweep can judge the round as it stood with the approval stored (workflow's
+// tellSetAsideRound).
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`
@@ -55,6 +58,7 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	SetAsideOnRead bool                 `json:"-"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
@@ -73,7 +77,7 @@ const HeadlessApprovalRefused = "a person's approval names no commit: its webhoo
 // Stored decisions obey the same head requirement as incoming reviews so every reader agrees.
 func readStoredDecision(d *ReviewDecision) {
 	if d != nil && d.State == "approved" && d.Head == "" && d.Person {
-		d.State, d.Body, d.Person, d.Refused = "", "", false, HeadlessApprovalRefused
+		d.State, d.Body, d.Person, d.Refused, d.SetAsideOnRead = "", "", false, HeadlessApprovalRefused, true
 	}
 }
 
