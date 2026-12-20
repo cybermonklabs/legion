@@ -55,11 +55,23 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
     exact KeepsMain.put hK rfl (TaskMain.congr (hK.task ti) hsh
       (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
 
-/-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
-attestation at a step of its line. -/
+/-- Re-entry clears the wait before entering the review and restores only a row afterwards. -/
+theorem KeepsMain.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
+    (hti : ti < x.s.tasks.length) : KeepsMain a (reenterReview x ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  · have hT : TaskMain a.s ti { x.s.tasks.getD ti default with wait := "" } :=
+      TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by change "" ≠ WaitAttestation; decide)
+    refine KeepsMain.mk (KeepsMain.enter (KeepsMain.put h rfl hT) ?_) rfl
+    exact KeepsMain.enter_at h hti rfl hT
+  · exact h
+
+/-- One pass leaves the stepping, rejoins a task, re-enters a review, or moves on a task waiting at a line step. -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+        (stepAt t t.«at»).1.phase = Reviewing ∧ y = reenterReview st (taskIndex st.s.tasks t.id).1 ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -68,10 +80,11 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inl ⟨?_, rfl⟩))⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩))⟩ <;> simp_all)
 
-/-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
-which no task does at a merge, so it stands at a step of its line that is no merge. -/
+/-- One pass of the settle rejoins tasks, re-enters reviews, and moves on tasks that wait for their attestation.
+No task waits for its attestation at a merge, so a move-on starts at a non-merge step. -/
 theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settlePass x) := by
   rw [MergedNeverBack.settlePass_eq]
   split
@@ -113,10 +126,20 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | rfl | ⟨hph, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
+      have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
+        have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1
+        have h2 := (hF.task (taskIndex S.s.tasks t.id).1).1
+        rw [hSt, hidxS, ← hidx] at h2
+        exact (shape_eq (h1.trans h2.symm)).2.2
+      have hph' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
+          (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at»).1.phase = Reviewing := by
+        rw [hat', Rows.stepAt_congr hline]; exact hph
+      exact ⟨KeepsMain.reenterReview hy hti, hother _ (SettleFrame.reenter_frame y _ hti hy.nodup hph').1⟩
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this

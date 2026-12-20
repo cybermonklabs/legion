@@ -11,11 +11,13 @@ between would move anything. This module proves that guarantee of the copy:
 
 - `settle_pass_quiet`: the loop's stop test is sound. A pass that emits no effect and makes no task done changes
   nothing at all, so the loop stops only at a fixpoint.
-- `settle_bound`: one pass more than the tasks reaches a fixpoint. A pass that moves no task on leaves a state the
-  next pass keeps (`SettleStill.pass_after_still`): its finishes and rejoins enable nothing in the next pass, and its
-  tells and ancestry reads are all already emitted. A pass that moves a task on lowers the count of tasks that run and
-  wait for their attestation (`moves_lower_waits`), which no pass raises (`SettleWaits.waits_pass`). So at most as many
-  passes as there are tasks move a task on, and the pass after the last of them is the last that changes anything.
+- `settle_bound`: one pass more than the tasks reaches a fixpoint. A pass that moves no task on and enters no review
+  again leaves a state the next pass keeps (`SettleStill.pass_after_still`): its finishes and rejoins enable nothing in
+  the next pass, and its tells and ancestry reads are all already emitted. A pass that moves a task on, or enters a
+  review again (R13's stale-pass rerun, LEGION 2026-12-18 08:34Z), lowers the count of tasks that run and wait for their
+  attestation (`moves_lower_waits`, `reenters_lower_waits`), which no pass raises (`SettleWaits.waits_pass`). So at
+  most as many passes as there are tasks move a task on or enter a review again, and the pass after the last of them is
+  the last that changes anything.
 - `settle_fixpoint`, `settle_again`: one more pass, or one more whole settle, with nothing between, changes nothing.
 - `settle_repeats`: the settle is the pass repeated to its first fixpoint, at most one pass more than the tasks.
 -/
@@ -241,7 +243,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k := by
     intro k hk hmv
     by_cases hc : ¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k
-    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2 hmv).1 hc
+    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2.1 hmv).1 hc
       rw [hxe] at hl'
       have : l = [] := by
         have := congrArg List.length hl'
@@ -251,6 +253,24 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       exact absurd hf (List.not_mem_nil)
     · simp only [not_or, Decidable.not_not] at hc
       exact ⟨hc.1, hc.2⟩
+  have hlenF : (finishAttested x).s.tasks.length = x.s.tasks.length :=
+    length_of_ids (whole_finishAttested x).1.2.2.1
+  -- A review entered again emits its start, and the pass emitted nothing: no task re-enters its review.
+  have hnoreenter : ∀ k, k < n → ¬ ReentersReview x.s (x.s.tasks.getD k default) := by
+    intro k hk hR
+    have hkx : k < x.s.tasks.length := by rw [← hlenF, hn]; exact hk
+    have hne := (reenters_after_pass x hN ha hl k hkx hR).2.1
+    obtain ⟨m', hm', hall⟩ := (settled_pass x hN).2.2.2
+    have hm'0 : m' = [] := by
+      rw [hxe] at hm'
+      have := congrArg List.length hm'
+      rw [List.length_append] at this
+      exact List.eq_nil_of_length_eq_zero (by omega)
+    rcases hall k with h | ⟨hp, -⟩ | ⟨-, ⟨h, -⟩ | ⟨f, hf, -⟩⟩
+    · rw [h] at hne; exact hne hR.1.2.1
+    · rw [hR.1.1] at hp; exact absurd hp (by decide)
+    · exact hne h
+    · rw [hm'0] at hf; exact absurd hf List.not_mem_nil
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
         settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) := by
@@ -266,7 +286,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         dsimp only at hms
         obtain ⟨hgr, hgo⟩ := hnomove k hk hmv
         exact Or.inr ⟨hmv, (hms.2 hgr hgo).2.2.2⟩
-      · exact Or.inl (hs.2.2 hr hmv)
+      · exact Or.inl (hs.2.2.2 hr hmv (hnoreenter k hk))
   have hcount_step : ∀ k, k < n → doneCount (settleAt x k).s.tasks ≤ doneCount (settleAt x (k + 1)).s.tasks := by
     intro k hk
     rcases hstep k hk with h | ⟨-, h⟩
@@ -409,7 +429,7 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     have hlf : k < (finishAttested x).s.tasks.length := by
       rw [length_of_ids (whole_finishAttested x).1.2.2.1]; exact hk
     have hgood := hL.2.2.2.1 k hlf
-    obtain ⟨-, hmo⟩ := ((hgood.2 hmv).1 hg)
+    obtain ⟨-, hmo⟩ := ((hgood.2.1 hmv).1 hg)
     obtain ⟨s', effs, -, -, hB, hMF, -, hd⟩ := hmo
     have hBl : k < (passedFrom (settleAt x k) k).s.tasks.length := by
       refine Decidable.byContradiction fun hc => ?_
@@ -439,6 +459,29 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         by_cases hr : ((settlePass x).s.tasks.getD k default).state = TaskRunning
         · exact Or.inr (by simpa using hwt hr)
         · exact Or.inl (by simpa using hr)
+
+/-- **A pass that enters a review again lowers the count of tasks that run and wait for their attestation** (R13's
+stale-pass rerun, LEGION 2026-12-18 08:34Z): no pass raises it, and the task whose review the pass enters again no
+longer waits for its attestation (`reenters_after_pass`). -/
+theorem reenters_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) :
+    (∃ k, k < x.s.tasks.length ∧ ReentersReview x.s (x.s.tasks.getD k default)) →
+      waitCount (settlePass x).s.tasks < waitCount x.s.tasks := by
+  rintro ⟨k, hk, hR⟩
+  have hW := waits_pass x hN
+  have hids := (settled_pass x hN).2.2.1
+  have hlen : x.s.tasks.length = (settlePass x).s.tasks.length := (length_of_ids hids).symm
+  have hw : ∀ j, waiting ((settlePass x).s.tasks.getD j default) = true →
+      (settlePass x).s.tasks.getD j default = x.s.tasks.getD j default := fun j h => by
+    simp only [waiting, Bool.and_eq_true, beq_iff_eq] at h
+    exact hW j h.1 h.2
+  obtain ⟨-, h2⟩ := waitCount_lt _ _ hlen hw
+  refine h2 ⟨k, ?_, ?_⟩
+  · simp only [waiting, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨hR.1.1, hR.1.2.1⟩
+  · have hne := (reenters_after_pass x hN ha hl k hk hR).2.1
+    have hb : (((settlePass x).s.tasks.getD k default).wait == WaitAttestation) = false := by simpa using hne
+    simp only [waiting, hb, Bool.and_false]
 
 /-! ## The bound and the guarantee -/
 
@@ -486,8 +529,8 @@ theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePass (passes k st) = p
     · rw [h']
 
 /-- **The bound.** One pass more than the tasks reaches a fixpoint of the pass: at most as many passes as there are
-tasks move a task on (each lowers the count of tasks waiting for their attestation, which no pass raises), and the pass
-after the last of them leaves a state the next pass keeps. -/
+tasks move a task on or enter a review again (each lowers the count of tasks waiting for their attestation, which no
+pass raises), and the pass after the last of them leaves a state the next pass keeps. -/
 theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settlePass (passes (st.s.tasks.length + 1) st) = passes (st.s.tasks.length + 1) st := by
   by_cases hg : st.s.attests = false ∨ st.s.lingers = true
@@ -517,14 +560,19 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       intro i hi
       have hnm : ¬ NoMove (passes i st) := fun h => hex ⟨i, hi, h⟩
       unfold NoMove at hnm
-      have hmv : ∃ k, k < (passes i st).s.tasks.length ∧
-          SettleAttest.MovesOn (passes i st).s ((passes i st).s.tasks.getD k default) ∧
-          (¬ GateRead ((passes i st).s.tasks.getD k default) ∨ GateOpensAt (settleAt (passes i st) k) k) := by
-        refine Classical.byContradiction fun hno => hnm fun k hk hm => ?_
-        refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,
-          fun ho => hno ⟨k, hk, hm, Or.inr ho⟩⟩
       rw [passes_succ']
-      exact (moves_lower_waits _ (hNi i) (hai i) (hli i)).2 hmv
+      by_cases hA : ∀ k, k < (passes i st).s.tasks.length →
+          SettleAttest.MovesOn (passes i st).s ((passes i st).s.tasks.getD k default) →
+          GateRead ((passes i st).s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt (passes i st) k) k
+      · refine reenters_lower_waits _ (hNi i) (hai i) (hli i) ?_
+        exact Classical.byContradiction fun hno => hnm ⟨hA, fun k hk hr => hno ⟨k, hk, hr⟩⟩
+      · have hmv : ∃ k, k < (passes i st).s.tasks.length ∧
+            SettleAttest.MovesOn (passes i st).s ((passes i st).s.tasks.getD k default) ∧
+            (¬ GateRead ((passes i st).s.tasks.getD k default) ∨ GateOpensAt (settleAt (passes i st) k) k) := by
+          refine Classical.byContradiction fun hno => hA fun k hk hm => ?_
+          refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,
+            fun ho => hno ⟨k, hk, hm, Or.inr ho⟩⟩
+        exact (moves_lower_waits _ (hNi i) (hai i) (hli i)).2 hmv
     have hsum : ∀ i, i ≤ st.s.tasks.length + 1 → waitCount (passes i st).s.tasks + i ≤ waitCount st.s.tasks := by
       intro i hi
       induction i with
@@ -589,6 +637,8 @@ end SettleFixpoint
 #guard_msgs in #print axioms SettleFixpoint.settle_pass_quiet
 /-- info: 'Workflow.SettleFixpoint.moves_lower_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleFixpoint.moves_lower_waits
+/-- info: 'Workflow.SettleFixpoint.reenters_lower_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleFixpoint.reenters_lower_waits
 /-- info: 'Workflow.SettleFixpoint.settle_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleFixpoint.settle_bound
 /-- info: 'Workflow.SettleFixpoint.settle_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/

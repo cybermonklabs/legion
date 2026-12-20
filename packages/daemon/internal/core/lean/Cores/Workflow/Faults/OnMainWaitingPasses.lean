@@ -9,14 +9,14 @@ requested changes or its join is stale, takes such a task also where its own wor
 (`workflow/attestation.go:719` at 6ad3bb3e). The copy before the decision, as #10082's `core/workflow/attest.go` does
 (`:984` at 1f57adef, `:1030` at 0d2156a2), skipped it (`!onMain t`), so the task fell through to the move on.
 
-`waitState pull` (ProgressProof's heads case): `m` tests `a` and failed it before it ever passed (its passed head ""),
-so it waits for its attestation, its join holding `a` at head-a; its own pull request is in `pull`. `a` implements and
-passed again at head-a1, and no read of that head and no run of `a` stands in this generation, so the settle's last pass
-returns it (`unreadable`, `returnLacking`).
+`waitState pull` (ProgressProof's heads case): `m` tests `a` and failed it before `m` ever passed (its passed head ""),
+so it waits for its attestation with a current join of `a` at head-a1; its own pull request is in `pull`. `a` implements
+and passed at head-a1, and no read of that head and no run of `a` stands in this generation, so the settle's last pass
+returns it (`unreadable`, `returnLacking`). The current join prevents the stale-join rule from masking the waiting-guard
+fault during the repeated settle.
 
-The plant, `guardSettle`: the copy's pass of the settle of the attestations (`settlePass`) with today's guard on the
-waiting rejoin (the copy at `origin/infra-6532/acceptance-modules-build` a74a3422, `Step.lean:496`); `guardStep` is the
-whole `Settle` with that one pass in place of the copy's repeated settle.
+The plant, `guardSettle`, is the current settle pass with the old on-main guard restored only on the waiting rejoin;
+`guardStep` is the whole `Settle` with it.
 
 - `refutes_guard`: `RejoinsWaitingOnMain` refuses it: at `waitState PullRequestMerged` the waiting rejoin takes `m`,
   and the plant moves `m` on.
@@ -37,7 +37,7 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 
 /-! ## The plant -/
 
-/-- The body of `settlePass`'s loop before the decision (a74a3422): its waiting rejoin skips a task on main. -/
+/-- The settle loop with the old on-main guard restored on the waiting rejoin. -/
 def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -52,11 +52,12 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
-    return .yield st
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
+    return .yield (reenterReview st ti)
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -65,15 +66,25 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-/-- One pass of the settle of the attestations before the decision (a74a3422). -/
+/-- The settle pass with the planted waiting-rejoin guard. -/
 def guardSettle (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
 
+/-- The ordinary settle repetition, with the planted pass. -/
+def guardRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := guardSettle st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else guardRounds fuel next
+
+def guardAttestations (st : Stepping) : Stepping := guardRounds (st.s.tasks.length + 1) st
+
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
 def guardStep (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardSettle st) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (guardAttestations st) none)))
   (st.s, st.effects)
 
 /-! ## The states -/
@@ -91,12 +102,12 @@ def aTask : Task :=
     joinedHead := "head-a1", joinedInputs := [{ key := "head:a", head := "head-a1" }], pullState := PullRequestOpen,
     pullHead := "head-a1" }
 
-/-- `m`: tests `a`, never passed (passed head ""), waits for its attestation after its fail of `a` at head-a, its join
-holding `a` at head-a, its own pull request in `pull`. -/
+/-- `m`: tests `a`, never passed (passed head ""), waits for its attestation after its fail of `a` at head-a1, its join
+holding `a` at head-a1, its own pull request in `pull`. -/
 def mTask (pull : String) : Task :=
   { (default : Task) with
     id := "m", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
-    joinedHead := "head-m", joinedInputs := [{ key := "a", head := "head-a" }], joinAttempt := 1, pullState := pull,
+    joinedHead := "head-m", joinedInputs := [{ key := "a", head := "head-a1" }], joinAttempt := 1, pullState := pull,
     pullHead := "head-m" }
 
 /-- `m`'s failed row at its test. -/
@@ -105,10 +116,10 @@ def mRow : Row :=
     task := "m", place := 1, role := Tester, claim := "test-m", completed := 50, verdict := VerdictFail,
     report := "test-m-report" }
 
-/-- `m`'s fail of `a` at head-a. -/
+/-- `m`'s fail of `a` at head-a1. -/
 def mFailsA : Attestation :=
   { (default : Attestation) with
-    task := "a", attester := "m", position := 1, entry := 1, sourceHead := "head-a", readHead := "head-m",
+    task := "a", attester := "m", position := 1, entry := 1, sourceHead := "head-a1", readHead := "head-m",
     verdict := VerdictFail, report := "test-m-report" }
 
 /-- The state at the settle after `a`'s pass at head-a1, `m`'s own pull request in `pull`. Only `m` has a run in this
@@ -140,6 +151,14 @@ def implState : State :=
 def implB : Stepping := { s := implState, effects := [], «at» := 300 }
 
 /-! ## The facts, the controls and the refutation -/
+
+/-- The waiting-rejoin fault is not masked by a stale join during the repeated pass. -/
+theorem current_join_control :
+    joinedCurrent (waitB PullRequestMerged).s.tasks ((waitB PullRequestMerged).s.tasks.getD 1 default) = true ∧
+    (rowAt (waitB PullRequestMerged).s.rows "m" 1 Tester).verdict = VerdictFail ∧
+    joinedCurrent (guardSettle (waitB PullRequestMerged)).s.tasks
+      ((guardSettle (waitB PullRequestMerged)).s.tasks.getD 1 default) = true := by
+  decide +kernel
 
 /-- At `waitState PullRequestMerged`: `m` is on main, implements nothing, and the waiting rejoin takes it. -/
 theorem facts :
@@ -208,6 +227,10 @@ theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 
+/--
+info: 'Workflow.Faults.OnMainWaitingPasses.current_join_control' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms current_join_control
 /-- info: 'Workflow.Faults.OnMainWaitingPasses.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms facts
 /-- info: 'Workflow.Faults.OnMainWaitingPasses.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -913,11 +913,234 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
       simpa using hc.1
     refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
 
+/-! ### A review entered again starts its step -/
+
+/-- An effect that starts the step of the task `id`: its start owed, or held for a busy agent or for open children. -/
+def StartsTask (id : String) (f : Effect) : Prop :=
+  (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧ f.owe.task = id
+
+/-- `b` holds `a`'s effects, then at least one that starts the step of the task `id`. -/
+def StartsFrom (id : String) (a b : Stepping) : Prop :=
+  ∃ l, b.effects = a.effects ++ l ∧ ∃ f ∈ l, StartsTask id f
+
+theorem StartsFrom.grow {id : String} {a b c : Stepping} (h : StartsFrom id a b)
+    (hc : ∃ l, c.effects = b.effects ++ l) : StartsFrom id a c := by
+  obtain ⟨l, hl, f, hf, hs⟩ := h
+  obtain ⟨l', hl'⟩ := hc
+  exact ⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hs⟩
+
+theorem StartsFrom.pre {id : String} {a b c : Stepping} (h0 : ∃ l, b.effects = a.effects ++ l)
+    (h : StartsFrom id b c) : StartsFrom id a c := by
+  obtain ⟨l0, hl0⟩ := h0
+  obtain ⟨l, hl, f, hf, hs⟩ := h
+  exact ⟨l0 ++ l, by rw [hl, hl0, List.append_assoc], f, List.mem_append_right _ hf, hs⟩
+
+theorem startsFrom_emit {id : String} {a b : Stepping} (h : ∃ l, b.effects = a.effects ++ l) (e : Effect)
+    (he : StartsTask id e) : StartsFrom id a (emit b e).2 := by
+  obtain ⟨l, hl, hm⟩ := emit_effect h e
+  exact ⟨l, hl, _, hm, he⟩
+
+theorem awaitChildren_starts (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    StartsFrom t.id st (awaitChildren st ti t mb c n) := by
+  unfold awaitChildren
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals
+    refine StartsFrom.grow ?_ (same_emit _ _).2.2.2
+    exact startsFrom_emit ⟨[], by simp⟩ _ ⟨Or.inr (Or.inr rfl), rfl⟩
+
+theorem StartsFrom.of_effects {id : String} {a b c : Stepping} (h : StartsFrom id a b) (he : c.effects = b.effects) :
+    StartsFrom id a c := by
+  unfold StartsFrom
+  rw [he]
+  exact h
+
+theorem waitAgent_starts (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    StartsFrom t.id st (waitAgent st t step start since) := by
+  have hM := same_mootAgentTask st t.id Core.EntrySuperseded
+  unfold waitAgent
+  dsimp only [Id.run, pure, bind]
+  refine StartsFrom.grow ?_ (same_emit _ _).2.2.2
+  refine StartsFrom.of_effects (startsFrom_emit hM.2.2.2 _ ?_) rfl
+  exact ⟨Or.inr (Or.inl rfl), rfl⟩
+
+theorem owe_starts {a b : Stepping} (h : ∃ l, b.effects = a.effects ++ l) (o : Owe) :
+    StartsFrom o.task a (owe b EffectOweTask o) := by
+  obtain ⟨l, hl⟩ := h
+  rw [owe_eq]
+  refine ⟨l ++ owedEffects b.s EffectOweTask (b.s.lastEffect + 1) o, by rw [hl, List.append_assoc], ?_⟩
+  refine ⟨{ (default : Effect) with id := b.s.lastEffect + 1, kind := EffectOweTask, owe := o }, ?_, Or.inl rfl, rfl⟩
+  exact List.mem_append_right _ (by unfold owedEffects; exact List.mem_cons_self)
+
+theorem enterReady_starts (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (failed : FailedInput) (hm : step.phase ≠ Merging) :
+    StartsFrom t.id st (enterReady st t step claim mb c reason n false failed) := by
+  have hmb : (step.phase == Merging) = false := by simpa using hm
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  simp only [Bool.not_false, ↓reduceIte, hmb, Bool.false_and, Bool.false_eq_true]
+  repeat' split
+  all_goals
+    refine StartsFrom.grow ?_ (same_tellEnded _ _).2.2.2
+    refine StartsFrom.grow ?_ (same_rememberRunningAgent _ _ _ _).2.2.2
+    refine owe_starts (?_ : Same st _).2.2.2 _
+    repeat' same_step
+
+/-- The review's hold-free start: a task standing at a review is no retro and no merge, so no retro holds it. -/
+theorem heldBefore_review {t : Task} (hr : (stepAt t t.«at»).1.phase = Reviewing) : (heldBefore t).2 = false := by
+  unfold heldBefore
+  rw [hr]
+  rfl
+
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (hhb : (heldBefore t).2 = false) :
+    holdsStart st t mb c n =
+      if childrenHold st t n.phase = true then (true, awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c n)
+      else (false, st) := by
+  have hro : retroHoldOf st.s t = (default, false) := by
+    unfold retroHoldOf
+    simp [hhb]
+  unfold holdsStart
+  dsimp only [Id.run, pure, bind]
+  rw [hro]
+  simp [hhb]
+
+/-- The entry of a task standing at a review starts its step: its start owed, or held for a busy agent or for open
+children. -/
+theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (hr : (stepAt t t.«at»).1.phase = Reviewing)
+    (ht : st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default = t) :
+    StartsFrom t.id st (enter st t mb c reason n) := by
+  have hF := same_forgetRunningAgent st t.id
+  have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := hF.1
+  unfold enter
+  dsimp only [Id.run, pure, bind]
+  rw [holdsStart_free _ t mb c n (heldBefore_review hr)]
+  by_cases hc : childrenHold (forgetRunningAgent st t.id) t n.phase = true
+  · rw [if_pos hc]
+    dsimp only
+    rw [if_pos rfl]
+    exact StartsFrom.grow (StartsFrom.pre hF.2.2.2 (awaitChildren_starts _ _ _ _ _ _))
+      (same_rememberHeldRetroAgent _ _).2.2.2
+  · rw [if_neg hc]
+    dsimp only
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [hFt, ht, hr]
+    simp only [show (Reviewing == Accepting) = false by decide, Bool.false_eq_true, ↓reduceIte]
+    split
+    · repeat' split
+      all_goals
+        refine StartsFrom.grow ?_ (same_tellEnded _ _).2.2.2
+        refine StartsFrom.pre ?_ (waitAgent_starts _ _ _ _ _)
+        refine (?_ : Same st _).2.2.2
+        repeat' same_step
+        all_goals exact ⟨rfl, hF.2.1, hF.2.2.1, hF.2.2.2⟩
+    · exact StartsFrom.pre hF.2.2.2 (enterReady_starts _ _ _ _ _ _ _ _ _ (by rw [hr]; decide))
+
+/-- Where the task at `j` is its id's first and stands at a review, enter it with its wait ended, then restore any
+held approval to the entered rows. -/
+theorem reenterReview_of_index (st : Stepping) (j : Nat)
+    (hk : taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true))
+    (hr : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing) :
+    reenterReview st j =
+      let t := { st.s.tasks.getD j default with wait := "" }
+      let entered := enter { st with s.tasks := putTask st.s.tasks j t } t false default "" default
+      { entered with s.rows := keepHeldApproval (rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role) entered.s.rows } := by
+  unfold reenterReview
+  exact if_pos ⟨hk, hr⟩
+
+/-- Elsewhere the review entered again leaves the stepping. -/
+theorem reenterReview_of_not (st : Stepping) (j : Nat)
+    (h : ¬ (taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true) ∧
+      (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing)) :
+    reenterReview st j = st := by
+  unfold reenterReview
+  exact if_neg h
+
+/-- With distinct ids, a review entered again has the entered state with its held approval restored. -/
+theorem reenterReview_eq (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length)
+    (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hr : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing) :
+    reenterReview st j =
+      let t := { st.s.tasks.getD j default with wait := "" }
+      let entered := enter { st with s.tasks := putTask st.s.tasks j t } t false default "" default
+      { entered with s.rows := keepHeldApproval (rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role) entered.s.rows } :=
+  reenterReview_of_index st j (taskIndex_nodup hN hj) hr
+
+theorem taskIndex_of_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
+    taskIndex l id = taskIndex l' id := by
+  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
+    intro m
+    rw [List.findIdx?_map]
+    rfl
+  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+
+section
+
+-- The frame reads projections of the entry, not its implementation; unfolding it here exhausts elaboration.
+attribute [local irreducible] Workflow.enter
+
+/-- The review entered again of a task that is its id's first and stands at a review emits a start of its step. -/
+theorem reenter_starts_of (st : Stepping) (j : Nat)
+    (hk : taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true))
+    (hr : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing) :
+    StartsFrom (st.s.tasks.getD j default).id st (reenterReview st j) := by
+  have hj : j < st.s.tasks.length := by
+    have := taskIndex_bound (l := st.s.tasks) (id := (st.s.tasks.getD j default).id) (by rw [hk])
+    rwa [hk] at this
+  rw [reenterReview_of_index st j hk hr]
+  change StartsFrom (st.s.tasks.getD j default).id st
+    (enter { st with s.tasks := putTask st.s.tasks j { st.s.tasks.getD j default with wait := "" } }
+      { st.s.tasks.getD j default with wait := "" } false default "" default)
+  generalize hT : st.s.tasks.getD j default = T at hr hk ⊢
+  have hti : taskIndex (putTask st.s.tasks j { T with wait := "" }) ({ T with wait := "" } : Task).id = (j, true) := by
+    rw [putTask, taskIndex_of_ids (map_id_set (by rw [hT]))]
+    exact hk
+  refine StartsFrom.pre ⟨[], by simp⟩ (enter_starts _ { T with wait := "" } false default "" default hr ?_)
+  show (putTask st.s.tasks j { T with wait := "" }).getD (taskIndex (putTask st.s.tasks j { T with wait := "" })
+    ({ T with wait := "" } : Task).id).1 default = _
+  rw [hti]
+  simp only [putTask, getD_set_self hj]
+
+/-- R13's stale-pass rerun of a review: the task at `j`, standing at a review, enters it again; only task `j`
+moves, and a start of its step is emitted. -/
+theorem reenter_frame (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup)
+    (hr : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing) :
+    Frame j st (reenterReview st j) ∧ StartsFrom (st.s.tasks.getD j default).id st (reenterReview st j) := by
+  generalize hT : st.s.tasks.getD j default = T at hr
+  have hS := frame_set st j { T with wait := "" } (by rw [hT])
+  have hN2 : ((putTask st.s.tasks j { T with wait := "" }).map (·.id)).Nodup := by
+    rw [putTask, map_id_set (by rw [hT])]; exact hN
+  have hl2 : j < (putTask st.s.tasks j { T with wait := "" }).length := by simpa [putTask] using hj
+  have hti : taskIndex (putTask st.s.tasks j { T with wait := "" }) ({ T with wait := "" } : Task).id = (j, true) := by
+    have := taskIndex_nodup hN2 hl2
+    simp only [putTask, getD_set_self hj] at this ⊢
+    exact this
+  have hE := frame_enter { st with s.tasks := putTask st.s.tasks j { T with wait := "" } } { T with wait := "" } false
+    default "" default (by rw [hti]) hN2
+  rw [hti] at hE
+  rw [reenterReview_eq st j hj hN (by rw [hT]; exact hr), hT]
+  change Frame j st
+      (enter { st with s.tasks := putTask st.s.tasks j { T with wait := "" } }
+        { T with wait := "" } false default "" default) ∧
+    StartsFrom T.id st
+      (enter { st with s.tasks := putTask st.s.tasks j { T with wait := "" } }
+        { T with wait := "" } false default "" default)
+  refine ⟨hS.trans hE, StartsFrom.pre hS.1.2.2.2 ?_⟩
+  refine enter_starts _ { T with wait := "" } false default "" default hr ?_
+  show (putTask st.s.tasks j { T with wait := "" }).getD (taskIndex (putTask st.s.tasks j { T with wait := "" })
+    ({ T with wait := "" } : Task).id).1 default = _
+  rw [hti]
+  simp only [putTask, getD_set_self hj]
+
+end
+
 /-! ## The settle's loop -/
 
 /-- What the settle may have done by `x` to task `j` of `st0`, with `m` the effects it emitted: nothing, made it
 done from passed, or, where the task waited for its attestation or implements nothing, held it waiting for attestation
-(not passed, so no later pass makes it done), or ended its step or asked it to rejoin. -/
+(not passed, so no later pass makes it done), or ended its step, asked it to rejoin, or started its step again (a
+review entered again, R13's stale-pass rerun, LEGION 2026-12-18 08:34Z). -/
 def Moved (st0 x : Stepping) (m : List Effect) (j : Nat) : Prop :=
   x.s.tasks.getD j default = st0.s.tasks.getD j default ∨
   (st0.s.tasks.getD j default).state = TaskPassed ∧
@@ -925,7 +1148,8 @@ def Moved (st0 x : Stepping) (m : List Effect) (j : Nat) : Prop :=
   (((st0.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st0.s.tasks.getD j default) = false) ∧
    (((x.s.tasks.getD j default).wait = WaitAttestation ∧ (x.s.tasks.getD j default).state ≠ TaskPassed) ∨
     ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st0.s.tasks.getD j default).id) ∨
-             (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id)))
+             (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id) ∨
+             StartsTask (st0.s.tasks.getD j default).id f))
 
 theorem Moved.done {st0 x y : Stepping} {m : List Effect} {j : Nat} (h : Moved st0 x m j)
     (hd : DoneOrSame (x.s.tasks.getD j default) (y.s.tasks.getD j default)) (l : List Effect) :
@@ -985,7 +1209,7 @@ theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S 
     have hll := List.append_cancel_left hl
     subst hll
     have hid : (x.s.tasks.getD n default).id = (st0.s.tasks.getD n default).id := getD_id h.1.2.2.1 n
-    refine Or.inr (Or.inr ⟨?_, Or.inr ⟨f, List.mem_append_right _ hf, Or.inr ⟨hk, ht.trans hid⟩⟩⟩)
+    refine Or.inr (Or.inr ⟨?_, Or.inr ⟨f, List.mem_append_right _ hf, Or.inr (Or.inl ⟨hk, ht.trans hid⟩)⟩⟩)
     rcases hM with hM | hM | ⟨hp, -⟩
     · rw [hM] at hi
       exact Or.inr hi
@@ -1016,6 +1240,35 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     have hll := List.append_cancel_left hl
     subst hll
     exact Or.inr ⟨f, List.mem_append_right _ hf, Or.inl ⟨hk, by rw [ht, hwt, hT]⟩⟩
+
+/-- The review entered again keeps `Inv`: its start is an effect of the pass. -/
+theorem reenter_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
+    (hS : ∀ k, DoneOrSame (st0.s.tasks.getD k default) (S.getD k default))
+    (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hr : (S.getD n default).state = TaskRunning) (hw : (S.getD n default).wait = WaitAttestation)
+    (hp : (stepAt (S.getD n default) (S.getD n default).«at»).1.phase = Reviewing) :
+    Inv st0 S (n + 1) (reenterReview x n) := by
+  have hT : S.getD n default = st0.s.tasks.getD n default := by
+    rcases hS n with h0 | ⟨-, h0⟩
+    · exact h0
+    · rw [h0] at hw
+      have hne : ("" : String) ≠ WaitAttestation := by decide
+      exact absurd hw hne
+  have hpre : (st0.s.tasks.getD n default).wait = WaitAttestation := by rw [← hT]; exact hw
+  have hx : x.s.tasks.getD n default = S.getD n default :=
+    (h.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
+  obtain ⟨hF, l', hl', f, hf, hst⟩ := reenter_frame x n hn hN (by rw [hx]; exact hp)
+  refine h.step hF fun m l hl _ => Or.inr (Or.inr ⟨Or.inl hpre, Or.inr ⟨f, ?_, Or.inr (Or.inr ?_)⟩⟩)
+  · rw [hl'] at hl
+    have hll := List.append_cancel_left hl
+    subst hll
+    exact List.mem_append_right _ hf
+  · rw [hx, hT] at hst
+    exact hst
+
+theorem review_of_guard {p : Phase} {b c : Bool} (h : (p == Reviewing && b && c) = true) : p = Reviewing := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1
 
 theorem guard_bools {s w : String} {c d : Bool}
     (h : ¬ (s != TaskRunning || w != WaitAttestation || c || d) = true) : s = TaskRunning ∧ w = WaitAttestation := by
@@ -1067,6 +1320,7 @@ theorem settled_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       | with_reducible exact hx.skip
       | with_reducible exact rejoin_step hx
       | with_reducible exact move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _)
+      | (rename_i hg; exact reenter_step hx hS hxl hxN hr hw (review_of_guard hg))
 
 theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = true) : settlePass st = st := by
   unfold settlePass
@@ -1130,7 +1384,9 @@ theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved s
     (((st0.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st0.s.tasks.getD j default) = false) ∧
      ((x.s.tasks.getD j default).wait = WaitAttestation ∨
       ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st0.s.tasks.getD j default).id) ∨
-               (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id))) := by
+               (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id) ∨
+               ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                 f.owe.task = (st0.s.tasks.getD j default).id))) := by
   rcases h with h | h | ⟨hp, ⟨hw, -⟩ | hf⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl h.2)
@@ -1153,6 +1409,103 @@ def dupCase : Stepping :=
 def soloCase : Stepping :=
   { dupCase with s.tasks := [{ dupTask with wait := WaitAttestation }] }
 
+/-! ## The release of held retros and the join of carried joins keep every task's id -/
+
+private theorem forIn_val_inv {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
+    (h0 : P init) (hf : ∀ a b, P b → P (Id.run (f a b)).value) : P (Id.run (forIn l init f)) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hf a init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y => exact ih h1
+    | done y => exact h1
+
+private theorem forIn_range_val_inv {β : Type} (P : β → Prop) {n : Nat} {init : β}
+    {f : Nat → β → Id (ForInStep β)} (h0 : P init) (hf : ∀ i b, P b → P (Id.run (f i b)).value) :
+    P (Id.run (forIn [:n] init f)) := by
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  exact forIn_val_inv P h0 hf
+
+private theorem stepAt_no_line {t : Task} {p : Int64} (h : t.line = []) : (stepAt t p).2 = false := by
+  unfold stepAt
+  rw [h]
+  split
+  · rfl
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, List.length_nil] at hc
+    exact absurd (Int64.le_trans (Int64.not_lt.mp hc.1) (Int64.not_lt.mp hc.2)) (by decide)
+
+/-- The release of the held retros keeps every task's id. -/
+theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    (releaseHeldRetro st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
+  unfold Workflow.releaseHeldRetro
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  refine forIn_range_val_inv P rfl fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  rename_i hguard
+  split
+  · exact hb
+  generalize retroHoldOf b.s (b.s.tasks.getD ti default) = q
+  obtain ⟨hold, holds⟩ := q
+  dsimp only
+  split
+  · exact ((frame_holdRetro b ti _ hold default rfl).1.2.2.1).trans hb
+  · have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true := by
+      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hguard
+      simpa using hguard.1
+    have hlt : ti < b.s.tasks.length := by
+      by_cases hn : ti < b.s.tasks.length
+      · exact hn
+      · have hd0 : b.s.tasks.getD ti default = default := by
+          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
+        rw [hd0, stepAt_no_line rfl] at hstep
+        exact absurd hstep (by decide)
+    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id) =
+        b.s.tasks.map (·.id) := map_id_set rfl
+    have hlt' : ti < (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).length := by
+      unfold putTask
+      rw [List.length_set]
+      exact hlt
+    have hget : (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).getD ti default =
+        { b.s.tasks.getD ti default with state := TaskRunning } := getD_set_self hlt
+    have hN2 : ((putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning }).map (·.id)).Nodup := by
+      rw [hids2, hb]; exact hN
+    have hidx : taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+        (b.s.tasks.getD ti default).id = (ti, true) := by
+      have h1 := taskIndex_nodup hN2 hlt'
+      rw [hget] at h1
+      exact h1
+    have hf : (taskIndex (putTask b.s.tasks ti { b.s.tasks.getD ti default with state := TaskRunning })
+        (b.s.tasks.getD ti default).id).2 = true := by rw [hidx]
+    exact ((frame_enter _ _ _ _ _ _ hf hN2).1.2.2.1).trans (hids2.trans hb)
+
+/-- The carried joins keep every task's id. -/
+theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
+  unfold Workflow.joinCarried
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  refine forIn_range_val_inv P rfl fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
+  obtain ⟨step, ok⟩ := q
+  dsimp only
+  split
+  · exact hb
+  · show (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) = _
+    have hids2 : (putTask b.s.tasks ti { b.s.tasks.getD ti default with joinUnqueued := false }).map (·.id) =
+        b.s.tasks.map (·.id) := map_id_set rfl
+    exact hids2.trans hb
+
 end SettleFrame
 
 open SettleFrame in
@@ -1160,8 +1513,9 @@ open SettleFrame in
 INFRA-6532 R4, what the settle of the attestations may move. On a plan that does not attest, or a tree that lingers,
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
-waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`) or asked to
-rejoin (`join`) by an effect of `m` that names it. The settle repeats its pass until a pass changes nothing,
+waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`), asked to
+rejoin (`join`) or started again at its step (its start owed or held: a review entered again, R13's stale-pass rerun,
+LEGION 2026-12-18 08:34Z) by an effect of `m` that names it. The settle repeats its pass until a pass changes nothing,
 and each pass so moves (`pass_moves_frame`), so the settle does. `settle_moves` in
 `SettleAttest.lean` adds what the rule makes each pass do.
 `hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the
@@ -1184,7 +1538,9 @@ theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) := by
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                      ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                        f.owe.task = (st.s.tasks.getD j default).id))) := by
   intro out
   obtain ⟨ha, hm, hid, m, he, hM⟩ := settled_settle st hN
   exact ⟨settle_idle st, ha, hm, hid, m, he, fun j => (hM j).stated⟩
@@ -1201,7 +1557,9 @@ theorem pass_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) := by
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                      ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                        f.owe.task = (st.s.tasks.getD j default).id))) := by
   intro out
   obtain ⟨ha, hm, hid, m, he, hM⟩ := settled_pass st hN
   exact ⟨pass_idle st, ha, hm, hid, m, he, fun j => (hM j).stated⟩
@@ -1221,7 +1579,9 @@ theorem settle_moves_false_dup :
              (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
               ((out.s.tasks.getD j default).wait = WaitAttestation ∨
                ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                        (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) := by
+                        (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                        ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                          f.owe.task = (st.s.tasks.getD j default).id))) := by
   intro h
   obtain ⟨-, -, -, -, m, -, hj⟩ := h SettleFrame.dupCase
   have h0 : ((settleAttestations SettleFrame.dupCase).s.tasks.getD 0 default).state = TaskPassed := by decide

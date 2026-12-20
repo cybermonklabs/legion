@@ -273,6 +273,31 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
+/-- A task returned through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z) waits for its join, and every
+start owed to it is withdrawn: no live start. It is `rejoin_calm` without the clear of the rejoined round. -/
+theorem returnToJoin_calm (x : Stepping) (ti : Nat) (place : Int64) : Calm x.s (returnToJoin x ti place).s := by
+  unfold returnToJoin
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Calm.refl _
+  · rw [mootOwed_eq]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    · exact absurd hw waitJoin_ne
+    · have hf := (List.mem_filter.1 ho).2
+      simp [hot] at hf
+
+/-- A review entered again keeps the invariant and every task's id: the entry is followed by a row-only update. -/
+theorem reenter_keeps (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (h : AgentInv x.s) :
+    AgentInv (reenterReview x n).s ∧ (reenterReview x n).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+  by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD n default).id = (n, true) ∧
+      (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing
+  · rw [SettleFrame.reenterReview_of_index x n hc.1 hc.2]
+    exact enter_keeps' (B := x) (i := n) (T' := { x.s.tasks.getD n default with wait := "" }) rfl rfl hn false
+      default "" default h rfl
+  · rw [SettleFrame.reenterReview_of_not x n hc]
+    exact ⟨h, rfl⟩
+
 /-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
@@ -297,6 +322,9 @@ theorem settlePass_keeps_of
         (moveOn x n c e w).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
       fun c e w => ⟨hmove x n c e w hxl hx.1,
         (SettleFrame.moveOn_frame x n c e w hxl hx.1.2.2).1.1.2.2.1.trans hx.2⟩
+    have hre : AgentInv (reenterReview x n).s ∧
+        (reenterReview x n).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
+      ⟨(reenter_keeps x n hxl hx.1).1, (reenter_keeps x n hxl hx.1).2.trans hx.2⟩
     try dsimp only
     rw [hti]
     try dsimp only
@@ -310,6 +338,7 @@ theorem settlePass_keeps_of
       | with_reducible exact hx
       | with_reducible exact hrej
       | with_reducible exact hmv _ _ _
+      | with_reducible exact hre
 
 /-- The settle of the attestations, its pass repeated, keeps the invariant, where every move on keeps it. -/
 theorem settleAttestations_keeps_of
@@ -331,7 +360,8 @@ theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementa
   exact lastImplementation_default
 
 /-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
-failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
+failed input's return enters it (`returnInput_keeps`), or, where its join is not ready, waits for its join, owed nothing
+(`returnToJoin_calm`), and each attester it rejoins waits for its join, owed nothing. -/
 theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
   rw [returnLacking_eq]
   split
@@ -345,8 +375,10 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       have hi : lastImplementation (lackingTask q t) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
         exact hc.2
-      rw [← returnInput_moved]
-      exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
+      split
+      · rw [← returnInput_moved]
+        exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
+      · exact calm_keeps (returnToJoin_calm q _ _) hq
     · split
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq

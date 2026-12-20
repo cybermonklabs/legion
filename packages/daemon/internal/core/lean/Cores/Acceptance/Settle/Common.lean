@@ -157,7 +157,9 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
        (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
         ((A.s.tasks.getD j default).wait = WaitAttestation ∨
          ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                  (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))))
+                  (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                  ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                    f.owe.task = (st.s.tasks.getD j default).id)))))
     (hR : ∀ j, j < st.s.tasks.length →
       AttestRule st j (A.s.tasks.getD j default) m)
     (hC : SettleChain st A) :

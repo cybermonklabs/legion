@@ -257,6 +257,9 @@ def inputRunningWords : String := "An implementation input has not passed at a r
 def staleReadWords : String := "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
 def rejoinReason : String :=
   "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+def movedHeadJoinReason : String :=
+  "Your pull request's head moved after the task passed, so this step runs again at the new head once its " ++
+    "inputs pass. Fetch the task branch, keep your own commits, and hand off again."
 
 def failedTaskInvalidWords (id task : String) : String :=
   s!"failedTasks names {goQuote id}, which is not a distinct implementation input of task {task}. Nothing was recorded."
@@ -815,6 +818,10 @@ implements nothing, passed or waiting at the gate (`rejoinAttester`, 08:05Z; mai
 main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
+
+/-- A passed task whose own pull request moved cannot finish at the old joined head. -/
+def pullMovedAfterPass (t : Task) : Bool :=
+  ownHeadCovered t && t.pullState != "" && t.pullHead != t.joinedHead
 
 /-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
 head, asked where its needs are done and no read of its own current head stands for the inputs it needs now

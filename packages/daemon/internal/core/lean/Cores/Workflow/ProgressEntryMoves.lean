@@ -560,6 +560,57 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
     · exact hk
     · exact emit_keeps hk _
 
+/-! ## A review entered again -/
+
+section
+
+attribute [local irreducible] Workflow.enter
+
+/-- Re-entering a review only adds effects; restoring the held decision changes rows alone. -/
+theorem grows_reenterReview (st : Stepping) (ti : Nat) : Grows st (reenterReview st ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  · exact (grows_putTask _ _ _).trans (grows_enter _ _ _ _ _ _)
+  · exact Grows.refl _
+
+/-- Re-entering a running review keeps the invariant and discharges that task's exemptions. -/
+theorem reenterReview_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
+    Keeps Q (reenterReview st ti) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_reenterReview st ti))
+  have hc := (invAt_iff.mp hI).1
+  have hti : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) :=
+    C5Frames.taskIndex_nodup hc.contract.nodup hi
+  unfold Workflow.reenterReview
+  dsimp only
+  rw [if_pos ⟨hti, hph⟩]
+  generalize hT : st.s.tasks.getD ti default = T at hrun hstep hph hPQ ⊢
+  have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hi
+  have hK1 : Keeps ((T.id, T.«at») :: P) { st with s.tasks := putTask st.s.tasks ti { T with wait := "" } } := by
+    refine putTask_keeps (Or.inr hI) hi _ (by rw [hT]) (by rw [hT]) (by rw [hT]) ?_ ?_ ?_ ?_
+      (Or.inl ⟨List.mem_cons_self, by change "" ≠ WaitAgent; decide⟩)
+    · intro _
+      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+    · exact always_of_ne (by dsimp only; rw [hrun]; decide)
+    · intro _ _ _ _
+      exact Or.inl ⟨⟨hrun, rfl⟩, by rw [Rows.stepAt_congr rfl]; exact hstep⟩
+    · intro x hx _
+      exact List.mem_cons_of_mem _ hx
+  apply rows_keeps
+  refine enter_keeps hK1 (by simpa [putTask] using hi) (getD_putTask_self hi _) hrun rfl
+    (by rw [Rows.stepAt_congr rfl]; exact hstep) List.mem_cons_self ?_ false default "" default
+  intro x hx hne
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  · exact hPQ x hx hne
+
+end
+
 /-! ## Exemptions of an id no task has -/
 
 /-- Exemptions of ids no task of the state has may leave the list. -/

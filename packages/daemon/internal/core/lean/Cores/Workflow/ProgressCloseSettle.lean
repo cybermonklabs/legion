@@ -30,12 +30,12 @@ The proof reads each open attesting task `t`:
   every input passed: the stall `FinishedAttesterUncovered`; so the attestation is complete on `Z` (`covered_back`,
   `reach_back`).
 * passed: the last pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
-  (`readStands`, or its read is due on `S`), its pull request did not move after the pass (else `PullMovedAfterPass`),
-  and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is a stall
-  (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
+  (`readStands`, or its read is due on `S`) and its pull request did not move after the pass
+  (`passedHeadCurrent_of_lastPass`). Where it implements, the read lacks no input. Each finish condition holds on `Z`,
+  or is a stall (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), so the settle's next pass would make
+  it done.
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
-  not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
-  would rejoin it or move it on.
+  not passed, or the settle's next pass would rejoin it, enter its review again, or move it on.
 * waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
   due, or the last pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
   (`fix_rule`).
@@ -715,7 +715,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       have hmv : SettleAttest.MovesOn Z.s v :=
         ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
-      obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
+      obtain ⟨hg, hshut⟩ := hrule.2.2.1 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
       refine Classical.byContradiction fun hall => hshut ⟨allDone_back hI hF hv.1 hg.1 fun u hu hne => ?_, Or.inl hon⟩
       cases hd : inputDone u
@@ -742,6 +742,41 @@ theorem joinedHead_of_readStands {s : State} {t : Task} (h : readStands s t = tr
   unfold readStands ownHeadCovered at h
   intro he
   simp [he] at h
+
+/-- A standing read at a moved pull head would make the last pass return or rejoin the task. -/
+theorem passedHeadCurrent_of_lastPass {A S : State} {t : Task}
+    (ha : A.attests = true) (hl : A.lingers = false) (hon : onMain t = false)
+    (hst : t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true)
+    (hrs : readStands S t = true) (hrl : returnsLacking A t = false)
+    (hrj : rejoinsUnread A t = true → (stepAt t (firstAttesting t)).2 = false)
+    (hfa : (stepAt t (firstAttesting t)).2 = true) : passedHeadCurrent S t = true := by
+  cases hp : passedHeadCurrent S t
+  · exfalso
+    have hjh := joinedHead_of_readStands hrs
+    have h2 : (t.pullState == "" || t.pullHead == t.joinedHead) = false := by
+      unfold passedHeadCurrent at hp
+      rw [hrs] at hp
+      simpa [hjh] using hp
+    simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h2
+    have hcov : ownHeadCovered t = true := by
+      unfold readStands at hrs
+      simp only [Bool.and_eq_true] at hrs
+      exact hrs.1.1.2
+    have hmv : pullMovedAfterPass t = true := by
+      simp [pullMovedAfterPass, hcov, h2.1, h2.2]
+    have hg : (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) = true := by
+      rcases hst with h | ⟨h1, h2, h3⟩
+      · simp [h]
+      · simp [h1, h2, h3]
+    cases himp : implements t
+    · have h : rejoinsUnread A t = true := by
+        simp [rejoinsUnread, ha, hl, hon, hg, himp, hmv]
+      exact Bool.false_ne_true ((hrj h).symm.trans hfa)
+    · have h : returnsLacking A t = true := by
+        simp [returnsLacking, ha, hl, hon, hg, himp, hmv]
+      rw [hrl] at h
+      exact Bool.false_ne_true h
+  · rfl
 
 /-- A passed task stands past its line's first place (`Carried`): the settle's stale-join rejoin, whose first-start
 guard (`t.«at» != 0`, a REGRESSION fix #10082 carries) leaves a task at place 0, reads it. -/
@@ -774,15 +809,16 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have rule : ∀ t ∈ S.tasks, Attesting t →
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
       ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s t ∧
-      (SettleAttest.MovesOn Z.s t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
+      (SettleAttest.MovesOn Z.s t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) ∧
+      ¬ SettleAttest.ReentersReview Z.s t := by
     intro t ht ha
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
-    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
-    rw [hZj] at r1 r2 r3
+    obtain ⟨r1, r2, r3, r4⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
+    rw [hZj] at r1 r2 r3 r4
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
-    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
+    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3, r4⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
@@ -791,7 +827,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rcases List.mem_append.mp hid with h | h
     · exact hNK t ht id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
-  obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha
+  obtain ⟨r1, rI, rW, r3, rR⟩ := rule t ht ha
   have hfa : (stepAt t (firstAttesting t)).2 = true :=
     firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
   have hattS : S.attests = true := attests_of_attesting hI ht ha
@@ -799,27 +835,18 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=
     hF.joinInputs_eq hI ht
   have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
-  -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
-  -- it is not rejoined, and its review's approval is at its pull request's head
+  -- If the join is ready, the task's work stands and it is not rejoined. A review that would re-enter is impossible
+  -- at the settle's fixed point, so the move-on guard holds as well.
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
       SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s t := by
     intro hrun hwt hRd
     have hRdZ : SettleAttest.JoinReady Z.s t := by unfold SettleAttest.JoinReady; rw [joinZ hRd]; exact hRd
-    have hJCZ' : joinedCurrent Z.s.tasks t = joinedCurrent S.tasks t := joinedCurrent_congr (joinZ hRd)
     have hns : ¬ WorkUnstood S t := fun hns => hX.workNotStanding ⟨t, ht, hF0, hrun, hwt, hRd, hns⟩
     have hws : SettleAttest.WaitsSettled Z.s t :=
       ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
     have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
-    refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
-      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
-    unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
-    rw [hrowZ, hJCZ']
-    rcases h2 with h | h | h | h
-    · exact Or.inl (Or.inl h)
-    · exact Or.inl (Or.inr h)
-    · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr h)
+    exact ⟨hws, hws, hnr, Classical.byContradiction fun hlets => rR ⟨hws, hnr, hlets⟩⟩
   -- a task that waits for its attestation and does not merge: its join is ready, or it waits for an input that has not
   -- passed
   by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
@@ -1066,23 +1093,11 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · exact noReach _ hu' (by rw [hvv.2.1]; exact hatu) x hxS (by rw [hai]; exact hxi) hcu'
       · exact noReach v hv hatv y hyS hyi hcv
     · rfl
-  -- where the read of its own head stands, its pull request did not move after its pass: else the stall
-  -- `PullMovedAfterPass`, since the copy's last pass returns or rejoins it only where the read lacks an input or none
-  -- can be asked
+  -- A moved pull head would have returned or rejoined the task in the last pass.
   have hPHC : onMain t = false →
       (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) →
-      readStands S t = true → passedHeadCurrent S t = true := by
-    intro hOn hst hrs
-    cases hp : passedHeadCurrent S t
-    · exfalso
-      have hjh := joinedHead_of_readStands hrs
-      have h2 : (t.pullState == "" || t.pullHead == t.joinedHead) = false := by
-        unfold passedHeadCurrent at hp
-        rw [hrs] at hp
-        simpa [hjh] using hp
-      simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h2
-      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h2.2⟩
-    · rfl
+      readStands S t = true → passedHeadCurrent S t = true :=
+    fun hOn hst hrs => passedHeadCurrent_of_lastPass hattA hlA hOn hst hrs hRL hRJ hfa
   -- the read of its own head stands for the inputs it needs now, where it passed or waits at the merge's gate off
   -- main: else its read is due, or no read can be asked and the last pass returns it (it implements) or rejoins it
   have hRSt : onMain t = false →

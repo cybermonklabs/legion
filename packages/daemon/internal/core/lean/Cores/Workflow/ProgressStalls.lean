@@ -22,8 +22,6 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | `mergeAtClosedPull_stalls` |
 | A non-implementing attester not on main whose own evidence for an input is stale (`StaleOwnEvidence`) | `staleEvidence_stalls` |
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
-| `PullMovedAfterPass` | `pullMoved_stalls` |
-| `ApprovalNotAtHead` | `approvalNotAtHead_stalls` |
 | A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
 | `MergeMissingAttestationHead` | `mergeMissingHead_stalls` |
 | A wait for attestation whose work does not stand (`WorkNotStanding`) | `workNotStanding_stalls` |
@@ -76,7 +74,6 @@ instance (s : State) (t : Task) : Decidable (Close.ReviewRoundOpen s t) := by
 instance (s : State) : Decidable (Close.NoReviewRoundOpen s) := by unfold Close.NoReviewRoundOpen; infer_instance
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.StaleOwnEvidence s) := by unfold Close.StaleOwnEvidence; infer_instance
-instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
 instance (s : State) : Decidable (Close.TesterMissingAttestationHead s) := by
   unfold Close.TesterMissingAttestationHead; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
@@ -408,61 +405,6 @@ def pullMoved : State :=
   { (default : State) with
     attests := true, tasks := [movedTask], runs := [ran "a" Implementer "i" 1 1], runningAgentsKnown := true }
 
-/-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
-behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
-`infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
-theorem pullMoved_stalls :
-    Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
-      Close.PullMovedAfterPass pullMoved := by
-  have hc : factOf step pullMoved [] 300 [] [] = pullMoved := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel, ⟨movedTask, by decide +kernel⟩⟩
-
-/-! ## An approval behind the head (row: Pull request moved after the pass; review approved behind the head) -/
-
-/-- Task `d` implements and is done. -/
-def doneInput : Task :=
-  { (default : Task) with id := "d", line := [implStep], «at» := 1, state := TaskDone, passedHead := "hd", joinedHead := "hd" }
-
-/-- The merge task `m` needs `d`; it waits at its merge's gate at its review, place 1, joined at `h1` (its own head's
-read stands for `d` at `hd`); its own pull request has no recorded state and stands at `h2`. -/
-def approvedMerge : Task :=
-  { (default : Task) with
-    id := "m", line := [reviewPlain, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["d"], joinedHead := "h1", joinedInputs := [{ key := "d", head := "hd" }, { key := "head:m", head := "h1" }],
-    pullHead := "h2", readCompared := [{ key := "d", head := "hd" }], readComparedKnown := true }
-
-/-- `m`'s review row is completed and approved at `h1`; the run of its review stands. -/
-def approvalBehind : State :=
-  { (default : State) with
-    attests := true, tasks := [doneInput, approvedMerge], runs := [ran "m" Reviewer "r" 1 1], runningAgentsKnown := true,
-    rows := [{ (default : Row) with
-      task := "m", place := 1, role := Reviewer, completed := 5, commit := "h1",
-      decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }] }
-
-/-- `m` needs `d`. -/
-def approvedRank (x : String) : Nat := if x = "m" then 1 else 0
-
-/-- **Stall: `ApprovalNotAtHead`** (the classification's row "Pull request moved after the pass; review approved
-behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
-`infra-6532/pull-moved-after-pass`). The merge task `m` waits at its gate at its review, its row approved at `h1`
-while its own pull request stands at `h2`. The close changes nothing: #10082's settle holds a review whose approval is
-not at the pull request's head (`Step.lean:500-502`) and enters it nowhere again. `d` is done, `m`'s read stands, so
-none is due, and `m` waits for no task. With the rule (`ProgressCloseCx.approvalBehind_control` on b66fed97) the settle
-enters the review again (M1). -/
-theorem approvalNotAtHead_stalls :
-    Stalls approvalBehind [] 300 [] [] approvedMerge ∧ factOf step approvalBehind [] 300 [] [] = approvalBehind ∧
-      Kept approvalBehind ∧ Close.ApprovalNotAtHead approvalBehind := by
-  have hc : factOf step approvalBehind [] 300 [] [] = approvalBehind := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec approvedRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel, by decide +kernel⟩
 
 /-! ## The attestation-head fence of a tester (row: Attestation-head scope) and of the merge task -/
 
@@ -925,12 +867,6 @@ info: 'Workflow.Progress.Stalls.mergeAtClosedPull_stalls' depends on axioms: [pr
 info: 'Workflow.Progress.Stalls.finishedAttester_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms finishedAttester_stalls
-/-- info: 'Workflow.Progress.Stalls.pullMoved_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullMoved_stalls
-/--
-info: 'Workflow.Progress.Stalls.approvalNotAtHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms approvalNotAtHead_stalls
 /--
 info: 'Workflow.Progress.Stalls.attestHeadScope_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

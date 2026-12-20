@@ -604,6 +604,55 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     · exact fin (h2 hh hc) (Or.inl rfl)
   · exact fin (h1 hh) (Or.inl rfl)
 
+/-- An entry at a step that is no hold point, no acceptance and no merge leaves the entered task at its place, waiting
+as it did or for its agent, in its state or waiting for its children. -/
+theorem entry_review {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) (hhp : ¬ HoldPoint T')
+    (hacc : (stepAt T' T'.«at»).1.phase ≠ Accepting) (hmer : (stepAt T' T'.«at»).1.phase ≠ Merging) :
+    (s'.tasks.getD i default).«at» = T'.«at» ∧
+      ((s'.tasks.getD i default).wait = T'.wait ∨ (s'.tasks.getD i default).wait = WaitAgent) ∧
+      ((s'.tasks.getD i default).state = T'.state ∨ (s'.tasks.getD i default).state = TaskAwaitingChildren) := by
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect} (X : Task),
+      EntryOutput next last ra pre suf s' effs → next.tasks = B.s.tasks.set i X → s'.tasks.getD i default = X :=
+    fun X ho hn => by
+      rw [ho.1]
+      exact (congrArg (fun l : List Task => l.getD i default) hn).trans (getD_set_self hi)
+  have hw : (if HoldPoint T' then { T' with retroHeldTold := [] } else T') = T' := if_neg hhp
+  have hh : (retroHoldOf B.s T').2 = false := by
+    have hb : (heldBefore T').2 = false := by
+      cases hb : (heldBefore T').2
+      · rfl
+      · exact absurd ((heldBefore_iff_holdPoint T').1 hb) hhp
+    unfold retroHoldOf
+    simp [hb]
+  unfold Entry at h
+  dsimp only at h
+  obtain ⟨-, h2, -, h4, h5, h6, h7⟩ := h
+  cases hc : childrenHold B T' ended.phase
+  · refine by_prop (h4 hh hc hacc)
+      (fun hb => And.intro (h5 hh hc hacc hb) (And.intro (h6 hh hc hacc hb) (h7 hh hc hacc hb)))
+      (fun ho => ?_) (fun hr => ?_)
+    · rw [hout _ ho rfl, hw]
+      exact ⟨rfl, Or.inr rfl, Or.inl rfl⟩
+    · obtain ⟨i5, i6, i7⟩ := hr
+      refine by_bool (fun ht => And.intro ht (i5 ht)) (fun ht => And.intro (i6 ht) (i7 ht)) (fun hq => ?_)
+        (fun hr => ?_)
+      · exact absurd hq.1 (by simp [hmer])
+      · obtain ⟨j6, j7⟩ := hr
+        refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
+        · exact absurd hq.1 (by simp [hmer])
+        · rw [hout _ ho rfl, hw]
+          exact ⟨rfl, Or.inl rfl, Or.inl rfl⟩
+  · rw [hout _ (h2 hh hc) rfl]
+    exact ⟨rfl, Or.inl rfl, Or.inr rfl⟩
+
+/-- A task standing at a review is at no hold point. -/
+theorem noHold_review {t : Task} (hp : (stepAt t t.«at»).1.phase = Reviewing) : ¬ HoldPoint t := by
+  unfold HoldPoint
+  rw [hp]
+  rintro (h | ⟨h, -⟩) <;> exact absurd h (by decide)
+
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
 
@@ -1444,6 +1493,13 @@ theorem moveOn_attests (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w :
     · simp only [emit]; exact hP
     · exact hP
 
+theorem reenter_attests (x : Stepping) (n : Nat) : (reenterReview x n).s.attests = x.s.attests := by
+  unfold reenterReview
+  dsimp only
+  split
+  · simp only [enter_attests]
+  · rfl
+
 theorem settleBody_attests (settled : State) (t : Task) (x : Stepping) :
     ∀ y, settleBody settled t x = ForInStep.yield y → y.s.attests = x.s.attests := by
   intro y hy
@@ -1451,7 +1507,7 @@ theorem settleBody_attests (settled : State) (t : Task) (x : Stepping) :
   dsimp only [Id.run, pure, bind] at hy
   repeat' split at hy
   all_goals (injection hy with hy; subst hy)
-  all_goals first | rfl | exact rejoin_attests _ _ | exact moveOn_attests _ _ _ _ _
+  all_goals first | rfl | exact rejoin_attests _ _ | exact moveOn_attests _ _ _ _ _ | exact reenter_attests _ _
 
 theorem settleStep_attests (settled : State) (t : Task) (x : Stepping) :
     (settleStep settled t x).s.attests = x.s.attests :=
@@ -1484,7 +1540,18 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
     MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
-/-- What the settle did by `x` to task `k` of `st` that goes back or moves on. -/
+/-- R13's stale-pass rerun of a review (LEGION's decision of 2026-12-18 08:34Z on #10082) for the task `T` at index
+`k` of `st`, read on the stepping `X` its settle reached it with: `T` is the task there, and from `X` it enters its
+review again, its wait ended, not moved back and carrying nothing (`Entry`, the `enter` of every move); the settle's
+effects `outEffs` go on from the entry's, and its task `outT` is the entered task, or that task made done from
+passed. -/
+def ReenteredAt (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
+  let X := settleAt st k
+  let T := st.s.tasks.getD k default
+  ∃ s' effs, X.s.tasks.getD k default = T ∧ Entry X k { T with wait := "" } false default "" default [] s' effs ∧
+    (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
+
+/-- What the settle did by `x` to task `k` of `st` that goes back, moves on, or enters its review again. -/
 def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
   ((RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) →
     (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
@@ -1495,7 +1562,8 @@ def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
       (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
       MovedOn st k (x.s.tasks.getD k default) x.effects) ∧
     (GateRead (st.s.tasks.getD k default) → ¬ GateOpensAt (settleAt st k) k →
-      (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed))
+      (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed)) ∧
+  (ReentersReview st.s (st.s.tasks.getD k default) → ReenteredAt st k (x.s.tasks.getD k default) x.effects)
 
 theorem running_ne_passed' : TaskRunning ≠ TaskPassed := by decide
 
@@ -1505,20 +1573,26 @@ theorem MovedOn.frame {st : Stepping} {k : Nat} {xT yT : Task} {xe ye : List Eff
   obtain ⟨l', hl'⟩ := he
   exact ⟨s', effs, h1, h2, h3, h4, ⟨l ++ l', by rw [hl', hl, List.append_assoc]⟩, h6.trans hd⟩
 
+theorem ReenteredAt.frame {st : Stepping} {k : Nat} {xT yT : Task} {xe ye : List Effect} (h : ReenteredAt st k xT xe)
+    (hd : DoneOrSame xT yT) (he : ∃ l, ye = xe ++ l) : ReenteredAt st k yT ye := by
+  obtain ⟨s', effs, h1, h2, ⟨l, hl⟩, h4⟩ := h
+  obtain ⟨l', hl'⟩ := he
+  exact ⟨s', effs, h1, h2, ⟨l ++ l', by rw [hl', hl, List.append_assoc]⟩, h4.trans hd⟩
+
 theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame n x y) (hkn : k ≠ n) :
     Good st k y := by
   obtain ⟨⟨-, -, -, l', hl'⟩, hd⟩ := hF
   have hdk := hd k hkn
-  refine ⟨fun c1 c2 => ?_, fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
+  refine ⟨fun c1 c2 => ?_, fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩, fun c => (h.2.2 c).frame hdk ⟨l', hl'⟩⟩
   · obtain ⟨hx, l, hl, hj⟩ := h.1 c1 c2
     refine ⟨?_, l ++ l', by rw [hl', hl, List.append_assoc], ?_⟩
     · rw [← hx]; exact (hdk.of_ne (by rw [hx]; exact running_ne_passed')).symm ▸ rfl
     · obtain ⟨f, hf, hfj⟩ := hj
       exact ⟨f, List.mem_append_left _ hf, hfj⟩
-  · obtain ⟨⟨l, hl, f, hf, hfj⟩, hm⟩ := (h.2 c).1 g
+  · obtain ⟨⟨l, hl, f, hf, hfj⟩, hm⟩ := (h.2.1 c).1 g
     exact ⟨⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hfj⟩,
       hm.frame hdk ⟨l', hl'⟩⟩
-  · obtain ⟨hw, hs⟩ := (h.2 c).2 g1 g2
+  · obtain ⟨hw, hs⟩ := (h.2.1 c).2 g1 g2
     have hy := hdk.of_ne hs
     exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
 
@@ -1630,17 +1704,26 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
 
+/-- The task enters its review again, then its held approval is restored to the entered rows. -/
+def ReenteredStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
+  let T := st.s.tasks.getD k default
+  Y.«at» = X.«at» ∧ ∃ entered : State,
+    Entry X k { T with wait := "" } false default "" default [] entered Y.effects ∧
+    Y.s = { entered with rows := keepHeldApproval (stepRow X.s T) entered.rows }
+
 /-- doc.go's "To settle the attestations", one task's settle, the task at index `k` of the settle's input `st`, from
 the stepping `X` the settle reached it with to `Y`: a task that implements nothing and goes back by the rule rejoins
 (`rejoinedFrom`, nothing where its line has no attesting place to go back to); a task that moves on by the rule moves
-(`MovedStep`); any other is left, `Y` is `X`. -/
+(`MovedStep`); a task waiting at a review whose approval is not of its pull request's head enters it again
+(`ReenteredStep`, R13's stale-pass rerun, LEGION 2026-12-18 08:34Z); any other is left, `Y` is `X`. -/
 def SettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
     ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (MovesOn st.s T → MovedStep st k X Y) ∧
-  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ MovesOn st.s T → Y = X)
+  (ReentersReview st.s T → ReenteredStep st k X Y) ∧
+  (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ MovesOn st.s T → ¬ ReentersReview st.s T → Y = X)
 
 theorem idle_c1 {s : State} {T : Task} (h : RejoinsIdle s T) :
     (!implements T && (joinInputs s.tasks T).2 &&
@@ -1784,6 +1867,50 @@ theorem moves_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T) (hl : ReviewL
   rw [h] at this
   exact Bool.noConfusion this
 
+/-- A task that enters its review again neither rejoins nor moves on: it waits, its work stands, the rejoin does not
+send it back, and its review does not let it through. -/
+theorem reenters_not {s : State} {T : Task} (h : ReentersReview s T) :
+    ¬ (RejoinsIdle s T ∨ RejoinsWaiting s T) ∧ ¬ MovesOn s T := by
+  obtain ⟨hw, hn, hl⟩ := h
+  refine ⟨?_, fun c => hl c.2.2⟩
+  rintro (c | c)
+  · rcases c.2.2.2.1 with hp | ⟨-, hw', -⟩
+    · rw [hw.1] at hp; exact absurd hp (by decide)
+    · rw [hw.2.1] at hw'; exact absurd hw' (by decide)
+  · exact hn ⟨c.1, c.2.2⟩
+
+/-- A task that rejoins or moves on does not enter its review again. -/
+theorem not_reenters_of_rejoins {s : State} {T : Task} (h : RejoinsIdle s T ∨ RejoinsWaiting s T) :
+    ¬ ReentersReview s T := fun c => (reenters_not c).1 h
+
+theorem not_reenters_of_moves {s : State} {T : Task} (h : MovesOn s T) : ¬ ReentersReview s T :=
+  fun c => (reenters_not c).2 h
+
+/-- A task waiting whose work stands, that the rejoin does not send back, and whose review guard holds enters its
+review again. -/
+theorem reenters_of_r3 {s : State} {T : Task} (hw : WaitsSettled s T)
+    (h2 : (!implements T && ((stepRow s T).verdict == VerdictFail ||
+      (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
+      !joinedCurrent s.tasks T)) = false)
+    (h3 : ((stepAt T T.«at»).1.phase == Reviewing && !onMain T &&
+      !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
+        (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = true) :
+    ReentersReview s T := by
+  refine ⟨hw, fun ⟨hi, hr⟩ => ?_, fun hl => ?_⟩
+  · have := waiting_r2 ⟨hi, hw, hr⟩
+    rw [h2] at this
+    exact Bool.noConfusion this
+  · have := moves_r3 ⟨hw, fun ⟨hi, hr⟩ => by
+      have := waiting_r2 ⟨hi, hw, hr⟩
+      rw [h2] at this
+      exact Bool.noConfusion this, hl⟩
+    rw [h3] at this
+    exact Bool.noConfusion this
+
+/-- A task that enters its review again stands at a review. -/
+theorem reenters_review {s : State} {T : Task} (h : ReentersReview s T) : (stepAt T T.«at»).1.phase = Reviewing := by
+  exact Decidable.byContradiction fun hp => h.2.2 fun hp' => absurd hp' hp
+
 /-! ## Where a task is made done -/
 
 theorem getD_set_other {l : List Task} {i j : Nat} {x : Task} (h : j ≠ i) :
@@ -1913,6 +2040,85 @@ theorem DoneInv.rejoin {st x : Stepping} {n : Nat} (h : DoneInv st x) (hn : n < 
       exact absurd hd (by show TaskRunning ≠ TaskDone; decide)
     · rw [getD_set_other hkn] at hd
       exact h k hd hnd
+
+/-- The review entered again is an entry followed by restoration of the held approval to its rows. -/
+theorem reenter_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
+    (reenterReview x n).«at» = x.«at» ∧ ∃ entered : State,
+      Entry x n { x.s.tasks.getD n default with wait := "" } false default "" default []
+        entered (reenterReview x n).effects ∧
+      (reenterReview x n).s =
+        { entered with rows := keepHeldApproval (stepRow x.s (x.s.tasks.getD n default)) entered.rows } := by
+  have hti : (taskIndex x.s.tasks ({ x.s.tasks.getD n default with wait := "" } : Task).id).1 = n := by
+    show (taskIndex x.s.tasks (x.s.tasks.getD n default).id).1 = n
+    rw [taskIndex_nodup hN hn]
+  obtain ⟨-, -, -, hE⟩ := enters (B := x) (i := n) (T' := { x.s.tasks.getD n default with wait := "" }) rfl hti hn
+    false default "" default
+  rw [reenterReview_eq x n hn hN hp]
+  exact ⟨enter_at _ _ _ _ _ _, _, hE, rfl⟩
+
+/-- The review entered again writes rows of its own task only. -/
+theorem rowsOf_reenter (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing)
+    {id : String} (hid : (x.s.tasks.getD n default).id ≠ id) : RowsOf id x (reenterReview x n) := by
+  obtain ⟨-, entered, hE, hstate⟩ := reenter_exact x n hn hN hp
+  have he : ∀ p r, rowOf entered.rows id p r = rowOf x.s.rows id p r := by
+    rcases entry_rows hE with h | ⟨row, hrow, h⟩
+    · intro p r; rw [h]
+    · intro p r; rw [h, rowOf_putRow_ne (by rw [hrow]; exact hid)]
+  intro p r
+  rw [hstate]
+  dsimp only
+  unfold keepHeldApproval
+  split
+  · rw [rowOf_map_fix _ (by intro row; split <;> exact ⟨rfl, rfl, rfl⟩)
+      (by
+        intro row hr
+        split
+        · rename_i hc
+          simp only [Bool.and_eq_true, beq_iff_eq] at hc
+          have ht := hc.1.1
+          change row.task = (stepRow x.s (x.s.tasks.getD n default)).task at ht
+          have hk : (stepRow x.s (x.s.tasks.getD n default)).task = (x.s.tasks.getD n default).id := by
+            exact (rowAt_key _ _ _ _).1
+          exact False.elim (hid (hk.symm.trans (ht.symm.trans hr)))
+        · rfl) p r]
+    exact he p r
+  · exact he p r
+
+/-- The review entered again leaves the task at `n` at its place, waiting for nothing or for its agent, running or
+waiting for its children, and every other task as it was. -/
+theorem reenter_task (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
+    ((reenterReview x n).s.tasks.getD n default).«at» = (x.s.tasks.getD n default).«at» ∧
+      (((reenterReview x n).s.tasks.getD n default).wait = "" ∨
+        ((reenterReview x n).s.tasks.getD n default).wait = WaitAgent) ∧
+      (((reenterReview x n).s.tasks.getD n default).state = (x.s.tasks.getD n default).state ∨
+        ((reenterReview x n).s.tasks.getD n default).state = TaskAwaitingChildren) ∧
+      ∀ k, k ≠ n → (reenterReview x n).s.tasks.getD k default = x.s.tasks.getD k default := by
+  obtain ⟨-, entered, hE, hstate⟩ := reenter_exact x n hn hN hp
+  have hacc : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase ≠ Accepting := by
+    rw [hp]; decide
+  have hmer : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase ≠ Merging := by
+    rw [hp]; decide
+  obtain ⟨ha, hw, hs⟩ := entry_review hE hn (noHold_review hp) hacc hmer
+  obtain ⟨X, hX⟩ := entry_tasks hE
+  rw [hstate]
+  exact ⟨ha, hw, hs, fun k hk => by rw [hX, getD_set_other hk]⟩
+
+theorem DoneInv.reenter {st x : Stepping} {n : Nat} (h : DoneInv st x) (hn : n < x.s.tasks.length)
+    (hN : (x.s.tasks.map (·.id)).Nodup) (hr : (x.s.tasks.getD n default).state = TaskRunning)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
+    DoneInv st (reenterReview x n) := by
+  obtain ⟨-, -, hs, ho⟩ := reenter_task x n hn hN hp
+  intro k hd hnd
+  by_cases hkn : k = n
+  · subst hkn
+    rcases hs with hs | hs <;> rw [hs] at hd
+    · rw [hr] at hd; exact absurd hd (by decide)
+    · exact absurd hd (by decide)
+  · rw [ho k hkn] at hd
+    exact h k hd hnd
 
 theorem DoneInv.move {st x : Stepping} {n : Nat} (h : DoneInv st x) (hX : x = settleAt st n)
     (hxn : x.s.tasks.getD n default = st.s.tasks.getD n default) (hm : MovesOn st.s (st.s.tasks.getD n default))
@@ -2044,15 +2250,17 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           MovedOn st n (y.s.tasks.getD n default) y.effects) ∧
         (GateRead (st.s.tasks.getD n default) → ¬ GateOpensAt (settleAt st n) n →
           (y.s.tasks.getD n default).wait = WaitAttestation ∧ (y.s.tasks.getD n default).state ≠ TaskPassed)) →
-      Good st n y := fun y h1 h2 => ⟨h1, h2⟩
+      (ReentersReview st.s (st.s.tasks.getD n default) → ReenteredAt st n (y.s.tasks.getD n default) y.effects) →
+      Good st n y := fun y h1 h2 h3 => ⟨h1, h2, h3⟩
   have hStep : ∀ y, ((RejoinsIdle st.s (st.s.tasks.getD n default) ∨ RejoinsWaiting st.s (st.s.tasks.getD n default)) →
       ((stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = true →
         y = rejoinedFrom x n) ∧
       ((stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = false → y = x)) →
       (MovesOn st.s (st.s.tasks.getD n default) → MovedStep st n x y) →
+      (ReentersReview st.s (st.s.tasks.getD n default) → ReenteredStep st n x y) →
       (¬ (RejoinsIdle st.s (st.s.tasks.getD n default) ∨ RejoinsWaiting st.s (st.s.tasks.getD n default)) →
-        ¬ MovesOn st.s (st.s.tasks.getD n default) → y = x) →
-      SettleStep st n x y := fun y h1 h2 h3 => ⟨h1, h2, h3⟩
+        ¬ MovesOn st.s (st.s.tasks.getD n default) → ¬ ReentersReview st.s (st.s.tasks.getD n default) → y = x) →
+      SettleStep st n x y := fun y h1 h2 h3 h4 => ⟨h1, h2, h3, h4⟩
   generalize hT : st.s.tasks.getD n default = T at hTU hkeep hRx hGood hStep
   have hInv := hQ.1
   obtain ⟨mx, hmx, -⟩ := hQ.1.1.2.2.2
@@ -2086,8 +2294,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     have hxT : DoneOrSame T (x.s.tasks.getD n default) := by rw [← hUT1]; exact hUx
     obtain ⟨hF, -⟩ := rejoin_frame x n
     refine hQ.step (rejoin_step hQ.1) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) (by rw [hU]; exact hd)
-      (hGood _ (fun c hok => ?_) (fun c => ?_)) hyAt
-      (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_) (fun hn _ => absurd (Or.inl hRI) hn))
+      (hGood _ (fun c hok => ?_) (fun c => ?_) (fun c => absurd c (not_reenters_of_rejoins (Or.inl hRI)))) hyAt
+      (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_)
+        (fun c => absurd c (not_reenters_of_rejoins (Or.inl hRI))) (fun hn _ _ => absurd (Or.inl hRI) hn))
       (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl ((twin hxT []).1.trans hRI.1))
     · rcases c with c | c
       · have hUT := hidle c
@@ -2133,8 +2342,14 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
         subst hUT
         rw [settled_guard c.1] at hg
         exact Bool.false_ne_true hg
-      exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
-        (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun _ _ => rfl))
+      have hEno : ¬ ReentersReview st.s T := by
+        intro c
+        have hUT := hwaits c.1
+        subst hUT
+        rw [settled_guard c.1] at hg
+        exact Bool.false_ne_true hg
+      exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno)) hyAt
+        (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno) (fun _ _ _ => rfl))
     · rename_i hg
       obtain ⟨hr, hw⟩ := guard_bools hg
       have hUT : U = T := by
@@ -2159,8 +2374,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           · rw [stands_r1 c.2.1.2.2.2.2] at hr1; exact Bool.false_ne_true hr1
         have hMno : ¬ MovesOn st.s T := fun c => by
           rw [stands_r1 c.1.2.2.2.2] at hr1; exact Bool.false_ne_true hr1
-        exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
-          (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun _ _ => rfl))
+        have hEno : ¬ ReentersReview st.s T := fun c => by
+          rw [stands_r1 c.1.2.2.2.2] at hr1; exact Bool.false_ne_true hr1
+        exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno)) hyAt
+          (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno) (fun _ _ _ => rfl))
       · rename_i hr1
         split at hy
         · rename_i hr2
@@ -2170,8 +2387,9 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             waiting_of_r2 ⟨hr, hw, hj, ho, stands_of_r1 (Bool.eq_false_iff.mpr hr1)⟩ hr2
           obtain ⟨hF, -⟩ := rejoin_frame x n
           refine hQ.step (rejoin_step hQ.1) hF (fun k hk hkl => rowsOf_rejoin x n (hRk k hk hkl)) hdn
-            (hGood _ (fun c hok => ?_) (fun c => ?_)) hyAt
-            (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_) (fun hn _ => absurd (Or.inr hRW) hn))
+            (hGood _ (fun c hok => ?_) (fun c => ?_) (fun c => absurd c (not_reenters_of_rejoins (Or.inr hRW)))) hyAt
+            (hStep _ (fun _ => ⟨fun hok => ?_, fun hok => ?_⟩) (fun c => ?_)
+              (fun c => absurd c (not_reenters_of_rejoins (Or.inr hRW))) (fun hn _ _ => absurd (Or.inr hRW) hn))
             (DoneInv.rejoin hQ.2.2.2.2.2.2 hxl (by rw [hxU]; exact hRW.1))
           · rcases c with c | c
             · exact absurd (idleNo c hr hw) id
@@ -2189,14 +2407,31 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
           · rename_i hr3
             injection hy with hy
             subst hy
-            have hRno : ¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) := by
-              rintro (c | c)
-              · exact idleNo c hr hw
-              · exact hr2 (waiting_r2 c)
-            have hMno : ¬ MovesOn st.s T := fun c => by
-              rw [moves_r3 c] at hr3; exact Bool.false_ne_true hr3
-            exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno)) hyAt
-              (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun _ _ => rfl))
+            have hRE : ReentersReview st.s T :=
+              reenters_of_r3 ⟨hr, hw, hj, ho, stands_of_r1 (Bool.eq_false_iff.mpr hr1)⟩ (Bool.eq_false_iff.mpr hr2) hr3
+            obtain ⟨hRno, hMno⟩ := reenters_not hRE
+            have hp : (stepAt T T.«at»).1.phase = Reviewing := reenters_review hRE
+            have hpx : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing := by
+              rw [hxU]; exact hp
+            obtain ⟨hF, -⟩ := reenter_frame x n hxl hxN hpx
+            obtain ⟨hat, entered, hE, hstate⟩ := reenter_exact x n hxl hxN hpx
+            rw [hxU] at hE hstate
+            refine hQ.step (reenter_step hQ.1 hSx hxl hxN (by rw [hU, hUT]; exact hr) (by rw [hU, hUT]; exact hw)
+                (by rw [hU, hUT]; exact hp))
+              hF (fun k hk hkl => rowsOf_reenter x n hxl hxN hpx (hRk k hk hkl)) hdn
+              (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno) (fun _ => ?_)) hyAt
+              (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun _ => ?_) (fun _ _ hn => absurd hRE hn))
+              (DoneInv.reenter hQ.2.2.2.2.2.2 hxl hxN (by rw [hxU]; exact hr) hpx)
+            · unfold ReenteredAt
+              dsimp only
+              rw [← hXat, hT]
+              refine ⟨entered, _, hxU, hE, ⟨[], (List.append_nil _).symm⟩, ?_⟩
+              rw [hstate]
+              exact Or.inl rfl
+            · unfold ReenteredStep
+              dsimp only
+              rw [hT]
+              exact ⟨hat, entered, hE, hstate⟩
           · rename_i hr3
             injection hy with hy
             subst hy
@@ -2211,8 +2446,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             refine hQ.step (move_step hQ.1 hSx hxl hxN (by rw [hU, hUT]; exact hr) (by rw [hU, hUT]; exact hw) _ _ _
                 (by rw [hU, hUT]; exact (endingOf_fields _ _ _ _ _).1))
               hF (fun k hk hkl => rowsOf_moveOn x n _ _ _ hxl hxN (hRk k hk hkl)) hdn
-              (hGood _ (fun c _ => ?_) (fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩)) hyAt
-              (hStep _ (fun c => ?_) (fun _ => ?_) (fun _ hm => absurd hmv hm))
+              (hGood _ (fun c _ => ?_) (fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩)
+                (fun c => absurd c (not_reenters_of_moves hmv))) hyAt
+              (hStep _ (fun c => ?_) (fun _ => ?_) (fun c => absurd c (not_reenters_of_moves hmv))
+                (fun _ hm _ => absurd hmv hm))
               (DoneInv.move hQ.2.2.2.2.2.2 hXat (hxU.trans hT.symm) (by rw [hT]; exact hmv) hnst hxl hxN _ _ _)
             · exfalso
               rcases c with c | c
@@ -2383,6 +2620,7 @@ theorem settleBody_grows (settled : State) (t : Task) (x : Stepping) :
     | exact Grows.refl _
     | exact grows_rejoin _ _
     | (obtain ⟨m, hm, -⟩ := keeps_moveOn 0 x _ _ _ _; exact ⟨m, hm⟩)
+    | (obtain ⟨m, hm, -⟩ := keeps_reenterReview 0 x _; exact ⟨m, hm⟩)
 
 theorem grows_settleAt (st : Stepping) (j : Nat) : Grows (finishAttested st) (settleAt st j) := by
   unfold settleAt
@@ -2416,8 +2654,10 @@ theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
 with `m` the effects added: made done where it passed and its attestation is complete; back at its first attesting
 place, running, its Pass and JoinAttempt raised and its join asked, where it implements nothing and its join is no
 longer current, passed or idle, or waiting at a step whose work stands that failed, requested changes or no longer
-joins current; and where it waits at a step whose work stands and neither of those sends it back, its pass read at the
-merge's gate.
+joins current; and where
+it waits at a step whose work stands and neither of those sends it back, its pass read at the merge's gate; and where
+it waits at a review whose approval is not of its pull request's head, its review entered again (`ReenteredAt`, the
+last clause: R13's stale-pass rerun, LEGION's decision of 2026-12-18 08:34Z on #10082).
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
@@ -2445,7 +2685,8 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
     outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
-  (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
+  (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j) ∧
+  (ReentersReview s T → ReenteredAt st j outT (st.effects ++ m))
 
 /-- One pass of the settle of the attestations from `st` to `A` as a chain of steppings: it starts from the input after
 the rounds of doc.go lines 651-652, whole (`RoundsWrite`: the tasks they leave, their tells and reads, nothing else; so
@@ -2468,12 +2709,12 @@ theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
       (Keeps3.refl _)
   · exact finishAttested_tasks st
 
-/-- Where no task of the input rejoins or moves on by the rule, a chain of the pass's steps leaves every task as the
-rounds left it, and emits only the rounds' tells and reads. -/
+/-- Where no task of the input rejoins, moves on or enters its review again by the rule, a chain of the pass's steps
+leaves every task as the rounds left it, and emits only the rounds' tells and reads. -/
 theorem chain_left {st A : Stepping} (hC : SettleChain st A)
     (hL : ∀ k, k < (finishedTasks st.s).length →
       ¬ (RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) ∧
-        ¬ MovesOn st.s (st.s.tasks.getD k default)) :
+        ¬ MovesOn st.s (st.s.tasks.getD k default) ∧ ¬ ReentersReview st.s (st.s.tasks.getD k default)) :
     A.s.tasks = finishedTasks st.s ∧ AttestFrame st A := by
   obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := hC
   have hX : ∀ k, k ≤ (finishedTasks st.s).length → X k = X 0 := by
@@ -2485,7 +2726,7 @@ theorem chain_left {st A : Stepping} (hC : SettleChain st A)
       have h := hs k (by omega)
       unfold SettleStep at h
       dsimp only at h
-      rw [h.2.2 (hL k (by omega)).1 (hL k (by omega)).2, ih (by omega)]
+      rw [h.2.2.2 (hL k (by omega)).1 (hL k (by omega)).2.1 (hL k (by omega)).2.2, ih (by omega)]
   rw [← hend, hX _ (Nat.le_refl _)]
   exact ⟨ht, hAF⟩
 
@@ -2519,7 +2760,12 @@ theorem step_before_first_step {st X Y : Stepping} {k : Nat} (h : SettleStep st 
   unfold SettleStep at h
   dsimp only at h
   obtain ⟨hr, hm⟩ := before_first_step_not_rejoined (s := st.s) h0
-  exact h.2.2 hr hm
+  have hn : ¬ ReentersReview st.s (st.s.tasks.getD k default) := by
+    intro he
+    have ho := he.1.2.2.2.1
+    rw [h0, stepAt_zero] at ho
+    exact Bool.false_ne_true ho
+  exact h.2.2.2 hr hm hn
 
 /-! ## The chain fixes the settle -/
 
@@ -2610,7 +2856,13 @@ theorem settleStep_unique {st : Stepping} {k : Nat} {X Y1 Y2 : Stepping} (h1 : S
     · rw [(h1.1 hr).1 hok, (h2.1 hr).1 hok]
   · by_cases hm : MovesOn st.s (st.s.tasks.getD k default)
     · exact movedStep_unique (h1.2.1 hm) (h2.2.1 hm)
-    · rw [h1.2.2 hr hm, h2.2.2 hr hm]
+    · by_cases he : ReentersReview st.s (st.s.tasks.getD k default)
+      · obtain ⟨a1, s1, e1, h1s⟩ := h1.2.2.1 he
+        obtain ⟨a2, s2, e2, h2s⟩ := h2.2.2.1 he
+        obtain ⟨hs, hef⟩ := entry_unique e1 e2
+        have hy : Y1.s = Y2.s := by rw [h1s, h2s, hs]
+        exact stepping_eq hy hef (a1.trans a2.symm)
+      · rw [h1.2.2.2 hr hm he, h2.2.2.2 hr hm he]
 
 /-- doc.go lines 651-663: the chain fixes the settle. Two chains from one input end at one stepping: both start from the
 rounds whole, and each task's step fixes the stepping it leaves. -/
@@ -2658,7 +2910,7 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
   refine ⟨m, hm, fun j hj => ⟨fun hp hc => ?_, fun c hok => ?_, fun c hg => ?_, fun c g1 g2 => ?_, fun hd => ?_,
-    fun hp hd => ?_, fun hd hnd => hL.2.2.2.2.2.2 j hd hnd⟩⟩
+    fun hp hd => ?_, fun hd hnd => hL.2.2.2.2.2.2 j hd hnd, fun c => ?_⟩⟩
   · have hS := finishAttested_done st hj hp hc
     rw [hL.2.1 j (by rw [hS])]
     exact hS
@@ -2667,16 +2919,59 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     have := List.append_cancel_left hl
     subst this
     exact ⟨h1, hj'⟩
-  · obtain ⟨⟨l, hl, he⟩, hmv⟩ := ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).1 hg
+  · obtain ⟨⟨l, hl, he⟩, hmv⟩ := ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2.1 c).1 hg
     rw [hm] at hl hmv
     have := List.append_cancel_left hl
     subst this
     exact ⟨he, hmv⟩
-  · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).2 g1 g2
+  · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2.1 c).2 g1 g2
   · rw [← finishAttested_tasks] at hd ⊢
     exact hL.2.1 j hd
   · rw [← hm]
     exact settle_reads st hN ha hlin j hj hp hd
+  · rw [← hm]
+    exact (hL.2.2.2.1 j (by rw [hlen]; exact hj)).2.2 c
+
+/-- R13's stale-pass rerun of a review (LEGION 2026-12-18 08:34Z): where the tasks' ids are distinct, on a plan that
+attests and a tree that does not linger, each task in `ReentersReview` enters its review again as any entry is
+(`ReenteredAt`), and after the pass stands at its place, no longer waiting for its attestation. -/
+theorem reenters_after_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
+    (hl : st.s.lingers = false) (j : Nat) (hj : j < st.s.tasks.length)
+    (hR : ReentersReview st.s (st.s.tasks.getD j default)) :
+    ReenteredAt st j ((settlePass st).s.tasks.getD j default) (settlePass st).effects ∧
+      ((settlePass st).s.tasks.getD j default).wait ≠ WaitAttestation ∧
+      ((settlePass st).s.tasks.getD j default).«at» = (st.s.tasks.getD j default).«at» := by
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  have hA : ReenteredAt st j ((settlePass st).s.tasks.getD j default) (settlePass st).effects := by
+    rw [hm]
+    exact (hrule j hj).2.2.2.2.2.2.2 hR
+  refine ⟨hA, ?_⟩
+  obtain ⟨s', effs, hx, hE, -, hd⟩ := hA
+  have hp : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase = Reviewing :=
+    reenters_review hR
+  have hrun : (st.s.tasks.getD j default).state = TaskRunning := hR.1.1
+  have hjX : j < (settleAt st j).s.tasks.length := by
+    refine Nat.lt_of_not_le fun hle => ?_
+    have h0 : (settleAt st j).s.tasks.getD j default = default := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none hle]
+    rw [h0] at hx
+    rw [← hx] at hrun
+    exact absurd hrun (by decide)
+  have hacc : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase ≠ Accepting := by
+    rw [hp]; decide
+  have hmer : (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.phase ≠ Merging := by
+    rw [hp]; decide
+  obtain ⟨hat, hw, hs⟩ := entry_review hE hjX (noHold_review hp) hacc hmer
+  have hout : (settlePass st).s.tasks.getD j default = s'.tasks.getD j default := by
+    refine hd.of_ne ?_
+    rcases hs with hs | hs <;> rw [hs]
+    · show (st.s.tasks.getD j default).state ≠ TaskPassed
+      rw [hrun]
+      exact running_ne_passed'
+    · decide
+  rw [hout]
+  refine ⟨?_, hat⟩
+  rcases hw with hw | hw <;> rw [hw] <;> simp [WaitAttestation, WaitAgent]
 
 /-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
 compared the inputs `x` needs now (none): its attestation is complete. -/
@@ -2845,7 +3140,9 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                      ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                        f.owe.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
@@ -2895,7 +3192,9 @@ def MovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
+                      ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                        f.owe.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out)
@@ -2908,6 +3207,8 @@ end Acceptance.Settle
 #guard_msgs in #print axioms settle_moves_rule_coverage
 /-- info: 'Workflow.SettleAttest.settle_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.settle_rule
+/-- info: 'Workflow.SettleAttest.reenters_after_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SettleAttest.reenters_after_pass
 /-- info: 'Workflow.SettleAttest.settle_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.settle_loop
 /-- info: 'Workflow.SettleAttest.finishPass_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/

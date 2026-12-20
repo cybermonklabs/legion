@@ -329,6 +329,16 @@ def rejoinedRow (row : Row) : Row :=
                          decision := if unreported row && row.decision.state == DecisionApproved then row.decision
                                      else default }
 
+/-- Go's `keepHeldApproval`: `rows` after the review of `held`'s task is entered again (`reenterReview`), `held` being
+that task's row before the entry. Where `rejoinedRow` would keep `held`'s decision (a person's approval on an
+`unreported` row, which waits for its reviewer's report), the row of `held`'s key holds it again, so it decides the report
+the review entered again gives (LEGION 2026-12-19 20:00:31Z). Every other row and decision is as the entry left it. -/
+def keepHeldApproval (held : Row) (rows : List Row) : List Row :=
+  if unreported held && held.decision.state == DecisionApproved then
+    rows.map fun row => if row.task == held.task && row.place == held.place && row.role == held.role
+      then { row with decision := held.decision } else row
+  else rows
+
 def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
   if !linked.any (fun pr => decisionHeld pr.decision) then linked
   else linked.map fun pr => { pr with decision := default }

@@ -165,6 +165,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
+      st := reenterReview st ti
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word

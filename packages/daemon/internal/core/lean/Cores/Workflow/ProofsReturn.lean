@@ -890,12 +890,14 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
-/-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place; else rejoined by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17
-08:05Z). -/
+/-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it, it has an
+implementing place and its join is ready; returned through a join wait (`returnToJoin`) where its join is not ready
+(LEGION 2026-12-20 01:54:16Z); else rejoined by `rejoinAttester` where the pass rejoins it (LEGION's decision of
+2026-12-17 08:05Z). -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    if (readInputs s0 t).2 = true then returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    else returnToJoin p (taskIndex p.s.tasks t.id).1 (lastImplementation (lackingTask p t))
   else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -909,7 +911,9 @@ theorem returnLacking_eq (st : Stepping) :
   · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
+    · split
+      · rw [← returnInput_moved]
+      · rfl
     · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs

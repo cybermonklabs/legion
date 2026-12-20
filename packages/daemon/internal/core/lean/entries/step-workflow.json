@@ -501,6 +501,21 @@
       "test": "TestLean_AddsOwes_joinCarried"
     },
     {
+      "name": "Workflow.joinWait_moot_exact",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_joinWait_moot_exact"
+    },
+    {
+      "name": "Workflow.Faults.JoinWaitMootDropped.control_ok",
+      "module": "Cores.Workflow.Faults.JoinWaitMootDropped",
+      "test": "TestLean_Faults_JoinWaitMootDropped_control_ok"
+    },
+    {
+      "name": "Workflow.join_wait_moot_next_move",
+      "module": "Cores.Workflow.JoinWaitMove",
+      "test": "TestLean_join_wait_moot_next_move"
+    },
+    {
       "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
       "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
       "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
@@ -5941,6 +5956,11 @@
       "test": "TestLean_Faults_OnMainWaitingPasses_facts"
     },
     {
+      "name": "Workflow.Faults.OnMainWaitingPasses.current_join_control",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_current_join_control"
+    },
+    {
       "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
       "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
       "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
@@ -6019,6 +6039,16 @@
       "name": "Workflow.Main9982Rules.unread_waits_for_join",
       "module": "Cores.Workflow.Main9982Rules",
       "test": "TestLean_Main9982Rules_unread_waits_for_join"
+    },
+    {
+      "name": "Workflow.Main9982Rules.unready_cases",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_unready_cases"
+    },
+    {
+      "name": "Workflow.Main9982Rules.moved_waits_for_join",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_moved_waits_for_join"
     },
     {
       "name": "Workflow.Main9982Rules.lackingInputs_mem",
@@ -7746,16 +7776,6 @@
       "test": "TestLean_Progress_Stalls_finishedAttester_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.pullMoved_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_pullMoved_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.approvalNotAtHead_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_approvalNotAtHead_stalls"
-    },
-    {
       "name": "Workflow.Progress.Stalls.attestHeadScope_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_attestHeadScope_stalls"
@@ -8169,6 +8189,111 @@
       "name": "Workflow.LackingOnce.returnLacking_again",
       "module": "Cores.Workflow.LackingOnce",
       "test": "TestLean_LackingOnce_returnLacking_again"
+    },
+    {
+      "name": "Workflow.SettleAttest.reenters_after_pass",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_reenters_after_pass"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.reenters_lower_waits",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_reenters_lower_waits"
+    },
+    {
+      "name": "Workflow.PullHeadRules.moved_returns",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_moved_returns"
+    },
+    {
+      "name": "Workflow.PullHeadRules.moved_attester_rejoins",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_moved_attester_rejoins"
+    },
+    {
+      "name": "Workflow.PullHeadRules.movedCase_iff",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_movedCase_iff"
+    },
+    {
+      "name": "Workflow.PullHeadRules.movedRejoins_iff",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_movedRejoins_iff"
+    },
+    {
+      "name": "Workflow.PullHeadRules.moved_read_cases",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_moved_read_cases"
+    },
+    {
+      "name": "Workflow.PullHeadRules.moved_read_cases_complete",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_moved_read_cases_complete"
+    },
+    {
+      "name": "Workflow.PullHeadRules.stale_review_reenters",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_stale_review_reenters"
+    },
+    {
+      "name": "Workflow.PullHeadRules.stale_review_leaves_wait",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_stale_review_leaves_wait"
+    },
+    {
+      "name": "Workflow.PullHeadRules.kept_approval_mem",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_kept_approval_mem"
+    },
+    {
+      "name": "Workflow.PullHeadRules.readAnswer_not_moved",
+      "module": "Cores.Workflow.PullHeadRules",
+      "test": "TestLean_PullHeadRules_readAnswer_not_moved"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.heldApproval_reenters",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_heldApproval_reenters"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.heldApproval_decides_round",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_heldApproval_decides_round"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.coveredUnread_returns",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_coveredUnread_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.pullMoved_moves",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_pullMoved_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.approvalBehind_moves",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_approvalBehind_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.attesterMoved_rejoins",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_attesterMoved_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.gate_moved_rejoins",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_gate_moved_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.gate_atHead_moves",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_gate_atHead_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.PullHead.readAnswer_guard",
+      "module": "Cores.Workflow.Witnesses.PullHead",
+      "test": "TestLean_Witnesses_PullHead_readAnswer_guard"
     }
   ],
   "faults": [
@@ -8613,6 +8738,26 @@
       "test": "TestLean_Faults_StartMootUnwithdrawn_refutes_episode",
       "valid": "Workflow.Faults.StartMootUnwithdrawn.unchanged",
       "valid_test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
+    },
+    {
+      "id": "c5-join-wait-moot-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.JoinWaitMootDropped",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.JoinWaitMootDropped.refutes",
+      "test": "TestLean_Faults_JoinWaitMootDropped_refutes",
+      "valid": "Workflow.Faults.JoinWaitMootDropped.control",
+      "valid_test": "TestLean_Faults_JoinWaitMootDropped_control"
+    },
+    {
+      "id": "c5-join-wait-moot-other",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.JoinWaitMootOther",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.JoinWaitMootOther.refutes",
+      "test": "TestLean_Faults_JoinWaitMootOther_refutes",
+      "valid": "Workflow.Faults.JoinWaitMootOther.control",
+      "valid_test": "TestLean_Faults_JoinWaitMootOther_control"
     },
     {
       "id": "c5-start-close-unopened",
@@ -10212,6 +10357,16 @@
       "valid_test": "TestLean_Faults_UnreadJoinUnready_control"
     },
     {
+      "id": "moved-starts-unready",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MovedStartsUnready",
+      "refutes": "Workflow.Main9982Rules.moved_waits_for_join",
+      "witness": "Workflow.Faults.MovedStartsUnready.refutes",
+      "test": "TestLean_Faults_MovedStartsUnready_refutes",
+      "valid": "Workflow.Faults.MovedStartsUnready.control",
+      "valid_test": "TestLean_Faults_MovedStartsUnready_control"
+    },
+    {
       "id": "lacking-names-nothing",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.LackingNamesNothing",
@@ -10420,6 +10575,46 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "pull-moved-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullMovedStays",
+      "refutes": "Workflow.PullHeadRules.moved_returns",
+      "witness": "Workflow.Faults.PullMovedStays.refutes",
+      "test": "TestLean_Faults_PullMovedStays_refutes",
+      "valid": "Workflow.Faults.PullMovedStays.control",
+      "valid_test": "TestLean_Faults_PullMovedStays_control"
+    },
+    {
+      "id": "pull-moved-attester-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullMovedStays",
+      "refutes": "Workflow.PullHeadRules.moved_attester_rejoins",
+      "witness": "Workflow.Faults.PullMovedStays.refutes_attester",
+      "test": "TestLean_Faults_PullMovedStays_refutes_attester",
+      "valid": "Workflow.Faults.PullMovedStays.control",
+      "valid_test": "TestLean_Faults_PullMovedStays_control"
+    },
+    {
+      "id": "pull-moved-gate-stays",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PullMovedStays",
+      "refutes": "Workflow.PullHeadRules.moved_attester_rejoins",
+      "witness": "Workflow.Faults.PullMovedStays.refutes_gate",
+      "test": "TestLean_Faults_PullMovedStays_refutes_gate",
+      "valid": "Workflow.Faults.PullMovedStays.control_gate",
+      "valid_test": "TestLean_Faults_PullMovedStays_control_gate"
+    },
+    {
+      "id": "approval-behind-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ApprovalBehindWaits",
+      "refutes": "Workflow.PullHeadRules.stale_review_leaves_wait",
+      "witness": "Workflow.Faults.ApprovalBehindWaits.refutes",
+      "test": "TestLean_Faults_ApprovalBehindWaits_refutes",
+      "valid": "Workflow.Faults.ApprovalBehindWaits.control",
+      "valid_test": "TestLean_Faults_ApprovalBehindWaits_control"
     }
   ]
 }
