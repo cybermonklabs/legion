@@ -12,7 +12,7 @@ package api
 //     pass raised, a pass moved it on), read by its phase alone, and at a step of a role of the
 //     deployment whenever any task ran that role; at a step where none did, it was refused
 //     `HANDOFF_NOT_CURRENT_PHASE`, spent, or recorded as a late report of a place left (spent, its
-//     row kept). Each is now `HANDOFF_NOT_CURRENT_STEP`, unspent, and nothing is recorded.
+//     row kept). Each is now `HANDOFF_NOT_CURRENT_STEP`, unspent, and no completion fact is recorded.
 //   - A completion from a role the task's line gives no place, from a claim with a run of that role
 //     or with none, in the phase the task stands at, was taken as the step's; it is now refused
 //     alike.

@@ -648,7 +648,7 @@ export function legionToolDescription(host: {
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
-    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and nothing " +
+    "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +

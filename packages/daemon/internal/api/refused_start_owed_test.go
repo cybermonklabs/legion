@@ -150,16 +150,38 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			h, first := returnedToARefusedStart(t, defined)
+			standing := func() string {
+				var state, kind string
+				var position, pass int
+				if err := h.store.Pool().QueryRow(t.Context(), `select state, coalesce(running_kind::text, ''), coalesce(position, 0), pass
+					from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, refusedStartIssue).Scan(&state, &kind, &position, &pass); err != nil {
+					t.Fatalf("read task a: %v", err)
+				}
+				return fmt.Sprintf("%s %s/%d pass=%d", state, kind, position, pass)
+			}
+			processed := func() int {
+				var n int
+				if err := h.store.Pool().QueryRow(t.Context(),
+					`select count(*) from processed_events where source = 'api' and event_id like 'handoff:' || $1 || ':%'`, refusedStartIssue).Scan(&n); err != nil {
+					t.Fatalf("count the processed completions of %s: %v", refusedStartIssue, err)
+				}
+				return n
+			}
 
 			if owed := first.owed(t); owed.Owes != defined {
 				t.Fatalf("first's claim owes %t (%q) after the return, want %t", owed.Owes, owed.Work, defined)
 			}
+			before, processedBefore := standing(), processed()
 			answer := h.complete(HandoffCompleteRequest{GrantID: first.grant(t), Summary: "first on a", Verdict: "pass", Commit: headSHA})
 			var failure Failure
 			_ = json.Unmarshal(answer.Body.Bytes(), &failure)
+			after, processedAfter := standing(), processed()
 			if defined {
-				if answer.Code == http.StatusConflict && failure.Code == "HANDOFF_RUN_SUPERSEDED" {
-					t.Fatalf("first's pass of the run its started step opened = %d %s, want it taken", answer.Code, answer.Body)
+				// The run first's started step opened completes: a leaves step 1, and the route marks
+				// the completion processed. Any refusal, HANDOFF_NOT_CURRENT_STEP among them, fails here.
+				if answer.Code != http.StatusOK || after == before || processedAfter != processedBefore+1 {
+					t.Fatalf("first's pass of the run its started step opened = %d %s; a %s -> %s, processed %d -> %d; want 200, a moved on and the completion processed",
+						answer.Code, answer.Body, before, after, processedBefore, processedAfter)
 				}
 				return
 			}

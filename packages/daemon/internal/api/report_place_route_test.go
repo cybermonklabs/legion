@@ -303,7 +303,9 @@ func (f *routeFlow) digest() map[string]string {
 }
 
 // runner is each field of the workflow core runner's own rows (routeRunnerTables): a subject's
-// clock and minted id, and a project's obligation table's clock and each field of its state's Table.
+// clock and minted id, and a project's obligation table's clock and each field of its state's
+// Table, its Entries and Highest element by element, so a comparison of these keys reads an
+// obligation's own fields and not one digest of the table.
 func (f *routeFlow) runner() map[string]string {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -349,7 +351,15 @@ func (f *routeFlow) runner() map[string]string {
 				continue
 			}
 			for field, v := range table {
-				out[prefix+" state.Table."+field] = string(v)
+				var items []json.RawMessage
+				if (field != "Entries" && field != "Highest") || json.Unmarshal(v, &items) != nil {
+					out[prefix+" state.Table."+field] = string(v)
+					continue
+				}
+				out[fmt.Sprintf("%s state.Table.%s count", prefix, field)] = fmt.Sprint(len(items))
+				for i, item := range items {
+					out[fmt.Sprintf("%s state.Table.%s[%d]", prefix, field, i)] = string(item)
+				}
 			}
 		}
 	}
@@ -357,45 +367,77 @@ func (f *routeFlow) runner() map[string]string {
 	return out
 }
 
-// routeChanged names each key whose value differs between before and after.
+// routeChanged names each key whose value differs between before and after, in order.
 func routeChanged(before, after map[string]string) []string {
-	clip := func(s string) string {
-		if len(s) > 160 {
-			return s[:160] + "…"
-		}
-		return s
-	}
 	var out []string
 	for key, value := range after {
 		if old, ok := before[key]; !ok || old != value {
-			out = append(out, fmt.Sprintf("%s (%s -> %s)", key, clip(old), clip(value)))
+			out = append(out, key)
 		}
 	}
 	for key := range before {
 		if _, ok := after[key]; !ok {
-			out = append(out, key+" (gone)")
+			out = append(out, key)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// routeRecord splits changed tables into the runner's own rows and the rest.
-func routeRecord(changed []string) (others []string, runnerTouched bool) {
-	for _, c := range changed {
-		runnerRow := false
-		for _, table := range routeRunnerTables {
-			if strings.HasPrefix(c, table+" ") {
-				runnerRow = true
-			}
+// routeDiff is each key of keys with its value before and after, each clipped, for a message.
+func routeDiff(before, after map[string]string, keys []string) string {
+	clip := func(s string, held bool) string {
+		if !held {
+			return "gone"
 		}
-		if runnerRow {
-			runnerTouched = true
+		if len(s) > 160 {
+			return s[:160] + "…"
+		}
+		return s
+	}
+	out := make([]string, 0, len(keys))
+	for _, key := range keys {
+		old, hadOld := before[key]
+		value, has := after[key]
+		out = append(out, fmt.Sprintf("%s (%s -> %s)", key, clip(old, hadOld), clip(value, has)))
+	}
+	return strings.Join(out, "; ")
+}
+
+// routeRunnerClock says the changed key of runner() is one a refused apply legitimately moves: any
+// field of a subject's row (core_subjects: its clock and minted id), and the obligation table's own
+// clock and its LastEffect. Its obligations are not: an entry, its fields, the highest episode of a
+// kind and subject, and the outage state are workflow state, which a refusal leaves as it was. A
+// key is `<table> <who> <field>`, as runner() writes it, with no space in the table or in who.
+func routeRunnerClock(changed string) bool {
+	table, rest, ok := strings.Cut(changed, " ")
+	if !ok {
+		return false
+	}
+	_, field, ok := strings.Cut(rest, " ")
+	if !ok {
+		return false
+	}
+	switch table {
+	case routeRunnerTables[0]:
+		return true
+	case routeRunnerTables[1]:
+		return field == "now" || field == "state.Table.LastEffect"
+	}
+	return false
+}
+
+// routeRecord splits the changed keys into the clock and counter a refused apply moves
+// (routeRunnerClock) and every other, which a refusal must leave alone.
+func routeRecord(changed []string) (others []string, clockMoved bool) {
+	for _, c := range changed {
+		if routeRunnerClock(c) {
+			clockMoved = true
 			continue
 		}
 		others = append(others, c)
 	}
-	return others, runnerTouched
+	return others, clockMoved
 }
 
 type placedRouteAnswer struct {
@@ -450,10 +492,13 @@ func (f *routeFlow) taken(what, agent string, req HandoffCompleteRequest) {
 }
 
 // refusedUnspent sends agent's completion twice and holds each answer to 409 code with words, a
-// unchanged, and no table of the database written but the core runner's own rows, whose changed
-// fields it logs: the first refusal spent no key, so the same completion sent again reaches the
-// core and is refused again rather than answered as received. It reports each miss and goes on,
-// so a run where the core takes the completion shows what it wrote.
+// unchanged, no table of the database written but the two rows of the core runner, and, of those
+// two rows, every field but the clock and the minted id a refused apply moves (routeRunnerClock):
+// each open obligation and its fields, the highest episode of each kind and subject, and the outage
+// state stay as they were. The first refusal spent no key, so the same completion sent again
+// reaches the core and is refused again rather than answered as received, and the second send is
+// held to the same. It reports each miss and goes on, so a run where the core takes the completion
+// shows what it wrote.
 func (f *routeFlow) refusedUnspent(what, agent string, req HandoffCompleteRequest, code, words string) {
 	f.t.Helper()
 	standingBefore, processedBefore := f.standing("a"), f.processed()
@@ -467,21 +512,31 @@ func (f *routeFlow) refusedUnspent(what, agent string, req HandoffCompleteReques
 		f.t.Errorf("%s = %d %s; a %s -> %s, processed %d -> %d; want 409 %s saying %q",
 			what, first.code, first.body, standingBefore, standingAfter, processedBefore, processedAfter, code, words)
 	}
-	others, runnerTouched := routeRecord(routeChanged(before, afterFirst))
-	if len(others) > 0 {
-		f.t.Errorf("%s wrote %d tables: %s", what, len(others), strings.Join(others, "; "))
-	}
-	if runnerTouched {
-		f.t.Logf("%s: the core runner's own rows changed: %s", what, strings.Join(routeChanged(runnerBefore, runnerAfter), "; "))
-	}
-	var mid map[string]string
-	second := f.complete(agent, req, func() { mid = f.digest() })
-	afterSecond := f.digest()
+	f.unwritten(what, before, afterFirst, runnerBefore, runnerAfter)
+	var mid, runnerMid map[string]string
+	second := f.complete(agent, req, func() { mid, runnerMid = f.digest(), f.runner() })
+	afterSecond, runnerAfterSecond := f.digest(), f.runner()
 	if second.code != http.StatusConflict || second.failure.Code != code {
 		f.t.Errorf("%s sent again = %d %s; want the same 409 %s: a spent key is answered as received", what, second.code, second.body, code)
 	}
-	if others, _ := routeRecord(routeChanged(mid, afterSecond)); len(others) > 0 {
-		f.t.Errorf("%s sent again wrote %d tables: %s", what, len(others), strings.Join(others, "; "))
+	f.unwritten(what+" sent again", mid, afterSecond, runnerMid, runnerAfterSecond)
+}
+
+// unwritten holds one send to writing no table of the database but the core runner's two rows, and
+// of those rows to changing no field but the clock and the minted id, whose change it logs.
+func (f *routeFlow) unwritten(what string, before, after, runnerBefore, runnerAfter map[string]string) {
+	f.t.Helper()
+	if others, _ := routeRecord(routeChanged(before, after)); len(others) > 0 {
+		f.t.Errorf("%s wrote %d tables: %s", what, len(others), routeDiff(before, after, others))
+	}
+	changed := routeChanged(runnerBefore, runnerAfter)
+	obligations, clockMoved := routeRecord(changed)
+	if len(obligations) > 0 {
+		f.t.Errorf("%s changed %d fields of the core runner's rows that a refusal leaves alone: %s",
+			what, len(obligations), routeDiff(runnerBefore, runnerAfter, obligations))
+	}
+	if clockMoved {
+		f.t.Logf("%s: the core runner's clock and counter moved: %s", what, routeDiff(runnerBefore, runnerAfter, changed))
 	}
 }
 
@@ -517,6 +572,15 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
 	f.owes("tester")
 	f.loggedRefusals(key, "step/3", "entry=1")
+	// The rule refuses the earlier step's report and no more: the tester takes the task of its run
+	// of step 3, owes that step, and its pass of that run is taken. A rule that refused every
+	// step-3 completion of this claim would pass the refusal above.
+	f.deliver("tester", "a", 3, 2)
+	if owed := f.owes("tester"); !owed.Owes {
+		t.Fatalf("the tester's claim owes nothing (%q) while it runs a's step 3, want its step", owed.Work)
+	}
+	f.taken("the tester's pass of its run of a's step 3", "tester",
+		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)})
 }
 
 // routeReturnFlow is LEGION-302: task a walks alpha, beta, gamma and stands at step 3, with
@@ -598,6 +662,67 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 				answer.code, answer.body, standingBefore, f.standing("a"))
 		}
 	})
+}
+
+// The control of the comparison the refusals above rest on: the fields `runner` reads hold each
+// open obligation of the project's table, so a change of one entry is a change the comparison
+// names, where the clock and the minted id a refused apply moves are not. It takes the state of a
+// built flow, edits one entry's own JSON, and asks the comparison what changed.
+func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
+	f := routeReturnFlow(t, "beta")
+	before := f.runner()
+	var project, state string
+	if err := f.h.store.Pool().QueryRow(t.Context(),
+		`select project, state::text from core_obligation_tables order by project limit 1`).Scan(&project, &state); err != nil {
+		t.Fatalf("read the obligation table: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	var table map[string]json.RawMessage
+	var entries []json.RawMessage
+	if err := json.Unmarshal([]byte(state), &fields); err != nil || json.Unmarshal(fields["Table"], &table) != nil ||
+		json.Unmarshal(table["Entries"], &entries) != nil || len(entries) == 0 {
+		t.Fatalf("the obligation table of %s holds no entry to change: %s", project, state)
+	}
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(entries[0], &entry); err != nil {
+		t.Fatalf("read the first obligation of %s: %v", project, err)
+	}
+	for _, field := range []string{"Episode", "Kind", "Subject"} {
+		if _, held := entry[field]; !held {
+			t.Fatalf("the first obligation of %s holds no %s: %s", project, field, entries[0])
+		}
+	}
+	entry["Episode"] = json.RawMessage("987654321")
+	changedEntry, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[0] = changedEntry
+	if table["Entries"], err = json.Marshal(entries); err != nil {
+		t.Fatal(err)
+	}
+	if fields["Table"], err = json.Marshal(table); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.h.store.Pool().Exec(t.Context(),
+		`update core_obligation_tables set state = $2 where project = $1`, project, string(changed)); err != nil {
+		t.Fatalf("change the first obligation of %s: %v", project, err)
+	}
+
+	after := f.runner()
+	named, clockMoved := routeRecord(routeChanged(before, after))
+	if len(named) == 0 {
+		t.Fatalf("the comparison named no change of the first obligation of %s; it read %d fields", project, len(after))
+	}
+	if clockMoved {
+		t.Errorf("the comparison read the changed obligation as the clock a refused apply moves: %s",
+			routeDiff(before, after, routeChanged(before, after)))
+	}
+	t.Logf("the comparison named %d field(s): %s", len(named), routeDiff(before, after, named))
 }
 
 // loggedRefusals holds the log to one completion line for each of the two sends refusedUnspent

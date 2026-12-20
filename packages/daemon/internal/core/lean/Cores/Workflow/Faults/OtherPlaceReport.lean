@@ -6,12 +6,9 @@ import Cores.Workflow.Proofs
 Rule 9a (doc.go): a report of the phase its task stands at is current only of the task's active place and of the task's
 own current run there; any other is refused `HANDOFF_NOT_CURRENT_STEP`, its key unspent, and nothing moves. `byPhase` is
 the copy's `step` with every report read by `reportByPhase`, the copy's `report` without rule 9a: it reads current by the
-report's phase alone, and at step where any task runs the role, as main's core did at 7e7470c1
-(`core/workflow/step.go:139-140`).
+report's phase alone, and at step where any task runs the role.
 
-The first two witnesses are `MergedFailureEvidence.other_place_report_cleared` and `custom_place_report_cleared` of
-`origin/infra-6532/g1-f3-wip` 654c9a16, there open counterexamples, here ported as planted faults on a task whose own pull
-request is open, so the failure is a plain one:
+Each fault below plants that reading on a task whose own pull request is open, so the failure is a plain one:
 
 - `other_place_report_cleared`: task `a` stands at its first testing place (role `other`); the tester's run of its second
   testing place reports a fail. `byPhase` takes it as the fail of the place `a` stands at and returns `a` there with its
@@ -353,9 +350,8 @@ theorem refutes_waiting : ¬ ValidReportAdvances byPhase := by
 
 /-! ## Another step of the same phase, and a role with no step and no run
 
-t-g1-rhb's `Witnesses/UnstoodSamePhase.lean` (`origin/infra-6532/g1-rhb-inv` 6c8c23a5), ported: there each route reaches
-a task waiting for its attestation at a step whose own row no report completed, a stall; here `byPhase` takes each
-report and the copy refuses it. -/
+Each route here reaches a task waiting for its attestation at a step whose own row no report completed, a stall:
+`byPhase` takes the report and the copy refuses it. -/
 
 def implStep : LineStep :=
   { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
