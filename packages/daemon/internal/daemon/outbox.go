@@ -4923,10 +4923,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable {
-			// The claim runs nothing, so there is nothing to end.
-			return nil
-		}
 		// Whether the end still acts is workflow.StopActs's rule, which promotion reads too, on
 		// the claim claimToStop answered. Its LastStartRow is the newest start's even where that is the
 		// published view: the start rows that write it (supervise.Machine.StartedBy) run on this row's
@@ -4935,6 +4931,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
+			return nil
+		}
+		// A claim that runs nothing has no process to end, and its machine's end still ends its work:
+		// the claim's newest start and the boot's relaunch owed end in one write
+		// (supervise's endRunsNothing), so no start the end overtook launches it after the end.
+		if !stoppable {
+			if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason}); err != nil {
+				return fmt.Errorf("end claim %s: %w", token, err)
+			}
 			return nil
 		}
 		// The end of a left pod's close is fenced on the turn start its workspace check read

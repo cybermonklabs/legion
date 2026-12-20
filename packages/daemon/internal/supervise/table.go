@@ -1642,7 +1642,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
-	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
+	t.row(onEnd, "the claim runs nothing: the end still ends its newest start and the boot's relaunch owed", endRunsNothing, nil, StateQueued, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
@@ -3875,9 +3875,9 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // closing its tree; a worker's stop keeps the task of its phase and the root's retires it
 // (endKeepsTask).
 //
-// The stop ends the newest start run against the claim (Claim.StoppedStartRow), so a run of that
-// start row the outbox still holds launches nothing after it (StartedBy). A release the runtime
-// refuses writes nothing, the fence with it.
+// The stop ends the newest start run against the claim (Claim.StoppedStartRow, ended), so a run of
+// that start row the outbox still holds launches nothing after it (StartedBy, admitTry). A release
+// the runtime refuses writes nothing, the fence with it.
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
@@ -3885,7 +3885,6 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	m.claim.StoppedStartRow = max(m.claim.StoppedStartRow, m.claim.LastStartRow)
 	return m.ended(ctx, stopEnd, stopMade)
 }
 

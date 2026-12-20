@@ -2714,13 +2714,19 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-plan"}); err != nil {
 		t.Fatalf("ready planner: %v", err)
 	}
-	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
+	// The rows after the first carry the rising ids the outbox gives them (outbox.id, a bigserial):
+	// the end below ends the start row 57 ran, so a start row no newer than 57 would launch nothing.
+	end := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())
+	end.ID = 58
+	if err := runner.execute(context.Background(), end); err != nil {
 		t.Fatalf("suspend planner: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("claim state after suspend = %s, want suspended", got)
 	}
-	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
+	resume := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())
+	resume.ID = 59
+	if err := runner.execute(context.Background(), resume); err != nil {
 		t.Fatalf("resume planner: %v", err)
 	}
 	if len(runtime.CallsOf("Resume")) != 1 {
@@ -2730,7 +2736,9 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	until := time.Now().Add(-time.Minute)
 	issue.Phase, issue.Status, issue.LingerUntil = phase.Done, "done", &until
 	putOutboxIssue(t, pool, records, issue)
-	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation, Linger: issue.Generation}, time.Now())); err != nil {
+	closing := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation, Linger: issue.Generation}, time.Now())
+	closing.ID = 60
+	if err := runner.execute(context.Background(), closing); err != nil {
 		t.Fatalf("close the planner's tree: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued {

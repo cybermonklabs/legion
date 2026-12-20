@@ -780,8 +780,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		-- The mark of a boot relaunch owed (supervise.Claim.RelaunchOwedAt): the boot's release sets
 		-- it and the machine's own writes clear it, so the write carries it as the machine holds it.
 		relaunch_owed_at = excluded.relaunch_owed_at,
-		-- The newest start an asked stop ended (supervise.Claim.StoppedStartRow), which only rises in
-		-- memory, so the write carries it as the machine holds it.
+		-- The newest start an end of the claim's work ended (supervise.Claim.StoppedStartRow), which
+		-- only rises in memory, so the write carries it as the machine holds it.
 		stopped_start_row = excluded.stopped_start_row,
 		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
 		pod_replacement_operation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation

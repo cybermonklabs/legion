@@ -245,12 +245,15 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
-	// StoppedStartRow is the newest start row an asked stop ended (RequestStop, stop): the claim's
-	// LastStartRow when an operator or the controller stopped it, 0 where no stop has. A run of a
-	// start row at or below it — the outbox's retry of a start that waited, or an older row that
-	// never ran — finds the claim stopped since that start and launches nothing (StartedBy,
-	// ErrStartStopped), so a stop ends a start the outbox holds as it ends one the machine holds. A
-	// newer start row runs as before. The store holds it (claims.stopped_start_row).
+	// StoppedStartRow is the newest start row an end of the claim's work ended (endsItsStart): the
+	// claim's LastStartRow when a stop, a close or the daemon's end of its session that a pause did
+	// not ask ended it, the end of a claim that runs nothing among them (endRunsNothing), 0 where no
+	// end has. It only rises. A run of a start row at or below it — the outbox's retry of a start
+	// that waited, or an older row that never ran — launches nothing (StartedBy, ErrStartStopped),
+	// and neither does the launch of that start (admitTry), so an end ends a start the outbox holds
+	// as it ends one the machine holds. A newer start row runs as before, and a person's retry, a
+	// fresh session and an operator's spawn, which carry no start, are fenced by nothing. The store
+	// holds it (claims.stopped_start_row).
 	StoppedStartRow int64
 	// Start is the work of the workflow start the claim's launch was raised for (StartWork), read
 	// back with its row (internal/store's claims.start_phase, start_generation and start_plan_task), so the
@@ -2378,6 +2381,10 @@ type Machine struct {
 	// about it is the answer (stopPrevious); and a start that succeeds clears it as well: the
 	// launch that started was handed the process it replaces (start).
 	stopUnconfirmed bool
+	// endingStart is whether the decision is the daemon's end of the claim's session that a
+	// project pause did not ask (endSession), whose write ends the claim's newest start as a stop's
+	// and a close's do (ended, endsItsStart). It holds only for that decision.
+	endingStart bool
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
@@ -3486,10 +3493,11 @@ func (c Claim) OwedBootRelaunch() bool {
 // A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
 // and no entry, so no entry's task supersedes it and it is sent at the start.
 //
-// Where an asked stop has ended a start (Claim.StoppedStartRow, 0 where none has), a start no
-// newer than that one — the outbox's run again of a start that waited, or an older row that never
-// ran — is fenced: it records nothing, releases nothing and answers ErrStartStopped, so its row
-// launches nothing.
+// Where an end of the claim's work has ended a start (Claim.StoppedStartRow, 0 where none has), a
+// start no newer than that one — the outbox's run again of a start that waited, or an older row
+// that never ran — is refused here early: it records nothing, releases nothing and answers
+// ErrStartStopped, so its row launches nothing. An end written after this acceptance is met where
+// the start's launch is made (admitTry).
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
