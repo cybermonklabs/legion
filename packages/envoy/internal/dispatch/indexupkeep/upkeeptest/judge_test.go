@@ -3,6 +3,7 @@ package upkeeptest
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -429,5 +430,32 @@ func TestReleaseFirstNeedsTheArmsOwnGiveWay(t *testing.T) {
 		if !errors.As(err, &failure) || failure.Predicate != "release_first" {
 			t.Errorf("%s: judgeReleaseFirst gave %v, want a failure of release_first", name, err)
 		}
+	}
+}
+
+// cf-cycle-copy's cycle wants each HNSW index of the migrated table that the retired-index list does
+// not name (store.IndexRetired): the server never rebuilds a retired index (spec R7), and it drops
+// one once it serves. With the four HNSW indexes main's migrations make, the wanted set is the three
+// per-kind graphs and embeddings_cosine is the one retired, and a cycle that rebuilt those three
+// within the limit passes cycle_within_limit. Control: the same reading judged against all four, as
+// the copy judged it before the list named embeddings_cosine, fails cycle_within_limit naming it as
+// not rebuilt.
+func TestTheCopysCycleWantsTheHNSWIndexesTheRetiredListDoesNotName(t *testing.T) {
+	migrated := []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	perKind := migrated[1:]
+	wanted, retired := cycleWants(migrated)
+	if !slices.Equal(wanted, perKind) || !slices.Equal(retired, []string{"embeddings_cosine"}) {
+		t.Fatalf("cycleWants(%q) = %q, retired %q; want %q, retired [embeddings_cosine]", migrated, wanted, retired, perKind)
+	}
+	due := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	cleanup := line(indexupkeep.LineCleanup, "outcome", "completed")
+	if err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, perKind, wanted, cleanup); err != nil {
+		t.Fatalf("a cycle that rebuilt the three per-kind graphs, judged against the wanted set, gave %v; want a pass", err)
+	}
+	err := judgeCycleWithinLimit(due, due.Add(90*time.Minute), 146*time.Minute, perKind, migrated, cleanup)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Predicate != "cycle_within_limit" || !strings.Contains(failure.Detail, "not rebuilt [embeddings_cosine]") {
+		t.Fatalf("control: the same reading judged against every migrated HNSW index gave %v; want a failure of cycle_within_limit "+
+			"naming embeddings_cosine as not rebuilt", err)
 	}
 }

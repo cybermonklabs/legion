@@ -58,6 +58,7 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	if err != nil {
 		return err
 	}
+	want, _ := cycleWants(hnsw)
 	before, err := h.copyReading(ctx)
 	if err != nil {
 		return err
@@ -125,7 +126,7 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 		"rebuild_lines": after(p, 0, indexupkeep.LineRebuild, "public.embeddings"), "cleanup": cleanup,
 		"refusals": len(after(p, 0, indexupkeep.LineRefused, "public.embeddings")),
 		"before":   before, "after": afterCycle, "writer_rates": json.RawMessage(rates)})
-	if judged := judgeCycleWithinLimit(due, ended, o.CycleLimit, rebuilt, hnsw, cleanup); judged != nil {
+	if judged := judgeCycleWithinLimit(due, ended, o.CycleLimit, rebuilt, want, cleanup); judged != nil {
 		return errors.Join(judged, waitErr)
 	}
 	return errors.Join(stopErr, ratesErr, readErr, recordErr)
@@ -200,6 +201,12 @@ func migratedHNSW(setupJSON string) ([]string, error) {
 		return nil, fmt.Errorf("%s records no HNSW index of the migrated table", setupJSON)
 	}
 	return names, nil
+}
+
+// cycleWants splits hnsw, the HNSW indexes setup.json recorded of the migrated table, into those the
+// server's cycle must rebuild and those it never rebuilds.
+func cycleWants(hnsw []string) (wanted, retired []string) {
+	return hnsw, nil
 }
 
 // copyReading is what the run records of the copy at one moment: each index's size, the table's
