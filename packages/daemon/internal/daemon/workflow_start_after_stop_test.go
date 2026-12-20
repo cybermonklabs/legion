@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // startedAgainRepo is the repository every issue of these subtests is recorded on, which
@@ -144,7 +145,7 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 func startedAgainEngine(cfg config.Config) *workflow.Engine {
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Repositories = testRepositories
-	return workflow.New(record.NewStore(), engineCfg, quietLogger())
+	return workflow.New(record.NewStore(), engineCfg, quietLogger(), workflowtest.Core)
 }
 
 // startedAgainIssue is a tree member of cfg's project recorded at stands, on the repository these

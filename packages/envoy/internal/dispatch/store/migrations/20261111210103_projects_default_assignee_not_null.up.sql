@@ -1,3 +1,6 @@
+-- replaces: 20261111210103_projects_default_assignee_not_null.up.sql sha256:7614f35e79d0803c24e77b38436ff0b9619dcc38b7cdee87db19650ddc9df74d
+-- replaces: 20261111210103_projects_default_assignee_not_null.up.sql sha256:3b21ec34be80c7a9896da36a59682e2f075decdabc6a4ce3246ddb75979b575b
+--
 -- 20261111210103_projects_default_assignee_not_null.up.sql — every project names a default assignee.
 --
 -- INFRA-3090: the person a question reaches is three steps resolved at read time — the person the
@@ -33,32 +36,40 @@
 -- A project neither source names stops the migration with its key in the message, because a
 -- `select` cannot raise: the test lives inside a DO block, which can. The repair the message
 -- names is one the operator can run at the moment it fires: this deploy is stop-the-world
--- (below), so no server of either release is up and no route can be called. It is a write to
--- the column itself, `update projects set default_assignee = '<the person''s email>' where
--- key = '<KEY>';` on this database, and then the deploy again. The census refuses the deploy
--- earlier than this, while the old release still serves, so the repair it names is the route
--- (the .census.sql beside this file, and cmd/dispatch/README.md).
+-- (below), so no server of either release is up and no route can be called. It is a write to the
+-- column itself, `update projects set default_assignee = '<the person''s email>' where key =
+-- '<KEY>';` on this database, and then the deploy again.
 --
 -- **Stop-the-world.** The narrowing ships with the fill in one release, which the expand-then-
--- contract rule (cmd/dispatch/README.md, "Database migrations") otherwise splits across two:
--- the deployment runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md), so no server of the earlier release serves while the
--- migration runs, and the release that boots over it writes a default on every project it
--- creates. A release older than this one started over the new schema again creates projects with
--- no default, which this column now refuses (23502), so that create answers 500: recover a
--- failed deploy forward, as 0113 and 0117 require.
+-- contract rule (`internal/dispatch/store/README.md`) otherwise splits
+-- across two. Cross this migration only with every server of the earlier release stopped.
+-- A Kubernetes Deployment's `strategy: Recreate` stops old pods before new ones start;
+-- otherwise scale to zero first (packages/envoy/infra/README.md).
+-- The release that boots over it writes a
+-- default on every project it creates. A release older than this one started over the new schema
+-- again creates projects with no default, which this column now refuses (23502), so that create
+-- answers 500: recover a failed deploy forward, as 0113 and 0117 require.
 --
 -- It locks `projects` alone, in ACCESS EXCLUSIVE, taken before the fill reads anything and held
 -- to commit, so no project created between the fill and the ALTER escapes with a null default;
 -- the ALTER takes that lock anyway, and taking it last would be an upgrade from the fill's ROW
 -- EXCLUSIVE. `issues`, `events` and `people` are read under ACCESS SHARE, which no write waits
--- behind, so neither the 5-second lock bound nor the census's one-gigabyte table limit applies to
--- them. The census counts the projects that hold no default, which is every project the fill
--- writes: it refuses a deploy whose database still has one, and the fill below is run on the
--- serving release first (cmd/dispatch/README.md prints it) so that the census answers 0.
+-- behind. The two UPDATE statements below are the migration's fill.
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.
+--
+-- Before crossing this migration, run those two fill statements on the release still serving,
+-- then run this read-only query to list projects neither source named:
+--
+--     select key from projects where default_assignee is null order by key;
+--
+-- If a project still has no default after both statements, set it before deployment with
+-- `PUT /api/v1/projects/<key>/default-assignee` (`{"assignee": "<the person's email>"}`).
+--
+-- The fill and narrowing shipped together in `legion-envoy-v30.11.0`. The rollout note recorded
+-- production running more than one replica under `strategy: RollingUpdate`, which overlaps old
+-- and new pods, so stop every server of an earlier release before crossing `20261111210103`.
 lock table projects in access exclusive mode;
 
 -- 1. The login holding most of the project's issues, the most recent issue breaking a tie.

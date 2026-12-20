@@ -616,20 +616,28 @@ var cacheClient = &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttem
 // CachePoll is how long Fetch waits between two asks of a repository cache that is not ready.
 const CachePoll = 10 * time.Second
 
+// CacheStartTimeout is the share of CacheWaitTimeout a repository cache's pod has to be scheduled
+// and its volume bound before its first fill begins.
+const CacheStartTimeout = 10 * time.Minute
+
 // CacheWaitTimeout bounds Fetch's wait on a repository cache that is not ready: the cache's own
-// first fill, which may take up to CacheFetchTimeout, and 10 minutes for its pod to be scheduled
-// and its volume bound. A pod launched while a large repository's first fill runs waits it out
-// rather than failing its fetch, which the daemon would count as one of its claim's launch
+// first fill, which may take up to CacheFetchTimeout, and CacheStartTimeout for its pod to be
+// scheduled and its volume bound. A pod launched while a large repository's first fill runs waits
+// it out rather than failing its fetch, which the daemon would count as one of its claim's launch
 // failures (launch_failure_limit, 3 by default), so a first fill that finishes within
 // CacheFetchTimeout never ends a claim failed. The cost is that a waiting pod holds its node
 // reservation, and its launch the issue's lifecycle lane, for up to the whole wait. That happens
-// while a first fill runs, and also whenever the cache never becomes ready: a cache in a crash
-// loop (a refused token, GitHub down), one whose pod cannot be scheduled or whose volume does not
-// bind, or a first fill that runs past CacheFetchTimeout and starts again from nothing. Nothing
-// cuts the wait short then (the daemon describes the cache only once the fetch has failed), so
-// each launch spends 130 minutes rather than 40 before its fetch fails, and a claim takes about
-// three times as long to reach its launch_failure_limit.
-const CacheWaitTimeout = CacheFetchTimeout + 10*time.Minute
+// while a first fill runs, and also whenever the cache never becomes ready. The daemon's wait for
+// the pod's launcher (sandbox's awaitRoleLauncher) ends sooner where the pod's disk is new, so its
+// fill can only come from the cache, and the cache has not been ready at any moment of the fill's
+// attempt: once it sees the cache's container failing (a crash loop, on a repository whose object
+// format the cache cannot fetch, say) or its pod failed, or the cache still starting past
+// CacheStartTimeout (its pod not scheduled, or its volume not bound), it gives the pod no more time
+// and gives up at worker_boot_timeout_seconds. Nothing cuts the wait short for a first fill that
+// runs past CacheFetchTimeout and starts again from nothing, so each such launch spends 130 minutes
+// rather than 40 before its fetch fails, and a claim takes about three times as long to reach its
+// launch_failure_limit.
+const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to
 // become ready, then BucketFetchTimeout for the attempt on the cache's bucket (its /packs, its

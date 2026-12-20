@@ -36,7 +36,8 @@ type SlotRule struct {
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
-	// waits on its open Dispatch children gives its slot back for the wait under every rule.
+	// waits on its open Dispatch children, and a started issue whose worker's declared wait stands,
+	// give their slots back for the wait under every rule.
 	LinkWaitGivesBack bool
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder

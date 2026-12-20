@@ -330,20 +330,19 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
 }
 
-// Step 3. From the turn it kept, the implementer writes its implement record and reports its
-// completion of the phase the pass ended, as a worker that had not read its message would. The
-// daemon refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
+// Step 3. From the turn it kept, the implementer reports its completion of the phase the pass
+// ended, with its implement report, as a worker that had not read its message would. The daemon
+// refuses it 409 HANDOFF_NOT_CURRENT_PHASE and records nothing, and the root stays in
 // awaiting_children with no slot; then the implementer ends its turn.
 func (r *parentWaitsLive) endedPhaseRefused() {
 	t := r.t
-	handoff := r.imp.handoff("implement")
-	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", handoff)
+	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the implementer's completion of implementing at %s naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
-			parentWaitsHead, handoff, status, failure.Code, failure.Error)
+		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
+			parentWaitsHead, status, failure.Code, failure.Error)
 	}
-	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s naming its own implement record %s: %d %s — %s",
-		parentWaitsHead, handoff, status, failure.Code, failure.Error)
+	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
+		parentWaitsHead, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
 	deadline := time.Now().Add(liveSettle)

@@ -1,4 +1,5 @@
 -- 20261208135834_merge_window_stack_lending.up.sql
+-- replaces: 20261208135834_merge_window_stack_lending.up.sql sha256:8e150860ddf75fc34b79580a64c3b4723a92c82f02c9029154c96319952997b6
 --
 -- The merge window's stack lending from each repository's last completed pass: one row per
 -- eligible ready upper layer that lends to an open lower pull request (mergewindow's
@@ -23,8 +24,8 @@
 -- The index on lower_issue serves the read, which asks for the rows of the requested issues.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). Rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one (internal/dispatch/store/README.md,
+-- "Rolling releases"). Rolling back past it is an image rollback alone.
 create table merge_window_stack_lending (
     repo text not null,
     -- Pull-request numbers already use integer in pull_request_heads.number.

@@ -178,6 +178,48 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	}
 }
 
+// A check whose ci_check names ci-ok, the verdict over every job of a run, is refused on every
+// route that writes a document, 400 INVALID_CI_CHECK naming the block and the rule, and nothing of
+// the refused write is stored: the same routes as TestEveryDocumentWriteRefusesACICheckThatBreaksARule.
+func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
+	t.Parallel()
+	handler, _, broken := newBrokenTestServer(t)
+	issue := createInteractionIssue(t, handler, "CIOK", "CI checks naming ci-ok", "A spec\n")
+	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
+	id := verification.Artifact.ID
+	before := documentMarkdown(t, handler, id)
+	const rule = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
+	for _, ciOK := range []string{"ci-ok", "ci-ok (dispatch)"} {
+		t.Run(ciOK, func(t *testing.T) {
+			markdown := `negative_control="` + ciCheckNegativeControl + `" ci_check="` + ciOK + `"`
+			added := before + "\n" + ciCheckBlock("c2", markdown)
+			refusal := func(block string) string { return "check " + block + ` (ci_check "` + ciOK + `"): ` + rule }
+			want := refusal("c2")
+			expectRefusal(t, "an issue whose spec holds it", createIssueRequest(t, handler, map[string]any{
+				"project": "CIOK", "title": "Refused", "spec": ciCheckBlock("c2", markdown),
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a new document holding it", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				"name": "other.md", "content": ciCheckBlock("c2", markdown),
+			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a replacement adding it", uploadVerification(t, handler, issue.Key, added),
+				http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "an inserted block", applyOp(t, handler, id, map[string]any{
+				"op": "insert", "after": "end", "markdown": ciCheckBlock("c2", markdown),
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			expectRefusal(t, "a retype setting its attributes", applyOp(t, handler, id, map[string]any{
+				"op": "retype", "block": "c1", "type": "check",
+				"attributes": map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciOK},
+			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
+			broken.failNextLoad(id)
+			expectRefusal(t, "a rebuild from markdown", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+			if after := documentMarkdown(t, handler, id); after != before {
+				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
+			}
+		})
+	}
+}
+
 // A check holding a recorded result does not become CI's: giving it a ci_check is refused with the
 // fourth rule through a replacement, a retype and a rebuild, and so is a new block written under
 // its id once it is deleted, since the results still stand against that id. A ci_check on a fresh

@@ -73,7 +73,14 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
+    // The web stage's install: the root's node_modules and contracts' own (zod and the rest of its
+    // dependencies, which Bun's isolated install links into packages/contracts/node_modules alone).
     symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+    symlinkSync(
+      join(repoRoot, "packages/contracts/node_modules"),
+      join(packageDir, "node_modules"),
+      "dir"
+    );
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(process.execPath, join(bin, "bun"));

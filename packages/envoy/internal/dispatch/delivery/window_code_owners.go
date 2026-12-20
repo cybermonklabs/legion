@@ -206,12 +206,16 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 // readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
 // base, a renamed file under both its paths, since its change touches both: or as unread where
 // GitHub lists as many as it lists at most (PullRequestFilesMost), which may be a list it cut
-// short. The listing answers for GitHub's current head, so the read records it only where a read of
+// short, or where a successful page of the list passes the bound even at the smaller page size
+// (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the same
+// head. The listing answers for GitHub's current head, so the read records it only where a read of
 // the pull request after it (GET /pulls/{number}) answers head's head and base; a failed read, or
 // one at another head or base, records nothing, so a later read reads the files again.
 func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, head PullRequestHead) error {
 	listed, err := ListPullRequestFiles(ctx, r.clock, r.github, repo.owner, repo.name, head.Number)
-	if err != nil {
+	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
+	pageTooLarge := errors.As(err, &tooLarge)
+	if err != nil && !pageTooLarge {
 		return err
 	}
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
@@ -227,9 +231,12 @@ func (r *WindowReconcile) readPullFiles(ctx context.Context, repo windowRepo, he
 	}
 	var files []string
 	unread := ""
-	if len(listed) >= PullRequestFilesMost {
+	switch {
+	case pageTooLarge:
+		unread = fmt.Sprintf("a page of GitHub's file list passes the %d-byte bound", tooLarge.Limit)
+	case len(listed) >= PullRequestFilesMost:
 		unread = fmt.Sprintf("GitHub lists %d files, the most it lists", len(listed))
-	} else {
+	default:
 		for _, f := range listed {
 			files = append(files, f.Filename)
 			if f.PreviousFilename != "" {
