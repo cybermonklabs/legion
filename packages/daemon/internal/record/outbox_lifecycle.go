@@ -26,6 +26,29 @@ type ClaimRelease struct {
 
 func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 
+type BaseAncestryRead struct {
+	Generation uint64 `json:"generation"`
+}
+
+func (BaseAncestryRead) OutboxKind() OutboxKind { return OutboxKindBaseAncestryRead }
+
+// A leased read may have taken its snapshot already, so it cannot cover a later pass or push.
+func EnqueueBaseAncestryRead(ctx context.Context, tx pgx.Tx, store Store, issue string, generation uint64, at time.Time) error {
+	row, err := NewOutboxRow(issue, BaseAncestryRead{Generation: generation}, at)
+	if err != nil {
+		return err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
+		and lease_token = '')`, string(row.Kind), issue, string(row.Payload)).Scan(&pending); err != nil {
+		return fmt.Errorf("read whether %s has a base ancestry read pending: %w", issue, err)
+	}
+	if pending {
+		return nil
+	}
+	return store.Enqueue(ctx, tx, row)
+}
+
 // GateSeed records the design document version that starts a gate, and the step whose row it
 // starts: the seed reads that document from Dispatch and applies what it finds there.
 type GateSeed struct {

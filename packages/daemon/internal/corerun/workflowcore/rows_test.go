@@ -2,6 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,63 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 	if n := r.count(`select count(*) from phases where issue = $1 and role = 'reviewer' and step_task = 'default'`, issueKey); n != 0 {
 		t.Errorf("reviewer rows of the step = %d, want none: the row of no step stands for it", n)
+	}
+}
+
+func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		for _, row := range []record.PhaseRow{
+			{Issue: issueKey, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4, HandoffCommit: "review"},
+			{Issue: issueKey, Role: claim.RoleTester, StepTask: "default", StepPlace: 3, HandoffCommit: "test"},
+			{Issue: issueKey, Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2, HandoffCommit: "implement"},
+			{Issue: issueKey, Role: claim.RolePlanner, StepTask: "default", StepPlace: 1, HandoffCommit: "plan"},
+		} {
+			if err := record.NewStore().PutPhase(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if _, err := r.pool.Exec(t.Context(), `insert into phases select * from phases
+		where issue = $1 and role = 'tester' and step_task = 'default' and step_place = 3`, issueKey); err == nil ||
+		!strings.Contains(err.Error(), "23505") {
+		t.Fatalf("duplicating the tester's source row = %v, want primary-key refusal 23505", err)
+	}
+
+	var source []int
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().Phases(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.StepTask == "default" && row.StepPlace > 0 && row.StepPlace <= 4 {
+				source = append(source, row.StepPlace)
+			}
+		}
+		return nil
+	})
+	if len(source) != 4 || source[0] != 2 || source[1] != 1 || source[2] != 4 || source[3] != 3 {
+		t.Fatalf("source rows by role = %v; want [2 1 4 3], so the loader must reorder them", source)
+	}
+	got := r.load(workflow.Event{}).Rows
+	seen := make(map[int64]bool)
+	for i, row := range got {
+		if i > 0 {
+			prev := got[i-1]
+			if prev.Task > row.Task || prev.Task == row.Task && (prev.Place > row.Place ||
+				prev.Place == row.Place && prev.Role >= row.Role) {
+				t.Fatalf("rows are not strictly ordered by task, place and role: %+v", got)
+			}
+		}
+		if row.Task == "default" && row.Place >= 1 && row.Place <= 4 {
+			seen[row.Place] = true
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("loaded rows cover %d of the four source places: %+v", len(seen), got)
 	}
 }
 

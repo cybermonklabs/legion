@@ -75,6 +75,43 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+func TestPassedHeadOnBaseIsFencedAndCarried(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
+		wrote, err := records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
+		must(t, err)
+		if !wrote {
+			t.Fatal("the current passed head was not recorded")
+		}
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h2"))
+		wrote, err = records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
+		must(t, err)
+		if wrote {
+			t.Fatal("a stale comparison overwrote the current task")
+		}
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
+		for _, generation := range []uint64{gen, gen + 1} {
+			task, ok := readPlan(t, tx, planIssue, generation).TaskOf("a")
+			if !ok || task.PassedHead != "h2" || task.PassedHeadOnBase != "h1" {
+				t.Fatalf("generation %d task = %+v, want h2 with the earlier h1 answer", generation, task)
+			}
+		}
+		task, ok := readPlan(t, tx, planIssue, gen+2).TaskOf("a")
+		if !ok || task.PassedHead != "" || task.PassedHeadOnBase != "" {
+			t.Fatalf("fresh generation task = %+v, want no inherited heads", task)
+		}
+	})
+}
+
 func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

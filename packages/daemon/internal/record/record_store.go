@@ -256,6 +256,8 @@ type Store interface {
 	// The entry facts it writes on the architect's row alone: a phase worker's entry is its run's,
 	// and a worker's row keeps the entry columns as they stand (Postgres.PutPhase).
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
+	// LinkMainFailureDefect ties a recorded defect to the source row and run of its report.
+	LinkMainFailureDefect(ctx context.Context, tx pgx.Tx, issue Issue, role claim.Role, source MainFailureSource, defectID int64) error
 	// PutCheckState keeps state as the newest state of its check at its head of its issue, over a
 	// state of a lower Dispatch sequence only, and answers whether it changed the row: a state
 	// event delivered late, behind a newer one of the same check at the same head, changes nothing.
@@ -1232,6 +1234,10 @@ type Store interface {
 	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
 	// Attestation evidence survives phase clears and is keyed independently for each input.
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	SetPassedHeadOnBase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) (bool, error)
+	ClearTaskBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	ClearIssueBaseAncestry(ctx context.Context, tx pgx.Tx, issue string) error
+	IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]string, error)
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
 	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)

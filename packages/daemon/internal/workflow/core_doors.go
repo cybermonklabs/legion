@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -206,6 +207,63 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	return e.tellHolds(ctx, tx, issue, holds)
+}
+
+// RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
+// a failed step of role named, at head, a task whose work is already on main, which no return can
+// take back (R7). It is the write a role's report_defect makes (defectReport) past that report's
+// gates, which judge a role's call and not the core's finding: a defect whose text, trimmed with its
+// white space folded, is an open reported defect's of the issue is that defect, and nothing is
+// written; otherwise the defect is recorded at the issue's generation for role at head, the stored
+// wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
+// (defect-reported). The next change of the issue carries it (R22). That change starts in any phase
+// of an issue in the workflow once no run of the issue is open, of any generation: here where its
+// moment has come and no run is open (in verifying through the judge of the close), and otherwise
+// no sooner than the end of the last open run, whose settle judges the start again
+// (startChangeIfDue, changeAfterRunEnds).
+func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string, source *record.MainFailureSource) error {
+	link := func(id int64) error {
+		if source == nil {
+			return nil
+		}
+		return e.store.LinkMainFailureDefect(ctx, tx, issue, role, *source, id)
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, defect := range open {
+		if defect.Kind == record.DefectKindDefect && defect.Role == role && defect.Head == head &&
+			foldedDefectText(defect.Text) == foldedDefectText(text) {
+			return link(defect.ID)
+		}
+	}
+	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
+		Text: strings.TrimSpace(text), Role: role, Head: head, ReportedAt: e.now()})
+	if err != nil {
+		return err
+	}
+	if err := link(id); err != nil {
+		return err
+	}
+	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
+		return err
+	}
+	// In verifying the judge of the close asks the start (judgeCloseNoting); in any other phase the
+	// change starts here where no run of the issue is open.
+	if issue.Phase != phase.Verifying && !record.OnNextChange(issue) {
+		if _, err := e.startChangeIfDue(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+	}
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",
+		id, issue.Key, head, role, strings.TrimSpace(text), issue.Key)}); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a defect of the change was recorded", "issue", issue.Key, "defect", id, "role", role,
+		"phase", issue.Phase, "generation", issue.Generation)
+	return nil
 }
 
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is

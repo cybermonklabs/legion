@@ -325,11 +325,13 @@ type PlanTask struct {
 	WaitedStart
 	// PassedHead is the last passed implementation SHA, or the last step's read head for a
 	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
-	PassedHead   string
-	JoinedHead   string
-	JoinedInputs map[string]string
-	JoinReported []int
-	JoinReturnTo int
+	PassedHead string
+	// The ancestry answer names its head so a later pass cannot inherit it.
+	PassedHeadOnBase string
+	JoinedHead       string
+	JoinedInputs     map[string]string
+	JoinReported     []int
+	JoinReturnTo     int
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1340,7 +1342,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
-	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
+	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.passed_head_on_base, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
@@ -1382,7 +1384,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
-		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
+		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.PassedHeadOnBase, &task.JoinedHead, &s.inputs,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
 }
 
@@ -1583,14 +1585,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
+			join_unmerged, join_attempt, passed_head, passed_head_on_base, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
-			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
+			join_unmerged, join_attempt, passed_head, passed_head_on_base, joined_head, joined_inputs,
 			join_reported, join_return_to
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)

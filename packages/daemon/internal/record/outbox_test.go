@@ -24,6 +24,26 @@ type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
 
+func TestBaseAncestryQueueDoesNotTreatAnExpiredLeaseAsAnUnreadRow(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	now := time.Now().UTC()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(planIssue)))
+		must(t, EnqueueBaseAncestryRead(ctx, tx, records, planIssue, 1, now))
+		_, err := tx.Exec(ctx, `update outbox set lease_token = 'old', lease_until = $1 where issue = $2 and kind = $3`,
+			now.Add(-time.Minute), planIssue, string(OutboxKindBaseAncestryRead))
+		must(t, err)
+		must(t, EnqueueBaseAncestryRead(ctx, tx, records, planIssue, 1, now))
+		var count int
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`, planIssue, string(OutboxKindBaseAncestryRead)).Scan(&count))
+		if count != 2 {
+			t.Fatalf("queued %d reads, want a second read because the first lease can still finish", count)
+		}
+	})
+}
+
 func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	t.Parallel()
 	const numbered claim.Token = "legion-legion-legion-208-implementer-2"
@@ -279,6 +299,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ConflictConfirm{Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		ForwardMergeRead{ID: "unapproved", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", Head: "d00d"},
+		BaseAncestryRead{Generation: 1},
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: ConflictCheckNotGreen},
 		// The ask of required-check-not-green names the required checks with no pass on the head.
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42,
@@ -527,7 +548,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
+		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindBaseAncestryRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
@@ -665,6 +686,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		OutboxKindBaseAncestryRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
