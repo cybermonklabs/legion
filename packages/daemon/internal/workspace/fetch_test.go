@@ -732,9 +732,11 @@ func (c *removingClock) Sleep(ctx context.Context, d time.Duration) error {
 // An issue pod's read of its origin's object format, the fill's first transfer from GitHub, is run
 // as every transfer from GitHub is (transferWithRetries). A listing GitHub fails with a 502 is run
 // again after the first backoff, the failure logged, on the provisioning token as its file stands
-// then, and the clone is made in the origin's format. The read and the GitHub delta share one bound:
-// a read that took all but two seconds of it leaves the delta those two, so the delta's listing
-// GitHub fails once is not run again, its retry being due past the bound.
+// then, and the clone is made in the origin's format. A listing that keeps failing ends the fill
+// after the last retry, as a failure outside the issue's volume, so `workspace-init provision`
+// exits 3, and leaves no clone. The read and the GitHub delta share one bound: a read that took all
+// but two seconds of it leaves the delta those two, so the delta's listing GitHub fails once is not
+// run again, its retry being due past the bound.
 func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -763,6 +765,23 @@ func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
 			origin.requireCloneOf(clone)
 		})
 	}
+	t.Run("failed every time", func(t *testing.T) {
+		t.Parallel()
+		run := &failsListings{recordingRunner: newLocalRunner(t), failures: len(fetchBackoff) + 1}
+		clock := newTestClock()
+
+		clone, err := fillIssueClone(t, run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, func(string) {}))
+		limit := "ls-remote attempt " + strconv.Itoa(len(fetchBackoff)+1) + " failed, and the fetch retries a ls-remote at most " + strconv.Itoa(len(fetchBackoff)) + " times"
+		if err == nil || !strings.Contains(err.Error(), "error: 502") || !strings.Contains(err.Error(), limit) || !errors.Is(err, ErrOutsideVolume) {
+			t.Fatalf("the fill = %v, want GitHub's 502 after the last retry (%q), outside the volume (ErrOutsideVolume)", err, limit)
+		}
+		if !slices.Equal(clock.waits, fetchBackoff) || len(run.presented) != len(fetchBackoff)+1 {
+			t.Errorf("the fill waited %v over %d listings, want each backoff once, a listing after each", clock.waits, len(run.presented))
+		}
+		if entries, err := os.ReadDir(filepath.Dir(clone)); err != nil || len(entries) != 0 {
+			t.Errorf("the failed fill left %v (%v) where the clone goes, want nothing", entries, err)
+		}
+	})
 	t.Run("the read and the delta share one bound", func(t *testing.T) {
 		t.Parallel()
 		clock := newTestClock()
