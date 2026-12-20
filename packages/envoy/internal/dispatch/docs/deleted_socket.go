@@ -49,16 +49,17 @@ const documentAdmissionRevokedCloseCode = contracts.DocumentAdmissionRevokedClos
 // it by. A count at the row's, or above it, is the count of a page that read the document after the
 // delete.
 //
-// The room. A resident room instance that loaded at a lower count than the row's, or that has
-// dropped an update the gate refused and not closed yet, holds what its browsers typed while the
-// document was deleted, or what the store never will, and it is about to close. A page that joined
-// it would be handed that text by the room's first frames, and would send it to the room that
-// loads next, whose gate has no count to refuse it by. So such an instance is closed here, as a
-// writer that finds it outlived closes it (dropOutlivedInstance), and the socket is closed before
-// anything of it is sent, with a code on which the provider reconnects (refuseStaleRoom): its
-// reconnect, with the document the page held before, is admitted to an instance loaded from the
-// store. This holds for a page that sent no count as well, since the room is stale whoever joins
-// it, and the row is read for it only where a room is resident.
+// The room. A resident room instance that loaded at a lower count than the row's, or that holds an
+// update the store never will - one the gate refused, or one ygo logged unobserved - and has not
+// closed yet, holds what its browsers typed while the document was deleted, or that update, and
+// it is about to close. A page that joined it would be handed that text by the room's first
+// frames, and would send it to the room that loads next, whose gate has no count to refuse it by.
+// So such an instance is closed here, as a writer that finds it outlived closes it
+// (dropOutlivedInstance), and the socket is closed before anything of it is sent, with a code on
+// which the provider reconnects (refuseStaleRoom): its reconnect, with the document the page held
+// before, is admitted to an instance loaded from the store. This holds for a page that sent no
+// count as well, since the room is stale whoever joins it, and the row is read for it only where a
+// room is resident.
 func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room string) (refused bool) {
 	query := r.URL.Query()
 	carried := query.Has(deleteCountParameter)
@@ -112,7 +113,7 @@ func (s *Service) refuseDeletedSinceOpened(w http.ResponseWriter, r *http.Reques
 // stale instance gone and the room loaded from the store, or finds it still closing and is
 // refused again, as the provider's backoff spaces it.
 func (s *Service) refuseStaleRoom(w http.ResponseWriter, r *http.Request, room string, deletes int64) {
-	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or has dropped an update; the page connects again to a room loaded from the store",
+	s.log().Info("dispatch: refuse a document socket whose room is behind the document's deletes or holds an update the store never will; the page connects again to a room loaded from the store",
 		"room", room, "deletes", deletes)
 	closeRefusedSocket(w, r, documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason, s.srv.CloseFrameTimeout)
 }

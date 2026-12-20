@@ -38,8 +38,15 @@ export async function pressFinger(page: Page, at: Point): Promise<Finger> {
         await dispatch("touchMove", position);
         // A finger's own pace: one frame between moves. The page reads a drag from the moves it
         // gets, so steps sent faster than it paints would reach it as one jump of the distance a
-        // finger covers over many frames, which is no drag at all.
-        await page.waitForTimeout(16);
+        // finger covers over many frames, which is no drag at all. So each step waits for the
+        // page's next animation frame, which paints after the move was handled; under an
+        // installed `page.clock` that frame follows the clock (`nextFrames`), so a row that
+        // pauses its clock moves no finger.
+        await page.evaluate(() => {
+          const frame = Promise.withResolvers<void>();
+          requestAnimationFrame(() => frame.resolve());
+          return frame.promise;
+        });
       }
     },
     async lift() {

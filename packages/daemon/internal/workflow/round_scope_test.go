@@ -474,7 +474,7 @@ func clauseAfter(text, name string) string {
 func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string) func(int, string, string, string, bool) {
 	t.Helper()
 	js := testJetStream(t)
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{Project: "LEGION",
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "LEGION",
 		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
 		AckWait:      testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "roundScopePublisher"),

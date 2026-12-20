@@ -99,7 +99,7 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, pending)
 			engine, logged := loggingEngine()
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -145,7 +145,7 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
 			standAsRows(t, pool, "LEGION-209")
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
@@ -188,7 +188,7 @@ func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 				ready.Claim, want = agent, agent
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready", ready,
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready", ready,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -215,7 +215,7 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	engine, logged := loggingEngine()
 
 	for _, id := range []string{"supervise:tester:2:ready", "supervise:tester:2:ready-again"} {
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", id,
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id,
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
@@ -249,7 +249,7 @@ func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.
 		t.Fatalf("seed the tester's delivery of the relaunch's record: %v", err)
 	}
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -278,7 +278,7 @@ func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.
 		Generation: 1, Phase: phase.Testing, News: true})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -310,7 +310,7 @@ func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 		t.Fatalf("seed the tester's news task: %v", err)
 	}
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
@@ -332,7 +332,7 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, "")
 	engine, logged := loggingEngine()
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:implementer:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:implementer:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleImplementer, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}
@@ -405,7 +405,7 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 			}
 			engine, logged := loggingEngine()
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
@@ -434,7 +434,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", role, "")
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:"+string(role)+":2:ready",
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:"+string(role)+":2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
@@ -457,7 +457,7 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
+	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
 		Issue: "LEGION-208", Role: claim.RoleTester, Reason: "deaths with work outstanding ran out",
 		Cause:        supervise.CauseDied,
 		Budgets:      supervise.Budgets{Deaths: 3},

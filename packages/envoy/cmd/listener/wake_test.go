@@ -668,7 +668,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			t.Run(role, func(t *testing.T) {
 				// The routes canonicalize their role names before reporting. Give the reporter each
 				// form directly so its project lookup must also accept the project-qualified form.
-				reportRoleWake(rig.deps, rig.deps.delivery.logger, role)
+				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
 					wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)

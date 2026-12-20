@@ -85,6 +85,10 @@ var guardKeep []string
 // that run them again. Each test that starts such a copy asks helperCopyRefusal first, and
 // TestACopyStartedAsAMainHelperRunsAsTheHelper fails in such a build by name.
 func TestMain(m *testing.M) {
+	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
+	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()
@@ -107,6 +111,31 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// childRaceOptions is the GORACE every child this test binary starts runs under: options, the
+// value this process was started with, and atexit_sleep_ms=0 after it. A child re-entered from a
+// binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, so every
+// helper, stage, role-init, launcher process, pack and deleter a test starts would end a second
+// after its work, which `legion` never does, and a test that waits for such an end, or starts
+// dozens of children, would carry those seconds. The race runtime takes the last value it is given
+// of an option, so a child keeps every other option options names, halt_on_error and exitcode
+// among them: a race a child meets before it exits still fails it with its report. A race only a
+// goroutine running in the old second after the child's work could meet is no longer seen. The
+// runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
+// options; TestMain sets it before any test starts a child, and every child inherits it with the
+// rest of the environment, as do the children it starts. A child started with an environment of
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// quoted value's spaces among them; options that already ends so is returned as it is.
+func childRaceOptions(options string) string {
+	const noSleep = "atexit_sleep_ms=0"
+	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
+		return options
+	}
+	if strings.TrimSpace(options) == "" {
+		return noSleep
+	}
+	return options + " " + noSleep
 }
 
 // startedAsThePeerShim says whether this process was started as the session peer test's shim
@@ -134,9 +163,10 @@ func helperCopyRefusal() error {
 
 // helperCopyRefusal, which each start of a helper's copy asks first, refuses a process that has a
 // main helper's marker, and one started as `worker-shim` with peerPlanEnv set, and no other. While
-// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It sets
-// os.Args, so it runs alone (no t.Parallel) and puts them back when it ends.
+// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It puts
+// os.Args back when it ends.
 func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
+	// Not parallel: it sets os.Args, and the helper markers' variables (t.Setenv).
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
 	fixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)

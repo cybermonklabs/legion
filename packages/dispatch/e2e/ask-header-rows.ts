@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
-import type { Drawn, Lines } from "./ask-header-reader";
+import type { Drawn, Lines } from "./ask-header-geometry";
 import { indexedBlockAsk } from "./editor";
 import { asSession } from "./inbox-threads";
 import { resetDatabase } from "./reset";

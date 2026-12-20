@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // committedLine is one owner branch of admission whose line says what its transaction wrote:
@@ -55,7 +56,7 @@ func committedLines() []committedLine {
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				admission := newAdmission(t, 1, log)
 				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+					Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 				seedFinishedChildUnderLingeringRoot(t, pool, "LEGION-208", "LEGION-209")
 				return "dispatch", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 						Status: "todo", Title: "LEGION-209", Parent: "LEGION-208", Rank: "B", HandedOver: true, DaemonActor: true},
@@ -152,7 +153,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 			admission := handlers[len(handlers)-1].(*Admission)
 
 			rolledBack := cutBeforeCommit(t, pool, func(faulted *pgxpool.Pool) error {
-				_, err := intake.ApplyFact(context.Background(), faulted, source, "committed-line", fact, handlers...)
+				_, err := intake.ApplyFact(context.Background(), countedFixturePool(faulted), source, "committed-line", fact, handlers...)
 				return err
 			})
 			if rolledBack == nil {

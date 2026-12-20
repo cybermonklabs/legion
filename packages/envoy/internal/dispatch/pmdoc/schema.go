@@ -754,8 +754,9 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		// writes the stored form, the count followed by one `m`, the one the version-16 build that
 		// stored the form reads (parseStoredTypedAttributeValue): an API or markdown write of this
 		// build sets and changes a value as that build does (refuseSetMinutes), and a page of that
-		// build sets and changes values through the room, so the two builds, serving one store,
-		// each read every value the other wrote.
+		// build sets and changes values through the room, whose check of a browser's Yjs update
+		// (docs/page_update_check.go) holds a value only to a count a document may hold, so the two
+		// builds, serving one store, each read every value the other wrote.
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
 		if bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {

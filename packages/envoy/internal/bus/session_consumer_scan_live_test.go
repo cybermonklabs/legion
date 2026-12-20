@@ -2,7 +2,7 @@
 
 // A session consumer's own messages, in both forms of its agent subject, behind other sessions'
 // traffic, against a real nats-server image; and the listener's refusal of a server that can skip
-// them. The module links nats-server v2.15.1 in process, whose scan of a consumer's stored
+// them. The module links nats-server v2.15.4 in process, whose scan of a consumer's stored
 // messages sees every filter, so only an image can run a server whose scan does not: nats-server
 // v2.10.29, the copy of nats:2.10 CI's test-arm64 job pulls (testnats.LegacyImage; natsversion
 // says why, and which servers).

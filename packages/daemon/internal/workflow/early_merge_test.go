@@ -47,7 +47,7 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 						continue
 					}
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
@@ -108,7 +108,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	approvedAndCompleted := approved
 	approvedAndCompleted.HandoffRecord, approvedAndCompleted.HandoffVersion, approvedAndCompleted.Summary = "review-1", 1, "reviewed"
 	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
@@ -261,7 +261,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
 	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
 	}
@@ -376,7 +376,8 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 		MergeSHA: "merge", Failing: []string{}, CheckRuns: []record.AttemptRun{}})
 
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, mergingEngine(), admissionStub{})
+	engine := mergingEngine()
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "retro", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Summary: "retro done", Commit: "head"}, completion(pool, engine, "retro"), engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}

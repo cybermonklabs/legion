@@ -8,7 +8,9 @@
 # through the jobs that kept an artifact and said so; and each refusal, by its reason: a missing
 # manifest (with the download that writes it), one that is not JSON or not one object, one of
 # another run, one that does not say it is complete, one with no legs, a started job with no leg,
-# and a leg with no labels. The manifests are written here as targets.py writes them.
+# and a leg with no labels. The manifests are written here as targets.py writes them. A pull
+# request's run whose newest gate record (ci-gate-<attempt>/gate.json) decided anything but `test`
+# started no test job and reads clean and empty; a record of another run, not JSON, or missing, is refused.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -161,6 +163,63 @@ class Refusals(unittest.TestCase):
                 manifest = Manifest(legs=ALL)
                 (manifest.dir / "ci-targets" / "selection.json").write_text(text)
                 self.refuses(manifest, want)
+
+
+class Gate(unittest.TestCase):
+    """A pull request's run whose gate (gate.json in its newest ci-gate-<attempt> artifact) decided
+    that it tests nothing started no test job, whatever its selection's `started` says: its
+    inventory is empty. A record of another run, of another attempt than its artifact, or of a
+    decision no gate writes suppresses no leg: it is unread."""
+
+    def gated(self, decision, run_id="7", text=None, attempt=1, manifest=None):
+        manifest = manifest or Manifest(started=sorted(ALL), legs=ALL)
+        (manifest.dir / f"ci-gate-{attempt}").mkdir()
+        (manifest.dir / f"ci-gate-{attempt}" / "gate.json").write_text(
+            text if text is not None else json.dumps({"run_id": run_id, "run_attempt": str(attempt), "decision": decision}))
+        return manifest
+
+    def test_a_run_that_tests_nothing_reads_clean_and_empty(self):
+        for decision in ("unapproved", "draft", "held", "stale", "testing-now", "tested-before"):
+            with self.subTest(decision):
+                legs, reason = self.gated(decision).legs()
+                self.assertEqual(legs, [])
+                self.assertIn(f"gate decided {decision}, so it started no test job", reason)
+
+    def test_a_run_that_tests_reads_its_selection(self):
+        legs, reason = self.gated("test").legs()
+        self.assertIsNone(reason)
+        self.assertEqual(len(legs), 4)
+        # The control: without the gate record the same no-test run reads as every leg owed.
+        self.assertEqual(len(Manifest(started=sorted(ALL), legs=ALL).legs()[0]), 4)
+
+    def test_the_newest_attempts_record_governs(self):
+        # An approval's re-run: attempt 1 tested nothing, attempt 2 tested; attempt 2's legs ran.
+        rerun = self.gated("test", attempt=2, manifest=self.gated("unapproved", attempt=1))
+        self.assertEqual(len(rerun.legs()[0]), 4)
+        held = self.gated("held", attempt=10, manifest=self.gated("test", attempt=9))
+        self.assertEqual(held.legs()[0], [])
+
+    def test_a_record_that_is_no_gate_record_of_this_attempt_is_refused(self):
+        # None of these may suppress a leg: each is unread, and the `test` control below owes its legs.
+        empty = Manifest(started=sorted(ALL), legs=ALL)
+        (empty.dir / "ci-gate-1").mkdir()
+        for name, manifest, want in (
+                ("another run", self.gated("held", run_id="8"), "is no gate record of run 7"),
+                ("another attempt", self.gated("held", text=json.dumps(
+                    {"run_id": "7", "run_attempt": "1", "decision": "held"}), attempt=2),
+                 "names attempt 1, not the 2 its artifact does"),
+                ("a decision no gate writes", self.gated("tset"), "holds the decision 'tset', which no gate writes"),
+                ("an empty decision", self.gated(""), "holds the decision '', which no gate writes"),
+                ("no decision", self.gated("held", text=json.dumps({"run_id": "7", "run_attempt": "1"})),
+                 "holds the decision None, which no gate writes"),
+                ("no JSON", self.gated("held", text="{"), "cannot be read as JSON"),
+                ("no file", empty, "holds no gate.json")):
+            with self.subTest(name):
+                with self.assertRaises(leg_selection.Unreadable) as raised:
+                    manifest.legs()
+                self.assertIn(want, str(raised.exception))
+        # The control: the same shape with a decision the gate writes reads, and `test` owes its legs.
+        self.assertEqual(len(self.gated("test", attempt=2).legs()[0]), 4)
 
 
 def tearDownModule():

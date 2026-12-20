@@ -111,14 +111,13 @@ func Timing(t testing.TB, value string) {
 // Lane says whether a suite row holds its readings of the machine's clock to the figures the
 // product promises. Such a reading is the runner's load as much as the product's work, so only the
 // row's twin in the timing lane holds them (OnTheClock, through TimedRow), which CI never runs; the
-// row every run makes runs the same scene, holds what it proves without a clock, and logs the
-// readings (EveryRun). A row that holds such a figure takes the lane as a parameter of the scene
-// its two rows share.
+// row every run makes runs the same scene and holds what it proves without a clock (EveryRun). A
+// row that holds such a figure takes the lane as a parameter of the scene its two rows share.
 type Lane bool
 
 const (
-	// EveryRun is the row every run of the suite makes: it logs its readings of the clock and
-	// holds them to no figure.
+	// EveryRun is the row every run of the suite makes: it holds no reading of the clock to a
+	// figure.
 	EveryRun Lane = false
 	// OnTheClock is the row's twin in the timing lane: it holds its readings of the clock to
 	// their figures.

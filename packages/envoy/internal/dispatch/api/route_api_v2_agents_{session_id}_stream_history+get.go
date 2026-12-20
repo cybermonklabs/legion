@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -12,8 +13,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
-			"A successful probe returns an empty frames array. Dispatch does not store or cache the page. " +
-			"A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. " +
+			"A successful probe returns an empty frames array. A valid reply is relayed unchanged, with the optional " +
+			"supported field absent unless the session supplied it. A probe that sends the request header " +
+			contracts.DispatchAgentHistoryProbeHeader + ": true is answered 200 with an empty frames array and supported:false " +
+			"where the session's reply is missing, timed out or invalid. Such a reply is 409 AGENT_HISTORY_NO_ANSWER on a probe " +
+			"without that header and on a read of any other cursor, with the header or without it. " +
+			"A Dispatch older than the header ignores it and answers such a probe 409 AGENT_HISTORY_NO_ANSWER, " +
+			"so a client reads both answers as no history support. " +
+			"Dispatch does not store or cache the page. A relay failure is 503 STREAM_UNAVAILABLE. " +
 			"Like the live socket, this route does not accept read-only credentials.",
 		Handler:  s.getAgentStreamHistory,
 		Resource: "history", Kind: kindSingleton,

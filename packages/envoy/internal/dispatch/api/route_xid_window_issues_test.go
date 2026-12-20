@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,11 +19,15 @@ import (
 const roleHolderWriteWindow = "the clear of both role-holder tables, " +
 	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
+const equalMoveWindow = "the run's rank write, the issue row's own update, the two reads that load the issue it answers with, " +
+	"the one read of the run's payloads, the batch appending the events (and, with a close, withdrawing its asks) and its COMMIT"
+
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
 // routes that write an issue or a project: the reopen, the design gates, the role holders, the
 // project's settings, the handoff, the claim's release, the creates and patches that name a
-// repository, an advances relation or a blocker in another project, and the create of a near copy
-// the gate's refusal of which could not be recorded.
+// repository, an advances relation or a blocker in another project, the create of a near copy
+// the gate's refusal of which could not be recorded, and a session's move between equal
+// neighbours, alone and with a close.
 var issueRouteXidWindows = []routeXidWindowCase{
 	// The reopen's document work - the withdrawn asks read back, their blocks and copies written
 	// open into the spec (prepareRestoration, docs.WriteIssueAskStates), the mark of the documents
@@ -175,6 +181,74 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the batch deleting the issue's links and inserting the twenty it names, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
 	},
+	// A session's move between two issues of two other projects that share a rank, a move between
+	// equal neighbours, rewrites the rank of the second neighbour and of the issue after it
+	// (boardrank.Plan.Run). It reads their new ranks under its locks and writes them in the write
+	// phase, before the issue row's own update (boardrank.WriteRun), so its window opens there and
+	// holds neither its write advice nor, with a close, the close's document work; it reads the
+	// run's two payloads, ancestors included, in one statement (loadIssueEventPayloads).
+	{
+		name: "the issue patch moving it between equal neighbours", route: "PATCH /api/v1/issues/{key} naming rank between equal neighbours (patchIssue, boardrank.WriteRun)",
+		ready: readyIssuePatchEqualMove(false), window: storetest.XidWindowOf(7, equalMoveWindow),
+	},
+	{
+		name: "the issue patch moving it between equal neighbours while closing it", route: "PATCH /api/v1/issues/{key} naming rank between equal neighbours and done (patchIssue, prepareWithdrawal, boardrank.WriteRun)",
+		ready: readyIssuePatchEqualMove(true), window: storetest.XidWindowOf(7, equalMoveWindow),
+	},
+}
+
+// readyIssuePatchEqualMove drives PATCH /api/v1/issues/{key} by a session that moves the issue
+// between EQA-1 and EQB-1, two issues of other projects that share a rank with EQC-1 after them,
+// so the move rewrites EQB-1 and EQC-1, the run; with closing it also closes the issue, whose close
+// withdraws the ask settlement opened from the spec's `:::ask` block and writes the block resolved
+// into the spec (prepareWithdrawal). The session's write advice is read too.
+func readyIssuePatchEqualMove(closing bool) func(t *testing.T, base routeFixture) lockedItemWrite {
+	return func(t *testing.T, base routeFixture) lockedItemWrite {
+		t.Helper()
+		if closing {
+			base.spec += "\n" + transportAsk
+		}
+		fixture := base.issue(t, "Equal move")
+		if closing {
+			awaitIndexedAskBlock(t, fixture.handler, fixture.artifactID, "decision", "Which transport?")
+		}
+		var neighbours []string
+		for ordinal, project := range []string{"EQA", "EQB", "EQC"} {
+			createTestProject(t, fixture.handler, project)
+			key := createOutcomeIssue(t, fixture.handler, project, "Equal neighbour in "+project)
+			seedExec(t, fixture.database, "an equal rank", `update issues set rank = 'M', created_at = $2 where key = $1`,
+				key, time.Date(2026, 1, 1, 0, 0, ordinal+1, 0, time.UTC))
+			neighbours = append(neighbours, key)
+		}
+		body := map[string]any{"rank": map[string]string{"after": neighbours[0], "before": neighbours[1]}, "actor": sessionActor()}
+		if closing {
+			body["status"] = "done"
+		}
+		return fixture.routeWrite(t, "the issue's place between equal neighbours and the run's ranks",
+			func(handler http.Handler) *httptest.ResponseRecorder {
+				return sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey, body)
+			},
+			func(t *testing.T, answer *httptest.ResponseRecorder) {
+				if answer.Code != http.StatusOK {
+					t.Fatalf("move the issue: status=%d body=%s", answer.Code, answer.Body.String())
+				}
+				var order []string
+				if err := fixture.database.Pool.QueryRow(context.Background(), `select array_agg(key order by rank, created_at, key collate "C")
+					from issues where key = any($1)`, append([]string{fixture.issueKey}, neighbours...)).Scan(&order); err != nil {
+					t.Fatal(err)
+				}
+				want := []string{neighbours[0], fixture.issueKey, neighbours[1], neighbours[2]}
+				if rewritten := fixture.rowCount(t, `select count(*) from issues where rank = 'M' and key = any($1)`, neighbours[1:]); !slices.Equal(order, want) || rewritten != 0 {
+					t.Fatalf("the one order is %v with %d of the run still at rank M, want %v with the run rewritten", order, rewritten, want)
+				}
+				if patched := decodeBody[model.Issue](t, answer); closing && patched.Status != "done" {
+					t.Fatalf("the moved issue's status = %q, want done", patched.Status)
+				}
+				if open := fixture.rowCount(t, `select count(*) from asks where issue_key = $1 and state = 'open'`, fixture.issueKey); closing && open != 0 {
+					t.Fatalf("the closed issue still holds %d open asks, want the block ask its close withdrew", open)
+				}
+			})
+	}
 }
 
 // readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set, the v1-shaped set.

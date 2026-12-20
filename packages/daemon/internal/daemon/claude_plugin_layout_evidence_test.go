@@ -276,6 +276,52 @@ func TestClaudePluginLayoutEvidence(t *testing.T) {
 			assert(t, readLayoutEvidence(mutateCapture(t, row.launch, row.change), row.launch, image, first), row.want...)
 		})
 	}
+	// A capture wraps the binary of the per-platform package of its pod's machine, and its bridge
+	// line names that binary or the generation's link to it (claudeCodeBinary,
+	// internal/runtime/sandbox): the recorded launch retargeted to the link, to linux-arm64, or to
+	// both still passes; a bridge line naming another generation's link or the other platform's
+	// binary, or a wrapped package of a machine the image does not run on, does not.
+	headCapture, err := fs.ReadFile(files, "launches/C-new-head/capture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head layoutLaunchCapture
+	if err := json.Unmarshal(headCapture, &head); err != nil {
+		t.Fatal(err)
+	}
+	headDir := layoutClaudeGenDir(claim.RoleImplementer, head.Generation)
+	x64, arm64 := headDir+"/node_modules/@anthropic-ai/claude-code-linux-x64/claude", headDir+"/node_modules/@anthropic-ai/claude-code-linux-arm64/claude"
+	retarget := func(t *testing.T, base fs.FS, file, from, to string) fs.FS {
+		t.Helper()
+		key := "launches/C-new-head/" + file
+		body, err := fs.ReadFile(base, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(body, []byte(from)) {
+			t.Fatalf("%s names no %s", key, from)
+		}
+		return layoutEvidenceOverlay{FS: base, name: key, body: bytes.ReplaceAll(body, []byte(from), []byte(to))}
+	}
+	for _, row := range []struct {
+		name, bridge, wrapped string
+		want                  []string
+	}{
+		{"bridge-started-the-generation-link", headDir + "/claude", x64, nil},
+		{"aarch64-capture", arm64, arm64, nil},
+		{"aarch64-capture-through-the-link", headDir + "/claude", arm64, nil},
+		{"bridge-started-another-generations-link", layoutClaudeGenDir(claim.RoleImplementer, head.Generation-1) + "/claude", x64, []string{"turn/raw"}},
+		{"bridge-started-the-other-platforms-binary", arm64, x64, []string{"turn/raw"}},
+		{"capture-of-another-platform", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", []string{"metadata"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := retarget(t, files, "pod.log", x64+" (pid", row.bridge+" (pid")
+			if row.wrapped != x64 {
+				changed = retarget(t, changed, "metadata.json", x64+".real", row.wrapped+".real")
+			}
+			assert(t, readLayoutEvidence(changed, "C-new-head", image, first), row.want...)
+		})
+	}
 	// Keep the control's own epoch and argv association while isolating its missing-hook guard.
 	t.Run("actual-control-with-correct-legacy-argv", func(t *testing.T) {
 		control, controlImage, _ := fixture(t, "control")
@@ -374,7 +420,7 @@ const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout"
 const layoutLogLimit = 32 << 20
 const layoutStallTimer = "7200000"
 
-var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS", "LEGION_STALL_WAITING_MS"}
+var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS"}
 
 type layoutLaunchCapture struct {
 	Name              string                `json:"name"`
@@ -655,15 +701,24 @@ func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *lay
 	return false
 }
 
+// layoutClaudeGenDir is the directory a role's generation installs Claude Code into in a capture's
+// pod (claudeCodeGenDir, internal/runtime/sandbox).
+func layoutClaudeGenDir(role claim.Role, generation uint64) string {
+	return "/legion/scratch/state/" + string(role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10)
+}
+
+// The wrapper wraps the binary of the per-platform package of the pod's machine: linux-x64 on an
+// x86_64 node, linux-arm64 on an aarch64 one.
 func layoutEvidenceMetadata(c layoutLaunchCapture, m layoutWrapperCapture, role claim.Role) bool {
 	generation := strconv.FormatUint(c.Generation, 10)
 	debug := layoutPodCaptureRoot + "/" + string(role) + "/g" + generation + "/debug.log"
 	state := "/legion/scratch/state/" + string(role)
-	realClaude := state + "/legion-claude-code/g" + generation + "/node_modules/@anthropic-ai/claude-code-linux-x64/claude.real"
+	packages := layoutClaudeGenDir(role, c.Generation) + "/node_modules/@anthropic-ai/"
+	realClaude := m.RealClaude == packages+"claude-code-linux-x64/claude.real" || m.RealClaude == packages+"claude-code-linux-arm64/claude.real"
 	if m.Generation != generation || m.Session != c.Session || m.Env["LEGION_GENERATION"] != generation ||
 		m.Env["LEGION_CLAUDE_SESSION_ID"] != c.Session || m.Env["LEGION_ROLE"] != string(role) ||
 		m.Env["XDG_STATE_HOME"] != state || m.Env["CLAUDE_CONFIG_DIR"] != state+"/claude" ||
-		m.RealClaude != realClaude || m.RealClaudeBytes <= 0 ||
+		!realClaude || m.RealClaudeBytes <= 0 ||
 		m.RealClaudeMode&0170000 != 0100000 || m.RealClaudeMode&0111 == 0 ||
 		m.DebugLog != debug || m.DebugBoundary != "generation-local-explicit-file" ||
 		!slices.Equal(m.AddedArgv, []string{"--debug", "--debug-file", debug}) ||
@@ -750,11 +805,16 @@ func layoutEvidenceTimed(line string) (time.Time, string, error) {
 	return at, text, err
 }
 
+// The bridge's line names the path it started: the generation's `claude` link to the binary the
+// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself, as the
+// captures under testdata/claude-plugin-layout name it; either starts this generation's wrapped
+// binary.
 func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, first *layoutLaunchCapture, role claim.Role) (layoutEvidenceTurnSpan, error) {
 	var turn layoutEvidenceTurnSpan
 	var start time.Time
 	bridge, completed := false, 0
 	bridgePrefix := string(role) + ": [claude-bridge] started "
+	link, wrapped := layoutClaudeGenDir(role, c.Generation)+"/claude", strings.TrimSuffix(m.RealClaude, ".real")
 	startEvent, endEvent := string(role)+": agent_start", string(role)+": agent_end"
 	startSuffix, endSuffix := " "+startEvent, " "+endEvent
 	for _, line := range strings.Split(string(body), "\n") {
@@ -768,7 +828,7 @@ func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCaptu
 		if strings.HasPrefix(text, bridgePrefix) {
 			binary, rest, ok := strings.Cut(strings.TrimPrefix(text, bridgePrefix), " (pid ")
 			_, session, sessionOK := strings.Cut(rest, ") for session ")
-			if ok && sessionOK && binary == strings.TrimSuffix(m.RealClaude, ".real") && session == c.Session &&
+			if ok && sessionOK && (binary == link || binary == wrapped) && session == c.Session &&
 				!at.Before(c.Pod.Created) && !at.After(m.StartedAt) &&
 				(c.Name != "A-resumed-older" || first != nil && at.After(first.CapturedAt)) {
 				bridge = true

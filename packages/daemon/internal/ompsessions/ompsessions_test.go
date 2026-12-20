@@ -35,6 +35,7 @@ func connect(t *testing.T) *Conn {
 // the row's content, byte_len its size in bytes (not characters), mtime_ms the file's, no title and
 // no parts, in a database no Oh My Pi has opened yet, whose two tables the copy makes.
 func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	mtime := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -71,6 +72,7 @@ func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 // one it holds with other content, an agent's entries appended under SQL storage as parts or another
 // file, is refused and left as it was, naming both sizes and digests.
 func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	if _, err := Import(ctx, conn, sessionPath, []byte(session), time.Now()); err != nil {
@@ -107,6 +109,7 @@ func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 // A part left under a path with no row (an earlier session's, deleted) would follow the copied
 // content when Oh My Pi reads the session, so the copy deletes it in the same transaction.
 func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	for _, statement := range createTables {
@@ -128,6 +131,7 @@ func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
 // Written is the launcher's check: no session in a database no Oh My Pi has opened, the copied one
 // once copied, at the mtime it was copied with to the millisecond mtime_ms keeps, and no other.
 func TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	if _, found, err := Written(ctx, conn, sessionPath); err != nil || found {
@@ -177,6 +181,7 @@ func putSession(t *testing.T, conn *Conn, path string, mtimeMs int64) {
 // or no table at all, is no session and no error, as Written answers. An id that is no single
 // path element is refused before any query.
 func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	later := podSessionWritten + time.Hour.Milliseconds()
 	finds := func(t *testing.T, conn *Conn, id, want string) {
@@ -273,6 +278,7 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 // Content Postgres cannot keep as text is refused, by Postgres itself, naming the session, and
 // nothing is written.
 func TestImportRefusesContentNoTextValueHolds(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	for name, content := range map[string][]byte{"not UTF-8": {0xff, 0xfe, '\n'}, "a NUL byte": []byte("{}\x00\n")} {
 		t.Run(name, func(t *testing.T) {
@@ -290,6 +296,7 @@ func TestImportRefusesContentNoTextValueHolds(t *testing.T) {
 // Connect's refusals name why the URL file cannot be read, never its path (ReadDSN), or the
 // database's address, never the URL's password.
 func TestConnectNamesTheFileOrTheAddressAndNeverThePassword(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := Connect(context.Background(), filepath.Join(dir, "absent")); err == nil || err.Error() != "read the database URL file: it does not exist" {
 		t.Errorf("Connect of a missing file = %v, want it refused by why alone", err)
@@ -357,6 +364,7 @@ func partsOf(t *testing.T, conn *Conn, path string) map[int64]string {
 // mtime_ms the file's, and the bytes as parts of at most 1 MiB, none splitting a character; an
 // append is one part at the old byte_len, which grows by the part's bytes, mtime_ms moving with it.
 func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
+	t.Parallel()
 	conn := connectWithTables(t)
 	ctx := context.Background()
 	// A multi-byte character straddles the 1 MiB mark, so the split backs off to before it.
@@ -403,6 +411,7 @@ func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 // writer made or grew since, is refused naming both lengths, and the row reads as the other writer
 // left it.
 func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
+	t.Parallel()
 	conn := connectWithTables(t)
 	ctx := context.Background()
 	first, second := "{\"n\":1}\n", "{\"n\":2}\n"
@@ -451,6 +460,7 @@ func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 // My Pi process at its index load, and every row's byte_len is its bytes as Oh My Pi measures
 // them; the Oh My Pi session reads, and was written, exactly as before.
 func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
+	t.Parallel()
 	conn := connectWithTables(t)
 	ctx := context.Background()
 	imported := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -502,6 +512,7 @@ func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 // Content Postgres cannot keep as text is refused by Postgres itself, naming the session, as
 // Import's is, and nothing is written: neither a first whole write nor an append to a saved row.
 func TestAClaudeSaveRefusesContentNoTextValueHolds(t *testing.T) {
+	t.Parallel()
 	conn := connectWithTables(t)
 	ctx := context.Background()
 	refused := func(what string, err error) {

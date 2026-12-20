@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge-queue reference of `legion-pr-state` has a merger whose queued entry stays
+  `UNMERGEABLE` and conflicts with the base declare a wait on that entry with `declare_wait`, in
+  place of a `WAITING` line.
+time: 2026-12-14T06:02:23Z
+custom:
+    Issue: INFRA-3570

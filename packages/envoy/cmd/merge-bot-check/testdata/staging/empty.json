@@ -5,119 +5,58 @@
   "run": {
     "id": 101,
     "event": "push",
+    "path": ".github/workflows/ci.yaml",
+    "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+    "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+    "display_title": "merge bot staging",
     "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "run_attempt": 1,
     "status": "completed",
     "conclusion": "success"
   },
+  "latest_attempt": 1,
   "jobs": [],
-  "selection": {
-    "run_id": "101",
-    "run_attempt": "1",
-    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "route": "group",
-    "complete": true,
-    "legs": {
-      "test-arm64": {
-        "1": {
-          "labels": ["//example:arm_test"],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "3": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        }
+  "caches": {
+    "bazel-bep-test-arm64-1": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
-      "test-x86_64": {
-        "1": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": ["//example:x86_test"],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
+      "invocations": [
+        {
+          "id": "arm64-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
         }
-      },
-      "test-browser": {
-        "1": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        }
-      }
-    }
-  },
-  "job_logs": {
-    "13": "setup-bazel: remote cache bazel-remote",
-    "17": "setup-bazel: remote cache bazel-remote"
-  },
-  "leg_attempts": {
-    "test-arm64-1": {
-      "run_id": "101",
-      "run_attempt": "1",
-      "job": "test-arm64",
-      "leg": "1",
-      "check_run_id": "113",
-      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
     },
-    "test-x86_64-2": {
-      "run_id": "101",
-      "run_attempt": "1",
-      "job": "test-x86_64",
-      "leg": "2",
-      "check_run_id": "117",
-      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "bazel-bep-test-arm64-2": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "empty_part": true,
+      "invocations": []
+    },
+    "bazel-bep-test-x86_64-1": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "invocations": [
+        {
+          "id": "x86-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
     }
-  },
-  "job_invocations": {
-    "13": [
-      {
-        "id": "arm-invocation",
-        "command": "test",
-        "options": {
-          "remote_cache": "grpc://127.0.0.1:19092",
-          "remote_upload_local_results": "true"
-        }
-      }
-    ],
-    "17": [
-      {
-        "id": "x86-invocation",
-        "command": "test",
-        "options": {
-          "remote_cache": "grpc://127.0.0.1:19092",
-          "remote_upload_local_results": "true"
-        }
-      }
-    ]
   }
 }

@@ -37,7 +37,7 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 	// The reading lease and nothing else, as the daemon's own adapter mints it (internal/daemon's
 	// implementTokens): a refusal is returned as it came, since the App is this run's own and a
 	// refusal here is a misconfigured proof that must fail the run loudly.
-	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
+	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{"legion"})
 	return lease.Token, err
 }
 
@@ -49,7 +49,8 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 // and pick the directory a command names, not which App a role writes as.
 func (t implementTokens) Credential(ctx context.Context, issue string, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	return appauth.GitHubCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
-		t.installed, t.left, appauth.RoleApps{}, slog.Default())(ctx, issue, claim.RoleImplementer, repo)
+		t.installed, t.left, appauth.RoleApps{}, claimsOfListed(t.repositories),
+		slog.Default())(ctx, issue, claim.RoleImplementer, repo)
 }
 
 // ControllerCredential is the harness's ControllerCredential (Options.ControllerCredential): the
@@ -58,19 +59,20 @@ func (t implementTokens) Credential(ctx context.Context, issue string, _ claim.R
 // the harness holds, where the daemon's own mints as the review App (implementApp).
 func (t implementTokens) ControllerCredential(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 	return appauth.ControllerCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
-		t.installed, t.left, slog.Default())(ctx, defaultOwner)
+		t.installed, t.left, t.repositories,
+		slog.Default())(ctx, defaultOwner)
 }
 
 // implementApp mints every lease, and reads every installation, as the implement App, whichever
 // App role asks: the harness holds that App alone.
 type implementApp struct{ apps *appauth.Manager }
 
-func (a implementApp) Token(ctx context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
-	return a.apps.Token(ctx, appauth.Implement, owner)
+func (a implementApp) Token(ctx context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	return a.apps.Token(ctx, appauth.Implement, owner, []string{"legion"})
 }
 
-func (a implementApp) ReadToken(ctx context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
-	return a.apps.ReadToken(ctx, appauth.Implement, owner)
+func (a implementApp) ReadToken(ctx context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+	return a.apps.ReadToken(ctx, appauth.Implement, owner, []string{"legion"})
 }
 
 func (a implementApp) InstalledOwners(ctx context.Context, _ appauth.AppRole) ([]string, error) {
@@ -82,7 +84,7 @@ func (a implementApp) InstalledOwners(ctx context.Context, _ appauth.AppRole) ([
 // wrote, which is what Credential renders, so the two answers move together as the daemon's own
 // do.
 func (t implementTokens) ProjectDirs(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-	return appauth.GitHubDirs(servesOneOf(t.repositories), ghrepo.Renames{}, t.installed, t.left, roles, repo)
+	return appauth.GitHubDirs(servesOneOf(t.repositories), ghrepo.Renames{}, t.installed, t.left, t.repositories, roles, repo)
 }
 
 // repositories is the run's repositories, which the harness serves (servesOneOf) as the daemon
@@ -109,7 +111,7 @@ func (r *liveRig) resolveApp() (err error) {
 	branches := make([]string, 2)
 	var identity runtime.GitIdentity
 	for i, repo := range []ghrepo.Repository{r.env.repo, r.env.repoSecondOwner} {
-		lease, err := apps.Token(r.ctx, appauth.Implement, repo.Owner())
+		lease, err := apps.Token(r.ctx, appauth.Implement, repo.Owner(), []string{"legion"})
 		if err != nil {
 			return fmt.Errorf("minting the implement App's installation token for %s: %w", repo.Owner(), err)
 		}

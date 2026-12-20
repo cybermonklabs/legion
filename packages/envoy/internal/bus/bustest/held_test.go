@@ -16,16 +16,17 @@ import (
 
 // natsGosDefaultTimeout is nats.go's own default timeout of a jetstream handle opened with no
 // option (jetstream.New's defaultAPITimeout, nats.go v1.55.0 jetstream.go:481), which nats.go does
-// not export.
+// not export, and which the bus replaces with the owning client's request wait on every handle it
+// opens (bus's jetStreamOptions).
 const natsGosDefaultTimeout = 5 * time.Second
 
 // A held client (HeldClient) gives each jetstream handle the bus opens on its connection the time
 // left to the test's give-up as the bound of a request whose context names no deadline
 // (bus.WithJetStreamDefaultTimeout), a write's acknowledgement among them, read when the client is
-// made; a client made with no option of the test's (Client) keeps nats.go's own 5 s, as every
-// deployed client does. Under -timeout 0 the held client keeps nats.go's 5 s too. The row reads the
-// bound off each handle's jetstream context, so it waits out neither.
-func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsNatsGos(t *testing.T) {
+// made; a client made with no option of the test's (Client) keeps its own request wait
+// (bus.RequestTimeout), as every deployed client does. Under -timeout 0 the held client keeps that
+// wait too. The row reads the bound off each handle's jetstream context, so it waits out neither.
+func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsItsRequestWait(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	end, bounded := testwait.GiveUpAt(t)
@@ -48,9 +49,12 @@ func TestAHeldClientsHandlesWaitToTheGiveUpAndAPlainClientsNatsGos(t *testing.T)
 				t.Fatalf("open the bucket: %v", err)
 			}
 			got := kv.Streams().Options().DefaultTimeout
+			if bus.RequestTimeout == natsGosDefaultTimeout {
+				t.Fatalf("control: the client's request wait is nats.go's own %s, so no row here can tell the bus's default from nats.go's", natsGosDefaultTimeout)
+			}
 			if !row.held || !bounded {
-				if got != natsGosDefaultTimeout {
-					t.Fatalf("the handle's jetstream default timeout = %s, want nats.go's own %s", got, natsGosDefaultTimeout)
+				if got != bus.RequestTimeout {
+					t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait %s", got, bus.RequestTimeout)
 				}
 				return
 			}

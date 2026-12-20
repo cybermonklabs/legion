@@ -41,7 +41,9 @@ import {
 } from "./inbox-threads";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { spendPageClock } from "./round-trips";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
+import { isLiveSocket } from "./traffic";
 import { asUser } from "./users";
 
 /** The route a Dismiss press posts to, which no answer or reply may post to. */
@@ -402,6 +404,41 @@ async function expectHeldWithTheFocus(page: Page, send: Locator, what: string): 
   ).toBe(true);
 }
 
+/** The requests `context` sends from here on that have not yet ended, answered or failed, but its
+ *  live socket's upgrade (`isLiveSocket`), which Playwright can report in flight for as long as the
+ *  socket is open. */
+function requestsOut(context: BrowserContext): ReadonlySet<Request> {
+  const out = new Set<Request>();
+  context.on("request", (request) => {
+    if (!isLiveSocket(new URL(request.url()))) out.add(request);
+  });
+  context.on("requestfinished", (request) => out.delete(request));
+  context.on("requestfailed", (request) => out.delete(request));
+  return out;
+}
+
+/** Two seconds of the page's own clock spent at once while the POST to `held` is held: every page
+ *  timer due in them fires (`spendPageClock`), every request the page has sent but that POST is
+ *  answered, and a frame and a task pass, where a redraw or a focus hand-off any of it makes
+ *  lands. Two seconds is longer than any redraw or focus hand-off the page makes on its own. */
+async function spendTwoSecondsHeld(
+  page: Page,
+  out: ReadonlySet<Request>,
+  held: string
+): Promise<void> {
+  await spendPageClock(
+    page,
+    2_000,
+    () =>
+      [...out].filter(
+        (request) => request.method() !== "POST" || new URL(request.url()).pathname !== held
+      ).length,
+    0,
+    `a request the page sent while the POST to ${held} was held is still unanswered`
+  );
+  await frameAndTask(page);
+}
+
 /**
  * After a Send whose row left, a frame and a task on: the focus is on the column's own stop, the
  * pane's scroller, which is the region named Question body; the pane shows the row the Inbox
@@ -453,8 +490,8 @@ async function scrollPositions(page: Page) {
   };
 }
 
-// SLOW(>=2s): two Sends whose responses the test holds two seconds each, both reached by the
-// keyboard alone through j, k, l and Tab walks.
+// SLOW(>=2s): four threads seeded, and two Sends held while the keyboard alone reaches each
+// through j, k, l and Tab walks.
 test("the focus after an own Answer goes to the column's own stop, and after an own reply stays on its Send", async ({
   browser,
 }) => {
@@ -480,6 +517,10 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
 
   const alice = await asUser(browser, "alice");
   try {
+    // The page's clock spends each Send's hold at once (`spendTwoSecondsHeld`): installed before
+    // the page's first load, so every timer the page sets is the clock's.
+    await alice.clock.install();
+    const out = requestsOut(alice);
     const page = await inboxPage(alice, "/", FOCUS_WIDTH);
     for (const id of Object.keys(shows)) {
       await expect(row(page, id)).toBeVisible();
@@ -491,7 +532,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.locator("body").focus();
     const pane = inboxPane(page);
 
-    const answer = await holdCommittedPost(page, `/api/v1/asks/${first}/answer`);
+    const answerPath = `/api/v1/asks/${first}/answer`;
+    const answer = await holdCommittedPost(page, answerPath);
 
     // The keyboard alone: `j` and `k` select the first ask, `l` steps into its pane, Tab reaches
     // Ship, Space picks it, Tab reaches Answer, and Enter presses it.
@@ -522,10 +564,9 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await withoutAsk;
     await expect(row(page, first)).toHaveCount(0);
     await expectHeldWithTheFocus(page, send, "the answer's Send after the live read");
-    // The answer's response is held for these two seconds: Send must stay held, with the focus on
-    // it, for the whole time its write is out, and two seconds is longer than any redraw or
-    // focus hand-off the page makes on its own.
-    await page.waitForTimeout(2_000);
+    // The answer's response is held while the page's clock runs two seconds: Send must stay held,
+    // with the focus on it, for the whole time its write is out.
+    await spendTwoSecondsHeld(page, out, answerPath);
     await expectHeldWithTheFocus(page, send, "the answer's Send");
     answer.release();
 
@@ -536,7 +577,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     // The same with a reply box's Send, in the comment thread, held two seconds; while it is
     // held a live update takes another row away - the reader's Dismiss of the other thread, made
     // elsewhere - and the focus does not move.
-    const reply = await holdCommittedPost(page, `/api/v1/issues/${issue.key}/comments`);
+    const replyPath = `/api/v1/issues/${issue.key}/comments`;
+    const reply = await holdCommittedPost(page, replyPath);
     await selectWithKeys(page, replyRowId(thread));
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
@@ -560,10 +602,9 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expect(row(page, replyRowId(other))).toHaveCount(0);
     await frameAndTask(page);
     await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
-    // The reply's response is held for these two seconds: Send must stay held, with the focus on
-    // it, for the whole time its write is out, and two seconds is longer than any redraw or
-    // focus hand-off the page makes on its own.
-    await page.waitForTimeout(2_000);
+    // The reply's response is held while the page's clock runs two seconds: Send must stay held,
+    // with the focus on it, for the whole time its write is out.
+    await spendTwoSecondsHeld(page, out, replyPath);
     await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
     reply.release();
 

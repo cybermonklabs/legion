@@ -14,15 +14,15 @@ A test holds one pooled server of either pool: a second take, by the test or one
 `StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess` start a test-owned embedded server, with each NKey user's permissions, and `StartAnnouncing` one whose clients read another version as its own, for a test whose subject is only the version a server reports.
 `testnats.Main` shuts down the in-process servers and ends the image helper, which removes the containers tests left, when the binary ends; the service's servers stop when svcinit stops them, after the tests.
 
-`URL`'s pool is the servers `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name, comma-separated in the same order: nats-server 2.15.3 with JetStream, which the target's service starts before the tests and stops after (`bazel/go/services.bzl`).
+`URL`'s pool is the servers `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name, comma-separated in the same order: nats-server 2.15.4 with JetStream, which the target's service starts before the tests and stops after (`bazel/go/services.bzl`).
 A target whose tests take the pool one at a time names `nats_jetstream`, one server; one whose tests hold servers at once names `nats_jetstream_pool`, eight, and each test still holds one server alone.
 A `go test` outside Bazel names one running server in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` instead; with no variable set, `URL` fails the test, naming the services.
-A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.3 (`testnats.Release`), 2.15.1 (`VMHubRelease`) or 2.10.29 (`SkippingRelease`).
+A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29 (`SkippingRelease`).
 Those containers run through the Testcontainers NATS module in one helper process per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns their start, its wait, their ports, their logs and their removal, and takes each release's image from `LEGION_TEST_NATS_IMAGE_<release>` when a target sets it.
 The helper exists because the daemon's test binaries start themselves: a binary that linked testcontainers-go would pay its package init at each start of a child (`.github/scripts/testcontainers_links.py`), and this way it pays it once, in the helper.
 Such a test needs the host's Docker socket, so its rows run in a part of their own outside the sandbox (`testnats_container_test`, `daemon_nats_grant_servers_test`); a target that takes only the service runs in the sandbox, in a network namespace of its own, and one that also reads the job's Postgres (`job_services`) shares the runner's network.
 
-A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.1, as CI's jobs ran their NATS service.
+A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4, as CI's jobs run their NATS service.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.
 `//bazel/nats:server_test`, `//bazel/nats:server_jetstream_test` and `//bazel/nats:server_jetstream_pool_test` check what a test that names each one sees.
 
@@ -61,6 +61,11 @@ Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).
 A test that ends what runs on the connection closes the client (`bustest.Close`).
 The client dials another connection in place of one closed under it.
 A connection closed before its first use, or one that only nats.go's own calls use, needs no owner.
+
+A server the test freezes (`testnats.Server.Freeze`, `FreezeReplies`) keeps each client connected only until the client's keepalive finds it stale.
+nats.go pings every 2 minutes by default and drops the connection once a third ping would go out with 2 unanswered, 4 to 6 minutes after the freeze; a client with `bus.WithSilentCutDetection` drops it 2 to 3 seconds after.
+A publish or request made while the client reconnects sends nothing: it waits for the connection, or the client refuses it (`bus.ErrReconnecting`).
+So a test makes the send it waits for soon after its freeze, in the same test body, not in a parallel subtest that go test may start minutes later, and a wait for that send fails at once when the client has left the connection (`bus.Client.Connected`), as `cmd/listener`'s `sentOnFrozenConnection` does.
 
 The bubble owns every bus and nats.go timer on a `natsgo.NoReconnect` connection created and used only inside `testwait.Bubble` through an in-memory `natsgo.InProcessServer` pipe.
 That connection needs no bus client, but one that can dial a socket or leave the bubble still does.

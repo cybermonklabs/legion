@@ -63,6 +63,7 @@ const report: MergeBotShadowV2 = {
         { number: 15, head: "h15", reason: "fact_not_read", check: "", behind: 0, fact: "reviews" },
       ],
       mode: "print",
+      waits: null,
     },
   ],
   queue_reads: [],

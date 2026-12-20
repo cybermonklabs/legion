@@ -49,7 +49,7 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
   The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
-  If unset, the script builds v2.15.1 inside the run's directory.
+  If unset, the script builds v2.15.4 inside the run's directory.
 
 - `LIVE_STOP_ONLY` takes comma-separated check names.
   The selected checks run in the order below.

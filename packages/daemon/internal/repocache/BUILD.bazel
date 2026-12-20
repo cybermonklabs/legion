@@ -7,6 +7,7 @@ go_library(
         "listed_packs.go",
         "narrow.go",
         "server.go",
+        "verified.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -37,14 +38,13 @@ go_test(
         "main_test.go",
         "reap_linux_test.go",
         "server_test.go",
+        "verified_test.go",
     ],
     deadline = 900,  # keep
     embed = [":repocache"],
     # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go); they
     # start no NATS server.
     tags = [
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [

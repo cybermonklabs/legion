@@ -1,9 +1,14 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // One claim per pair per CommitPullReadStaleAfter, and the decision and the record are one step:
@@ -284,7 +289,11 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		if !reads.Claim("acme/widgets", "abc", again) {
 			t.Fatal("the claim once the first one's span had passed was refused, want it granted")
 		}
-		for _, end := range []func(repoFull, sha string, claimed time.Time){reads.Complete, reads.Settle, reads.Fail, reads.Release} {
+		for _, end := range []func(repoFull, sha string, claimed time.Time){
+			func(repoFull, sha string, claimed time.Time) { reads.Complete(repoFull, sha, claimed) },
+			func(repoFull, sha string, claimed time.Time) { reads.Settle(repoFull, sha, claimed) },
+			reads.Fail, reads.Release,
+		} {
 			end("acme/widgets", "abc", start)
 			if held := reads.Held("acme/widgets", "abc", again); held != CommitPullInFlight {
 				t.Fatalf("the first holder's late terminal call left the second claim held %v, want %v", held, CommitPullInFlight)
@@ -361,4 +370,144 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	reads.Complete("acme/widgets", "before", start)
 	reads.Settle("acme/widgets", "before", start)
 	counted("the late terminal calls", 3)
+}
+
+// A late settle belongs to its original claim even after the replacement claim ended. It neither
+// replaces the newer hold nor counts another completion.
+func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []struct {
+		name string
+		end  func(*CommitPullReads, string, string, time.Time)
+	}{
+		{"completed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Complete(repo, sha, claimed) }},
+		{"failed", (*CommitPullReads).Fail},
+		{"settled", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Settle(repo, sha, claimed) }},
+	} {
+		t.Run(finish.name, func(t *testing.T) {
+			t.Parallel()
+			var reads CommitPullReads
+			start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+			again := start.Add(CommitPullReadStaleAfter)
+			if !reads.Claim("acme/widgets", "abc", start) || !reads.Claim("acme/widgets", "abc", again) {
+				t.Fatal("the initial and replacement claims were not both granted")
+			}
+			finish.end(&reads, "acme/widgets", "abc", again)
+			held, completions := reads.Held("acme/widgets", "abc", again), reads.Completions()
+			reads.Settle("acme/widgets", "abc", start)
+			if got := reads.Held("acme/widgets", "abc", again); got != held {
+				t.Errorf("the late settle changed the newer hold from %v to %v", held, got)
+			}
+			if got := reads.Completions(); got != completions {
+				t.Errorf("the late settle changed the completion count from %d to %d", completions, got)
+			}
+		})
+	}
+}
+
+// Recording an answer commits before the unrelated expired rows are swept. A lock on an expired
+// row cannot keep an already-recorded answer invisible or make two recordings lock each other's
+// expired row before updating their own.
+func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	if _, err := pool.Exec(ctx, `
+		insert into commit_pull_reads (repo, sha, not_before)
+		values ('acme/widgets', 'blocked', $1)
+	`, now); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+	defer release()
+	if _, err := holder.Exec(ctx, `select 1 from commit_pull_reads where sha = 'blocked' for update`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answered[[2]string{"acme/widgets", "answered"}] {
+		t.Error("the recorded answer is invisible while an unrelated expired row is locked")
+	}
+	release()
+	if err := testwait.Receive(t, "recording the answered read and sweeping the expired row", done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A completed read cannot shorten a longer settle, and repository case does not change which
+// answer stands. The caller's clock decides both expiration and which rows the sweep drops.
+func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	later := now.Add(CommitPullSettledFor)
+	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
+		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered, err := AnsweredCommitPulls(ctx, pool, []string{"abc"}, later.Add(-time.Nanosecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answered[[2]string{"acme/widgets", "abc"}] {
+		t.Error("the shorter recording or repository case lost the still-standing answer")
+	}
+	answered, err = AnsweredCommitPulls(ctx, pool, []string{"abc"}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the answer still stands at its expiration: %v", answered)
+	}
+}
+
+// Only an accepted completion supplies the bound a caller records for other processes. A stale
+// holder supplies no bound after a replacement failure, and no completion is counted for it.
+func TestOnlyAnAcceptedCompletionSuppliesAnAnsweredReadBound(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []struct {
+		name string
+		end  func(*CommitPullReads, string, string, time.Time) (time.Time, bool)
+		span time.Duration
+	}{
+		{"complete", (*CommitPullReads).Complete, CommitPullReadStaleAfter},
+		{"settle", (*CommitPullReads).Settle, CommitPullSettledFor},
+	} {
+		t.Run(finish.name, func(t *testing.T) {
+			t.Parallel()
+			var reads CommitPullReads
+			start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+			if !reads.Claim("acme/widgets", "accepted", start) {
+				t.Fatal("the accepted claim was refused")
+			}
+			until, accepted := finish.end(&reads, "acme/widgets", "accepted", start)
+			if !accepted || !until.Equal(start.Add(finish.span)) {
+				t.Fatalf("the accepted completion returned (%v, %t), want its hold's bound", until, accepted)
+			}
+			again := start.Add(CommitPullReadStaleAfter)
+			if !reads.Claim("acme/widgets", "replaced", start) || !reads.Claim("acme/widgets", "replaced", again) {
+				t.Fatal("the initial and replacement claims were not both granted")
+			}
+			reads.Fail("acme/widgets", "replaced", again)
+			until, accepted = finish.end(&reads, "acme/widgets", "replaced", start)
+			if accepted || !until.IsZero() {
+				t.Errorf("the rejected stale completion returned (%v, %t), want no recordable bound", until, accepted)
+			}
+			if got := reads.Completions(); got != 1 {
+				t.Errorf("the rejected stale completion changed the completion count to %d, want 1", got)
+			}
+		})
+	}
 }

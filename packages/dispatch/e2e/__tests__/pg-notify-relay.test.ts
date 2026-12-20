@@ -5,12 +5,29 @@ import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { socketUrl } from "../harness-postgres";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-const scratch = temporaryDirectories("pg-relay");
+/** The directory the socket row's upstream listens in, under the row's own: its space and `+`
+ *  are what `socketUrl` must encode and the relay must decode back to the path. */
+const socketDirectory = "socket +dir";
+/** The upstream's socket file in it, which the row's URL names with its own `port`. */
+const upstreamSocket = ".s.PGSQL.5433";
+/** The rows' directory goes under TMPDIR when the upstream's socket path fits there and under /tmp
+ *  otherwise, which says so (`socketRoot`): `socketUrl` refuses a path past the 107 bytes a socket
+ *  path holds on Linux, as Postgres does (`socketPathRefusal`), and a directory holding a comma,
+ *  and a TMPDIR can be long or hold one. The maker names a directory <prefix>-XXXXXX. */
+const prefix = "pg-relay";
+const scratch = temporaryDirectories(prefix, {
+  root: socketRoot("pg-notify-relay.test.ts's upstream socket", (root) =>
+    root.includes(",")
+      ? `${root} holds a comma, which socketUrl refuses`
+      : socketPathRefusal(join(root, `${prefix}-XXXXXX`, socketDirectory, upstreamSocket))
+  ),
+});
 const relayScript = fileURLToPath(new URL("../pg-notify-relay.ts", import.meta.url));
 
 type ReadBytes = (length: number) => Promise<Buffer>;
@@ -111,11 +128,11 @@ for (const transport of ["socket", "tcp"] as const) {
     `relays ${transport} traffic and withholds only notifications in blackout`,
     async () => {
       const work = scratch();
-      const directory = join(work, "socket +dir");
+      const directory = join(work, socketDirectory);
       mkdirSync(directory);
       const incoming = Promise.withResolvers<{ socket: Socket; read: ReadBytes }>();
       const upstream = createServer((socket) => incoming.resolve({ socket, read: bytes(socket) }));
-      if (transport === "socket") upstream.listen(join(directory, ".s.PGSQL.5433"));
+      if (transport === "socket") upstream.listen(join(directory, upstreamSocket));
       else upstream.listen(0, "127.0.0.1");
       await once(upstream, "listening");
       const address = upstream.address();

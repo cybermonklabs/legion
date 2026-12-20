@@ -280,8 +280,8 @@ function uuidOrNull(id: string | null): string {
 }
 
 /**
- * The comments and their `comment.created` events, in one transaction and one statement, as
- * `scale-seed.ts` writes a copy's (`writeCommentsWithEvents`, whose file's head says why each step
+ * The comments and their `comment.created` events, in one transaction and one statement, through
+ * `scale-seed.ts`'s SQL writer (`writeCommentsWithEvents`, whose file's head says why each step
  * is there): the comments with their ids, each a millisecond after the one before and the newest
  * just before the statement, and one event for each in `seq` order with no gap. Answers each
  * event's `seq` with its comment's id, the oldest first.

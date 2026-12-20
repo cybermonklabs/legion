@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -47,6 +49,11 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
+		// The project's live record names acme/widgets, which the sampled reader's read lease on
+		// acme names; held, its task stopped, so no role works it.
+		live := runningRoot(cfg.Project+"-1", phase.Held)
+		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
+		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
 		if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(&logs, nil)), quickAppMints()); err != nil {
 			t.Fatal(err)
 		}

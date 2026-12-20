@@ -71,7 +71,7 @@ func checkStoredOrderEquivalence(t *testing.T, updates [][]byte, gapped bool, si
 	tx := &storedOrderHistoryTx{updates: updates, versions: versions}
 	var got, want StoredOrderReport
 	wantErr := fullPrefixStoredOrder(context.Background(), tx, "replay", since, nil, &want)
-	gotErr := foldStoredOrder(context.Background(), tx, "replay", since, nil, &got)
+	gotErr := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &got)
 	if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
 		for i, update := range updates {
 			t.Logf("row %d: %x", versions[i], update)

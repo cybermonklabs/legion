@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -378,7 +379,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			reopener := model.Actor{Kind: "user", ID: "dave"}
 			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
 			versionsBefore := len(documentVersions(t, service, artifactID))
-			if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
+			if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
 			}
 
@@ -559,7 +560,7 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 		t.Fatalf("the block was indexed before the settlement: %d asks", count)
 	}
 
-	if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
+	if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
 	ask := blockAskOn(t, service, artifactID, "fresh")
@@ -581,13 +582,13 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	writeThroughLedger(t, service, artifactID, model.Actor{Kind: "session", ID: "waiting-session"}, freshBlock, withoutVersion)
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the caller's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, store.ErrNestedAcquire) {
+	if err := service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("settling inside a tracked transaction = %v, want ErrNestedAcquire", err)
 	}
 	joined, ledger := service.Join(ctx, tx)

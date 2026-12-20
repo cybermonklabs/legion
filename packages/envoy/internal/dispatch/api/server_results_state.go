@@ -58,6 +58,11 @@ type serverResultsState struct {
 	resultsReadingThrough func(ctx context.Context, repo, sha string)
 	resultsClaiming       func(ctx context.Context, repo, sha string)
 	resultsClaimed        func(ctx context.Context, repo, sha string)
+	// resultsStored is called by a writer's results read once StoreCommitPulls succeeded and
+	// before it completes the claim and records the shared answer, with the read's own context,
+	// repository and commit. It is nil in every server the deployment builds. Only a test sets it,
+	// to end the request between the completed store and its shared record.
+	resultsStored func(ctx context.Context, repo, sha string)
 	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
 	// one repository at one commit on, before it asks GitHub about that commit
 	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's

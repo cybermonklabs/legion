@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    A `token_command` is now told the role whose lease it serves, in `LEGION_GITHUB_ROLE`, beside
+    `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY` and `LEGION_GITHUB_REPOSITORY`, so one command
+    can serve every role of one App and still give each role its own permission set. A role of
+    Legion's is told by its name; a role the deployment or an issue's plan defines is told by its
+    type: `implementer` for the type `implementation`, `architect` for `design`, `planning`,
+    `testing` and `review`. In token mode a role of the deployment or of a plan whose type is none of
+    those five (no type, `none`, or a type of `role_types`) gets no token: its gh bundle fails naming
+    the role. The variable is empty for a call that is no role's: a read-only lease, the read of the
+    App's installations and login, and a write lease the daemon asks for itself. In token mode two
+    roles told different `LEGION_GITHUB_ROLE` values no longer share a lease or a gh bundle, and a
+    walk still reads each App's installations once. An App the daemon holds a key for mints as
+    before.
+time: 2026-12-17T16:52:57Z
+custom:
+    Issue: INFRA-4192

@@ -120,16 +120,20 @@ func (h *harness) controllerSessionGrant(session, secret string) *httptest.Respo
 }
 
 // newControllerCredentialHarness is newCredentialHarness with control over whether the daemon
-// launches the project's controller itself, over a project whose repositories are under two
-// owners, sjawhar and acme.
-func newControllerCredentialHarness(t *testing.T, tokens appauth.Source, launched bool) *harness {
+// launches the project's controller itself, over a project whose live repositories, which the
+// daemon serves and the controller's bundle names (Options.ProjectRepositories), are project, or
+// where none are given, two under the owners sjawhar and acme.
+func newControllerCredentialHarness(t *testing.T, tokens appauth.Source, launched bool, project ...ghrepo.Repository) *harness {
 	t.Helper()
 	h := newHarness(t)
+	if len(project) == 0 {
+		project = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
+	}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), ControllerLaunched: launched,
-		Tokens: tokens, Served: servesOneOf(ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")),
+		Tokens: tokens, Served: servesOneOf(project...), ProjectRepositories: func() []ghrepo.Repository { return project },
 	}).Handler
 	return h
 }
@@ -142,11 +146,11 @@ func (h *harness) controllerGitHubCredential(secret string) *httptest.ResponseRe
 // failingTokens is a token source whose every mint fails, for the credential routes' 502.
 type failingTokens struct{}
 
-func (failingTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (failingTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("github is down")
 }
 
-func (failingTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+func (failingTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("github is down")
 }
 
@@ -172,11 +176,11 @@ type refusingTokens struct {
 	owner string
 }
 
-func (t refusingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t refusingTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	if strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, fmt.Errorf("%w (owner %s)", appauth.ErrNarrowingRefused, owner)
 	}
-	return t.handoffTokens.ReadToken(ctx, role, owner)
+	return t.handoffTokens.ReadToken(ctx, role, owner, []string{"legion"})
 }
 
 // rateLimitedTokens refuses owner's read leases as GitHub's rate limit does: the narrowing
@@ -186,14 +190,14 @@ type rateLimitedTokens struct {
 	owner string
 }
 
-func (t rateLimitedTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t rateLimitedTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	if strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, &appauth.TransientError{
 			Err: fmt.Errorf("%w: GitHub App token exchange failed (422): you have exceeded a secondary rate limit (owner %s)",
 				appauth.ErrNarrowingRefused, owner),
 		}
 	}
-	return t.handoffTokens.ReadToken(ctx, role, owner)
+	return t.handoffTokens.ReadToken(ctx, role, owner, []string{"legion"})
 }
 
 // The route that mints a controller capability answers only the operator's bearer, and a refusal
@@ -506,7 +510,8 @@ func TestControllerGitHubCredential(t *testing.T) {
 	h.mintedSecret()
 	refused(t, h.controllerGitHubCredential(superseded), http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY")
 
-	managed := newControllerCredentialHarness(t, installedTokens{installed: []string{"acme", "mona-cat_octo", "sjawhar"}}, false)
+	managed := newControllerCredentialHarness(t, installedTokens{installed: []string{"acme", "mona-cat_octo", "sjawhar"}}, false,
+		ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("Mona-Cat_Octo/widgets"))
 	recorder := managed.request(http.MethodPost, "/legion/v1/controller/github-credential",
 		ControllerCredentialRequest{Secret: managed.mintedSecret(), Default: "Mona-Cat_Octo"}, nil)
 	if recorder.Code != http.StatusOK {
@@ -531,12 +536,11 @@ func (t installedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]st
 	return t.installed, nil
 }
 
-// The bundle holds a directory for every account the review App is installed on, whatever the
-// project's records name (dispatch://INFRA-4401 A3, check a-go, item 12): installed on acme and
-// globex, of which no record names a repository — the rule serves none and no rename is
-// configured — it answers each account's directory with that account's own lease, and both in
-// `installed`. Control: with the bundle's accounts narrowed to the ones the records name, none
-// here (installedLayout reading no owner), the route answers GITHUB_OWNER_UNCONFIGURED.
+// The bundle holds a directory for every account the review App is installed on that a repository
+// of the project is of, each holding that account's own lease of the project's repositories there:
+// installed on acme, globex and initech, with the project's live records naming acme/widgets and
+// globex/thing, it answers acme's and globex's directories, and none for initech, of which no
+// record names a repository. `installed` names all three.
 //
 // The answer's `installed` is the installations the bundle's own build read, and not the
 // bundle's directories, which is what `legion controller start` tells its controller its App is
@@ -548,15 +552,17 @@ func (t installedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]st
 // sorted, and an array on the wire.
 func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *testing.T) {
 	h := newHarness(t)
+	project := []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("globex/thing")}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil),
-		Tokens: installedTokens{installed: []string{"acme", "globex"}}, Served: servesOneOf(),
+		Tokens: installedTokens{installed: []string{"acme", "globex", "initech"}}, Served: servesOneOf(project...),
+		ProjectRepositories: func() []ghrepo.Repository { return project },
 	}).Handler
 	every := h.controllerGitHubCredential(h.mintedSecret())
 	if every.Code != http.StatusOK {
-		t.Fatalf("controller github credential of a review App installed on two accounts no record names = %d, want 200; body %s", every.Code, every.Body)
+		t.Fatalf("controller github credential of a review App installed on three accounts, two of them the project's = %d, want 200; body %s", every.Code, every.Body)
 	}
 	var each ControllerCredentialResponse
 	decodeInto(t, every, &each)
@@ -564,12 +570,11 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 		"acme":   {Hosts: ghconfig.Hosts("review-token-for-acme-read"), Config: ghconfig.Config},
 		"globex": {Hosts: ghconfig.Hosts("review-token-for-globex-read"), Config: ghconfig.Config},
 	}; !maps.Equal(each.Owners, want) {
-		t.Fatalf("the answer's owners = %+v, want %+v: a directory for each account the review App is installed on, though no record names either", each.Owners, want)
+		t.Fatalf("the answer's owners = %+v, want %+v: a directory for each installed account a repository of the project is of", each.Owners, want)
 	}
-	if want := []string{"acme", "globex"}; !slices.Equal(each.Installed, want) {
+	if want := []string{"acme", "globex", "initech"}; !slices.Equal(each.Installed, want) {
 		t.Errorf("the answer's installed = %q, want %q", each.Installed, want)
 	}
-
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
@@ -577,6 +582,9 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 		Tokens:            installedTokens{refusingTokens: refusingTokens{owner: "acme"}, installed: []string{"acme", "cybermonklabs"}},
 		Served:            servesOneOf(ghrepo.MustParse("cybermonklabs/legion")),
 		RepositoryRenames: transferredLegion,
+		ProjectRepositories: func() []ghrepo.Repository {
+			return []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion"), ghrepo.MustParse("acme/widgets")}
+		},
 	}).Handler
 	served := h.controllerGitHubCredential(h.mintedSecret())
 	if served.Code != http.StatusOK {
@@ -605,12 +613,11 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 
 // A review App installed on no account at all answers the credential route's
 // GITHUB_OWNER_UNCONFIGURED, which legion controller start reads as a daemon with nothing to
-// act as: the bundle's directories are the App's installations, so an App installed nowhere is
-// a bundle with no directory to serve (appauth.ControllerCredential). The code keeps its name for
-// the clients already deployed, and the sentence says what is true, that the App is installed on
-// no account, so the controller has no GitHub owner, and names no configuration
-// (dispatch://INFRA-4401 A3, check a-go, item 12). Control: with contract 152's text put back
-// (`no repository owner is configured for GitHub App tokens`), the answer's text is refused.
+// act as: the bundle's directories are the App's installations of the project's repositories, so
+// an App installed nowhere is a bundle with no directory to serve (appauth.ControllerCredential).
+// The code keeps its name for the clients already deployed, and the sentence says what is true,
+// that the App is installed on no account a repository of the project is of, so the controller
+// has no GitHub owner, and names no configuration.
 func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -624,7 +631,7 @@ func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 	}
 	var failure Failure
 	decodeInto(t, served, &failure)
-	want := Failure{Code: "GITHUB_OWNER_UNCONFIGURED", Error: "the review App is installed on no account, so the controller has no GitHub owner"}
+	want := Failure{Code: "GITHUB_OWNER_UNCONFIGURED", Error: "the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner"}
 	if failure != want {
 		t.Fatalf("failure = %+v, want %+v", failure, want)
 	}

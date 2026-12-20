@@ -9,7 +9,11 @@ import {
   type DispatchCliLive,
   dispatchCliLive,
 } from "@legion/envoy-client/test/dispatch-cli-live";
-import { type DispatchStack, startDispatchStack } from "@legion/envoy-client/test/dispatch-stack";
+import {
+  type DispatchStack,
+  startDispatchStack,
+  useDispatchServerBuild,
+} from "@legion/envoy-client/test/dispatch-stack";
 import {
   deleteRelayCapturingStreams,
   ompNatsGuard,
@@ -31,6 +35,7 @@ import {
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
+import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
@@ -74,9 +79,11 @@ const { setup } = ompNatsGuard();
 // each request from the moment the compaction is asked for, as a controller with the re-read
 // turned off sends them, and the case fails on the first request after the compaction, by name.
 //
-// The case needs a real Dispatch, which builds ./cmd/dispatch with Go and makes a database on the
-// Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where LEGION_E2E_DISPATCH_STACK=1
-// says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP and LEGION_TEST_NATS_URL.
+// The case needs a real Dispatch, the server Bazel builds from this checkout
+// (`useControllerDispatchServer`) or, outside Bazel, one ./cmd/dispatch the file builds with Go,
+// and a database on the Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where
+// LEGION_E2E_DISPATCH_STACK=1 says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP
+// and LEGION_TEST_NATS_URL.
 const REREAD_ARMS = ["off"] as const;
 const rereadArm = ((): (typeof REREAD_ARMS)[number] | undefined => {
   const given = process.env.LEGION_TEST_CONTROLLER_REREAD;
@@ -115,14 +122,28 @@ const DISPATCH_PROJECT = PROJECT.toUpperCase();
 const PEER_SESSION = "ses-peer-agent";
 
 /**
+ * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it: the one
+ * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
+ * //packages/envoy/cmd/dispatch, which Bazel builds from this checkout's sources and caches), so no
+ * row links a server of its own; elsewhere the one ./cmd/dispatch the file builds once with the host
+ * go (`useDispatchServerBuild`). Called once per file, at its own module scope, as
+ * `useDispatchServerBuild` is.
+ */
+function useControllerDispatchServer(): () => Promise<string> {
+  const server = prebuiltProgram("LEGION_TEST_DISPATCH_SERVER");
+  if (server === undefined) return useDispatchServerBuild();
+  return async () => server;
+}
+
+/**
  * What the records cases run on beside the controller harness: the harness's own cleanup list
- * (`ControllerFixture`), on which every step here registers its cleanups, the Dispatch server the
- * test file builds once (`useDispatchServerBuild`), and the person whose requests the cases send.
+ * (`ControllerFixture`), on which every step here registers its cleanups, the test file's Dispatch
+ * server (`useControllerDispatchServer`), and the person whose requests the cases send.
  */
 interface RecordsFixture extends ControllerFixture {
   /** The person the controller's requests come from (`dispatchCliLive`'s `person`). */
   readonly person: string;
-  /** The test file's one Dispatch server build (`useDispatchServerBuild`): answers the binary. */
+  /** The test file's one Dispatch server (`useControllerDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
 }
 
@@ -820,4 +841,5 @@ export {
   recordProof,
   rereadArm,
   rereadIn,
+  useControllerDispatchServer,
 };

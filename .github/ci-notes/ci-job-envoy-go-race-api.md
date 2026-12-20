@@ -40,7 +40,7 @@ The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_t
 per earlier group and the package's own `api_test` skipping them so it runs the last group and any
 test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
-in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4), and an anchored
+in one target, held by `.github/scripts/go_name_lists.py` (rules 1, 4 and 5), and an anchored
 `-test.run` on each part. Each group is a test target of its own, so the partition of its class
 can place each in a leg of its own.
 

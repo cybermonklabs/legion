@@ -18,7 +18,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -26,26 +25,31 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// historyFailingWatch is the interest bucket's watch handle with every watch of one key failing, as
-// a history read that does not answer fails; the watcher's own watch, of every key, is unaffected.
-type historyFailingWatch struct {
-	jetstream.KeyValue
-	key string
+// newestFailingKeyValue is missingGetKeyValue whose reads of key's newest entry from the stream's
+// leader find nothing at first, as the delete's own read does (bus.KeyValue.DeleteAtRead), and
+// fail after it, as a read-back that does not answer fails (reconcileDeleted). It answers key
+// itself, counting its reads in the missingGetKeyValue it embeds, and leaves every other key to
+// that one.
+type newestFailingKeyValue struct {
+	missingGetKeyValue
 }
 
-func (kv historyFailingWatch) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	if keys == kv.key {
-		return nil, context.DeadlineExceeded
+func (kv newestFailingKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.missingGetKeyValue.NewestFromLeader(ctx, key)
 	}
-	return kv.KeyValue.Watch(ctx, keys, opts...)
+	if *kv.reads++; *kv.reads == 1 {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return nil, context.DeadlineExceeded
 }
 
-// A delete that read nothing and so deleted nothing, whose read of the key's history then fails,
-// leaves the cache's row as it is: the delete changed nothing in the bucket, and evicting the row
-// would leave the chunks of a record that still stands to the collection, past which the record is
-// a manifest no listener joins or reaps. The control is the same record after the collection: it
-// still reads whole.
-func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
+// A delete that read nothing and so deleted nothing, whose read of the key's newest entry then
+// fails, leaves the cache's row as it is: the delete changed nothing in the bucket, and evicting
+// the row would leave the chunks of a record that still stands to the collection, past which the
+// record is a manifest no listener joins or reaps. The control is the same record after the
+// collection: it still reads whole.
+func TestADeleteThatReadNothingAndCannotReadTheNewestEntryKeepsTheRow(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
@@ -56,15 +60,19 @@ func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
 	}
 	base := reg.watcher.KV()
 	reg.watcher.Stop()
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(missingGetKeyValue{KeyValue: base.Legacy(), key: "ses_unread", leader: base},
-		historyFailingWatch{KeyValue: base.WatchHandle(), key: "ses_unread"}, base.Streams()), interestCache{reg})
+	reads := 0
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(newestFailingKeyValue{missingGetKeyValue{KeyValue: base.Legacy(), key: "ses_unread", leader: base, reads: &reads}},
+		base.WatchHandle(), base.Streams()), interestCache{reg})
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Ready)
 	if err := reg.deleteInterest(t.Context(), "ses_unread"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
 	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
+	}
 	if _, ok := reg.Cached("ses_unread"); !ok {
-		t.Fatal("after a delete that deleted nothing and could not read the history, the cache holds no row for the record that still stands")
+		t.Fatal("after a delete that deleted nothing and could not read the key's newest entry, the cache holds no row for the record that still stands")
 	}
 	clock.Set(clock.Now().Add(kvchunk.Grace + time.Minute))
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
@@ -79,7 +87,7 @@ func TestADeleteThatReadNothingAndCannotReadHistoryKeepsTheRow(t *testing.T) {
 
 // writingAfterDeleteKeyValue is the interest bucket with after run once a delete of key has landed:
 // another listener's registration storing the record again before the deleting listener reads the
-// key's history back.
+// key's newest entry back.
 type writingAfterDeleteKeyValue struct {
 	natsgo.KeyValue
 	key   string
@@ -191,14 +199,17 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 }
 
 // missingGetKeyValue is the interest bucket as a read of key answers it just before a registration
-// lands: no record at all, from a direct get and from the stream's leader alike (bus.LeaderReads),
-// as the leader read a delete makes (bus.KeyValue.DeleteAtRead) answers when the registration that
-// stores the record lands after it. Every other key, its chunks among them, is read from leader,
-// the bucket's own handle.
+// lands: no record at all, from a direct get and from the first read of the stream's leader
+// (bus.LeaderReads), as the leader read a delete makes (bus.KeyValue.DeleteAtRead) answers when the
+// registration that stores the record lands after it. A later leader read of key is the delete's
+// read-back (reconcileDeleted), which reads the record that stands by then, so it is answered from
+// leader, as every other key is, its chunks among them. reads counts the reads of key, which a test
+// reads to see that the read-back ran.
 type missingGetKeyValue struct {
 	natsgo.KeyValue
 	key    string
 	leader bus.KeyValue
+	reads  *int
 }
 
 func (kv missingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -209,7 +220,10 @@ func (kv missingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv missingGetKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if key == kv.key {
+	if key != kv.key {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	if *kv.reads++; *kv.reads == 1 {
 		return nil, natsgo.ErrKeyNotFound
 	}
 	return kv.leader.NewestFromLeader(ctx, key)
@@ -228,9 +242,15 @@ func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
 		t.Fatalf("store the record: %v", err)
 	}
 	legacy := reg.watcher.KV().Legacy()
-	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV()})
+	// The Upsert above reads no leader, but a watcher of another test's making might; the count
+	// starts here, so it holds the delete's own reads alone.
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV(), reads: &reads})
 	if err := reg.deleteInterest(t.Context(), "ses_kept"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
 	}
 	cached, ok := reg.Cached("ses_kept")
 	if !ok {
@@ -594,7 +614,8 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
-	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV()})
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV(), reads: &reads})
 	reg.watcher.Stop()
 	topics := kvchunktest.Topics("early", 400)
 	if _, err := reg.Upsert(Interest{SessionID: "ses_early", MachineID: "m1"}, topics); err != nil {
@@ -603,8 +624,15 @@ func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) 
 	if _, ok := reg.Cached("ses_early"); !ok {
 		t.Fatal("the write-through stored no row, so the case has nothing to keep")
 	}
+	// From here the count holds the delete's own reads: the first finds nothing, as the leader
+	// read made just before the registration landed does, and the read-back after it finds the
+	// record that stands.
+	reads = 0
 	if err := reg.deleteInterest(t.Context(), "ses_early"); err != nil {
 		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
 	}
 	cached, ok := reg.Cached("ses_early")
 	if !ok {

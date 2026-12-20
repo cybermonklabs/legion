@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -44,7 +45,7 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 // nobody in its tree hears (record.RelayParkedDecision): the project's controller is told, in a
 // parked-decision notice of its own, and the decision is kept for the root's next architect start.
 // It runs in a transaction of its own that marks key processed and owns the commit hook the write
-// registers (projectRecords, store.OnCommit), so the notice's lane wakes as it commits. It does
+// registers (projectRecords, pg.OnCommit), so the notice's lane wakes as it commits. It does
 // nothing for a kind that is no spec decision, nor for a changes request the person has since
 // replaced with a newer one of the same document (workflow.ChangesSuperseded): the workflow tells
 // such a request when it arrives after the newer one — late, or replayed from a message the intake
@@ -73,7 +74,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
 	var superseded *workflow.Supersession
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
 				r.log.Info("outbox parked decision handled before under this key", args...)
@@ -192,7 +193,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			if !fresh {
 				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
 				return
@@ -283,12 +284,12 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 
 // settleUnderFacts runs write in a transaction of its own that serializes with every fact
 // (intake.SerializeFacts) and owns the commit hooks its writes register (projectRecords,
-// store.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
+// pg.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
 // the outbox writes under the fact lock runs here: a hand-over of what a root keeps
 // (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
 // what was settled in the error.
 func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the settlement with every fact: %w", err)
 		}

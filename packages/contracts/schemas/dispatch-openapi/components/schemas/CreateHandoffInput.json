@@ -15,6 +15,12 @@
         "null",
         "string"
       ]
+    },
+    "step_session": {
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [

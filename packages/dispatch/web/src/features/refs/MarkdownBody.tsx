@@ -14,7 +14,12 @@ import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import {
+  ATTACH_BATCH,
+  type BeforeMarkdownAttach,
+  type PaintMarkdown,
+  useRenderedMarkdown,
+} from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** Draw task checkboxes and unwrap tight list paragraphs, on either paint path; the snippet
@@ -39,8 +44,10 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments) => {
-  element.replaceChildren(serializer.serializeFragment(drawnTree(parsed, taskComments).content));
+const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  beforeAttach?.(fragment);
+  element.replaceChildren(fragment);
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
@@ -144,9 +151,11 @@ function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  beforeAttach?: BeforeMarkdownAttach
 ): Generator<SliceYield> {
   const built = yield* buildBlockInSlices(parsed, engine, taskComments);
+  beforeAttach?.(built);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
   const held = document.createDocumentFragment();
@@ -193,6 +202,8 @@ interface MarkdownBodyProps {
    *  and each is read for its own thing. Defaults to `markdown`, which is every caller drawing
    *  a whole field. */
   referenceText?: string;
+  /** False for a mutable stream frame: format it without linking or reading Dispatch targets. */
+  resolveReferences?: boolean;
   /** What a single newline inside a paragraph becomes: `"space"` for a document (hard-wrapped
    *  Markdown is one paragraph), `"line"` for text whose author meant its lines as lines, such
    *  as a model's streamed turn (`SoftBreaks`). Read only for a text with no `tree`: a stored
@@ -299,6 +310,7 @@ function PaintedBody({
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
+  resolveReferences = true,
   softBreaks = "space",
   source,
   taskComments,
@@ -322,7 +334,12 @@ function PaintedBody({
     : preservePaintedNodes
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
-  const references = useTextReferences(referenceText, source, { wholeText });
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText }
+  );
+  const references = resolveReferences ? reading : undefined;
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
   // however long its engine, its worker or its slices take - and the titles those links read
@@ -344,6 +361,8 @@ function PaintedBody({
       softBreaks,
       tracksDrawnReferences: gathered,
       taskComments,
+      // wholeText describes referenceText, while the literal paint draws markdown.
+      wholeText: wholeText && referenceText === markdown,
     }
   );
   useHoldReadsTogether(drawnReferences !== references);
@@ -385,7 +404,7 @@ function PaintedBody({
           those readings are of `referenceText`, so a caller drawing one block of a longer field
           draws no cards: the references are the field's, and the body that holds it whole is
           where its cards belong. */}
-      {hostLinksReferences(host) && referenceText === markdown ? (
+      {references !== undefined && hostLinksReferences(host) && referenceText === markdown ? (
         <UnfurlRead
           body={referenceText}
           reading={references.reading}

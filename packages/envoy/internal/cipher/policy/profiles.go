@@ -114,7 +114,7 @@ type GitHubBlock struct {
 	// Accounts are GitHub logins, lowercased, as GitHub compares them, and sorted.
 	Accounts []string `json:"accounts"`
 	// Repositories are "account/name", the account lowercased, sorted and each once; nil is
-	// every repository the installation reaches.
+	// every repository the installation reaches, or, with project, the ones each request names.
 	Repositories []string `json:"repositories,omitempty"`
 	// Permissions maps each GitHub App permission to its level: read, write or admin.
 	Permissions map[string]string `json:"permissions"`
@@ -124,6 +124,34 @@ type GitHubBlock struct {
 	// Operations selects githubname.OperationsWebhookDeliveries for an app value in place of
 	// the default GET and HEAD scope under /app. Empty keeps that default.
 	Operations string `json:"operations,omitempty"`
+	// project is github.repositories written as RepositoriesProject (ProjectRepositories).
+	project bool
+}
+
+// RepositoriesProject is github.repositories written as a string in place of a list: the
+// repositories of the profile's accounts that each request names in its target, each one a
+// repository the issues of a project the requesting credential names resolve to, as Dispatch
+// answers it at the request, at its approval and at each release (requests' gitHubScope).
+const RepositoriesProject = "project"
+
+// ProjectRepositories reports whether the block's repositories are RepositoriesProject.
+func (b *GitHubBlock) ProjectRepositories() bool {
+	return b.project
+}
+
+// MarshalJSON writes the block as the profiles file writes it: repositories as the string
+// RepositoriesProject for a block of that form, and every other block as encoding/json writes its
+// fields, byte for byte, so a block of a list, or of none, keeps the fingerprint it had before the
+// form existed (digestOf) and no grant made under it ends.
+func (b GitHubBlock) MarshalJSON() ([]byte, error) {
+	type plain GitHubBlock
+	if !b.project {
+		return json.Marshal(plain(b))
+	}
+	return json.Marshal(struct {
+		plain
+		Repositories string `json:"repositories"`
+	}{plain(b), RepositoriesProject})
 }
 
 // GoogleBlock is a google-service-account profile's scope: the scopes its token carries, each the
@@ -383,13 +411,14 @@ func (p *Profiles) register(i int) {
 }
 
 // read is a github block in the form the broker serves: logins lowercased and sorted, each
-// repository's account lowercased, the repositories sorted and each once, and the value's default
-// written out. A login ParseGitHubLogin refuses is kept as written, for DecodeProfiles.
+// repository's account lowercased, the repositories sorted and each once, the project form kept,
+// and the value's default written out. A login ParseGitHubLogin refuses is kept as written, for
+// DecodeProfiles.
 func (b *GitHubBlock) read() *GitHubBlock {
 	if b == nil {
 		return nil
 	}
-	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), Operations: b.Operations}
+	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations), Operations: b.Operations, project: b.project}
 	for _, account := range b.Accounts {
 		read.Accounts = append(read.Accounts, loginOrAsWritten(account))
 	}
@@ -637,12 +666,13 @@ func (e profileEntry) checkRequesters(refuse func(field, why string) error) erro
 }
 
 // check holds a github block to its shape: accounts that are GitHub logins, each once whatever
-// its case; repositories, when present, at least one and at most
+// its case; repositories, when a list, at least one and at most
 // githubname.MaxNarrowedRepositories, each account/name of an account the block names, and at
 // least one of each account it names; permissions, at least one, each a permission's name at a
 // level GitHub gives it, and metadata at read among them (githubname.MetadataPermission); and a
-// value of one of the three forms, where an app value names no repositories, since the App's JSON
-// Web Token is the whole App's and reaches no repository of its own.
+// value of one of the three forms, where an app value names no repositories, as a list or as
+// RepositoriesProject, since the App's JSON Web Token is the whole App's and reaches no repository
+// of its own.
 func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	if b == nil {
 		return nil
@@ -689,7 +719,7 @@ func (b *GitHubBlock) check(refuse func(field, why string) error) error {
 	switch b.Value {
 	case "", githubname.ValueInstallations, githubname.ValueToken:
 	case githubname.ValueApp:
-		if b.Repositories != nil {
+		if b.Repositories != nil || b.project {
 			return refuse("github.repositories", "is refused beside the value app: the App's JSON Web Token is the whole App's and reaches no repository of its own")
 		}
 	default:

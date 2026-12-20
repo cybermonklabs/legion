@@ -35,19 +35,14 @@ func engineAt(now time.Time) *Engine {
 	return engine
 }
 
-// seedIdleOwner writes the claim of key's own architect, idle since owedIdleSince, with its
-// session's report naming its next reminder at reminder (the zero time names none): the owner an
+// seedIdleOwner writes the claim of key's own architect, idle since owedIdleSince: the owner an
 // owner-step reached no turn of.
-func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string, reminder time.Time) {
+func seedIdleOwner(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	t.Helper()
-	var next *time.Time
-	if !reminder.IsZero() {
-		next = &reminder
-	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, step_at, activity_next_reminder_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, $5, 0, 0, 0, 0)`,
-		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince(), next); err != nil {
+		state, step_at, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', $4, 0, 0, 0, 0)`,
+		treeRoleToken(t, key, claim.RoleArchitect), tree, key, owedIdleSince()); err != nil {
 		t.Fatalf("seed the idle owner of %s: %v", key, err)
 	}
 }
@@ -63,10 +58,12 @@ func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
 }
 
-// applyOwned applies fact under id through engine, failing the test on an error.
-func applyOwned(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
+// applyOwned applies fact under id through engine on pool counted (countedFixturePool), failing the
+// test on an error. A pool counted already is used as it is, so a store that writes on the same
+// pool joins the fact's transaction.
+func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), pool, "supervise", id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -129,8 +126,6 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 // reached no turn, and its architect is silent past worker_silence_minutes: the periodic pass
 // (ownerSilent) tells the acceptance once, with the resume task of the step, and starts no claim.
 // The same silence again is a duplicate, and a second pass while that notice waits tells nothing.
-// A pass over an architect whose last report explains its wait within that report's bound tells
-// nothing and leaves the fact unspent, and the first pass after that bound tells the acceptance.
 // A run that started within the bound is not told either: its start told it.
 //
 // The control: workerSilent with its architect branch deleted (silence.go), so it reads an
@@ -141,7 +136,7 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		root := acceptingRoot(t, pool)
-		seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+		seedIdleOwner(t, pool, root.Key, root.Key)
 		later := engineAt(stepClock.Add(time.Hour))
 
 		applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1))
@@ -162,29 +157,11 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		}
 	})
 
-	t.Run("a report that explains the wait holds the pass until its bound", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		root := acceptingRoot(t, pool)
-		seedIdleOwner(t, pool, root.Key, root.Key, stepClock.Add(2*time.Hour))
-
-		if result := applyOwned(t, pool, engineAt(stepClock.Add(time.Hour)), "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
-			t.Fatalf("the pass within the report's bound = %+v, want the fact left unspent", result)
-		}
-		if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
-			t.Fatalf("the pass within the report's bound told %+v, want nothing", told)
-		}
-		applyOwned(t, pool, engineAt(stepClock.Add(3*time.Hour)), "owner-silent:1", ownerSilence(root.Key, 1))
-		if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
-			t.Fatalf("the first pass after the report's bound told %+v, want one owner-step", told)
-		}
-	})
-
 	t.Run("a run that started within the bound is not told", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		root := acceptingRoot(t, pool)
-		seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+		seedIdleOwner(t, pool, root.Key, root.Key)
 		applyOwned(t, pool, engineAt(stepClock.Add(owedBound/2)), "owner-silent:1", ownerSilence(root.Key, 1))
 		if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
 			t.Fatalf("the pass within the bound of the acceptance's start told %+v, want nothing", told)
@@ -197,7 +174,7 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 // the end of the run's notice at end, as the outbox's finish writes it with the row's delete.
 type finishingStore struct {
 	record.Store
-	pool *pgxpool.Pool
+	pool store.TxPool
 	end  time.Time
 }
 
@@ -228,12 +205,13 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := acceptingRoot(t, pool)
-	seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+	seedIdleOwner(t, pool, root.Key, root.Key)
 	now := stepClock.Add(time.Hour)
 	engine := engineAt(now)
-	engine.store = finishingStore{Store: engine.store, pool: pool, end: now.Add(-time.Minute)}
+	counted := countedFixturePool(pool)
+	engine.store = finishingStore{Store: engine.store, pool: counted, end: now.Add(-time.Minute)}
 
-	if result := applyOwned(t, pool, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
+	if result := applyOwned(t, counted, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
 		t.Fatalf("the pass after the finish = %+v, want the fact left unspent", result)
 	}
 	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
@@ -269,7 +247,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
 			}
-			seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+			seedIdleOwner(t, pool, root.Key, root.Key)
 			engine := engineAt(stepClock.Add(time.Hour))
 			records := record.NewStore()
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

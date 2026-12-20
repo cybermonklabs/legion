@@ -1,0 +1,29 @@
+-- A sign-off keeps the moment it was made (step_sign_offs.signed_at): the moment of the fact that
+-- applied the owner's sign-off, on the engine's clock (record.Store.MarkSignedOff), which a replay
+-- of the sign-off at the same generation keeps. The workflow core moves a task on out of a step
+-- whose move waits for its attestation only where that step's work stands, and a step's work
+-- stands once its row completed (core/workflow's doc.go). The owner's acceptance writes no phases
+-- row the core reads: its work is the sign-off, so the core's adapter reads each sign-off of the
+-- issue's generation as the acceptance step's row, completed at this moment
+-- (corerun/workflowcore's signOffRows). A sign-off with no moment would read as work not done, and
+-- the task whose sign-off waits for its attestation would stay in accepting after that
+-- attestation is complete.
+--
+-- The column is not null, so a recorded sign-off never reads as not completed. A sign-off this
+-- migration finds already recorded takes the migration's moment, the first moment the record can
+-- name for it; no production database holds one, since each project boots this engine on a fresh
+-- database at its cutover (plan p-cutover step 3). The column then keeps no default, so a write
+-- that names no moment is refused. It alters step_sign_offs, which 20261207052831_step_runs makes
+-- and a database main migrated never ran, so every database applies it after that one.
+--
+-- The way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with the daemon stopped. It drops the column where the table and the
+-- column stand, so it runs twice, and after 20261207052831's way back has dropped the table, with
+-- no error. Last, it deletes the row schema_version records for this migration.
+--
+-- begin;
+-- alter table if exists step_sign_offs drop column if exists signed_at;
+-- delete from schema_version where version = 20261217084900;
+-- commit;
+alter table step_sign_offs add column signed_at timestamptz not null default now();
+alter table step_sign_offs alter column signed_at drop default;

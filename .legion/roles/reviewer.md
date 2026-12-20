@@ -26,7 +26,6 @@
 
 - **No test of a prompt's words.**
   A test that compares the words of a role prompt, a skill or a task agent is a circular test.
-  A change that grows a composed role text raises its ceiling in the size test of `packages/daemon/internal/prompts`, in the same change.
 
 - **This repository is public.**
   A name of the private infrastructure that Legion deploys into, in a file, a path or a commit, is a finding.

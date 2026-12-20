@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -153,7 +155,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					t.Fatalf("new admission has owed=%d paid=%d, want 0, 0", owed, paid)
 				}
 				if recovery {
-					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
 						if err := intake.SerializeFacts(ctx, tx); err != nil {
 							return err
 						}
@@ -206,7 +208,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-RUNNING", "A")
 			}
 			abort := errors.New("abort after admission")
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "todo", unlabelledTodo("LEGION-1"),
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
 				engineStub{}, admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted event returned %v, want %v", err, abort)
 			}
@@ -216,7 +218,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 			}
 			applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
 			held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-			if _, err := intake.ApplyFact(context.Background(), pool, "owed-pass", "pay", intake.OwedPass{},
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "owed-pass", "pay", intake.OwedPass{},
 				admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted payment returned %v, want %v", err, abort)
 			}
@@ -259,7 +261,7 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 			payment := applying(r.faulted, "owed-pass", "first-payment", intake.OwedPass{}, r.admission)
 			testdb.Met(t, fired)
-			if err := testwait.Receive(t, "the payment whose outcome is unknown", payment); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			if err := testwait.Receive(t, "the payment whose outcome is unknown", payment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 				t.Fatalf("payment returned %v, want unknown commit outcome", err)
 			}
 			first := assertTodoWakeRow(t, r.direct, "LEGION-FIRST", fixedNow, fixedNow.Add(todoWakeDelay))
@@ -361,7 +363,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	firstPayment := applying(r.faulted, "owed-pass", "first-payment", intake.OwedPass{}, r.admission)
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the first unknown payment", firstPayment); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the first unknown payment", firstPayment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("first payment returned %v, want unknown commit outcome", err)
 	}
 	first := assertTodoWakeRow(t, r.direct, "LEGION-FIRST", fixedNow, fixedNow.Add(todoWakeDelay))
@@ -375,7 +377,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	laterFired := laterFault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	secondPayment := applying(laterPool, "owed-pass", "second-payment", intake.OwedPass{Since: second(1)}, r.admission)
 	testdb.Met(t, laterFired)
-	if err := testwait.Receive(t, "the second unknown payment", secondPayment); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the second unknown payment", secondPayment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("second payment returned %v, want unknown commit outcome", err)
 	}
 	secondWake := assertTodoWakeRow(t, r.direct, "LEGION-SECOND", second(35), second(35).Add(todoWakeDelay))

@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // PassReport is one committed admission pass: the pass a fact's Apply or a listing ran.
@@ -223,7 +223,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // of the project's live records the fact made, as ctx counted them (factReadsKey). A fact whose
 // transaction rolls back records nothing and writes no line. A pass whose commit's outcome the
 // store cannot say records that it is unsettled (unsettle) before the fact hands its turn on
-// (store.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
+// (pg.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
 // fact's pass records it on its open transaction's outcome, and not at all where its savepoint
 // rolls back.
 func (a *operation) endFact(ctx context.Context) {
@@ -237,9 +237,9 @@ func (a *operation) endFact(ctx context.Context) {
 		}
 		afterCommitBeforeNextFact(ctx, func() { a.passed(run) })
 		afterCommit(ctx, func() { a.logPass(run) })
-		if store.CommitScoped(ctx) {
+		if pg.CommitScoped(ctx) {
 			report := run.report
-			store.OnCommitOutcomeUnknown(ctx, func() { a.unsettle(report) })
+			pg.OnCommitOutcomeUnknown(ctx, func() { a.unsettle(report) })
 		}
 	}
 }
@@ -334,7 +334,7 @@ func (a *Admission) logPass(run *passRun) {
 // take its turn (intake.OnCommitBeforeNextFact), and at once for a pass outside a commit scope, as
 // afterCommit does.
 func afterCommitBeforeNextFact(ctx context.Context, fn func()) {
-	if store.CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		intake.OnCommitBeforeNextFact(ctx, fn)
 	} else {
 		fn()

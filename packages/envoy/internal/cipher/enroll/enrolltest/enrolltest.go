@@ -1,9 +1,10 @@
-// Package enrolltest is the enrollment service on a real database, for a test of another
-// package: identity/boot's TestStoredPrincipalsStayValid, which replays the identity strings
-// today's broker stored and authenticates each with the new code. It is ordinary code rather
-// than a _test.go file because a test of another package cannot import one, and no binary
-// imports it. enroll's own tests keep their copies of these SQL helpers: a test inside enroll
-// cannot import a package that imports enroll.
+// Package enrolltest is the enrollment service on a real database, for tests of other packages:
+// identity/boot's TestStoredPrincipalsStayValid, which replays the identity strings today's broker
+// stored and authenticates each with the new code, and cmd/cipher's sign-in renewer rows, which
+// write a live grant with no command (InsertLiveGrant). It is ordinary code rather than a _test.go
+// file because a test of another package cannot import one, and no binary imports it. enroll's
+// own tests keep their copies of these SQL helpers: a test inside enroll cannot import a package
+// that imports enroll.
 package enrolltest
 
 import (
