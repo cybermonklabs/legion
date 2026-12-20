@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+    Several tasks of one issue sent at once no longer adopt their working copies together and time
+    out. Every working copy of an issue is a workspace of one clone, and jj holds one lock of that
+    clone through each walk of the tree, so three adoptions sent at one sweep each waited for the
+    others' walks inside their own budget. The daemon now runs one adoption, or one start at the
+    issue's branch, per issue at a time. A task it holds waits, charged nothing, and goes when that
+    adoption ends, logged as `supervise: another claim of this issue is adopting a working copy of
+    its clone`.
+time: 2026-12-20T10:46:36Z
+custom:
+    Issue: pr11154
