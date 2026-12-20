@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -81,40 +80,6 @@ func (r *readerRig) webhook(run contracts.CIObservation) {
 	}
 }
 
-// putRuns puts runs of one head as a record of its own that holds them alone (putRecord).
-func (r *readerRig) putRuns(runs ...contracts.CIObservation) {
-	r.t.Helper()
-	checks := map[string]any{}
-	for _, run := range runs {
-		checks[run.CheckName] = map[string]any{"name": run.CheckName, "check_run_id": run.CheckRunID, "url": run.URL,
-			"status": run.Status, "conclusion": run.Conclusion, "observed_at": run.ObservedAt}
-	}
-	r.putRecord(readerHead{runs[0].Owner, runs[0].Repo, runs[0].Number}, checks, nil)
-}
-
-// putStatus puts a commit status of h as a record of its own that holds it alone (putRecord).
-func (r *readerRig) putStatus(h readerHead) {
-	r.t.Helper()
-	r.putRecord(h, map[string]any{}, map[string]any{"ci/preview": map[string]any{"context": "ci/preview", "state": "success",
-		"created_at": "2026-12-01T09:00:00Z", "url": "", "description": "", "observed_at": time.Now().UnixMilli()}})
-}
-
-// putRecord puts h's record holding checks and statuses as its JSON, raw, under h's key (put):
-// unsettled, at generation 1, its last event now, and with no statuses field where it holds none.
-func (r *readerRig) putRecord(h readerHead, checks, statuses map[string]any) {
-	r.t.Helper()
-	record := map[string]any{"owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha(), "checks": checks, "suites": map[string]any{},
-		"last_event_at": time.Now().UnixMilli(), "generation": 1, "emitted_count": 0, "settled_emitted": false, "schema": 1}
-	if len(statuses) > 0 {
-		record["statuses"] = statuses
-	}
-	value, err := json.Marshal(record)
-	if err != nil {
-		r.t.Fatalf("encode the record of %s: %v", h.key(), err)
-	}
-	r.put(h, string(value))
-}
-
 // overflow writes check runs of h through the listener's store until the store refuses one past
 // the record's bound, which writes the record marked overflowed (as record_bound_test.go does).
 func (r *readerRig) overflow(h readerHead) {
@@ -137,16 +102,6 @@ func (r *readerRig) put(h readerHead, value string) {
 	if _, err := ciBucket(r.t, r.conn).Put(testnats.Context(r.t), h.key(), []byte(value)); err != nil {
 		r.t.Fatalf("put under %s: %v", h.key(), err)
 	}
-}
-
-// stored is h's key's newest entry: its revision and when it was put.
-func (r *readerRig) stored(h readerHead) (revision uint64, created time.Time) {
-	r.t.Helper()
-	entry, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), h.key())
-	if err != nil {
-		r.t.Fatalf("read %s: %v", h.key(), err)
-	}
-	return entry.Revision(), entry.Created()
 }
 
 // head reads h through reader, asked under owner/repo.
