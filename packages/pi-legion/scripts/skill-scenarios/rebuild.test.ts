@@ -7099,9 +7099,8 @@ test("rebuild refuses a case without world.scan whose text names a customer in p
 /** The go build of cmd/legion in packages/daemon: the whole binary, from the build cache ci.yaml's
  * test-x86_64 leg restores (its go-daemon cache) or from none. In an issue pod, with two jobs, it
  * took 9.6 s from a cache a test build of cmd/legion had warmed, and that test build, from an empty
- * cache, 3 minutes; 10 minutes is past both, as daemon-standin.test.ts's GO_BOUND is for the rig's
- * `go run`. Under //packages/pi-legion:bun_test no row runs it: the target names the legion Bazel
- * builds from this checkout as LEGION_TEST_LEGION. */
+ * cache, 3 minutes; 10 minutes is past both. Under //packages/pi-legion:bun_test no row runs it:
+ * the target names the legion Bazel builds from this checkout as LEGION_TEST_LEGION. */
 const LEGION_BUILD: Wait = { part: "the go build of cmd/legion", boundMs: 600_000 };
 const withGo = hostGate({ programs: ["go"] });
 

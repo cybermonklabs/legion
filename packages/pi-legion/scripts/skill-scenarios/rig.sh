@@ -315,7 +315,14 @@
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
 #   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5)
-#   SKILL_SCENARIOS_TIMEOUT   seconds one run, or one turn of a spec run, may take (default 1500)
+#   SKILL_SCENARIOS_TIMEOUT   seconds one run, or one turn of a spec run, may take (default 1500);
+#                             each run, each turn of a spec run, and each owner-cases session
+#                             (unless SKILL_SCENARIOS_TURN_TIMEOUT) sets LEGION_PROOF_DEADLINE_MS
+#                             that far ahead (run_deadline)
+#   LEGION_PROOF_DEADLINE_MS  `run`: the one deadline, epoch milliseconds, until which rpc_ready
+#                             and each seed.ts process wait for their fact; given, it holds for the
+#                             whole run, its owner-cases sessions included, in place of the one
+#                             run_deadline sets
 #   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
 #                             the daemon (default 300): the image's inspect, each pull, and the
 #                             judge's container around its omp, whose run is bounded at this plus
@@ -415,7 +422,9 @@
 #                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
 #                                 run's services still wait SKILL_SCENARIOS_TIMEOUT for their
 #                                 readiness. Production never sets this; owner-cases.sh reads it
-#                                 as each owner-cases turn's bound too (owner_cases_session)
+#                                 as each owner-cases turn's bound too (owner_cases_session), and
+#                                 that session's claims/ready waits until its launch plus that
+#                                 bound (run_deadline)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
 #   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
@@ -2506,6 +2515,7 @@ spec_turns() {
   : >"$R/answers.jsonl"
   : >"$R/turns.txt"
   while :; do
+    run_deadline
     turn=$((turn + 1))
     if [ "$turn" = 1 ]; then launch; else launch --continue; fi
     cp "$R/out.txt" "$R/out-$turn.txt"
@@ -3856,13 +3866,12 @@ daemon_request() {
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
 }
 
-# forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
-# writes once the label daemon took the real pane's claims/ready, and requires it to hold
-# RigDaemonReady. It fails when the entry exits first, and at the bound: the launch is then a rig
-# error.
+# forward_ready waits, bounded at 300 s, for the entry to write $R/ready.json, which it writes once
+# the label daemon took the real pane's claims/ready, and requires it to hold RigDaemonReady. It
+# fails when the entry exits first, and at the bound: the launch is then a rig error.
 forward_ready() {
-  local i why=''
-  for ((i = 0; i < rpc_ready_bound * 2; i++)); do
+  local i why='' bound=300
+  for ((i = 0; i < bound * 2; i++)); do
     if [ -s "$R/ready.json" ]; then
       why=$(forward_holds RigDaemonReady "$R/ready.json") && return 0
     fi
@@ -3871,7 +3880,7 @@ forward_ready() {
     sleep 0.5
   done
   [ -z "$why" ] || fail "$R/ready.json fails RigDaemonReady: $why"
-  fail "the label daemon took no claims/ready of the real pane within ${rpc_ready_bound}s: no ready.json; see $evidence/logs/entry.log"
+  fail "the label daemon took no claims/ready of the real pane within ${bound}s: no ready.json; see $evidence/logs/entry.log"
 }
 
 # forward_results HEAD checks that the passes recorded in the case stand at HEAD in the run's
@@ -5482,9 +5491,28 @@ run_name() {
   printf '%s\n' "$name"
 }
 
+# run_deadline [SECONDS] sets LEGION_PROOF_DEADLINE_MS, exported, to now plus SECONDS
+# (SKILL_SCENARIOS_TIMEOUT unless given) in epoch milliseconds: the one deadline until which
+# rpc_ready (rpc.sh) and each seed.ts process wait for their fact. It is set where the limit it
+# stands for starts: by cmd_run at the run's start; by spec_turns at each turn's start, so each
+# spec turn's seed processes get a deadline that starts at that turn; and by owner_cases_session
+# at each session's launch, from that session's own bound. A deadline rig.sh's caller gave holds
+# instead (run_deadline_given), in the run's owner-cases sessions too.
+run_deadline() {
+  local seconds=${1:-${SKILL_SCENARIOS_TIMEOUT:-1500}} now=$EPOCHREALTIME
+  [ -z "${run_deadline_given:-}" ] || return 0
+  [[ $seconds =~ ^[1-9][0-9]*$ ]] ||
+    fail "the deadline's bound is '$seconds', not a whole number of seconds (SKILL_SCENARIOS_TIMEOUT, or SKILL_SCENARIOS_TURN_TIMEOUT for an owner-cases session)"
+  export LEGION_PROOF_DEADLINE_MS=$((${now%.*} * 1000 + 10#${now#*.} / 1000 + seconds * 1000))
+}
+
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|spec-writing|spec-rewrite|owner-walk|owner-cases|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
+  # Exported: each owner-cases session is a rig.sh process of its own, and a deadline the caller
+  # gave must win there too, while the one this run sets must not.
+  export run_deadline_given=${LEGION_PROOF_DEADLINE_MS:+1}
+  run_deadline
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"

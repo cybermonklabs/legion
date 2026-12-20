@@ -30,9 +30,10 @@ repositoryParser();
 
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
-// what they wait for, set before the hooks below.
-const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+// what they wait for, set before the hooks below. A row that reaches a seed's wait for Dispatch
+// declares the same guard for that wait.
+const SEED_ROW_GUARD_MS = fileRowLimit();
+setDefaultTimeout(SEED_ROW_GUARD_MS);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
@@ -59,7 +60,7 @@ beforeAll(async () => {
   // @legion/contracts, zod). Each load is waited for through the shared wait, which ends by the
   // hook's own limit (`useRowGuard`), so a load that outlasts it fails here, naming it, rather
   // than as Bun's unnamed "a beforeEach/afterEach hook timed out".
-  useRowGuard(FILE_LIMIT_MS);
+  useRowGuard(SEED_ROW_GUARD_MS);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",
@@ -905,6 +906,7 @@ describe("spec-rewrite", () => {
   // such an ask as someone other than alice, or otherwise than the source did; and one that seeds
   // the same question a second time, as an ask of its own.
   test("answers each ask of the old spec as alice with the source's answer, and seeds it", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specRewrite(file, source(oldSpecWithAsk()));
@@ -927,6 +929,7 @@ describe("spec-rewrite", () => {
   // Catches: a rewrite that makes up an answer, or leaves the ask open, when the source answers no
   // question the old spec's ask asks.
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
     const error = await seed.specRewrite(path.join(dir, "fixture.json"), src).then(
@@ -1488,6 +1491,7 @@ describe("forward", () => {
   }
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
     const { dir, file } = forwardWorld([
       {
@@ -1538,6 +1542,7 @@ describe("forward", () => {
   });
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const { dir, file } = forwardWorld(
       [
         { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
@@ -1564,6 +1569,7 @@ describe("forward", () => {
   // a walk that stops at the parent below the recorded root; and one that approves an issue the
   // rig does not gate.
   test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const root = first.key;
     const parent = second.key;
     const issue = "FWD-3";
@@ -1668,6 +1674,7 @@ describe("owner-walk", () => {
   // root whose gate is not open, a G the release cannot release, an E1 that is still open or
   // whose record is the run's own, and a G spec that names no E1.
   test("owner-walk seeds the root's spec approved, G backlog, and E1 and the recorded plans' issues closed with their titles", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
@@ -1736,6 +1743,7 @@ describe("owner-walk", () => {
   // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
   // under the root rather than under the owner's own issue.
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "child", plansAnswer(dir));
