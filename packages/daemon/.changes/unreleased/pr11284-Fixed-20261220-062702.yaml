@@ -21,9 +21,13 @@ body: |-
   anyway moves that task alone on, and the issue stays held until the architect's version. A person's
   todo on such a root is taken and keeps the hold: nothing of the root starts, and the status the
   record keeps goes back over the todo with the words that name the version that ends it. The
-  architect's retry of a held task of such a plan, and an operator's restart of any of its roles,
-  are refused `409 PLAN_SINKS_HELD` with the same words. A caller below the entry's contract is
-  served the held issue with no `holdReason`.
+  architect's retry of a held task of such a plan, an operator's restart of any of its roles, and
+  every other agent call that moves its work or records an act of it (a move back, a sign-off, a
+  retro report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  wait) are refused `409 PLAN_SINKS_HELD` with the same words, one log line each. A GitHub,
+  Dispatch or daemon fact whose move would start a step of such an issue is applied, and the start
+  waits for the version that ends the hold, which starts each task it leaves at a step with no run.
+  A caller below the entry's contract is served the held issue with no `holdReason`.
 time: 2026-12-20T06:27:02Z
 custom:
   Issue: pr11284

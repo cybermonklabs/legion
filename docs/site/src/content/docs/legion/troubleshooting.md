@@ -2464,6 +2464,18 @@ These arrive as messages on the Dispatch issue:
   merges, or one there while another has work, the issue is held at merging and no merger starts;
   a person's merge of one of those pull requests on GitHub moves that task alone on, done at its
   merge, and the issue stays held, its notice standing, until the version that ends the hold.
+  Every other call of an agent that moves the issue's work or records an act of it (a move back,
+  a sign-off, a retro report, a stop of a task, a report or withdrawal of a defect, a close of a
+  root, a declared wait, the architect's retry or escalation and an operator's `legion claims
+  retry`) is refused the same way, 409 `PLAN_SINKS_HELD` with the hold's words, and logs
+  `workflow: a call of an agent on an issue held for its plan's tasks that no task needs is
+  refused` once for each call. A person's todo on such a root is taken and keeps the hold. A
+  GitHub, Dispatch or daemon fact whose move would start a step of the held issue (a merge, a
+  review, a join's end) is applied, and the start waits: the daemon logs `workflow: a start of an
+  issue held for its plan's tasks that no task needs waits for the version that ends the hold`,
+  and the version that ends the hold starts each task it leaves standing at a step with no run,
+  logging `workflow: the version that ends the hold of its issue starts a task that stood at a
+  step with no run`.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.
