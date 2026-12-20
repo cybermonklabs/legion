@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -86,7 +85,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireIssueEventPublished(t, live.process, live.conn, live.port)
 				requireCommentQuietPublished(t, live.process, live.conn, live.port)
 				requireAgentStreamRelayed(t, live.sessionConn, live.port)
-				requireWebhookRedeliveryBucket(t, bustest.HeldClient(t, live.uri, bus.WithEnvironment(testnats.SeedOnly(live.clientSeed))), live.process, live.github)
 
 				// The server refused the session nothing: SessionPermissions holds the control
 				// subject it subscribed, the frame it published and the inbox it answered the
@@ -161,18 +159,12 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 
 // liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding three
 // users, Dispatch's (the grant), the test client's (testClientPermissions) and the session's
-// (core.SessionPermissions), the fake GitHub App API behind Dispatch, the test client's
-// connection, the session's, and a connection as Dispatch's own user for the checks of that grant
-// itself.
+// (core.SessionPermissions), the test client's connection, the session's, and a connection as
+// Dispatch's own user for the checks of that grant itself.
 type liveDispatch struct {
 	server  natsServer
-	github  *dispatchGitHub
 	process *cmdtest.Process
 	port    int
-	// uri is the server's client URL, and clientSeed the test client's seed, for a bus client of
-	// that user a check opens itself (requireWebhookRedeliveryBucket).
-	uri        string
-	clientSeed string
 	// conn is the test client's connection: a host user, so no check leans on Dispatch's grant,
 	// and every notification topic the checks read is an entry that user holds itself.
 	conn *natsgo.Conn
@@ -201,14 +193,14 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 	databaseURL := testpg.URL(t)
 	seedDispatchDeliverySettings(t, databaseURL)
 	github := newDispatchGitHub(t)
-	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
+	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
 	conn, errs := connect(t, uri, seeds.client)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
 	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
-	return liveDispatch{server: server, github: github, process: process, port: port, uri: uri, clientSeed: seeds.client,
+	return liveDispatch{server: server, process: process, port: port,
 		conn: conn, errs: errs, js: js, sessionConn: sessionConn, sessionErrs: sessionErrs,
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
@@ -249,25 +241,16 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 // session-consumer call either, so the Dispatch durables' consumer info below is this reader's
 // own entry and it can create or delete none of the consumers it inspects. Added to the host's
 // set are the exact calls its checks make, so it leans on nothing of Dispatch's grant: each
-// Dispatch durable's consumer info and the redelivery bucket's reads, writes and watch — not the
-// bucket's create or the update that raises its copies, which are Dispatch's to make. It also
-// plays the listener that receives GitHub's webhook, since requireDurablesAcknowledge publishes a
-// GitHub event, so GitHub's lane is taken off the host set's publish deny.
+// Dispatch durable's consumer info. It also plays the listener that receives GitHub's webhook,
+// since requireDurablesAcknowledge publishes a GitHub event, so GitHub's lane is taken off the
+// host set's publish deny.
 func testClientPermissions() core.Permissions {
 	client := core.HostPermissions(testClientMachineID)
 	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
-	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
-		"$JS.API.STREAM.INFO."+redelivery,
-		"$JS.API.DIRECT.GET."+redelivery+".>",
-		"$JS.API.STREAM.MSG.GET."+redelivery,
-		"$KV."+bus.WebhookRedeliveryBucket+".>",
-		"$JS.API.CONSUMER.CREATE."+redelivery+".>",
-		"$JS.API.CONSUMER.DELETE."+redelivery+".>",
-		"$JS.FC."+redelivery+".>",
 	)
 	return client
 }
@@ -578,39 +561,6 @@ func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string)
 	}
 }
 
-// requireWebhookRedeliveryBucket checks the redelivery bucket Dispatch opened takes a write, a read
-// and a watch through the jetstream handle, the watch Dispatch's sweep scans its records with. The
-// handle is opened on client, a held bus client (bustest.HeldClient), so every wait of it ends at
-// the test's give-up.
-func requireWebhookRedeliveryBucket(t *testing.T, client *bus.Client, process *cmdtest.Process, github *dispatchGitHub) {
-	t.Helper()
-	process.WaitForOutput(t, "dispatch: redelivering the GitHub App webhook's failed deliveries")
-	github.requireCalled(t, "GET /app/hook/deliveries")
-	ctx := testwait.Context(t)
-	js, err := client.Connection().JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	kv, err := bus.OpenKeyValue(ctx, client.Connection(), js, bus.WebhookRedeliveryBucket)
-	require.NoError(t, err)
-	_, err = kv.Put("test", []byte("value"))
-	require.NoError(t, err)
-	entry, err := kv.Get("test")
-	require.NoError(t, err)
-	require.Equal(t, []byte("value"), entry.Value())
-	watchCtx, cancel := context.WithCancel(ctx)
-	watch, err := kv.WatchKeys(watchCtx, "test")
-	if err != nil {
-		cancel()
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_ = watch.Stop()
-		cancel()
-	})
-	update := testwait.Receive(t, "the redelivery bucket watch's delivery of its key", watch.Updates())
-	require.NotNil(t, update)
-	require.Equal(t, "test", update.Key())
-}
-
 // postDispatchJSON posts body to one of Dispatch's write routes as the session bearer and returns
 // what it answered, the request waiting on the test's deadline (testwait.Context). Every route it
 // is used for creates something, so an answer that is not 201 fails the call with the body
@@ -634,21 +584,11 @@ func dispatchURL(port int, path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + path
 }
 
-type dispatchGitHub struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	paths  []string
-}
-
-func newDispatchGitHub(t *testing.T) *dispatchGitHub {
+// newDispatchGitHub is the GitHub App API Dispatch calls at start, answering each request
+// Dispatch makes and failing the test on any other.
+func newDispatchGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
-	fake := &dispatchGitHub{}
-	fake.server = githubtest.Serve(t, githubtest.Spec{
-		Record: func(request *http.Request) {
-			fake.mu.Lock()
-			defer fake.mu.Unlock()
-			fake.paths = append(fake.paths, request.Method+" "+request.URL.Path)
-		},
+	return githubtest.Serve(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, request *http.Request) {
 			path := request.Method + " " + request.URL.Path
 			switch {
@@ -680,24 +620,10 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 				_, _ = fmt.Fprintf(w, `{"resources":{"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, time.Now().Add(time.Hour).Unix())
 			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/"):
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
-			case path == "GET /app/hook/deliveries":
-				_, _ = fmt.Fprint(w, "[]")
 			default:
 				t.Errorf("unexpected GitHub App request %s", path)
 				http.NotFound(w, request)
 			}
 		},
-	})
-	return fake
-}
-
-// requireCalled waits until the fake has received want, as long as the test's deadline allows
-// (testwait.Until): when Dispatch calls GitHub on a loaded machine is not what the test measures.
-func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the GitHub fake to receive %s", want), func() ([]string, bool) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return slices.Clone(f.paths), slices.Contains(f.paths, want)
 	})
 }

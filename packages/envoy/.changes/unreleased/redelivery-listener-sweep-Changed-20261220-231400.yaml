@@ -1,0 +1,43 @@
+kind: Changed
+body: |-
+  The GitHub App webhook redelivery sweep runs in Envoy's webhook listener (package
+  `internal/redeliver`), no longer in Dispatch. A listener with `ENVOY_WEBHOOK_REDELIVERY=on`
+  sweeps every two minutes, signing its calls with the App's key from
+  `ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID` and `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, and keeps the
+  redelivery bucket `envoy_webhook_redelivery` as Dispatch left it: its cursor, records, claims,
+  index and listing progress are read and written as they were, so the first sweep takes up where
+  Dispatch's last one stopped. It takes no lease: every redelivery is claimed by a compare-and-set
+  on the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
+
+  Each sweep lists the App webhook's attempts down to 30 seconds below the newest attempt the last
+  complete sweep judged, by GitHub's own id and `delivered_at`, and by time never further back
+  than that sweep's start less two minutes, where it listed back to that start less two minutes
+  every time. At about 700 to 4,500 deliveries a minute those two minutes were 1,400 to 9,000
+  attempts the sweep before had already judged, about half of each sweep's pages (median 67). An
+  attempt GitHub lists above the judged one is listed whatever its time. The bucket's `cursor`
+  holds the judged attempt as `judged` (`id`, `delivered_at`); the `listing` progress holds as
+  `judged` the id of the newest attempt the sweep that left it unfinished judged, and each owed
+  stretch the judged id of the listing it is the rest of. A cursor without `judged` lists back to
+  that sweep's start less two minutes by time alone.
+
+  The sweep measures how late GitHub logs failed attempts below the judged attempt, from what it
+  reads anyway: each record keeps `seen`, the newest failed attempt a sweep decided the delivery
+  from, and the cursor `measured`. The summary line `webhook redelivery sweep` counts late attempts
+  the look-back caught in `late_caught=` and the most look-back any needed in `max_lateness=`. One
+  that needed more than 15 seconds widens the look-back for a day (`widened_until` in the cursor,
+  `widened=true` on the line, a WARN line when it starts): every sweep then lists back to the
+  cursor less two minutes, and a late attempt found past the 30 seconds is decided as any other,
+  logged at WARN (`webhook redelivery found a failed attempt the look-back missed`, with
+  `lateness=`) and counted in `late=`.
+
+  A rate limit holds every sweep in the bucket's `hold` key (`until`, `strikes`, `struck_at`) on
+  the sweeper's clock, a minute or GitHub's wait, doubled per strike up to 64 minutes, the run
+  reset after an hour without one; the App budget floor holds there too. The listener counts the
+  sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total` by `call` (`list`,
+  `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`). The summary line
+  drops `would_redeliver`.
+
+  An older build ignores `judged`, `seen`, `measured`, `widened_until` and `hold`.
+time: 2026-12-20T23:14:00Z
+custom:
+  Issue: INFRA-3663

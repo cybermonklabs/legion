@@ -63,7 +63,7 @@ import (
 // Four of the call sites are method values: the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
-// writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go), and
+// writeToken). One matching line is a comment (delivery/github_prs.go), and
 // nine name go-github's type github.CheckRun, which shares the CheckRun method's name
 // (api/results_ci.go, cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each
@@ -110,7 +110,6 @@ import (
 //     and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
-//   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
@@ -582,17 +581,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			sha := fmt.Sprintf("%040d", 12)
 			verifyAnswer(t, "read."+cistore.Key("acme", "requested", "12", sha),
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
-		}},
-		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
-			if err != nil || sweeper == nil {
-				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
-			}
-			sweepLeases := leases(t, "webhook redelivery")
-			leasedPass(t, "the webhook redelivery sweep", func(ctx context.Context, record githubreads.Recorder) {
-				sweeper.GitHubReads = record
-				sweeper.Run(ctx, time.Hour, sweepLeases)
-			})
 		}},
 		{"merge_group_cancel", "the merge-group cancel worker's pass", "merge_group_cancel", func(t *testing.T) {
 			cancelBoot := boot

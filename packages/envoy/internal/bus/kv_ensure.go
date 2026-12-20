@@ -22,7 +22,7 @@ import (
 // namedRequest is err, a JetStream request's answer, with request, the request that drew it, in
 // front of it: `KV_envoy_webhook_redelivery STREAM.INFO: context deadline exceeded`. A caller
 // wraps the whole of EnsureKeyValue in one line of its own (`open envoy_webhook_redelivery KV
-// bucket: ...`, internal/dispatch/redeliver/sweep.go:117), and that line names the bucket but not
+// bucket: ...`, internal/redeliver's OpenState), and that line names the bucket but not
 // which of the bucket's requests went unanswered, which is the one thing a start that timed out
 // is read for. The answer is wrapped with %w, so every errors.Is through the name still reads the
 // server's own error: EnsureKeyValue's switch reads nats.ErrBucketNotFound and

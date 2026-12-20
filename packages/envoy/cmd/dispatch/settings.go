@@ -118,6 +118,8 @@ var removedSettings = []struct{ Name, Replacement string }{
 // independently.
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"ENVOY_NATS_REPLICAS", "Dispatch creates and raises no bucket; the replica count is the listener's setting"},
+	{"DISPATCH_REDELIVERY_HOOK", "the webhook redelivery sweep runs in the Envoy listener, which takes the hook as ENVOY_WEBHOOK_REDELIVERY_HOOK"},
 }
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the

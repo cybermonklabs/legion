@@ -132,7 +132,7 @@ const (
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 127
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -733,10 +733,10 @@ type DispatchArgs struct {
 	// this cluster.
 	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
 	// NatsReplicas is the number of copies JetStream keeps, from 1 to bus.MaxReplicas:
-	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
-	// the app's container for the webhook redelivery bucket. It is not replicas, the app
-	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
-	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
+	// ENVOY_NATS_REPLICAS on the listener's container, for the streams and buckets it owns. The
+	// app's container takes none, since Dispatch creates and raises no bucket. It is not replicas,
+	// the app Deployment's pod count above: more than one copy needs a clustered NATS, which no pod
+	// count gives. Unset renders nothing and the listener keeps one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
 	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
 	// dispatch-listener's container alone, since the listener owns the stream.
@@ -3065,7 +3065,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Only the listener takes the replica count and the stream's byte limit.
 	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas

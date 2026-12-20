@@ -15,7 +15,6 @@ var databaseURLReaders = []string{
 	"restore-answered-asks", // kept for one release: decisions-step
 	"convert-decisions",     // kept for one release: decisions-step
 	"rebuild-refs",
-	"redeliver-webhooks",
 	"census",
 	"versions",
 	"backfill-files",

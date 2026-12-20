@@ -1381,7 +1381,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
@@ -1600,7 +1599,6 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
-            - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
@@ -1782,7 +1780,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
@@ -2028,7 +2025,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/accessrule$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration$
@@ -2085,7 +2081,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -2668,7 +2663,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -2854,7 +2848,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
-            - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/accessrule/**.go'
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
@@ -3062,12 +3055,6 @@ linters:
       - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
         linters: [forbidigo]
         text: ^use of `[^`]*\.(Connection|JS)`
-      - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(JS|Conn)`
       - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
@@ -3075,15 +3062,6 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^internal/dispatch/redeliver/index\.go$ # kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
-      - path: ^internal/dispatch/redeliver/state\.go$ # bus and kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
-      - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
@@ -3403,15 +3381,6 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/prioritystore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapp' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/redeliver/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubreads' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/refs/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/displaymodel' is not allowed from list 'dispatch-module-order-graph'

@@ -52,9 +52,10 @@ var ErrPageLink = errors.New("not a link to this API's webhook delivery listing"
 // DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
 // their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
 // delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
-// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
-// link is empty, and otherwise the page at the cursor link names, as an earlier page's Next gave
-// it. A caller may have kept the link since, and the page is read with the App's JWT, so a link
+// 400 to 599, while GitHub documents no status code for an attempt that got no HTTP answer. It
+// reads the first page when link is empty, and otherwise the page at the cursor link names, as an
+// earlier page's Next gave it. A caller may have kept the link since, and the page is read with
+// the App's JWT, so a link
 // that names anything but the deliveries listing at the client's API origin, or names no cursor, is
 // refused as ErrPageLink before any request. The request is never the link itself: it is the
 // listing's own path with the link's cursor, as every listing reads the page a Link names. Next is

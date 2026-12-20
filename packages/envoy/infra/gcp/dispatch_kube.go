@@ -979,15 +979,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
-	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
-	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
+	// The proxy renders only in the SOCKS5 mode. The replica count and the stream's byte limit
+	// render in the listener's environment alone (dispatchListenerEnv): Dispatch creates and
+	// raises no bucket.
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
-	if s.natsReplicas > 0 {
-		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
-	}
-	// The consumer-name setting follows the replica count, only when it is set.
+	// The consumer-name setting follows the proxy, only when it is set.
 	// The listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))

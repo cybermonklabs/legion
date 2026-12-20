@@ -79,16 +79,14 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, github is null. Otherwise it lists architecture_import,
+// delivery_reconcile and ci_reconcile in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS.
+// All three loops are off without the App private key. CI reconcile also requires NATS.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -118,18 +116,17 @@
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs
 // with the same App fails.
 //
-// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source, one delivery reconcile or one CI reconcile.
+// One attempt covers one pass of the loop on the process that owns its lease. It covers one
+// import of every enabled source, one delivery reconcile or one CI reconcile.
 //
-// The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
-// command, the architecture source Refresh action and dispatch architecture-sync do not record
-// attempts.
+// The attempt starts in the background pass, not in the reusable read. The architecture source
+// Refresh action and dispatch architecture-sync do not record attempts.
 //
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
+// notes no failure also records nothing. Examples are a CI pass that cannot bind a CI record
+// writer or has no repositories to read, or an import without enabled sources.
 // This also includes delivery reconcile with no work in its head refresh or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
@@ -205,9 +202,6 @@
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
 //
-// Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
-// stops the sweep.
-//
 // CI reports a token lookup failure or a head that it cannot read, including an oversized response.
 // A malformed repository name is stamped read without a failure note.
 // The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
@@ -234,7 +228,7 @@
 // The following outcomes do not fail a pass. If the pass sent a request and met only those
 // outcomes, it records succeeded.
 //
-// Responses treated as data do not count. Redelivery marks a request that returns 404 as Expired.
+// Responses treated as data do not count.
 // Delivery marks a partial pull request as unfetchable on 404, 410 or ErrNoInstallation.
 // It marks a workflow run's jobs as unfetchable on 404 or ErrNoInstallation.
 // If a pull request is gone or its repository has no installation, delivery keeps its stored

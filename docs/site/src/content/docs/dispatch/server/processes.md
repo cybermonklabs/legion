@@ -177,12 +177,11 @@ What the two processes share, and what each keeps to itself:
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
-  Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  Scope `app` holds the calls the App JWT signs (installation lookups and token mints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
-  The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) stops.
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
@@ -276,12 +275,12 @@ What the two processes share, and what each keeps to itself:
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
   If NATS does not answer, refuses the credential, or cannot answer the stream read, Dispatch logs what happened and starts serving.
   Each NATS client retries its connection in the background.
-  The webhook redelivery sweep opens its KV bucket on its first pass with NATS connected, and the agent conversation relay answers `503 STREAM_UNAVAILABLE` until it can connect.
+  The agent conversation relay answers `503 STREAM_UNAVAILABLE` until it can connect.
   [`streamPresence.follow`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/stream_presence.go) checks presence after connecting, after each connection change while connected, and on its recurring schedule while connected.
   The outbox retries unpublished events once the stream is available; Dispatch never repairs the stream itself.
   The shared listener owns the stream's byte limit.
   [`retiredSettings`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings.go) defines the warning for retired stream configuration, whose value Dispatch ignores.
-  [`settings_nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_nats.go) declares the redelivery bucket's replica configuration.
+  Dispatch creates and raises no key-value bucket, so it ignores `ENVOY_NATS_REPLICAS` too, with the same warning.
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
   `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
@@ -737,7 +736,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census --store` reads in a read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census --store` reads in a read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, and `settings`, `routes` and `openapi` open no database.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
   The file-backfill Job remains separate from migration execution.
   The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.

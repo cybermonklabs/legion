@@ -79,8 +79,8 @@ const (
 	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
 	// answered before serving anything (proofSpend.release in cmd/listener).
 	DPoPProofBucket = "envoy_dpop_proofs"
-	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
-	// webhook's failed deliveries (internal/dispatch/redeliver).
+	// WebhookRedeliveryBucket holds the cursor and records of the Envoy listener's sweep of the
+	// GitHub App webhook's failed deliveries (internal/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger

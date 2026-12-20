@@ -611,6 +611,7 @@ docs/site/src/content/docs/contributing.md	no
 docs/site/src/content/docs/dispatch/agents.md	no
 docs/site/src/content/docs/dispatch/delivery.md	no
 docs/site/src/content/docs/dispatch/documents.md	no
+docs/site/src/content/docs/dispatch/envoy-webhook-redelivery.md	no
 docs/site/src/content/docs/dispatch/envoy.md	no
 docs/site/src/content/docs/dispatch/for-agents.md	no
 docs/site/src/content/docs/dispatch/inbox-and-asks.md	no
@@ -650,7 +651,6 @@ docs/site/src/content/docs/dispatch/server/search.md	no
 docs/site/src/content/docs/dispatch/server/store-census.md	no
 docs/site/src/content/docs/dispatch/server/stored-order-check.md	no
 docs/site/src/content/docs/dispatch/server/topics.md	no
-docs/site/src/content/docs/dispatch/server/webhook-redelivery.md	no
 docs/site/src/content/docs/how-it-fits.md	no
 docs/site/src/content/docs/index.mdx	no
 docs/site/src/content/docs/legion/concepts.md	no

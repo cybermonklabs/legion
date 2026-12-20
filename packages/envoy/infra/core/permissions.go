@@ -45,11 +45,13 @@ func ListenerHostPermissions(machineID string) Permissions {
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
-// ListenerHostPermissions with GitHub's lane and the CI lane taken off its publish deny, and the
-// CI events stream's info and create ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS,
-// $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS), with the info and creates of each durable topology
-// declares on that stream (ClickHouse's, clickhouse-ci), last in its publish. The set still denies
-// Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+// ListenerHostPermissions with GitHub's lane and the CI lane taken off its publish deny, then the
+// KV calls of the webhook redelivery bucket (envoy_webhook_redelivery), where the listener's
+// redelivery sweep keeps its records, then the CI events stream's info and create
+// ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS, $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS), with the info and
+// creates of each durable topology declares on that stream (ClickHouse's, clickhouse-ci), last in
+// its publish. The set still denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId and
+// githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }
@@ -73,7 +75,8 @@ func DispatchDurables() []string {
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
 // envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open.
+// lane and the CI lane open. It also holds the webhook redelivery bucket's KV calls, which no
+// Dispatch path uses, for the broker's release order (natsgrant.Dispatch says why).
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

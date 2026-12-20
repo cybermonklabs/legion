@@ -24,11 +24,11 @@ import (
 // sweeper's hook (Sweeper.key): the record it names is read by its own key, and a window of
 // minutes is a handful of filters (pendingFilters).
 //
-// Dispatch's NATS grant already covers these keys. It names the bucket's keys and its consumers
-// whole -- `$KV.envoy_webhook_redelivery.>` and
-// `$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>` (infra/core/permissions.go) -- so a new
-// key prefix and a consumer over several filter subjects need nothing added to it. An entry lives
-// in the same bucket as the records, under its 72-hour TTL, its file storage and its
+// The webhook listener's NATS grant already covers these keys. It names the bucket's keys and its
+// consumers whole -- `$KV.envoy_webhook_redelivery.>` and
+// `$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>` (natsgrant/lanes.go, webhookListener) --
+// so a new key prefix and a consumer over several filter subjects need nothing added to it. An
+// entry lives in the same bucket as the records, under its 72-hour TTL, its file storage and its
 // ENVOY_NATS_REPLICAS copies (OpenState), so an entry a sweeper died before deleting expires with
 // them.
 const pendingPrefix = "pending."
@@ -155,11 +155,9 @@ const strayMargin = cursorOverlap + time.Minute
 //
 // A stray is deleted only once its key is older than strayMargin before now. An entry is written
 // before the record that names it, so an entry keyed in that margin may be one another sweeper is
-// about to name -- a sweep given a window of its own writes records a running sweep reads between
-// the two writes -- and deleting it would leave that record naming a key that is gone. A stray
-// keyed inside the margin is left to a later sweep. A dry run repairs nothing, since it writes
-// nothing at all: it leaves the delivery out of what it returns, the record naming no entry of
-// its own, and leaves the entry itself to the next sweep that acts.
+// about to name -- a sweep that overlaps this one writes records this one reads between the two
+// writes -- and deleting it would leave that record naming a key that is gone. A stray keyed
+// inside the margin is left to a later sweep.
 //
 // A floor is safe because of what a complete sweep leaves behind. After one that started at T,
 // every entry still in the bucket names a record whose attention time is at or after T: every entry
@@ -173,7 +171,7 @@ const strayMargin = cursorOverlap + time.Minute
 // holds, and fails otherwise; a sweep that read some of its due entries and called itself complete
 // would advance its cursor past the rest, and nothing would ever bring those deliveries back. That
 // is the one way this design could lose a delivery.
-func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+func (s *Sweeper) openDue(floor, now time.Time) ([]openRecord, int, error) {
 	// An entry's value is empty and its record is read by its own key, so the watch asks for no
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
 	// watch open for as long as the records take to read.
@@ -201,7 +199,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 			return nil, scan.Puts, err
 		}
 		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
-			if !dryRun && at.Before(repairable) {
+			if at.Before(repairable) {
 				s.dropPending(key)
 			}
 			continue
@@ -272,12 +270,8 @@ type indexMarker struct {
 // olderBuild is the other way past the marker: a sweep that reads a cursor without the mark this
 // build always writes (cursorRecord) knows a build that writes no entry has swept since, and
 // back-fills at once rather than within the hour. The records that build rewrote rather than
-// created keep the entry that names them, which openDue adopts rather than deletes (decide). A
-// dry run writes neither the entries nor the marker.
-func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, error) {
-	if dryRun {
-		return true, nil
-	}
+// created keep the entry that names them, which openDue adopts rather than deletes (decide).
+func (s *Sweeper) backfillIndex(now time.Time, olderBuild bool) (bool, error) {
 	if !olderBuild {
 		fresh, err := s.indexFresh(now)
 		if err != nil {

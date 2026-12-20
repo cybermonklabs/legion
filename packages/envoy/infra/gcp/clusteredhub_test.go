@@ -177,9 +177,10 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 // The users that run Envoy programs owning their buckets on the clustered hub hold the update of
 // each bucket's stream their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above
 // a bucket's copies raises it with that update, which the hub would refuse without the grant. The
-// tailnet listener opens the listener's four buckets, and Dispatch's user also its redelivery
-// bucket. The host user, which a host's sessions share, holds no stream's update, so its listener
-// raises none and opens only the buckets it finds at the deployment's copies; the
+// tailnet listener and Dispatch's user each open the listener's four buckets. Dispatch's user also
+// holds the webhook redelivery bucket's raise, which its grant keeps for the broker's release order
+// (natsgrant.Dispatch). The host user, which a host's sessions share, holds no stream's update, so
+// its listener raises none and opens only the buckets it finds at the deployment's copies; the
 // explicit-permissions user and the session user hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
@@ -203,7 +204,7 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
-	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user keeps the redelivery bucket's raise")
 	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
 	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
 		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)

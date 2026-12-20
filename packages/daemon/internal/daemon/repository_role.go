@@ -134,7 +134,7 @@ type roleBranchHead struct {
 }
 
 // roleBranchPushMemory is how many pushes' starting commits a branch keeps (roleBranchHead.past).
-// Dispatch's redelivery sweep asks GitHub again for a failed delivery after 2, 4, 8, 16 and 32
+// Envoy's redelivery sweep asks GitHub again for a failed delivery after 2, 4, 8, 16 and 32
 // minutes, then every hour, until 72 hours after its first failed attempt (redeliver.backoff,
 // redeliver.retention), so a redelivered push most often comes minutes late, but after an outage it
 // can come hours late, behind more pushes than this. Such a push costs each launch with no held

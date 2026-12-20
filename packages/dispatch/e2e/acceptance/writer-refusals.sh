@@ -3341,7 +3341,7 @@ run_text() {
     docs/site/src/content/docs/dispatch/server/search.md
     docs/site/src/content/docs/dispatch/server/stored-order-check.md
     docs/site/src/content/docs/dispatch/server/topics.md
-    docs/site/src/content/docs/dispatch/server/webhook-redelivery.md
+    docs/site/src/content/docs/dispatch/envoy-webhook-redelivery.md
     docs/site/src/content/docs/dispatch/for-agents.md
     packages/envoy/cmd/dispatch/main.go
     packages/envoy/cmd/dispatch/pprof.go
@@ -3397,7 +3397,6 @@ run_text() {
     packages/envoy/internal/dispatch/legionfacts/consumer.go
     packages/envoy/internal/dispatch/pmdoc/elements.go
     packages/envoy/internal/dispatch/pmdoc/schemanodes/install.go
-    packages/envoy/internal/dispatch/redeliver/sweep.go
     packages/envoy/internal/dispatch/texttreefill/texttreefill.go
     packages/envoy/internal/dispatch/textversions/fill.go
     packages/envoy/internal/dispatch/textversions/run.go

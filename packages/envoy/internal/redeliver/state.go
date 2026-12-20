@@ -41,6 +41,11 @@ type record struct {
 	// adds no attempt to GitHub's log, so this is how a sweep asks again for a delivery its listing
 	// no longer returns.
 	Delivery githubapp.Delivery `json:"delivery"`
+	// Seen is GitHub's id of the newest failed attempt a sweep has decided the delivery from, so
+	// a sweep can tell a failed attempt of it that no sweep decided the delivery from
+	// (decidedFrom), which is how it measures GitHub's lateness (lateness). A record an older build
+	// wrote holds none.
+	Seen int64 `json:"seen,omitempty"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
 	// outcome write leaves the record as it was but for this, ClaimedAt and Delivery.
@@ -69,6 +74,13 @@ func (r record) claimEndsAt() time.Time { return claimEndsAt(r.ClaimedAt) }
 
 func (r record) closed() bool { return r.Delivered || r.Expired }
 
+// decidedFrom reports whether a sweep has decided the delivery from its failed attempt attempt or a
+// newer one, or settled it: every decision from a failed attempt writes that attempt to the record
+// (decide), and a closed record is settled whatever attempt it missed. The bucket keeps a record
+// longer than GitHub keeps an attempt, so a missing record, the zero record, is one no sweep
+// decided from.
+func (r record) decidedFrom(attempt int64) bool { return r.closed() || attempt <= r.Seen }
+
 // open reports that the delivery is still the sweep's to act on: not closed, and naming the
 // delivery a request would be made for. A record that names none is a claim undone before its
 // request was sent, which the listing brings back itself.
@@ -89,6 +101,14 @@ type cursorRecord struct {
 	// without it, which a build before this one wrote or a sweep wrote before GitHub listed it any
 	// attempt, sends the next sweep back to At less cursorOverlap.
 	Judged *judgedAttempt `json:"judged,omitempty"`
+	// Measured is this build's mark that every record a sweep decided since it wrote the cursor
+	// holds Seen, so the next sweep can measure GitHub's lateness (lateness). A cursor without it,
+	// which an older build wrote, measures nothing on the sweep that reads it.
+	Measured bool `json:"measured,omitempty"`
+	// WidenedUntil is until when every running sweep lists its newest attempts back to its cursor
+	// less cursorOverlap rather than to listingLookback below the judged attempt, since a sweep
+	// found GitHub logging a failed attempt later than widenAt (widenFor).
+	WidenedUntil time.Time `json:"widened_until,omitzero"`
 }
 
 // judgedAttempt is the newest attempt GitHub has listed to the running sweeps, by the id and
@@ -130,7 +150,9 @@ func ValidHook(name string) error {
 }
 
 // appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey}
+// since is the key the App hook's sweeps given a window of their own kept their progress under,
+// which a bucket may still hold.
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey}
 
 type openRecord struct {
 	guid     string
@@ -156,10 +178,7 @@ func sortOpenRecords(open []openRecord) {
 // that names no delivery is a claim undone before its request was sent; no request was made, and
 // the listing still brings that delivery back.
 //
-// A sweep given a window of its own reads this rather than the index, so `envoy-dispatch
-// redeliver-webhooks`, dry run or not, reports every open delivery of its hook, due or not,
-// whatever the index holds, and pays three days of records for it. The index's back-fill reads it
-// too (backfillIndex).
+// The index's back-fill reads it (backfillIndex) and pays three days of records for it.
 //
 // This reads the records through kvwatch.ScanExistingKeys, which is whole only once it has handed
 // over every listed record the bucket still holds, and fails otherwise. A scan its idle timer ended
@@ -167,9 +186,9 @@ func sortOpenRecords(open []openRecord) {
 // deliveries and say nothing.
 //
 // It returns only once the scan's Stop, the delete of the consumer nats.go made for the scan's
-// watch, has returned (kvwatch.ScanStops): `envoy-dispatch redeliver-webhooks` closes its NATS
-// client as soon as its one sweep has reported, and a delete still in flight would then lose to
-// that close. The scan's context never ends, so nats.go cannot unsubscribe the watch before it.
+// watch, has returned (kvwatch.ScanStops), so a process that closes its NATS client after a sweep
+// loses no delete still in flight to that close. The scan's context never ends, so nats.go cannot
+// unsubscribe the watch before it.
 func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
@@ -229,13 +248,12 @@ func writeState(kv bus.KeyValue, key string, value any, revision uint64) (uint64
 	return kv.Update(key, data, revision)
 }
 
-// openState opens the state with Open, under ctx, the sweep's context, unless a sweep already
-// has, and keeps it for every sweep after: the one place the bucket is opened. A sweep it fails
-// for opens nothing, so the next one calls Open again.
+// openState opens the state with Open, under ctx, the sweep's context, at the start of every
+// sweep: the one place the bucket is opened. The process's NATS client replaces a connection it
+// lost with a new one, and a bucket opened on the old one answers nothing again, so a sweep never
+// reuses the one the sweep before opened. It costs one stream read a sweep. A sweep it fails for
+// sweeps nothing.
 func (s *Sweeper) openState(ctx context.Context) error {
-	if s.state.Opened() {
-		return nil
-	}
 	state, err := s.Open(ctx)
 	if err != nil {
 		return err
@@ -250,11 +268,12 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
-// writeCursor records the sweep's start, marked as this build's, and the newest attempt its listing
-// judged (cursorRecord). A lost race means another sweeper wrote a cursor at the same moment;
-// either value serves.
-func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, revision uint64) {
-	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true, Judged: judged}, revision); err != nil && !bus.IsCASConflict(err) {
+// writeCursor records the sweep's start, marked as this build's and as measuring (Measured), the
+// newest attempt its listing judged, and until when the look-back stays widened (cursorRecord). A
+// lost race means another sweeper wrote a cursor at the same moment; either value serves.
+func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, widenedUntil time.Time, revision uint64) {
+	written := cursorRecord{At: at, Indexed: true, Judged: judged, Measured: true, WidenedUntil: widenedUntil}
+	if _, err := writeState(s.state, s.key(cursorKey), written, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }

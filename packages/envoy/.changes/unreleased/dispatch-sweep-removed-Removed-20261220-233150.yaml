@@ -1,0 +1,21 @@
+kind: Removed
+body: |-
+  Dispatch no longer sweeps the GitHub App webhook's failed deliveries: the sweep runs in the Envoy
+  listener, which keeps the same bucket, `envoy_webhook_redelivery`, and every key in it. The
+  operator command `envoy-dispatch redeliver-webhooks` is gone and answers as an unknown
+  subcommand, exit 2. Dispatch no longer reads `DISPATCH_REDELIVERY_HOOK`: the listener takes the
+  hook as `ENVOY_WEBHOOK_REDELIVERY_HOOK`. It is ignored with a warning now, and a later release
+  may refuse it once no deployment sets it. Dispatch no longer reads `ENVOY_NATS_REPLICAS`, since
+  it creates and raises no bucket, and warns at start when it is set.
+  `DISPATCH_TEST_REDELIVERY_INTERVAL` is gone. `GET /healthz`'s `github` member no
+  longer names `webhook_redelivery`; it names `architecture_import`, `delivery_reconcile` and
+  `ci_reconcile`. The `github_read_attempts` table's check still admits `webhook_redelivery`, so a
+  build before this one can record its row while it serves beside this one or after a rollback.
+  The lease pool loses the sweep's caller: `store.LeasePoolSize` is 35 and a serving process opens
+  at most 127 connections to Postgres (`store.ConnectionsPerProcess`), and envoy-infra's
+  `dispatchConnectionsPerPod` is 127 to match. envoy-infra's `gcp:Dispatch` renders
+  `ENVOY_NATS_REPLICAS` from `natsReplicas` on the listener's `envoy-listener` alone, no longer on
+  the app's `envoy-dispatch`.
+time: 2026-12-20T23:31:50Z
+custom:
+  Issue: INFRA-3663

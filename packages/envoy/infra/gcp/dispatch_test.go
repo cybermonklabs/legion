@@ -2204,7 +2204,7 @@ func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]a
 // so a key one container omits never matches the other's empty value.
 func dispatchNatsSettings(env map[string]any) map[string]any {
 	settings := map[string]any{}
-	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY"} {
 		if value, ok := env[key]; ok {
 			settings[key] = value
 		}
@@ -2214,8 +2214,8 @@ func dispatchNatsSettings(env map[string]any) map[string]any {
 
 // With natsInCluster both NATS clients dial natsUrl themselves, so neither names the front door's
 // proxy at all: the key is absent, not empty, since ENVOY_NATS_SOCKS5_PROXY="" is a setting the
-// binaries would read as a proxy to use. Both containers carry the replica count; only the
-// listener carries the stream byte limit.
+// binaries would read as a proxy to use. Only the listener carries the replica count and the
+// stream byte limit: Dispatch creates and raises no bucket.
 func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2228,15 +2228,16 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	for container, env := range envs {
 		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
 		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
-		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
 		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_NATS_REPLICAS")
 	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchNatsReplicas), envs["envoy-listener"]["ENVOY_NATS_REPLICAS"])
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// natsInCluster alone renders neither number: both binaries default to one copy and the
-// listener sets no byte limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+// natsInCluster alone renders neither number: the listener keeps one copy and sets no byte limit
+// (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2250,8 +2251,8 @@ func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	}
 }
 
-// With natsInCluster unset, both containers carry the proxy and replica count, but the stream
-// byte limit still reaches only the listener.
+// With natsInCluster unset, both containers carry the proxy, but the replica count and the stream
+// byte limit still reach only the listener.
 func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2261,10 +2262,11 @@ func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 
 	envs := dispatchNatsEnvs(t, m)
 	for container, env := range envs {
-		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
 		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
 	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_NATS_REPLICAS")
 	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchNatsReplicas), envs["envoy-listener"]["ENVOY_NATS_REPLICAS"])
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
@@ -2278,8 +2280,8 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		edit     func(*gcp.DispatchArgs)
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
-		{"dialling the hub in the cluster", setInClusterNats, 3},
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 3},
+		{"dialling the hub in the cluster", setInClusterNats, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()

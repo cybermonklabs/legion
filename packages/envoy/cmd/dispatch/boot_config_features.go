@@ -31,9 +31,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
-		return bootConfig{}, err
-	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}

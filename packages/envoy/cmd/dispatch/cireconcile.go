@@ -73,11 +73,10 @@ func (r *registeredInstance) get() string {
 // ciReconciler builds the CI reconcile pass for the App whose key Dispatch holds, writing through
 // the listener's own CI record bucket. It returns nil when the pass cannot run: no NATS to write
 // its records to, or no App private key to sign the reads with. The bucket is bound by each pass
-// that finds the client connected, not here, exactly as the webhook redelivery sweep's state is
-// (webhookSweeper): the client connects in the background (serverBus), and a bus that is down
-// at boot must not stop the boot; a pass before then reads GitHub nothing and says so. Its App
-// client obeys the GitHub rate limits every process shares, in the database's github_rate_limits,
-// since GitHub budgets the App rather than a process.
+// that finds the client connected, not here: the client connects in the background (serverBus),
+// and a bus that is down at boot must not stop the boot; a pass before then reads GitHub nothing
+// and says so. Its App client obeys the GitHub rate limits every process shares, in the
+// database's github_rate_limits, since GitHub budgets the App rather than a process.
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
@@ -113,11 +112,10 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
 		}
-		// The client's own connection and JetStream context, both read under its lock as
-		// redeliver.OpenState's caller reads the context: the client replaces the connection and
-		// the context together when it reconnects a closed connection, which reading either field
-		// here would race. Every pass binds through this, so a pass after such a reconnect writes
-		// through the connection the client now holds.
+		// The client's own connection and JetStream context, both read under its lock: the
+		// client replaces the connection and the context together when it reconnects a closed
+		// connection, which reading either field here would race. Every pass binds through this,
+		// so a pass after such a reconnect writes through the connection the client now holds.
 		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err

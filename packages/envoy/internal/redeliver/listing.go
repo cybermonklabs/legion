@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 // The listing is how a sweep reads GitHub's attempts: one page of up to 100 at a time, newest
@@ -26,11 +26,6 @@ import (
 // key (Sweeper.key). The bucket holds it only while a listing is unfinished: the sweep that ends one
 // writes its cursor and deletes it.
 const progressKey = "listing"
-
-// sinceProgressKey holds the progress of the sweeps given a window of their own (Options.Since),
-// apart from the running sweep's: where one stopped at its cap, which the next one takes up after
-// its own window. A sweep given a window that ends its listing whole deletes it.
-const sinceProgressKey = "since"
 
 // listingProgress is how far the running sweeps' listing has got. At is the start of the sweep
 // whose listing last read the newest attempts, and Judged GitHub's id of the newest attempt that
@@ -69,13 +64,16 @@ func (p listingProgress) same(q listingProgress) bool {
 // stretch of the newest attempts the sweep reads first; stored is one the bucket's progress named,
 // whose link an earlier sweep kept. judged is GitHub's id of the newest attempt the sweep before
 // judged (cursorRecord.Judged), on a head whose cursor names one and on the rest of such a head
-// that a later sweep takes up (stretch.Judged), and zero when there is none.
+// that a later sweep takes up (stretch.Judged), and zero when there is none. late, on a head alone,
+// measures how late GitHub logged the failed attempts it lists (lateness), nil when it measures
+// nothing.
 type segment struct {
 	from   string
 	bound  time.Time
 	head   bool
 	stored bool
 	judged int64
+	late   *lateness
 }
 
 // ends reports whether attempt lies past the end of the segment: older than its bound and, on a
@@ -91,11 +89,10 @@ func (s segment) owedFrom(next string) stretch {
 	return stretch{Next: next, Bound: s.bound, Judged: s.judged}
 }
 
-// defaultDecisions is how many deliveries a running sweep decides, at most, before it stops at
-// the end of a page and leaves the rest of its listing to the next sweep (Sweeper.MaxDecisions).
-// The sweep keeps every delivery it decided, so that one listed on two pages is decided once,
-// and this is what bounds that set however many deliveries fail. A sweep given a window of its own
-// has no such cap: its window bounds what it decides.
+// defaultDecisions is how many deliveries a sweep decides, at most, before it stops at the end of a
+// page and leaves the rest of its listing to the next sweep (Sweeper.MaxDecisions). The sweep keeps
+// every delivery it decided, so that one listed on two pages is decided once, and this is what
+// bounds that set however many deliveries fail.
 const defaultDecisions = 10_000
 
 // appBudgetReserve sets the part of the App's budget a sweep leaves to the App's other calls
@@ -107,13 +104,11 @@ const appBudgetReserve = 5
 
 // sweepRun is one sweep: what it read, what it decided and how far its listing got.
 type sweepRun struct {
-	s          *Sweeper
-	ctx        context.Context
-	now        time.Time
-	dryRun     bool
-	continuous bool
-	report     Report
-	requests   int
+	s        *Sweeper
+	ctx      context.Context
+	now      time.Time
+	report   Report
+	requests int
 	// decided holds each delivery this sweep decided, so a delivery the listing returns on more
 	// than one page, or that both the listing and the index name, is decided once.
 	decided map[string]bool
@@ -133,9 +128,6 @@ type sweepRun struct {
 	headLast string
 	// budgetUnknown is an answer this sweep got that named no App budget (observe).
 	budgetUnknown bool
-	// progressKey is the key the sweep keeps its listing's progress under (progressKey or
-	// sinceProgressKey), empty for a dry run, which writes none.
-	progressKey string
 	// head is the stretch of the newest attempts this sweep reads first, and headAdvanced a head
 	// page the progress moved past.
 	head         segment
@@ -148,31 +140,32 @@ type sweepRun struct {
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
 // (githubapp.WithRequestObserver), each one signed with the App's JWT, for the App's budget its
-// answers name (observe).
-func (s *Sweeper) newRun(ctx context.Context, opts Options) *sweepRun {
+// answers name and the requests metric (observe).
+func (s *Sweeper) newRun(ctx context.Context) *sweepRun {
 	run := &sweepRun{
-		s: s, now: s.now(), dryRun: opts.DryRun, continuous: opts.Since.IsZero(),
+		s: s, now: s.now(),
 		report:  Report{Complete: true},
 		decided: map[string]bool{}, delivered: map[string]bool{},
-	}
-	switch {
-	case opts.DryRun:
-	case run.continuous:
-		run.progressKey = progressKey
-	default:
-		run.progressKey = sinceProgressKey
 	}
 	run.ctx = githubapp.WithRequestObserver(ctx, run.observe)
 	return run
 }
 
-// observe counts one request the sweep sent GitHub and keeps the App's budget its answer named.
-// An answer that names none leaves the budget unknown, and the floor nothing to judge, which the
-// sweeper says once, at INFO (budgetUnknownSaid): GitHub may answer every call of an App's JWT so,
-// a lasting condition and not a fault, and a line every sweep would say the same 720 times a day.
-// The client calls it on the goroutine that sent the request, the sweep's own.
-func (r *sweepRun) observe(answer githubapp.RequestAnswer) {
+func (r *sweepRun) observe(answer githubapp.RequestAnswer) { r.observeAs(answer, Caller) }
+
+// observeAs counts one request the sweep sent GitHub, in the report and under caller in the
+// requests metric, and keeps the App's budget its answer named. An answer that names none leaves
+// the budget unknown, and the floor nothing to judge, which the sweeper says once, at INFO
+// (budgetUnknownSaid): GitHub may answer every call of an App's JWT so, a lasting condition and not
+// a fault, and a line every sweep would say the same 720 times a day. The client calls it on the
+// goroutine that sent the request, the sweep's own.
+func (r *sweepRun) observeAs(answer githubapp.RequestAnswer, caller string) {
 	r.report.AppCalls++
+	call := "redeliver"
+	if answer.Method == "GET" {
+		call = "list"
+	}
+	r.s.Requests.Inc([2]string{"call", call}, [2]string{"caller", caller})
 	if answer.Rate.HasRemaining && answer.Rate.HasLimit {
 		r.report.AppRate = answer.Rate
 		return
@@ -223,34 +216,33 @@ func (r *sweepRun) halted() bool {
 		r.s.Logger.Warn("webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped",
 			append(r.s.hookAttrs(), "rate_resource", rate.Resource, "rate_limit", rate.Limit, "rate_remaining", rate.Remaining,
 				"floor", rate.Limit/appBudgetReserve, "until", until.UTC().Format(time.RFC3339))...)
-		if !r.dryRun {
-			r.s.holdForBudget(r.ctx, until)
-		}
+		r.s.holdForBudget(r.ctx, until)
 	}
 	return true
 }
 
-// holdForBudget records a hold on the sweep's own backoff until GitHub resets the App's budget,
-// GitHub's X-RateLimit-Reset or an interval on when the answer named none, so no sweep sends a
-// request while the budget stays under the floor. It is a limit like any other the sweep reads
-// (limitHeld): the next sweep sends nothing before it.
-func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
-	if s.Limits == nil {
-		return
+// holdForBudget holds every sweep until GitHub resets the App's budget, GitHub's X-RateLimit-Reset
+// or an interval on when the answer named none, so no sweep sends a request while the budget stays
+// under the floor. It is the hold any limit sets (limitHeld), with no strike: it is not GitHub's
+// refusal. A hold already later stands.
+func (s *Sweeper) holdForBudget(_ context.Context, until time.Time) {
+	current, revision, err := s.readHold()
+	if err == nil && until.After(current.Until) {
+		current.Until = until
+		_, err = writeState(s.state, s.key(holdKey), current, revision)
+		if bus.IsCASConflict(err) {
+			err = nil
+		}
 	}
-	wait := until.Sub(s.now())
-	if wait <= 0 {
-		return
-	}
-	if err := s.Limits.Record(ctx, s.backoffScope(), wait); err != nil {
+	if err != nil {
 		s.Logger.Warn("webhook redelivery hold for the App's budget not recorded; the next sweep may spend a request before the budget resets",
-			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", err)...)
+			append(s.hookAttrs(), "until", until.UTC().Format(time.RFC3339), "error", bucketErr(err))...)
 	}
 }
 
-// atDecisionCap is a running sweep that has decided as many deliveries as it keeps.
+// atDecisionCap is a sweep that has decided as many deliveries as it keeps.
 func (r *sweepRun) atDecisionCap() bool {
-	return r.continuous && len(r.decided) >= r.maxDecisions()
+	return len(r.decided) >= r.maxDecisions()
 }
 
 // resume takes up the progress the bucket holds for a sweep whose head is head. It keeps as the
@@ -301,14 +293,14 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			return false, nil
 		}
 		if err := r.s.limitHeld(r.ctx); err != nil {
-			if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
+			if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 				return true, nil
 			}
 			return false, r.listingFailed(seg, err)
 		}
 		r.report.ListingRequests++
 		page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
-		if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
+		if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 			return true, nil
 		}
 		if err != nil && seg.stored && link == seg.from && r.ctx.Err() == nil {
@@ -323,7 +315,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if err != nil {
 			return false, r.listingFailed(seg, err)
 		}
-		if r.continuous && seg.head && link == "" && len(page.Attempts) > 0 && !seg.ends(page.Attempts[0]) {
+		if seg.head && link == "" && len(page.Attempts) > 0 && !seg.ends(page.Attempts[0]) {
 			newest := page.Attempts[0]
 			r.judged = &judgedAttempt{ID: newest.ID, DeliveredAt: newest.DeliveredAt}
 		}
@@ -347,29 +339,32 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	}
 }
 
-// listingFailed is the error of a listing request that failed with err, which the running
-// sweep's attempt at reading GitHub records (githubreads).
+// listingFailed is the error of a listing request that failed with err.
 func (r *sweepRun) listingFailed(seg segment, err error) error {
-	err = fmt.Errorf("list webhook deliveries since %s: %w", seg.bound.Format(time.RFC3339), err)
-	githubreads.NoteFailure(r.ctx, err)
-	return err
+	return fmt.Errorf("list webhook deliveries since %s: %w", seg.bound.Format(time.RFC3339), err)
 }
 
 // decidePage decides the deliveries of one page from its attempts above seg's end (segment.ends),
 // and answers whether the page reached that end, whether every delivery on it was decided and its
 // outcome recorded (finished), and whether a rate limit stopped the sweep. A delivery is decided
 // once per sweep, from the page that holds its newest failed attempt. One whose OK redelivery alone
-// the page holds is decided too when its record is open, which closes it (openRedelivered).
+// the page holds is decided too when its record is open, which closes it (openRedelivered). A head
+// that measures lateness takes every attempt it lists into its measure (lateness.listed), and
+// decides a delivery whose newest failed attempt lies at or below the judged attempt with what the
+// measure says of it (lateness.below), so act counts it late when no sweep had decided the delivery
+// from it.
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
 	failed := map[string][]githubapp.Delivery{}
 	var order []string
 	okHere := map[string]bool{}
+	below := map[string]*lateAttempt{}
 	var redelivered []string
 	for _, attempt := range attempts {
 		if seg.ends(attempt) {
 			reached = true
 			break
 		}
+		seg.late.listed(attempt)
 		r.report.DeliveriesInWindow++
 		guid := attempt.GUID
 		if attempt.Status == "OK" {
@@ -383,6 +378,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		r.report.Listed++
 		if _, seen := failed[guid]; !seen {
 			order = append(order, guid)
+			below[guid] = seg.late.below(attempt)
 		}
 		failed[guid] = append(failed[guid], attempt)
 	}
@@ -394,7 +390,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if r.halted() {
 			return reached, false, false, nil
 		}
-		left, limited, err := r.act(guid, failed[guid], okHere[guid] || r.delivered[guid])
+		left, limited, err := r.act(guid, failed[guid], okHere[guid] || r.delivered[guid], below[guid])
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -414,7 +410,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if !found {
 			continue
 		}
-		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true)
+		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true, nil)
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -426,16 +422,26 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 // act decides one delivery and adds the decision to the report. It answers whether the delivery
 // is left to a later sweep -- a write of its state the bucket refused, or GitHub's OK attempt a live
 // claim kept this sweep from recording, which a later listing may no longer return -- and whether
-// a rate limit stopped the sweep. Either leaves the sweep incomplete.
-func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool) (left, limited bool, err error) {
+// a rate limit stopped the sweep. Either leaves the sweep incomplete. below, when the delivery's
+// newest failed attempt lies at or below the judged attempt (lateness.below), is counted late when
+// no sweep had decided the delivery from that attempt (countLate), and a request for one the
+// look-back missed is counted under LateCaller.
+func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool, below *lateAttempt) (left, limited bool, err error) {
 	if refused := r.s.keyRefusal(guid, r.now); refused != nil {
 		r.s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",
 			"guid", githubapp.ShownBody(guid), "error", refused)
 		return false, false, nil
 	}
 	r.decided[guid] = true
-	decision, requested, err := r.s.decide(r.ctx, guid, attempts, delivered, r.now, r.dryRun)
-	if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
+	var late func(context.Context) context.Context
+	if below != nil && below.past {
+		late = r.lateContext
+	}
+	decision, requested, err := r.s.decide(r.ctx, guid, attempts, delivered, r.now, late)
+	if below != nil && decision.unseen && decision.Outcome != "" {
+		r.countLate(decision, *below)
+	}
+	if r.s.stoppedAtLimit(r.ctx, &r.report, err) {
 		r.report.Decisions = append(r.report.Decisions, decision)
 		return true, true, nil
 	}
@@ -495,7 +501,7 @@ func (s *Sweeper) openRedelivered(guid string, now time.Time) (githubapp.Deliver
 	return current.Delivery, true, nil
 }
 
-// advance moves the listing's progress past a page the running sweep read: next is the page after
+// advance moves the listing's progress past a page the sweep read: next is the page after
 // it, and ended says the page closed its segment. Once a page is unfinished the progress stays at
 // it, whatever later pages this sweep finishes, so the next sweep reads that page again. The
 // progress is written at each page it passes, so a sweep that dies part way leaves the pages it
@@ -507,7 +513,7 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 	if !finished {
 		r.unfinished = true
 	}
-	if r.unfinished || r.progressKey == "" {
+	if r.unfinished {
 		return
 	}
 	var owed []stretch
@@ -536,7 +542,7 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 // keepBacklog writes the backlog the sweep gave a stored stretch up for, unless a page this sweep
 // could not finish holds the progress where it was.
 func (r *sweepRun) keepBacklog() {
-	if r.unfinished || r.progressKey == "" {
+	if r.unfinished {
 		return
 	}
 	r.progress.Owed = []stretch{r.backlog.owedFrom(r.backlog.from)}
@@ -544,30 +550,17 @@ func (r *sweepRun) keepBacklog() {
 }
 
 // keepProgress writes the progress of a sweep that ends incomplete, when it got further than the
-// bucket says. A sweep given a window whose head finished no page -- a limit, a hold or a cap
-// stopped it at its first page -- owes its whole window, kept as a stretch read from the newest
-// attempts before whatever an earlier such sweep left, so the next one reads it however far its own
-// window has moved on.
+// bucket says.
 func (r *sweepRun) keepProgress() {
-	if r.progressKey == "" {
-		return
-	}
-	if r.progressKey == sinceProgressKey && !r.headAdvanced {
-		owed := []stretch{r.head.owedFrom("")}
-		if r.backlog != nil {
-			owed = append(owed, r.backlog.owedFrom(r.backlog.from))
-		}
-		r.progress = listingProgress{At: r.now, Owed: owed}
-	}
 	if !r.progress.same(r.saved) {
 		r.saveProgress()
 	}
 }
 
-// dropProgress deletes the progress the bucket holds once a sweep ends its listing whole: a running
-// sweep that writes its cursor, or a sweep given a window that owes nothing more.
+// dropProgress deletes the progress the bucket holds once a sweep ends its listing whole, as it
+// writes its cursor.
 func (r *sweepRun) dropProgress() {
-	if r.progressKey != "" && r.saved.held() {
+	if r.saved.held() {
 		r.progress = listingProgress{}
 		r.saveProgress()
 	}
@@ -578,7 +571,7 @@ func (r *sweepRun) dropProgress() {
 // lost or overwritten write does is make a later sweep read again what one of them read. A write
 // that fails is logged and no more, for the same reason.
 func (r *sweepRun) saveProgress() {
-	key := r.s.key(r.progressKey)
+	key := r.s.key(progressKey)
 	var err error
 	if r.progress.held() {
 		var value []byte

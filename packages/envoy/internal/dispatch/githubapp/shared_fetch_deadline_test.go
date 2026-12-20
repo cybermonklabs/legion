@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,8 +46,8 @@ func (l *stalledLimits) Wait(ctx context.Context, scope string) (time.Duration, 
 
 func (l *stalledLimits) Record(context.Context, string, time.Duration) error { return nil }
 
-func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (time.Duration, error) {
+	return wait, nil
 }
 
 // memoryGitHub answers the client's calls in memory from a limitGitHub, and refuses a call whose

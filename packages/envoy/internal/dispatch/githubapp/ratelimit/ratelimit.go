@@ -182,28 +182,14 @@ const strike = `
 
 // Strike records a limit GitHub answered with under scope, whose wait doubles with every limit met
 // before a Clear or before StrikeReset of quiet, as GitHub asks of a request that keeps failing on
-// a secondary limit. It returns the row it wrote.
-func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration) (Limit, error) {
+// a secondary limit. It answers how long the limit it wrote has left: the caller holds its own
+// request that long, which the doubling can make longer than GitHub's wait.
+func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration) (time.Duration, error) {
 	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds()))
 	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return 0, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
-	return limit, nil
-}
-
-// PreviewStrike returns the row Strike would write, and writes nothing: Strike's own statement in
-// a transaction it rolls back, so the two never differ.
-func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Duration) (Limit, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
-	}
-	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds()))
-	if err != nil {
-		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
-	}
-	return limit, nil
+	return limit.Wait, nil
 }
 
 // Clear deletes limit's row only if nothing has written it since it was read: a limit another

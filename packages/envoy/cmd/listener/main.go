@@ -1635,6 +1635,13 @@ func main() {
 		logger.Info("github repository renames: every envelope of the current repository is published a second time under the former name",
 			slog.String("renames", github.RepositoryRenames.String()))
 	}
+	// The webhook redelivery sweep's settings, read beside the webhooks' own so a setting it refuses,
+	// the App's key among them, stops the start before anything is bound (webhook_redelivery.go).
+	// The sweep itself starts with the other background loops, once the durable binds (Phase 6b2b).
+	redelivery, err := webhookRedeliverySetting(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Phase 2: Serve on the socket the listener inherited (ENVOY_LISTEN_FD) or bind its address,
 	// in the main goroutine before any NATS work begins, so /healthz is reachable as soon as Serve
@@ -1723,6 +1730,11 @@ func main() {
 	var ciLegacyHeld *metrics.Gauge
 	if webhookCfg.GitHub != nil {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
+	}
+	// The webhook redelivery sweep counts each request it sends GitHub (Phase 6b2b), so only a
+	// listener that runs it carries that counter.
+	if redelivery != nil {
+		redelivery.countOn(met)
 	}
 	registerListGauges(met, &v1Deps)
 	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
@@ -2654,6 +2666,19 @@ func main() {
 			}, logger.Slog())
 		}()
 		kvLoopsDone = append(kvLoopsDone, mergeStateDone)
+	}
+
+	// Phase 6b2b: Ask GitHub to redeliver each failed delivery of the App's webhook, on the listener
+	// that receives it (ENVOY_WEBHOOK_REDELIVERY=on): a sweep at once, then one every two minutes,
+	// jittered, for the listener's life (startWebhookRedelivery). It takes no lease: a claim on each
+	// delivery's record in envoy_webhook_redelivery keeps two pods that sweep at once, as a rollout
+	// makes for a moment, from asking GitHub for one delivery twice. Its index reads watch that
+	// bucket, so it stops with the KV loops and the shutdown waits for a sweep in flight before NATS
+	// drains.
+	if redelivery != nil {
+		kvLoopsDone = append(kvLoopsDone, startWebhookRedelivery(kvLoopsCtx, redelivery, client, cfg.NATSReplicas, logger))
+	} else {
+		logger.Info(webhookRedeliveryEnv + " unset or off: the listener asks GitHub to redeliver no failed webhook delivery")
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the shared

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,17 +29,17 @@ import (
 const gitHubReadsSigningKey = "github-reads-signing-key"
 
 // The check c-health-github (INFRA-4324): the real envoy-dispatch binary, on a database and a NATS
-// of its own and a GitHub App whose every call goes to a loopback GitHub, names the webhook
-// redelivery sweep's newest attempt in /healthz's github member. While GitHub answers the sweep's
-// listing 503 with a body of about 4 KiB, the entry reads failed, with its time and its first
-// failure: the client's own text of that answer, cut to 1,024 bytes on a rune boundary though a
-// three-byte character straddles byte 1,024 of it, and ended with how long it was. The probe still
-// answers 200 with ok true, and the three reads that sent nothing (no architecture source, no
-// delivery settings, no project's default repository) read no_attempt. Once GitHub answers the
-// listing, the entry reads succeeded, with no cause and a later time. A process of the same
-// binary on the same database with no GitHub App names no read: github is null.
+// of its own and a GitHub App whose every call goes to a loopback GitHub, names the CI reconcile
+// pass's newest attempt in /healthz's github member. While GitHub answers every request 503 with a
+// body of about 4 KiB, the entry reads failed, with its time and its first failure: the client's
+// own text of that answer, cut to 1,024 bytes on a rune boundary though a three-byte character
+// straddles byte 1,024 of it, and ended with how long it was. The probe still answers 200 with ok
+// true, and the two reads that sent nothing (no architecture source, no delivery settings) read
+// no_attempt. Once GitHub answers the pass's reads of its one unread head, the entry reads
+// succeeded, with no cause and a later time. A process of the same binary on the same database
+// with no GitHub App names no read: github is null.
 //
-// The first sweep can meet NATS still connecting and record nothing, so each wait polls. Each
+// The first pass can meet NATS still connecting and record nothing, so each wait polls. Each
 // wait's failure prints the last status and body /healthz answered, which is what the check's
 // negative control reads: a build without the member answers 200, ok true and no github at all.
 func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
@@ -46,46 +47,50 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	// Two Dispatch processes at once: the one with no App runs while the App's process starts.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
 	_, natsURL := testnats.Start(t)
+	makeCIStateBucket(t, natsURL)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
 	})
 
-	// failure is the body GitHub answers the webhook's deliveries listing with, with a 503; nil
-	// answers it with no deliveries.
-	var failure atomic.Pointer[string]
+	// While failing holds, GitHub answers every request 503, and texts holds, by its
+	// "<METHOD> <URL>: status 503: " start, the failure the client notes for each request so
+	// answered (githubapp's failedAnswer), with the body as githubapp.ShownBody shows it: its
+	// first 512 runes and its length. Each body is padded so that a three-byte character starts at
+	// byte 1,023 of its request's text, and is three-byte characters from there on, so one
+	// straddles byte 1,024 and one straddles the cut inside it, wherever the marker's length puts
+	// the cut. The pass's first request is whichever its code sends first, so each request carries
+	// a body padded for its own text. Once failing ends, GitHub answers as the CI reconcile's tests'
+	// stand-in does.
+	var failing atomic.Bool
+	failing.Store(true)
+	var base atomic.Pointer[string]
+	var texts sync.Map
+	answered := ciReconcileGitHub(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries" {
-			if body := failure.Load(); body != nil {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, *body)
-				return
-			}
-			_, _ = io.WriteString(w, "[]")
+		if !failing.Load() {
+			answered(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		prefix := r.Method + " " + *base.Load() + r.URL.RequestURI() + ": status 503: "
+		pad := strings.Repeat("x", (1023-len(prefix))%3)
+		body := pad + strings.Repeat("€", (4096-len(pad))/3)
+		text := prefix + githubapp.ShownBody(body)
+		if utf8.RuneStart(text[1024]) {
+			t.Errorf("byte 1,024 of the failure's text of %s %s starts a character; want one straddling it", r.Method, r.URL)
+		}
+		texts.Store(prefix, text)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
 	}})
-	// The failure the client notes is "<METHOD> <target>: status <n>: <body>" (githubapp's
-	// failedAnswer), with the body as githubapp.ShownBody shows it: its first 512 runes and its
-	// length. The body is padded so that a three-byte character starts at byte 1,023 of that
-	// text, and is three-byte characters from there on, so one straddles byte 1,024 and one
-	// straddles the cut inside it, wherever the marker's length puts the cut.
-	prefix := "GET " + github.URL + "/app/hook/deliveries?per_page=100: status 503: "
-	pad := strings.Repeat("x", (1023-len(prefix))%3)
-	body := pad + strings.Repeat("€", (4096-len(pad))/3)
-	text := prefix + githubapp.ShownBody(body)
-	if utf8.RuneStart(text[1024]) {
-		t.Fatalf("byte 1,024 of the failure's text starts a character; want one straddling it")
-	}
-	failure.Store(&body)
-	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
+	base.Store(&github.URL)
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	// Shorten the wait for the second sweep from the production interval of two minutes.
-	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "100ms"
+	// Shorten the wait for the next pass from the production interval, and take the first at start.
+	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "100ms"
+	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	// The process with no App took the bus first, and the harness provisioned the stream for it.
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
@@ -93,36 +98,48 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	process.waitHealthy(t)
 
 	failed := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
-		return failedOn503(answer, githubreads.WebhookRedelivery)
+		return failedOn503(answer, githubreads.CIReconcile)
 	})
-	t.Logf("/healthz with the sweep failed: %d %s", failed.status, failed.body)
+	t.Logf("/healthz with the CI reconcile failed: %d %s", failed.status, failed.body)
 	if failed.status != http.StatusOK || !failed.OK {
 		t.Fatalf("/healthz with a failed GitHub read = %d %s, want 200 with ok true", failed.status, failed.body)
 	}
-	failedAt := attemptTime(t, failed, githubreads.WebhookRedelivery)
-	cause := *failed.reads[string(githubreads.WebhookRedelivery)].Cause
-	if len(cause) > githubreads.CauseLimit || !utf8.ValidString(cause) || !strings.HasPrefix(cause, prefix) || !strings.HasSuffix(cause, marker) {
-		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
-			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
+	failedAt := attemptTime(t, failed, githubreads.CIReconcile)
+	cause := *failed.reads[string(githubreads.CIReconcile)].Cause
+	var text string
+	texts.Range(func(prefix, noted any) bool {
+		if strings.HasPrefix(cause, prefix.(string)) {
+			text = noted.(string)
+			return false
+		}
+		return true
+	})
+	if text == "" {
+		t.Fatalf("cause %q starts with no request GitHub answered 503", cause)
 	}
-	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
+	if len(cause) > githubreads.CauseLimit || !utf8.ValidString(cause) || !strings.HasSuffix(cause, marker) {
+		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 of %q, ending %q",
+			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, text, marker)
+	}
+	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
 	}
 
-	failure.Store(nil)
+	failing.Store(false)
 	succeeded := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
-		entry := answer.reads[string(githubreads.WebhookRedelivery)]
+		entry := answer.reads[string(githubreads.CIReconcile)]
 		if entry.State != "succeeded" || entry.At == nil || entry.Cause != nil {
-			return fmt.Sprintf("%s is %q, not succeeded with cause null", githubreads.WebhookRedelivery, entry.State)
+			return fmt.Sprintf("%s is %q, not succeeded with cause null", githubreads.CIReconcile, entry.State)
 		}
 		if at, err := time.Parse(time.RFC3339Nano, *entry.At); err != nil || !at.After(failedAt) {
-			return fmt.Sprintf("%s succeeded at %s, not after the failed attempt at %s", githubreads.WebhookRedelivery, *entry.At, failedAt.Format(time.RFC3339Nano))
+			return fmt.Sprintf("%s succeeded at %s, not after the failed attempt at %s", githubreads.CIReconcile, *entry.At, failedAt.Format(time.RFC3339Nano))
 		}
 		return ""
 	})
-	t.Logf("/healthz with the sweep succeeded: %d %s", succeeded.status, succeeded.body)
+	t.Logf("/healthz with the CI reconcile succeeded: %d %s", succeeded.status, succeeded.body)
 	if succeeded.status != http.StatusOK || !succeeded.OK {
 		t.Fatalf("/healthz with every GitHub read answered = %d %s, want 200 with ok true", succeeded.status, succeeded.body)
 	}
@@ -135,16 +152,16 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 }
 
-// startup_github_loops.go and startup_delivery.go give each of the four loops that read GitHub under a lease its recorder, and each its
+// startup_github_loops.go and startup_delivery.go give each of the three loops that read GitHub under a lease its recorder, and each its
 // own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
 // answers every request 503, and a database holding what makes each loop send a request (an open
 // pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
-// one enabled architecture source), names all four failed, each with a cause that names a request
+// one enabled architecture source), names all three failed, each with a cause that names a request
 // of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
 // given each other's names put a cause under the wrong key; either fails naming the entry.
 //
-// The test settings shorten the sweep's and CI reconcile's intervals and make the CI reconcile,
-// delivery reconcile and architecture import tick at startup.
+// The test settings shorten the CI reconcile's interval and make the CI reconcile, delivery
+// reconcile and architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,7 +183,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -187,11 +203,10 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
-	// unread head, the delivery settings' deploy repository, and the architecture source's
-	// repository or its installation's token mint, whichever the import's resolve sends first.
+	// What a request of each loop names: the repository of the CI reconcile's unread head, the
+	// delivery settings' deploy repository, and the architecture source's repository or its
+	// installation's token mint, whichever the import's resolve sends first.
 	names := map[githubreads.Read][]string{
-		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy"},
 		githubreads.CIReconcile:        {ciReconcileRepository},

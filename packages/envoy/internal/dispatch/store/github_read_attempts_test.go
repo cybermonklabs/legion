@@ -21,28 +21,28 @@ func TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues(t *testing.T) {
 		t.Fatalf("an empty record reads %v, %v; want no row", rows, err)
 	}
 
-	cause := "GET https://api.github.com/app/hook/deliveries: status 503: unavailable"
-	if err := attempts.Record(ctx, githubreads.WebhookRedelivery, false, cause); err != nil {
+	cause := "GET https://api.github.com/repos/acme/arch/contents: status 503: unavailable"
+	if err := attempts.Record(ctx, githubreads.ArchitectureImport, false, cause); err != nil {
 		t.Fatalf("record the failed attempt: %v", err)
 	}
 	if err := attempts.Record(ctx, githubreads.CIReconcile, true, ""); err != nil {
 		t.Fatalf("record the CI reconcile's attempt: %v", err)
 	}
 	failed := readAttempts(t, attempts)
-	if got := failed[githubreads.WebhookRedelivery]; got.Succeeded || got.Cause != cause || got.At.IsZero() {
+	if got := failed[githubreads.ArchitectureImport]; got.Succeeded || got.Cause != cause || got.At.IsZero() {
 		t.Fatalf("the failed attempt reads %+v, want failed with its cause and a time", got)
 	}
 
-	if err := attempts.Record(ctx, githubreads.WebhookRedelivery, true, "a cause a succeeded attempt does not keep"); err != nil {
+	if err := attempts.Record(ctx, githubreads.ArchitectureImport, true, "a cause a succeeded attempt does not keep"); err != nil {
 		t.Fatalf("record the succeeded attempt: %v", err)
 	}
 	newest := readAttempts(t, attempts)
 	if len(newest) != 2 {
 		t.Fatalf("the record holds %d rows (%v), want one for each of the two reads", len(newest), newest)
 	}
-	got := newest[githubreads.WebhookRedelivery]
-	if !got.Succeeded || got.Cause != "" || got.At.Before(failed[githubreads.WebhookRedelivery].At) {
-		t.Fatalf("the newest attempt reads %+v, want succeeded with no cause, no earlier than %s", got, failed[githubreads.WebhookRedelivery].At)
+	got := newest[githubreads.ArchitectureImport]
+	if !got.Succeeded || got.Cause != "" || got.At.Before(failed[githubreads.ArchitectureImport].At) {
+		t.Fatalf("the newest attempt reads %+v, want succeeded with no cause, no earlier than %s", got, failed[githubreads.ArchitectureImport].At)
 	}
 	if other := newest[githubreads.CIReconcile]; !other.Succeeded || other.Cause != "" {
 		t.Fatalf("the other read's row reads %+v, want it as it was recorded", other)
@@ -66,7 +66,8 @@ func readAttempts(t *testing.T, attempts *GitHubReadAttempts) map[githubreads.Re
 	return keyed
 }
 
-// The table holds a row to what GET /healthz may answer: one of the four reads, a cause of at most
+// The table holds a row to what GET /healthz may answer, or to what a build that still ran the
+// webhook redelivery sweep records: one of the four reads its check admits, a cause of at most
 // 1,024 bytes, a cause exactly when the attempt failed.
 func TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer(t *testing.T) {
 	t.Parallel()

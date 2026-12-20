@@ -20,7 +20,7 @@ It creates it at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, 
 It raises the stream and each bucket it finds with fewer copies, at start and every 30 seconds after.
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
-Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
+Dispatch requires the notification stream to be provisioned and creates and raises no bucket, so it reads no `ENVOY_NATS_REPLICAS`.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
 `gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
 `ENVOY_NATS_REPLICAS`.
@@ -1993,8 +1993,8 @@ it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first 
 rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
-`natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
-It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
+`natsReplicas` renders `ENVOY_NATS_REPLICAS` on the listener's `envoy-listener` alone, since the app's `envoy-dispatch` creates and raises no bucket.
+It is the number of copies JetStream keeps of the listener's streams and buckets.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
 JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
@@ -2299,9 +2299,7 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
-bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
-exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
+With either group unset, nothing renders and the app's pod template is unchanged.
 
 `githubLinkClientSecretName` and `githubLinkClientSecretKey` (plain, optional, set together with the App configured) name an existing Kubernetes Secret and its key in the component's namespace.
 The key holds the GitHub App's existing OAuth client secret, which the account link's code exchange and refresh send to GitHub.
@@ -4145,11 +4143,11 @@ if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
+the redeliveries Envoy's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
 pages once per task, and again after a restart. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
-deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
+deliveries come from Dispatch's GitHub App (`legion-envoy`), whose failed deliveries the listener's redelivery sweep asks for again,
 and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
@@ -6201,9 +6199,8 @@ ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, open
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
-`packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
-`packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
+interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`) and `natstail` (`tail` in
+`packages/envoy/cmd/natstail/main.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
 exchanges a PING and a PONG every 20 s instead of every 2 minutes: about 600 B/s of payload for
 1,000 idle clients.
@@ -6684,11 +6681,21 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny, and with the calls the listener makes on the `ENVOY_CI_EVENTS` stream last in its
-publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
+publish deny, then the key-value calls of the webhook redelivery bucket `envoy_webhook_redelivery`
+(`natsgrant.KVWrite`: the stream's info, create and update, direct and stored-message gets, the
+writes to `$KV.envoy_webhook_redelivery.>`, a watch's consumer create and delete and its
+flow-control replies), and with the calls the listener makes on the `ENVOY_CI_EVENTS` stream last
+in its publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
 `$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS`, then, for each durable the topology table declares on
 that stream ([Topology](#envoy-infra-topology)), ClickHouse's `clickhouse-ci`, its info and
-create, as the topology service's grant names them. The listener's start reads the stream's info
+create, as the topology service's grant names them. The listener's redelivery sweep
+(`ENVOY_WEBHOOK_REDELIVERY=on`) keeps its cursor, its records and its index in that bucket; no
+other listener's set holds a subject of it, and `DispatchPermissions` holds the same calls for the
+broker's release order (below). Under this set a client opens the
+bucket as the sweep does, writes and reads its keys and watches two of its key patterns against
+real nats-server 2.15.4, as the scratch image and the clustered hub's Alpine image
+(`testnats.Images`), and the listener-host set is refused a write to it, in
+`core/permissions_live_test.go` under the `natslive` tag. The listener's start reads the stream's info
 and creates the stream when it is absent, and reads and creates each declared durable, so the CI
 lane has a stream before the provisioning Job applies the table. The set holds no update of the
 stream, so the listener changes nothing of a stream the provisioning Job made, and no
@@ -6949,8 +6956,11 @@ publish to a session's agent-stream frames, or a read of a session's relay subje
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
 lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
 publishes every event there. It keeps the CI lane open for the release pins the base entries' deny
-above names. It still denies GitHub's lane: Dispatch publishes nothing there, and its redelivery
-sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
+above names. It still denies GitHub's lane: Dispatch publishes nothing there. No Dispatch path
+opens `envoy_webhook_redelivery`, the webhook listener's redelivery sweep's bucket; the set keeps
+its calls because the deployment repository's pin mover moves the broker only to a release whose
+Dispatch grant contains the grant of every Dispatch build that may serve, and builds that run the
+sweep in Dispatch may still serve. They come off once no such build may. It also denies the
 listener's resume lane, `notifications.envoy.resume.>`, which holds each session's resume record:
 the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

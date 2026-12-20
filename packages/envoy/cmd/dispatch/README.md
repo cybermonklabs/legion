@@ -37,8 +37,6 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
 
-## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
-
 ## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
 ## [Merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)

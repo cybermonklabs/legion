@@ -18,14 +18,16 @@
 // The listing takes every attempt and judges each GUID as GitHub's own redelivery script does: a
 // GUID with an OK attempt is delivered, whatever its failures, and every attempt whose status is
 // not OK is a failure. GitHub's status=failure filter takes only status codes from 400 to 599, and
-// nothing shows that GitHub gives an attempt that got no HTTP answer (a timeout, a refused or reset
-// connection) a code in that range.
+// GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
+// reset connection); the listing also needs the OK redeliveries, which close their records.
 //
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
 // answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
-// gave, at least a minute doubled for every limit since a sweep last finished clear. That backoff
-// is the sweep's own scope (backoffScope) in the GitHub rate limits every Dispatch process
-// shares (githubapp/ratelimit), judged by the database's clock.
+// gave, at least a minute doubled for every limit met with no hour of quiet before it, up to 64
+// minutes. That hold is kept in the sweep's bucket (hold.go), so every sweep of the hook obeys it,
+// whichever process runs it, by its own clock; a sweep that finishes clear of it clears it, and a
+// sweep that reaches the floor of the App's budget its answers name (appBudgetReserve) holds every
+// sweep until GitHub resets that budget.
 //
 // The running sweep lists GitHub's attempts back to the newest attempt the last sweep that ran
 // whole judged, by GitHub's own id and delivered_at (the cursor's judged), less listingLookback,
@@ -41,13 +43,31 @@
 // progress's judged). What a sweep's listing costs follows the deliveries since the sweep before,
 // one request for each page of up to 100 attempts, and not a fixed window. It reads a page at a
 // time and decides that page's deliveries before it asks for the next, so it never holds the
-// attempts it listed (listing.go). A delivery is decided when the
-// listing names it: a failed attempt brings it into the sweep, and so does an OK redelivery of a
-// delivery whose record is still open, which closes that record (openRedelivered). A listing a
-// failure, a rate limit or a cap cuts short leaves its progress, and the next sweep takes it up at
-// the first page this one did not finish.
+// attempts it listed (listing.go). A delivery is decided when the listing names it: a failed
+// attempt brings it into the sweep, and so does an OK redelivery of a delivery whose record is
+// still open, which closes that record (openRedelivered). A listing a failure, a rate limit or a
+// cap cuts short leaves its progress, and the next sweep takes it up at the first page this one
+// did not finish.
 //
-// The running sweep reads the rest of the deliveries it must decide from an index of its records,
+// A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
+// (lateness.go), with no request more than it sends anyway: every attempt down to the end of its
+// listing lay in the listing of a complete sweep, which decided each failed one and wrote it to the
+// delivery's record (record.Seen), so a failed attempt at or below the judged one that no sweep
+// decided its delivery from was logged after the listing that covered its time. The summary line
+// counts those in late_caught=, and puts in max_lateness= the most look-back any of them needed:
+// the judged attempt's time less the oldest time the listing returned at or below it, down to that
+// attempt, since the listing ends at the first attempt past its end and an attempt listed below
+// that one is missed whatever its own time. A sweep that finds one needing more than widenAt, half
+// the look-back, widens the look-back for widenFor, a day: every sweep until then lists its newest
+// attempts back to its cursor less cursorOverlap (widened=true), and a late attempt it finds past
+// where the look-back would have ended its listing is one the look-back missed, which it decides as
+// any other, logs at WARN with lateness=, counts in late= and asks GitHub for under the requests
+// metric's caller webhook_redelivery_late (RequestsMetric). A failed attempt GitHub logs more than
+// about cursorOverlap late lies below every listing's floor, as it did before the look-back. A
+// cursor an older build wrote, whose records hold no seen, and a sweep after an unfinished listing,
+// whose undecided attempts GitHub logged on time, measure nothing.
+//
+// The sweep reads the rest of the deliveries it must decide from an index of its records,
 // keyed by the minute each next needs a sweep (index.go), rather than from every record the bucket
 // holds, so what one sweep costs follows what is due and not what three days of deliveries left
 // behind. The summary line's deliveries= counts the deliveries the listing names and the ones the
@@ -90,15 +110,17 @@
 //   - githubapp.ShownErr answers no error longer than 4,414 bytes. An error whose text is still
 //     longer after the cuts above is cut whole, with the size of that text.
 //
-// Dispatch runs the sweep because it holds the App's private key, which the list and redeliver
-// endpoints require (they take only an App JWT).
+// Envoy's webhook listener runs the sweep (cmd/listener), signing its calls with the App's private
+// key, which the list and redeliver endpoints require (they take only an App JWT). It takes no
+// lease: two processes sweeping at once, as a rollout of the listener makes for a moment, each take
+// a delivery only through the compare-and-set claim on its record, so neither asks for one twice.
 //
 // # The bucket's format
 //
 // TestTheRedeliveryBucketKeepsItsFormat (bucket_golden_test.go) has today's sweep write one record
 // in each state into the bucket, on a clock set to a fixed moment, and compares every key the
 // bucket then holds exactly, and each value as JSON with its members in any order, with
-// packages/envoy/internal/dispatch/redeliver/testdata/bucket-golden.json. The states are open and
+// packages/envoy/internal/redeliver/testdata/bucket-golden.json. The states are open and
 // due with no next_attempt_at, in backoff with a next_attempt_at, claimed in_flight, delivered,
 // expired, and a first claim undone at a rate limit, which the test reaches through the sweep
 // itself: a failed delivery with no record whose first redelivery request GitHub answers 429, so
@@ -108,10 +130,9 @@
 // the undone claim's, the cursor, the back-fill marker and the listing progress the rate-limited
 // sweep left, and the test checks that the bucket holds every entry a record names. A change of a
 // member's name, type or default, or of a key or the key layout, fails the test until the same
-// change rewrites the golden (-args -update). Envoy intake reads this format from the golden and
-// from this comment, and imports no Dispatch package.
+// change rewrites the golden (-args -update).
 //
-// The App hook's state is six kinds of key, all under the bucket's 72-hour TTL (retention in
+// The App hook's state is seven kinds of key, all under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
 // its last write. A named hook (Sweeper.Hook) keeps the same keys, each behind its hook and a dot
 // (Sweeper.key); the golden holds the App hook's alone:
@@ -121,14 +142,16 @@
 //     its zero value until a claim names an attempt — in a record the sweep expired with no prior
 //     claim, in the record an undone first claim puts back, below, and in that record once a later
 //     sweep writes it delivered or expired) are always there; last_attempt_at, next_attempt_at,
-//     first_delivered_at and claimed_at are left out when zero, and delivered, expired,
-//     expired_reason, in_flight and pending when false or empty. A record is open while it is
-//     neither delivered nor expired and its delivery names a GUID (record.open), so a record with
-//     the zero delivery is not open, whatever else it holds.
-//   - cursor (cursorKey): at, indexed and judged (cursorRecord): at is the start of the last
-//     complete running sweep, which always writes indexed true (writeCursor), and judged, left out
-//     until GitHub has listed the sweep any attempt, holds the id and delivered_at GitHub gave the
-//     newest attempt the sweeps have listed (judgedAttempt).
+//     first_delivered_at and claimed_at are left out when zero, seen (the id of the newest failed
+//     attempt a sweep decided the delivery from) when zero, as an older build writes it, and
+//     delivered, expired, expired_reason, in_flight and pending when false or empty. A record is
+//     open while it is neither delivered nor expired and its delivery names a GUID (record.open),
+//     so a record with the zero delivery is not open, whatever else it holds.
+//   - cursor (cursorKey): at, indexed, judged, measured and widened_until (cursorRecord): at is the
+//     start of the last complete sweep, which always writes indexed and measured true
+//     (writeCursor); judged, left out until GitHub has listed the sweep any attempt, holds the id
+//     and delivered_at GitHub gave the newest attempt the sweeps have listed (judgedAttempt); and
+//     widened_until, left out when zero, is until when the look-back stays widened.
 //   - index (indexKey): the back-fill marker, whose one member at (indexMarker) is the start of the
 //     sweep whose back-fill gave every open record an index entry (backfillIndex). The marker is
 //     fresh while at is no further behind than Lookback (indexFresh); a running sweep back-fills,
@@ -142,8 +165,11 @@
 //     time they end at (bound) and, left out when zero, the id of the judged attempt no newer than
 //     which they end (judged), the judged attempt of the head the stretch is the rest of
 //     (stretch). A sweep that ends its listing whole deletes it as it writes the cursor.
-//   - since (sinceProgressKey): the same for the sweeps given a window of their own, apart from the
-//     running sweep's; such a sweep that owes nothing more deletes it.
+//   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
+//     sends GitHub a request; strikes, the limits met in the current run of them; and struck_at,
+//     the last of those. A sweep that finishes clear of it deletes it.
+//   - since: the progress older builds kept for the operator's sweeps given a window of their own,
+//     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //
 // The rules the bytes do not carry:
 //
@@ -170,22 +196,21 @@
 //     attempt for it and expired 72 hours after its first failed attempt, and is otherwise claimed
 //     with delivery the newest listed attempt and asked for; the claim's write (writeRecord) puts
 //     the claim's own entry and deletes the undone claim's, unless openDue deleted that one first
-//     as a stray in the same sweep. Nothing else brings the delivery back: openDue skips its record
-//     as not open, and the back-fill and a sweep given a window of its own read open records alone
-//     (scanOpenRecords). The sweep that undid the claim stopped at the rate limit before it finished
-//     that page, so it wrote no cursor (stoppedAtLimit returns before writeCursor) and its progress
-//     still names that page, which the next sweep of its kind reads again; a failed attempt that no
-//     later listing reaches is asked for no more, and its record expires with the bucket's TTL, as
-//     a delivery with no record does.
-//   - Compare-and-set. Every record write and the cursor's write is a compare-and-set over the
-//     revision the sweeper read (writeState): it creates the key when that revision is zero and
-//     otherwise updates the key only at that revision. A record write that loses the race is
-//     written false with no error, since another sweeper decided the delivery first (putRecord); a
-//     cursor write that loses it is dropped (writeCursor). The index entries, the marker and the
-//     listing progress are not compare-and-set writes: entries are written with Put (putPending)
-//     and deleted with Delete (dropPending), the marker is written with Put (backfillIndex), and
-//     the progress with Put and Delete (saveProgress), so two sweepers writing one key have nothing
-//     to settle; a progress that loses a race makes a later sweep read again what one of them read.
+//     as not open, and the back-fill reads open records alone (scanOpenRecords). The sweep that
+//     undid the claim stopped at the rate limit before it finished that page, so it wrote no cursor
+//     (stoppedAtLimit returns before writeCursor) and its progress still names that page, which the
+//     next sweep reads again; a failed attempt that no later listing reaches is asked for no more,
+//     and its record expires with the bucket's TTL, as a delivery with no record does.
+//   - Compare-and-set. Every record write, the cursor's write and the hold's strike is a
+//     compare-and-set over the revision the sweeper read (writeState): it creates the key when that
+//     revision is zero and otherwise updates the key only at that revision. A record write that
+//     loses the race is written false with no error, since another sweeper decided the delivery
+//     first (putRecord); a cursor write or a strike that loses it is dropped (writeCursor,
+//     rateLimited). The index entries, the marker and the listing progress are not
+//     compare-and-set writes: entries are written with Put (putPending) and deleted with Delete
+//     (dropPending), the marker is written with Put (backfillIndex), and the progress with Put and
+//     Delete (saveProgress), so two sweepers writing one key have nothing to settle; a progress
+//     that loses a race makes a later sweep read again what one of them read.
 //   - The pending index follows each open record. pendingFor is the entry a record must have once
 //     it is written at now: none once it is delivered or expired, and otherwise the minute of the
 //     claim's end while it is in_flight, else of its next_attempt_at (attention), but never a
@@ -197,13 +222,14 @@
 //     that reads it deletes once its key is more than strayMargin behind now (Sweeper.openDue);
 //     an open record that names no entry adopts the entry that reads it.
 //   - The steps of Sweeper.decide. For each delivery, in this order: a closed record is closed and
-//     left as it is; a record under a live claim is claimed-elsewhere; a void claim is cleared; a
-//     delivery GitHub logged OK is written delivered when it has a record; one whose first failed
+//     left as it is; a record under a live claim is claimed-elsewhere; a void claim is cleared;
+//     the newest failed attempt the delivery is decided from becomes the record's seen when newer;
+//     a delivery GitHub logged OK is written delivered when it has a record; one whose first failed
 //     attempt (first_delivered_at, or the oldest listed, firstDeliveredAt) is 72 hours (retention)
 //     old or older is written expired (expire); a record that names no entry is written again so
-//     that it has one; a record whose next_attempt_at is still ahead is waiting; otherwise the
-//     claim is written, the request made, and GitHub's answer written over the claim
-//     (recordOutcome): attempts or refusals counted, last_attempt_at set, next_attempt_at nine
-//     tenths of the backoff after the claim (duty.LeasePeriod), and expired at a 404 (expire); at a
-//     rate limit the claim is undone (undoClaim). A dry run writes none of these.
+//     that it has one; a record whose next_attempt_at is still ahead is waiting, and written again
+//     only when its seen moved; otherwise the claim is written, the request made, and GitHub's
+//     answer written over the claim (recordOutcome): attempts or refusals counted, last_attempt_at
+//     set, next_attempt_at nine tenths of the backoff after the claim, and expired at a 404
+//     (expire); at a rate limit the claim is undone (undoClaim).
 package redeliver

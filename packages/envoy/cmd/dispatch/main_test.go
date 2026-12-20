@@ -729,34 +729,6 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 	}
 }
 
-// redeliver-webhooks reads DISPATCH_GITHUB_API_BASE too, and refuses a credential in it by the
-// setting alone before it opens the database or connects to NATS: the DATABASE_URL here names a
-// database that does not exist, which the run never reaches. A made-up token stands in the base.
-func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
-	t.Parallel()
-	const token = "madeUpGitHubToken0123"
-	at := "@"
-	for name, base := range map[string]string{
-		"a user name and a token":  "https://ghuser:" + token + at + "ghe.invalid/api/v3",
-		"a token as the user name": "https://" + token + at + "ghe.invalid/api/v3",
-		"a token in the query":     "https://ghe.invalid/api/v3?access_token=" + token,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
-			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
-				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
-			}
-			if strings.Contains(out.String(), token[:10]) {
-				t.Errorf("the output %q holds part of the token", out.String())
-			}
-		})
-	}
-}
-
 // With DISPATCH_DEV_SIGNIN=1 the fence that holds the database to this machine parses DATABASE_URL
 // before the store opens it. A DSN pgdsn refuses (a password holding an "@", or digits and a "/",
 // which pgx reads as the host or the port) is refused first, by the setting alone, and one pgx
@@ -1305,7 +1277,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // this process does not run, whatever the record holds of it; unknown before the copy of the
 // record has loaded; no_attempt for a read the record holds no attempt of; and succeeded or failed
 // from the attempt it holds, with that attempt's time in UTC, and the cause of a failed one. `at`
-// and `cause` are present and null wherever the state carries neither, and the four keys come in
+// and `cause` are present and null wherever the state carries neither, and the three keys come in
 // githubreads.Reads' order. A failed read leaves the status 200 and `ok` true, and a database that
 // does not answer leaves the entries as the copy has them beside its 503.
 func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
@@ -1320,7 +1292,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		{Read: githubreads.CIReconcile, At: failedAt, Cause: "a read this process does not run"},
 	})
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
-		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
 		githubreads.CIReconcile:        false,
@@ -1337,7 +1308,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		return answer
 	}
 	fromTheCopy := map[string]map[string]any{
-		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
 		"ci_reconcile":        entry("off", nil, nil),
@@ -1358,7 +1328,6 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: reads.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
-		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
 		"delivery_reconcile":  entry("unknown", nil, nil),
 		"ci_reconcile":        entry("off", nil, nil),
@@ -2148,23 +2117,23 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 
 // An argument envoy-dispatch does not know is refused, never served: the server migrates the
 // database at boot, so a subcommand an image does not know would otherwise apply its migrations.
-// backfill-embeddings is one such argument now: the server's embedding queue keeps coverage
-// itself.
+// backfill-embeddings and redeliver-webhooks are such arguments now: the server's embedding queue
+// keeps coverage itself, and the webhook redelivery sweep runs in the Envoy listener.
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"cenus", "backfill-embeddings"} {
+	for _, name := range []string{"cenus", "backfill-embeddings", "redeliver-webhooks"} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("%s: exit %d, want 2", name, code)
 		}
-		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "redeliver-webhooks"} {
+		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "rebuild-refs"} {
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("%s: stderr %q lacks %q", name, stderr.String(), want)
 			}
 		}
-		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
-			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
+		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") || strings.Contains(stderr.String(), "redeliver-webhooks,") {
+			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings or redeliver-webhooks", name, stderr.String())
 		}
 	}
 }

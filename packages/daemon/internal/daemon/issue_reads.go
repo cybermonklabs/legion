@@ -40,7 +40,7 @@ const issueRead = 30 * time.Second
 // request that leaves.
 //
 // It is the backstop for a webhook that never arrived or arrives late: GitHub can fail to deliver
-// one, and Dispatch's redelivery sweep asks GitHub for it again after 2, 4, 8, 16 and 32 minutes,
+// one, and Envoy's redelivery sweep asks GitHub for it again after 2, 4, 8, 16 and 32 minutes,
 // then every hour, until 72 hours after the first failure, so after an outage it can come hours
 // late, or never. Until it comes the record holds a head, a review or a mergeability GitHub has
 // moved past, and every later decision is judged against it.

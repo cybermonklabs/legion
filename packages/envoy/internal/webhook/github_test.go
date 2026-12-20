@@ -451,7 +451,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 	}
 }
 
-// Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, under the same
+// Envoy's redelivery sweep asks for a failed delivery again for 72 hours, under the same
 // X-GitHub-Delivery. The listener's alarms count `<action> refused` and `github publish failed`,
 // so each delivery logs that line at its first failure only and every redelivery's failure as
 // `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another
@@ -530,7 +530,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 }
 
 // The memory of logged failures is bounded: past its size the oldest delivery is forgotten, and a
-// delivery is forgotten once Dispatch's sweep has stopped asking for it, so its next failure is
+// delivery is forgotten once Envoy's sweep has stopped asking for it, so its next failure is
 // counted again.
 func TestFailedDeliveriesForgetTheOldestAndTheExpired(t *testing.T) {
 	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)

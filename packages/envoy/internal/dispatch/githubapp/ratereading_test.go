@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -557,8 +556,8 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 	return nil
 }
 
-func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, l.Record(ctx, scope, wait)
+func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (time.Duration, error) {
+	return wait, l.Record(ctx, scope, wait)
 }
 
 func (l *holdingLimits) recordedScopes() []string {

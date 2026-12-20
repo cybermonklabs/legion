@@ -119,8 +119,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // measurement job's, the JetStream reader's, the leader step-down service's, the OSS Verify
 // find-index runner's or the
 // grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny and in the CI events stream's calls after the listener's publish list
-// (webhook_ci_stream_test.go holds those).
+// listener's in that deny, in the webhook redelivery bucket's KV calls and in the CI events
+// stream's calls after the listener's publish list (webhook_ci_stream_test.go holds those).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -145,7 +145,17 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, append(slices.Clone(pair[0].Publish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+			require.Equal(t, append(slices.Clone(pair[0].Publish),
+				"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+				"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+				"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+				"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
+				"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+				"$KV.envoy_webhook_redelivery.>",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
+				"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
+				"$JS.FC.KV_envoy_webhook_redelivery.>",
+				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
 				pair[1].Publish, "%s(%q) publish", name, id)
 			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)

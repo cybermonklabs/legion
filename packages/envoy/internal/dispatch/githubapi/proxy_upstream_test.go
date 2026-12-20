@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -177,8 +176,8 @@ func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time,
 
 func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
 
-func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (*holdingLimits) Strike(context.Context, string, time.Duration) (time.Duration, error) {
+	return 0, nil
 }
 
 // A read that a recorded rate limit holds never reaches GitHub, and it is served the kept answer

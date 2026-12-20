@@ -221,10 +221,10 @@ Whether the merge happens is GitHub's to decide, under the rules that repository
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
-after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first failure, so
-after an outage it can come hours late. Here is what those reads apply and what still needs a
-webhook or a separate read:
+arrives — GitHub can fail to deliver one, and the Envoy listener's redelivery sweep asks GitHub for
+it again after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first
+failure, so after an outage it can come hours late. Here is what those reads apply and what still
+needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on

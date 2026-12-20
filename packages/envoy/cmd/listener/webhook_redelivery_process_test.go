@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A listener started with ENVOY_WEBHOOK_REDELIVERY=on sweeps the App webhook's deliveries on
+// GitHub (the githubtest stand-in, which takes only an App JWT of the configured client ID and
+// key): it asks GitHub once to redeliver a delivery whose attempt failed, a later sweep reads
+// GitHub's OK redelivery and closes the delivery's record in envoy_webhook_redelivery, a sweep that
+// starts after that writes the cursor and asks nothing more, /metrics counts the one redelivery
+// request and the listings, and its start line names the App's client ID, the interval and the
+// hook, and its output no part of the key. The prompt build waits 250 ms between sweeps
+// (webhookRedeliveryIntervalBuild); the row waits for the record and the cursor it reads, never
+// for a span.
+//
+// Fails if main starts no sweep with the setting on, signs with another client ID or key, reads the
+// API base from anywhere but the setting, keeps state in another bucket or under a hook nobody
+// set, asks GitHub for one delivery twice, counts the sweep's requests on no registry the listener
+// serves, or logs the key.
+func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(t *testing.T) {
+	t.Parallel()
+	const clientID = "Iv1.listener-sweep"
+	key, pem := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	failed := github.Record(githubtest.Attempt{GUID: "guid-listener-sweep", Event: "push", Payload: []byte(`{}`)},
+		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
+	encodedKey := base64.StdEncoding.EncodeToString([]byte(pem))
+
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, promptListenerBinary(t), uri, "webhook-redelivery-sweep",
+		webhookRedeliveryEnv+"=on",
+		webhookRedeliveryClientIDEnv+"="+clientID,
+		webhookRedeliveryKeyEnv+"="+encodedKey,
+		webhookRedeliveryAPIBaseEnv+"="+github.URL())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+
+	conn, err := natsgo.Connect(uri, natsgo.Name("listener-test-webhook-redelivery"))
+	if err != nil {
+		t.Fatalf("connect the test's client: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	// The bucket is read, never opened: a lookup creates nothing, so a listener that kept its state
+	// anywhere else leaves this row waiting for a bucket that never appears.
+	read := func(key string, into any) (string, bool) {
+		state, err := js.KeyValue(bus.WebhookRedeliveryBucket)
+		if err != nil {
+			return fmt.Sprintf("bucket %s: %v", bus.WebhookRedeliveryBucket, err), false
+		}
+		entry, err := state.Get(key)
+		if err != nil {
+			return fmt.Sprintf("key %s: %v", key, err), false
+		}
+		if err := json.Unmarshal(entry.Value(), into); err != nil {
+			t.Fatalf("decode %s of %s: %v: %s", key, bus.WebhookRedeliveryBucket, err, entry.Value())
+		}
+		return string(entry.Value()), true
+	}
+
+	// With no hook set, the sweep keeps legion-envoy's state under the bucket's unprefixed keys.
+	recordKey := "guid." + failed.GUID
+	var record struct {
+		Attempts  int  `json:"attempts"`
+		Delivered bool `json:"delivered"`
+	}
+	testwait.Until(t, "a sweep to read GitHub's OK redelivery and close the delivery's record", func() (string, bool) {
+		value, ok := read(recordKey, &record)
+		return value, ok && record.Delivered
+	})
+	closedAt := time.Now()
+	if record.Attempts != 1 {
+		t.Errorf("the closed record counts %d redelivery requests, want 1", record.Attempts)
+	}
+
+	var cursor struct {
+		At time.Time `json:"at"`
+	}
+	testwait.Until(t, "a sweep that started after the record closed to complete and write the cursor", func() (string, bool) {
+		value, ok := read("cursor", &cursor)
+		return value, ok && cursor.At.After(closedAt)
+	})
+	if got, want := github.Requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Errorf("GitHub got redelivery requests %v, want %v once", got, want)
+	}
+	// The listener's /metrics carries the sweep's counter of its GitHub requests, the one
+	// redelivery request among them.
+	status, page := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics answered %d:\n%s", status, page)
+	}
+	redeliveries, listings := -1, 0
+	for line := range strings.SplitSeq(page, "\n") {
+		if !strings.HasPrefix(line, redeliver.RequestsMetric+"{") {
+			continue
+		}
+		count, err := strconv.Atoi(line[strings.LastIndexByte(line, ' ')+1:])
+		if err != nil {
+			t.Fatalf("a sample of %s holds no whole count: %s", redeliver.RequestsMetric, line)
+		}
+		switch {
+		case strings.Contains(line, `call="redeliver"`):
+			redeliveries = max(redeliveries, 0) + count
+		case strings.Contains(line, `call="list"`):
+			listings += count
+		}
+	}
+	if redeliveries != 1 || listings < 2 {
+		t.Errorf("/metrics counts %d redelivery requests and %d listings on %s, want 1 and at least the 2 sweeps read above:\n%s",
+			redeliveries, listings, redeliver.RequestsMetric, page)
+	}
+
+	output := listener.Output.String()
+	startLines := 0
+	for line := range strings.SplitSeq(output, "\n") {
+		var start struct {
+			Msg         string  `json:"msg"`
+			Level       string  `json:"level"`
+			AppClientID string  `json:"app_client_id"`
+			Interval    string  `json:"interval"`
+			Hook        *string `json:"hook"`
+			APIBase     string  `json:"github_api_base"`
+		}
+		if json.Unmarshal([]byte(line), &start) != nil || !strings.HasPrefix(start.Msg, webhookRedeliveryEnv+"=on:") {
+			continue
+		}
+		startLines++
+		if interval, err := time.ParseDuration(start.Interval); start.Level != "INFO" || start.AppClientID != clientID || err != nil || interval <= 0 ||
+			start.Hook == nil || *start.Hook != "" || start.APIBase != github.URL() {
+			t.Errorf("the start line does not name INFO, client ID %s, a positive interval, an empty hook and the API base %s: %s", clientID, github.URL(), line)
+		}
+	}
+	if startLines != 1 {
+		t.Errorf("the listener logged %d start lines for the sweep, want 1", startLines)
+	}
+	// Each full line of the key's PEM body, and the base64 the setting carried, whole and in part. A
+	// PEM's last line can be a few characters, which any output might hold, so it is left out.
+	pemLines := strings.Split(strings.TrimSpace(pem), "\n")
+	parts := []string{encodedKey, encodedKey[:40]}
+	for _, line := range pemLines[1 : len(pemLines)-1] {
+		if len(line) == 64 {
+			parts = append(parts, line)
+		}
+	}
+	for _, part := range parts {
+		if strings.Contains(output, part) {
+			t.Fatalf("the listener's output carries the App's key (%d bytes of it)", len(part))
+		}
+	}
+}

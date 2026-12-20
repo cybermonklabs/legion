@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -336,10 +335,10 @@ type Limits interface {
 	// Record records that GitHub asked for wait before the next request under scope.
 	Record(ctx context.Context, scope string, wait time.Duration) error
 	// Strike records a secondary limit under scope, whose wait doubles with each one met before
-	// an hour of quiet (ratelimit.StrikeReset), as GitHub asks of a client that keeps meeting
-	// one, and answers the row it wrote. A primary limit is Record's: GitHub's own reset ends it
-	// whatever met it, and nothing is gained by holding the scope longer.
-	Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
+	// an hour of quiet, as GitHub asks of a client that keeps meeting one, and answers how long the
+	// limit it wrote has left. A primary limit is Record's: GitHub's own reset ends it whatever met
+	// it, and nothing is gained by holding the scope longer.
+	Strike(ctx context.Context, scope string, wait time.Duration) (time.Duration, error)
 }
 
 // AppScope is the scope of every call the primary App's JWT signs: installation lookups, token
@@ -1260,7 +1259,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 		}
 		// The caller waits out the limit every process now reads, which the strike's own
 		// doubling can make longer than the wait GitHub asked for.
-		limited.Wait = max(limited.Wait, struck.Wait)
+		limited.Wait = max(limited.Wait, struck)
 		return
 	}
 	graphQL := graphQLScope(installation)

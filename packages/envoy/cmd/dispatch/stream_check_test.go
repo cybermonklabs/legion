@@ -105,6 +105,39 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	}
 }
 
+// The stream is provisioned before the witness starts, and a Dispatch process that connected,
+// served and exited asked NATS to write no stream: Dispatch creates and raises no bucket. The
+// witness's control is a bucket the test creates on the same account once the process has exited,
+// which the same watch must report, so an empty answer is the process's and not a watch that sees
+// nothing.
+func TestADefaultDispatchStartWritesNoStream(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	writes := testnats.WatchStreamWrites(t, url)
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL),
+	})
+	p.waitHealthy(t)
+	waitForStreamHealthAndMetric(t, p, []string{}, 0)
+	p.Terminate(t)
+	p.WaitExit(t, "serving connected to NATS")
+	if got := writes.Take(t); len(got) != 0 {
+		t.Fatalf("Dispatch asked NATS to write streams %v, want none", got)
+	}
+	_, js := streamCheckBus(t, url)
+	const control = "dispatch_stream_writes_control"
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: control}); err != nil {
+		t.Fatalf("create the control bucket: %v", err)
+	}
+	if got, want := writes.Take(t), []string{"$JS.API.STREAM.CREATE.KV_" + control}; !slices.Equal(got, want) {
+		t.Fatalf("the watch saw %v of the control bucket's create, want %v", got, want)
+	}
+}
+
 func refusedDispatchPort(t *testing.T) int {
 	t.Helper()
 	_, port, err := net.SplitHostPort(testport.Refused(t))

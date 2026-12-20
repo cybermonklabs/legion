@@ -174,7 +174,7 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
+	appCfg, reconciler := state.appCfg, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
@@ -183,7 +183,6 @@ func (state *startupState) serve() {
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
-			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,

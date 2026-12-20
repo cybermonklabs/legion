@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +46,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -77,12 +75,12 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 
 // GitHub sends a pull request opened on an issue's branch while the stream does not capture
 // GitHub's subjects, so Envoy's listener cannot store it and answers 503, which GitHub records as
-// a failed attempt and never retries on its own. Once the stream captures the subjects again,
-// Dispatch's redelivery sweep (`envoy-dispatch redeliver-webhooks`) finds the failed attempt and
-// asks GitHub to redeliver it; GitHub re-sends the original body under the same delivery GUID, the
+// a failed attempt and never retries on its own. Once the stream captures the subjects again, the
+// listener's redelivery sweep (ENVOY_WEBHOOK_REDELIVERY=on) finds the failed attempt and asks
+// GitHub to redeliver it; GitHub re-sends the original body under the same delivery GUID, the
 // listener stores it, and the daemon's consumer applies it with the workflow's handler: the pull
-// request is recorded on its issue, once, under the delivery's fact id. The listener and the
-// sweep are the real binaries; GitHub is a fake that keeps the App webhook's delivery log.
+// request is recorded on its issue, once, under the delivery's fact id. The listener and its sweep
+// are the real binary; GitHub is a fake that keeps the App webhook's delivery log.
 //
 // The test's own listener also reports on notifications.legion.wake: a listener_ready report as
 // it starts and every five minutes after (packages/envoy/cmd/listener/main.go:1739-1744). Every
@@ -94,7 +92,7 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	binaries := builtEnvoyBinaries(t)
+	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 
 	dsn := testpg.Clone(t, "legion_intake_redelivered_test")
 	pool := drainPool(t, dsn)
@@ -105,7 +103,8 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	natsURL := js.Conn().ConnectedUrl()
 
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
-	listener := startListener(t, binaries.listener, natsURL)
+	port, socket := heldListenerSocket(t)
+	listener := startListener(t, binary, natsURL, port, socket)
 
 	logs := &warnings{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -142,7 +141,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	t.Logf("1. the stream ENVOY_NOTIFICATIONS captures %v: no %s", streamSubjects(t, stream), githubSubjects)
 
 	key, pemText := redeliveredAppKey(t)
-	github := newFakeGitHub(t, &key.PublicKey, redeliveredClientID, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github")
+	github := newFakeGitHub(t, &key.PublicKey, redeliveredClientID, listenerWebhook(port))
 	body := redeliveredPullRequestOpened()
 	original := github.deliver(redeliveredGUID, "pull_request", "opened", body)
 	if original.StatusCode != http.StatusServiceUnavailable {
@@ -159,38 +158,27 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	setStreamSubjects(t, js, stream, captured)
 	t.Logf("3. the stream captures %s again", githubSubjects)
 
-	// redeliver-webhooks reads the GitHub rate limits every Dispatch process shares from
-	// Dispatch's own database, so it needs DATABASE_URL, and it migrates nothing: a deployment
-	// runs it against the database its server already migrated. This test gives it a database of
-	// its own and brings it to Dispatch's schema first, through a subcommand that migrates and then
-	// finds nothing to do on an empty database.
-	dispatchDSN := testdb.PlainDatabase(t, "legion_intake_redelivered_dispatch")
-	home := t.TempDir()
-	migrate := exec.Command(binaries.dispatch, "backfill-block-ids")
-	migrate.Dir = home
-	migrate.Env = []string{"HOME=" + home, "DATABASE_URL=" + dispatchDSN}
-	if output, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("migrate Dispatch's database (envoy-dispatch backfill-block-ids): %v\n%s", err, output)
-	}
+	// The sweep runs at the listener's start and then every two minutes, so the listener is
+	// started again with it on only now that the stream captures GitHub's subjects again: a sweep
+	// that asked for the delivery while the stream still refused it would have GitHub fail it again,
+	// and would ask next only after its backoff, minutes later. The restarted listener serves on a
+	// port of its own, which GitHub's webhook is pointed at before it starts, since its first sweep
+	// can ask GitHub to redeliver before it reports healthy.
+	listener.stop(t)
+	port, socket = heldListenerSocket(t)
+	github.target(listenerWebhook(port))
+	listener = startListener(t, binary, natsURL, port, socket,
+		"ENVOY_WEBHOOK_REDELIVERY=on",
+		"ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID="+redeliveredClientID,
+		"ENVOY_WEBHOOK_REDELIVERY_APP_KEY="+base64.StdEncoding.EncodeToString([]byte(pemText)),
+		"ENVOY_WEBHOOK_REDELIVERY_GITHUB_API_BASE="+github.url)
+	t.Logf("4. the listener started again with ENVOY_WEBHOOK_REDELIVERY=on: %s", listener.line(t, "ENVOY_WEBHOOK_REDELIVERY=on"))
 
-	sweep := exec.Command(binaries.dispatch, "redeliver-webhooks", "--since", "1h")
-	sweep.Dir = home
-	sweep.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"DATABASE_URL=" + dispatchDSN,
-		"NATS_URLS=" + natsURL,
-		"DISPATCH_APP_CLIENT_ID=" + redeliveredClientID,
-		"DISPATCH_APP_PEM_B64=" + base64.StdEncoding.EncodeToString([]byte(pemText)),
-		"DISPATCH_GITHUB_API_BASE=" + github.url,
-	}
-	output, err := sweep.CombinedOutput()
-	if err != nil {
-		t.Fatalf("envoy-dispatch redeliver-webhooks --since 1h: %v\n%s", err, output)
-	}
-	t.Logf("4. envoy-dispatch redeliver-webhooks --since 1h exited 0:\n%s", strings.TrimSpace(string(output)))
-
-	requests, attempts := github.requestsAndLog()
+	attempts := testwait.Until(t, "the listener's sweep to ask GitHub for the failed delivery and GitHub to re-send it", func() ([]hookDelivery, bool) {
+		_, attempts := github.requestsAndLog()
+		return attempts, len(attempts) > 1
+	})
+	requests, _ := github.requestsAndLog()
 	if !slices.Equal(requests, []int64{original.ID}) {
 		t.Fatalf("redelivery requests %v, want one, for attempt %d", requests, original.ID)
 	}
@@ -333,24 +321,12 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// envoyBinaries are Envoy's listener and Dispatch, built from this checkout once per test process
-// (testbuild.EnvoyBinary).
-type envoyBinaries struct{ listener, dispatch string }
-
-// builtEnvoyBinaries is the set of paths, each built on the first test of this process that
-// asked for it.
-func builtEnvoyBinaries(t *testing.T) envoyBinaries {
-	t.Helper()
-	return envoyBinaries{
-		listener: testbuild.EnvoyBinary(t, "./cmd/listener"),
-		dispatch: testbuild.EnvoyBinary(t, "./cmd/dispatch"),
-	}
-}
-
 // listenerProcess is Envoy's listener binary serving on a loopback port the kernel chose.
 type listenerProcess struct {
 	port   int
 	output *processOutput
+	cmd    *exec.Cmd
+	exited <-chan struct{}
 }
 
 // processOutput keeps everything a process writes to its stdout and stderr.
@@ -367,11 +343,30 @@ func (l *listenerProcess) line(t *testing.T, text string) string {
 	return ""
 }
 
-// startListener runs the listener against the NATS at natsURL with the GitHub webhook mounted,
-// on a socket held here (ENVOY_LISTEN_FD) so no other process takes the port first, and waits for
-// /healthz to say healthy: NATS connected, the stream reconciled and the listener's durable bound.
-// It is stopped when t ends.
-func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
+// stop sends the listener SIGINT and waits for it to exit. A listener that never stops fails the
+// wait, and is killed on the way out so it outlives no test; one that stopped is past killing, and
+// Kill only says so, so a second stop returns at once.
+func (l *listenerProcess) stop(t *testing.T) {
+	t.Helper()
+	_ = l.cmd.Process.Signal(os.Interrupt)
+	defer func() {
+		_ = l.cmd.Process.Kill()
+		<-l.exited
+	}()
+	testwait.Until(t, "the listener to stop after SIGINT", func() (string, bool) {
+		select {
+		case <-l.exited:
+			return "", true
+		default:
+			return l.output.String(), false
+		}
+	})
+}
+
+// heldListenerSocket holds a loopback port the kernel chose and returns it with the listening
+// socket, which startListener hands the listener (ENVOY_LISTEN_FD), so no other process takes the
+// port before the listener serves on it, and its address is known before the listener starts.
+func heldListenerSocket(t *testing.T) (int, *os.File) {
 	t.Helper()
 	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -382,9 +377,22 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 	if err != nil {
 		t.Fatalf("take the held socket's descriptor: %v", err)
 	}
-	port := held.Addr().(*net.TCPAddr).Port
+	return held.Addr().(*net.TCPAddr).Port, socket
+}
+
+// listenerWebhook is the GitHub webhook route of the listener serving on port.
+func listenerWebhook(port int) string {
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/webhook/github"
+}
+
+// startListener runs the listener against the NATS at natsURL with the GitHub webhook mounted and
+// env added to its environment, on socket, held on port (heldListenerSocket), and waits for
+// /healthz to say healthy: NATS connected, the stream reconciled and the listener's durable bound.
+// It is stopped when t ends, if it has not been already.
+func startListener(t *testing.T, binary, natsURL string, port int, socket *os.File, env ...string) *listenerProcess {
+	t.Helper()
 	cmd := exec.Command(binary)
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"PORT=" + strconv.Itoa(port),
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_LISTEN_FD=3",
@@ -394,11 +402,11 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 		"ENVOY_WEBHOOKS=github",
 		"ENVOY_GITHUB_WEBHOOK_SECRET=" + redeliveredSecret,
 		"ENVOY_REVIEWER_APP_ID=1",
-	}
+	}, env...)
 	cmd.ExtraFiles = []*os.File{socket}
 	output := &processOutput{}
 	cmd.Stdout, cmd.Stderr = output, output
-	err = cmd.Start()
+	err := cmd.Start()
 	_ = socket.Close()
 	if err != nil {
 		t.Fatalf("start the listener: %v", err)
@@ -408,23 +416,8 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 		_ = cmd.Wait()
 		close(exited)
 	}()
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		// A listener that never stops fails the wait, and is killed on the way out so it outlives
-		// no test; one that stopped is past killing, and Kill only says so.
-		defer func() {
-			_ = cmd.Process.Kill()
-			<-exited
-		}()
-		testwait.Until(t, "the listener to stop after SIGINT", func() (string, bool) {
-			select {
-			case <-exited:
-				return "", true
-			default:
-				return output.String(), false
-			}
-		})
-	})
+	listener := &listenerProcess{port: port, output: output, cmd: cmd, exited: exited}
+	t.Cleanup(func() { listener.stop(t) })
 	client := &http.Client{Timeout: 5 * time.Second}
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/healthz"
 	testwait.Eventually(t, "the listener to report healthy", func() bool {
@@ -443,7 +436,7 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 		}
 		return json.NewDecoder(response.Body).Decode(&health) == nil && health.Status == "healthy"
 	})
-	return &listenerProcess{port: port, output: output}
+	return listener
 }
 
 func streamSubjects(t *testing.T, stream jetstream.Stream) []string {
@@ -506,16 +499,17 @@ type hookDelivery struct {
 // fakeGitHub keeps the App webhook's delivery log and serves its listing and redelivery request,
 // each only to an App JWT signed by the App's key for its client id. A delivery is GitHub posting
 // the body to the webhook URL, signed with the webhook secret, under its delivery GUID and event;
-// a redelivery re-posts the recorded attempt's body under the same GUID.
+// a redelivery re-posts the recorded attempt's body under the same GUID, to the URL the webhook
+// names then (target).
 type fakeGitHub struct {
 	t         *testing.T
 	url       string
 	publicKey *rsa.PublicKey
 	clientID  string
-	webhook   string
 	client    *http.Client
 
 	mu       sync.Mutex
+	webhook  string
 	log      []hookDelivery
 	bodies   map[int64][]byte
 	nextID   int64
@@ -539,8 +533,19 @@ func (g *fakeGitHub) deliver(guid, event, action string, body []byte) hookDelive
 	return g.send(guid, event, action, body, false)
 }
 
+// target points the App's webhook at url, as editing the App's webhook URL does: every delivery
+// and redelivery from then on goes there.
+func (g *fakeGitHub) target(url string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.webhook = url
+}
+
 func (g *fakeGitHub) send(guid, event, action string, body []byte, redelivery bool) hookDelivery {
-	request, err := http.NewRequest(http.MethodPost, g.webhook, bytes.NewReader(body))
+	g.mu.Lock()
+	webhook := g.webhook
+	g.mu.Unlock()
+	request, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(body))
 	if err != nil {
 		g.t.Errorf("webhook request: %v", err)
 		return hookDelivery{}

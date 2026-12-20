@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -98,7 +97,6 @@ type startupState struct {
 
 	recordGitHubRead    githubreads.Recorder
 	gitHubReadCopy      *githubreads.Copy
-	sweeper             *redeliver.Sweeper
 	ciReconcileInterval time.Duration
 	ciInstance          *registeredInstance
 	reconciler          *cireconcile.Reconciler
@@ -130,7 +128,6 @@ type startupLeases struct {
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases

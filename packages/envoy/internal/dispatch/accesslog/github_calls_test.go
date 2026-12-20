@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -200,6 +199,6 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 
 func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (appHeld) Strike(context.Context, string, time.Duration) (time.Duration, error) {
+	return 0, nil
 }

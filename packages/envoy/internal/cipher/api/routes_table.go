@@ -142,14 +142,12 @@ var accountPowers = map[string]power{
 }
 
 // appOperations is, for each caller name holding githubAppOperations, the App operations it may
-// name (wire.AppOperationRequest): Dispatch every one, the App webhook's delivery list, a delivery
-// and its redelivery among them, since it sweeps the webhook's failed deliveries; the daemons'
-// account, legion-daemond, the four reads of the App and its installations alone (appops.Reads),
-// which a daemon's boot check and rate reading need. No other name holds the power, and a name it
-// holds is a row here.
+// name (wire.AppOperationRequest): Dispatch and the daemons' account, legion-daemond, every one,
+// the reads of the App and its installations (appops.All). No other name holds the power, and a
+// name it holds is a row here.
 var appOperations = map[string][]string{
 	"dispatch":       appops.All,
-	"legion-daemond": appops.Reads,
+	"legion-daemond": appops.All,
 }
 
 // AppOperationsOf is the App operations the caller name may name, none for a name that does not
@@ -715,11 +713,8 @@ func routes() []apiRoute {
 		// Link, Retry-After, X-RateLimit-* and X-GitHub-Request-Id, marked Cipher-Upstream:
 		// github. The body is {"operation", …} and that operation's arguments alone: getApp (GET
 		// /app), listInstallations (GET /app/installations, page and per_page 1 to 100),
-		// getInstallation (installation_id), getRepositoryInstallation (owner, repo),
-		// listHookDeliveries (GET /app/hook/deliveries, per_page and an optional cursor),
-		// getHookDelivery and redeliverHookDelivery (delivery_id; the redelivery is POST
-		// /app/hook/deliveries/{id}/attempts, sent once). Dispatch may make every operation, the
-		// daemons (legion-daemond) the four reads alone, and an account
+		// getInstallation (installation_id) and getRepositoryInstallation (owner, repo). Dispatch
+		// and the daemons (legion-daemond) may make every operation, and an account
 		// BROKER_GITHUB_APP_REPOSITORIES scopes names only its repositories, else 403
 		// APP_REPOSITORY_NOT_PERMITTED. The broker signs the App's JSON Web Token itself, and no
 		// URL, App id, header, permission or payload to sign is taken from the body; a field it

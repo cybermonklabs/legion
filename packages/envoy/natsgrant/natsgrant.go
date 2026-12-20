@@ -482,12 +482,12 @@ func edgeSelectionWrites(machineID string) []string {
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket.
-// Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
-// seconds after it, raises a bucket found with fewer copies than the deployment's replica count
-// (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
-// that grant the server refuses the raise and the start stops naming the bucket, the setting and
-// the refusal.
+// listenerGrant lists them for each of bus.ListenerBuckets, webhookListener and Dispatch for the
+// redelivery bucket. Beside them is the update of the bucket's stream: a start, and the program's
+// keeper every 30 seconds after it, raises a bucket found with fewer copies than the deployment's
+// replica count (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue,
+// bus.WithKeptBuckets). Without that grant the server refuses the raise and the start stops naming
+// the bucket, the setting and the refusal.
 func KVWrite(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -668,9 +668,15 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
+// acknowledgements of each durable Dispatch binds, the KV calls for the webhook redelivery bucket,
 // and every session's agent stream control subject. Subscribe: every session's agent stream
 // frames.
+//
+// The webhook redelivery bucket is the webhook listener's redelivery sweep's (webhookListener), and
+// no Dispatch path of this build opens it. This grant holds its KV calls all the same because the
+// pin mover moves the broker only to a release whose Dispatch grant contains the grant of every
+// Dispatch build that may serve (see the CI lane below), and Dispatch builds that run the sweep
+// themselves may still serve. Take them off only once no such build may.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
@@ -680,8 +686,7 @@ func DispatchDurables() []string {
 // build that may serve, and the Dispatch release in production holds a grant with no deny of the
 // CI lane: this grant keeps the lane open until Dispatch's server pin passes this release. No
 // session connects as this user, so no session publishes on the CI lane through it. It still
-// denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to send a
-// missed delivery to the webhook listener again. It also denies the listener's resume lane
+// denies GitHub's lane, which Dispatch never publishes. It also denies the listener's resume lane
 // (resumeLane). It holds no subscribe deny: its subscribe reaches no subject of the CI lane, and
 // the pin mover's rule above holds the broker at a release before one whose Dispatch grant adds a
 // subscribe deny, until Dispatch's server and listener pins pass it, so add one only after they

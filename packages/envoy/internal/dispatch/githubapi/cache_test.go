@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -657,8 +656,8 @@ func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 
 func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
 
-func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (*stallingLimits) Strike(context.Context, string, time.Duration) (time.Duration, error) {
+	return 0, nil
 }
 
 // No caller's cancellation ends a shared read, so the read ends at a bound of its own: one stalled

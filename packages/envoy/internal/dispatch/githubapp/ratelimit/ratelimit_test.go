@@ -33,12 +33,19 @@ func quiet(t *testing.T, store *Store, age time.Duration) {
 }
 
 // strikeNow is one strike with no wait of GitHub's own, so the wait the row carries is the
-// doubling alone.
+// doubling alone. It answers the row as the strike left it.
 func strikeNow(t *testing.T, store *Store) Limit {
 	t.Helper()
-	limit, err := store.Strike(t.Context(), scope, 0)
+	wait, err := store.Strike(t.Context(), scope, 0)
 	if err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
+	}
+	limit, found, err := store.Get(t.Context(), scope)
+	if err != nil || !found {
+		t.Fatalf("read %s back: found=%v err=%v", scope, found, err)
+	}
+	if wait < limit.Wait-5*time.Second || wait > limit.Wait+5*time.Second {
+		t.Fatalf("the strike of %s answered a wait of %s, and the row it wrote holds %s", scope, wait, limit.Wait)
 	}
 	return limit
 }
@@ -63,12 +70,12 @@ func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	const largest = time.Duration(1<<63 - 1)
-	limit, err := store.Strike(t.Context(), scope, largest)
+	wait, err := store.Strike(t.Context(), scope, largest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := limit.Wait; got < largest-time.Microsecond {
-		t.Errorf("the recorded wait is %s, want %s within the database's precision", got, largest)
+	if wait < largest-time.Microsecond {
+		t.Errorf("the recorded wait is %s, want %s within the database's precision", wait, largest)
 	}
 }
 
@@ -162,29 +169,5 @@ func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	}
 	if again.Wait < 50*time.Minute {
 		t.Fatalf("the strike shortened a limit still in force to %s, want the hour or so it had left", again.Wait)
-	}
-}
-
-// PreviewStrike answers what Strike would write and writes nothing, the reset included: the
-// sweep reads it to log the wait it would take without taking it.
-func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
-	store := New(storetest.Open(t).Pool)
-	strikeNow(t, store)
-	strikeNow(t, store)
-	quiet(t, store, StrikeReset+time.Minute)
-
-	preview, err := store.PreviewStrike(t.Context(), scope, 0)
-	if err != nil {
-		t.Fatalf("preview a strike of %s: %v", scope, err)
-	}
-	if preview.Strikes != 1 {
-		t.Fatalf("the preview says %d strikes, want the 1 the reset gives", preview.Strikes)
-	}
-	stored, found, err := store.Get(t.Context(), scope)
-	if err != nil || !found {
-		t.Fatalf("read %s back: found=%v err=%v", scope, found, err)
-	}
-	if stored.Strikes != 2 {
-		t.Fatalf("the preview wrote the row: it holds %d strikes, want the 2 it held before", stored.Strikes)
 	}
 }

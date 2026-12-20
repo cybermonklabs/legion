@@ -225,7 +225,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	method := r.Method
 	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
 	switch {
-	case path == "/app/installations" || path == "/app/hook/deliveries":
+	case path == "/app/installations":
 		return encode([]any{})
 	case path == "/app":
 		return encode(map[string]any{"id": mergebot.MergeBotApp, "slug": "legion-implementer"})

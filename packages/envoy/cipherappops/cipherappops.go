@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -92,61 +91,6 @@ func (c *Client) GetInstallation(ctx context.Context, id int64) (Answer, error) 
 // that reaches the repository, GitHub's 404 where none does.
 func (c *Client) GetRepositoryInstallation(ctx context.Context, owner, repo string) (Answer, error) {
 	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationGetRepositoryInstallation, Owner: owner, Repo: repo})
-}
-
-// ListHookDeliveries is GET /app/hook/deliveries: perPage of the App webhook's attempts, 1 to 100,
-// newest first, from the page cursor names, "" for the first; NextCursor reads the next page's
-// cursor from the answer.
-func (c *Client) ListHookDeliveries(ctx context.Context, perPage int, cursor string) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationListHookDeliveries, PerPage: perPage, Cursor: cursor})
-}
-
-// GetHookDelivery is GET /app/hook/deliveries/{id}.
-func (c *Client) GetHookDelivery(ctx context.Context, id int64) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationGetHookDelivery, DeliveryID: id})
-}
-
-// RedeliverHookDelivery is POST /app/hook/deliveries/{id}/attempts, which the broker sends GitHub
-// once and never again on its own: an Answer of 202 is GitHub's acceptance, and a RefusedError of
-// UPSTREAM_UNAVAILABLE is a request GitHub may or may not have acted on.
-func (c *Client) RedeliverHookDelivery(ctx context.Context, id int64) (Answer, error) {
-	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationRedeliverHookDelivery, DeliveryID: id})
-}
-
-// NextCursor is the cursor of the page after answer's, which a listing of the App webhook's
-// deliveries names in the rel="next" link of its Link header, and false at the last page.
-func NextCursor(answer Answer) (string, bool) {
-	for _, value := range answer.Header.Values("Link") {
-		for link := range strings.SplitSeq(value, ",") {
-			target, params, found := strings.Cut(strings.TrimSpace(link), ";")
-			if !found || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") || !nextRelation(params) {
-				continue
-			}
-			parsed, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"))
-			if err != nil {
-				return "", false
-			}
-			cursor := parsed.Query().Get("cursor")
-			return cursor, cursor != ""
-		}
-	}
-	return "", false
-}
-
-// nextRelation is whether a link's parameters name rel="next" among its relation types.
-func nextRelation(params string) bool {
-	for param := range strings.SplitSeq(params, ";") {
-		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
-		if !found || !strings.EqualFold(name, "rel") {
-			continue
-		}
-		for relation := range strings.FieldsSeq(strings.Trim(value, `"`)) {
-			if strings.EqualFold(relation, "next") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // do sends body and answers GitHub's answer, the broker's refusal as a *RefusedError, or the

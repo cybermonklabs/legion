@@ -107,7 +107,6 @@ internal/dispatch/horizontest/horizontest.go 1
 internal/dispatch/mergewindow/conflicts/worker_test.go 1
 internal/dispatch/modelpace/modelpace_test.go 4
 internal/dispatch/processes/processes_test.go 7
-internal/dispatch/redeliver/sweep_lease_test.go 2
 internal/dispatch/store/github_connection_refresh_test.go 1
 internal/dispatch/store/ownerlock_fleet_test.go 1
 internal/dispatch/store/rank_revisions_test.go 1

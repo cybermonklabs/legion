@@ -314,6 +314,71 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 	}
 }
 
+// The grant of the user of the listener that receives GitHub's webhook
+// (WebhookListenerHostPermissions) opens the webhook redelivery bucket as that listener's
+// redelivery sweep opens it (internal/redeliver's OpenState: bus.EnsureKeyValue with a 72-hour age
+// and file storage), creating it and finding it on a second open, and makes the sweep's calls on
+// it: it writes the cursor and an index entry, reads the cursor back by key, and reads both
+// through one watch over two key patterns, the kind of watch a sweep reads a window of due index
+// entries with (bus.KeyValue.WatchFilteredKeys), on each image of testnats.Images. The control is
+// the listener-host set (ListenerHostPermissions), the grant of a listener without GitHub's
+// webhook: the server refuses its write to the same key by name, so the calls above passed on
+// entries the webhook listener's set holds and the listener's does not. Every allowed operation
+// comes first, so that refusal is the only violation the server logs.
+func TestWebhookListenerHostPermissionsOpenTheRedeliveryBucketOnRealServers(t *testing.T) {
+	t.Parallel()
+	const otherMachineID = "example-host-b"
+	for _, image := range testnats.Images {
+		t.Run(image.Name, func(t *testing.T) {
+			t.Parallel()
+			otherSeed, otherKey := testnats.User(t)
+			other := core.ListenerHostPermissions(otherMachineID)
+			seed, server, uri := startGrantServer(t, image.Ref, core.WebhookListenerHostPermissions(liveMachineID),
+				core.User{Name: otherMachineID, NKey: otherKey, Publish: &other.Publish, Subscribe: &other.Subscribe, HasSeed: true})
+			// The bucket is opened on a held bus client of the same user (bustest.HeldClient), as the
+			// listener state bucket's test opens its own, so every wait of it ends at the test's
+			// give-up.
+			held := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
+			js, err := held.Connection().JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			config := &natsgo.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour, Storage: natsgo.FileStorage}
+			_, err = bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
+			require.NoError(t, err, "create the %s bucket", bus.WebhookRedeliveryBucket)
+			kv, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
+			require.NoError(t, err, "open the existing %s bucket", bus.WebhookRedeliveryBucket)
+
+			const cursor, pending = "cursor", "pending.20261220.22.55.0f6e7d70-1b2c-11f0-8e3a-7d1f5c2b9a10"
+			written, err := kv.Put(cursor, []byte(`{"since":"2026-12-20T22:53:00Z"}`))
+			require.NoError(t, err, "write the cursor")
+			entry, err := kv.Get(cursor)
+			require.NoError(t, err, "read back the cursor")
+			require.Equal(t, written, entry.Revision(), "the cursor read back")
+			_, err = kv.Put(pending, nil)
+			require.NoError(t, err, "write an index entry")
+			watch, err := kv.WatchFilteredKeys(testwait.Context(t), []string{cursor, "pending.20261220.22.55.*"})
+			require.NoError(t, err, "watch the cursor and one minute's index entries")
+			t.Cleanup(func() { _ = watch.Stop() })
+			var keys []string
+			for {
+				update := testwait.Receive(t, "the redelivery bucket watch's next delivery", watch.Updates())
+				if update == nil {
+					break
+				}
+				keys = append(keys, update.Key())
+			}
+			require.Equal(t, []string{cursor, pending}, keys, "the keys the watch delivered before its end marker")
+
+			conn, errs := connect(t, uri, otherSeed)
+			refused := "$KV." + bus.WebhookRedeliveryBucket + "." + cursor
+			require.NoError(t, conn.Publish(refused, []byte(`{}`)))
+			requireViolation(t, conn, errs, `Publish to "`+refused+`"`)
+			for _, v := range violationsOnceLogged(t, server, refused) {
+				require.Equal(t, refused, v[2], "the server refused what the grant should allow: %s", v[0])
+			}
+		})
+	}
+}
+
 // The grant of a listener's own NATS user, which no session shares (ListenerHostPermissions, a
 // gcp:NatsHub user with listenerMachineId): the set that keeps a listener's sessions' consumers
 // under a user no session holds. The listener reaches healthy, answers a registration consumer

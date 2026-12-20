@@ -1,0 +1,102 @@
+package redeliver
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+)
+
+// holdKey keeps the hook's hold (hold), beside its cursor and its records.
+const holdKey = "hold"
+
+// strikeReset is how long the sweep must go without meeting a rate limit before its next one
+// starts the doubling again at one minute. The doubling is for a request that keeps failing on
+// one secondary limit, as GitHub asks of a client that meets one; it is not a record of the
+// hook's whole history, so a limit an hour after the last one is a new run.
+const strikeReset = time.Hour
+
+// hold is the sweep's own backoff after GitHub rate-limits it, kept in the sweep's bucket so that
+// every sweep of the hook waits it out, whichever process runs it and after a restart. Until is
+// when the sweep may send GitHub a request again; Strikes counts the limits met in the current run
+// of them, and StruckAt is the last of those.
+type hold struct {
+	Until    time.Time `json:"until"`
+	Strikes  int       `json:"strikes"`
+	StruckAt time.Time `json:"struck_at"`
+}
+
+// struck is the hold after one more rate-limited answer that named wait, at now: the later of the
+// hold already kept and now plus GitHub's wait or one minute doubled for each strike of the run
+// before this one, up to 64 minutes, as GitHub asks of a request that keeps failing on a secondary
+// limit. A run whose last strike is older than strikeReset starts again at one minute.
+func (h hold) struck(now time.Time, wait time.Duration) hold {
+	strikes := h.Strikes
+	if h.StruckAt.IsZero() || now.Sub(h.StruckAt) > strikeReset {
+		strikes = 0
+	}
+	next := hold{Until: now.Add(max(wait, time.Minute<<min(strikes, 6))), Strikes: strikes + 1, StruckAt: now}
+	if h.Until.After(next.Until) {
+		next.Until = h.Until
+	}
+	return next
+}
+
+// heldLimit is a request the hold kept the sweep from sending.
+type heldLimit struct{ until time.Time }
+
+func (e *heldLimit) Error() string {
+	return "GitHub rate-limited the App until " + e.until.Format(time.RFC3339)
+}
+
+func (s *Sweeper) readHold() (hold, uint64, error) {
+	return readState[hold](s.state, s.key(holdKey), "hold")
+}
+
+// limitHeld reads the hold right before every request to GitHub, since another sweep may have
+// struck it after this one started. It is a *heldLimit while the hold is in force by the
+// sweeper's clock. A request already sent when another sweep strikes is not recalled.
+func (s *Sweeper) limitHeld(context.Context) error {
+	current, _, err := s.readHold()
+	if err != nil {
+		return err
+	}
+	if s.now().Before(current.Until) {
+		return &heldLimit{until: current.Until}
+	}
+	return nil
+}
+
+// rateLimited ends a sweep at a rate-limited answer and strikes the hold (hold.struck). A strike
+// another sweep wrote between this one's read and its write stands, and this one is not written:
+// both are struck from the same answer of GitHub's.
+func (s *Sweeper) rateLimited(_ context.Context, report *Report, limited *githubapp.RateLimitError) {
+	now := s.now()
+	current, revision, err := s.readHold()
+	next := current.struck(now, limited.Wait)
+	if err == nil {
+		_, err = writeState(s.state, s.key(holdKey), next, revision)
+		if bus.IsCASConflict(err) {
+			err = nil
+		}
+	}
+	if err != nil {
+		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
+			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
+	}
+	report.Complete, report.RateLimitedUntil = false, next.Until
+	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
+}
+
+// clearHold forgets the hold a sweep read at its start once the sweep has finished clear of it, so
+// the next limit starts again at one minute. The delete names the revision read, so a strike
+// another sweep wrote meanwhile stands.
+func (s *Sweeper) clearHold(revision uint64) {
+	err := s.state.Delete(s.key(holdKey), nats.LastRevision(revision))
+	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
+		s.Logger.Warn("webhook redelivery rate limit not cleared", append(s.hookAttrs(), "error", bucketErr(err))...)
+	}
+}

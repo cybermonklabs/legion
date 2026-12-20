@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1484,8 +1483,8 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 
 func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{}, nil
+func (h heldInstallation) Strike(context.Context, string, time.Duration) (time.Duration, error) {
+	return 0, nil
 }
 
 // The rate reading as the real envoy-dispatch binary runs it: main starts it with the App's key,
@@ -1501,10 +1500,8 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
 // reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
-// one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
-// with the App's JWT alone, which no installation pays for, so it is in neither own count: its
-// calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
-// TestEveryGitHubCallerCountsUnderItsOwnKind's.
+// one, the reading's own among the rest, and no call as other. Each caller's own kind, one row a
+// caller, is TestEveryGitHubCallerCountsUnderItsOwnKind's.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1637,9 +1634,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
 	}
-	if _, counted := own["webhook_redelivery"]; counted {
-		t.Errorf("the reading counts calls of the webhook redelivery sweep, which reads with the App's JWT alone: %v", own)
-	}
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
@@ -1754,8 +1748,6 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted++
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("ghs_server_%d", g.minted), "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-		case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
-			_, _ = fmt.Fprint(w, `[]`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)

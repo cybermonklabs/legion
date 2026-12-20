@@ -37,10 +37,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
-		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
-			Description: "The webhook redelivery bucket's replica count, a whole number from 1 to 5. A sweep creates the bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
-			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off." +
+			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay is off." +
 				" The database and live-socket paths still serve without a NATS connection."},
 	},
 })

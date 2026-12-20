@@ -25,7 +25,7 @@ const SyncInterval = 5 * time.Minute
 // process's delivery intake holds its durable (Importer.PushIntakeHold): the pass skips a source
 // whose latest sync succeeded less than syncCover ago (Importer.ListDue). A push of the branch
 // that never reached the importer is repaired by the first pass once syncCover has passed, or
-// sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; an
+// sooner by Envoy's webhook redelivery sweep where GitHub's delivery of it failed; an
 // importer's read of the sources that fails hands the push back to the intake (delivery's
 // errPushNotHandedOver), and a push that reached an importer and that no import covered marks its
 // source for the next pass (Importer.readAtNextPass). The intake takes its hold before it reaches
