@@ -371,7 +371,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		var next *pmdoc.Node
 		var refused func(error) error
 		var splice bool
-		if kind, splice, next, refused, err = suggestedTree(valid, id, replaceWith, accept); err != nil {
+		if kind, splice, next, refused, err = suggestedTree(s.searchesOf(ctx), valid, id, replaceWith, accept); err != nil {
 			return err
 		}
 		tree := valid.Node()
@@ -446,8 +446,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 // splices the document (an accepted replace or delete, a rejected insert) or only takes the mark
 // off, and for a splice the tree it writes, with the words a refusal of that tree by the write's
 // judgement takes, nil for none. The write under the owner lock and its build before the lock
-// (SpellSuggestionBeforeLock) both take it, so the two build one tree.
-func suggestedTree(valid pmdoc.ValidDocument, id, replaceWith string, accept bool) (kind string, splice bool, next *pmdoc.Node, refused func(error) error, err error) {
+// (SpellSuggestionBeforeLock) both take it, so the two build one tree; its renders, read-backs
+// and parses are the write's, made through w.
+func suggestedTree(w writeSearches, valid pmdoc.ValidDocument, id, replaceWith string, accept bool) (kind string, splice bool, next *pmdoc.Node, refused func(error) error, err error) {
 	tree := valid.Node()
 	range_, _, ok := pmdoc.FindMark(tree, string(MarkSuggestion), id)
 	if !ok {
@@ -483,7 +484,7 @@ func suggestedTree(valid pmdoc.ValidDocument, id, replaceWith string, accept boo
 	var replacement *pmdoc.Node
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-	} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(w, with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 		return kind, true, nil, nil, err
 	}
 	// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
@@ -526,13 +527,15 @@ func suggestedTree(valid pmdoc.ValidDocument, id, replaceWith string, accept boo
 	// The checks below read the blocks this accept changed, several of them the same blocks:
 	// each block is rendered and parsed once for all of them (blockReadBacks). A block the
 	// settlement rewrites (settleAccepted) is another node, and is read back again.
-	backs := blockReadBacks{}
+	backs := w.readBacks()
 	if code {
 		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
 			return kind, true, nil, nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with)
+	if next, err = settleAccepted(w, valid, next, found, with); err != nil {
+		return kind, true, nil, nil, err
+	}
 	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return kind, true, nil, nil, err
 	}
@@ -550,7 +553,7 @@ func suggestedTree(valid pmdoc.ValidDocument, id, replaceWith string, accept boo
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return kind, true, nil, nil, err
 	}
-	if err := refuseMisreadAccept(tree, next, with); err != nil {
+	if err := refuseMisreadAccept(w, tree, next, with); err != nil {
 		return kind, true, nil, nil, err
 	}
 	// The checks above read the blocks the accept changed and the values its replacement

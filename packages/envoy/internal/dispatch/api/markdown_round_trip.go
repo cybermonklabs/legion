@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // markdownRoundTrip is the round trip's answer to content, the text an upload would store as a
@@ -16,9 +15,10 @@ import (
 // serves them: first documentTextRefusal's, which every upload of a markdown document makes before
 // its write - the text's bytes, and a file's encoding - and then its write's.
 //
-// With newDocument the write is a new document's seed (docs.Service.SeedRendering), the steps of
-// SeedText that read the text alone: the answer is its rendering, or its refusal. Without it, the
-// write is the most permissive replacement (docs.ReplacementRendering), one over a document that
+// With newDocument the write is a new document's seed (docs.Service.SeedRendering, seed), the
+// steps of SeedText that read the text alone: the answer is its rendering, or its refusal. Without
+// it, the write is the most permissive replacement (docs.Service.ReplacementRendering,
+// replacement), one over a document that
 // already holds what the text holds: the answer is the rendering that replacement stores, or the
 // refusal every replacement makes of the text - the parse's own, the ask refusal the parse's
 // read-back names instead (askRefusalInstead), and a render that fails. So a client that does not
@@ -38,12 +38,12 @@ import (
 // (measured through the upload route on 2026-11-21). The route answers "" so that its answer to
 // every text within the limits is the one it gave before it read the seed, and `dispatch artifact`
 // takes only a refusal from it for such inline text (goBlankPattern) and for a file.
-func markdownRoundTrip[T string | []byte](content T, file, newDocument bool, seed func(markdown string) (string, error)) (string, error) {
+func markdownRoundTrip[T string | []byte](content T, file, newDocument bool, replacement, seed func(markdown string) (string, error)) (string, error) {
 	if refusal := documentTextRefusal(content, file); refusal != nil {
 		return "", refusal
 	}
 	text := string(content)
-	rendering := docs.ReplacementRendering
+	rendering := replacement
 	if newDocument {
 		rendering = seed
 	}
@@ -162,7 +162,7 @@ type markdownRoundTripResponse struct {
 // refusal, so they refuse such text as the upload would, inline or from a markdown file, and a
 // check the upload makes of the text alone before its write (documentTextRefusal) or in the steps
 // of its seed or its replacement that read the text alone (docs.Service.SeedRendering,
-// docs.ReplacementRendering) reaches them with no change to the client.
+// docs.Service.ReplacementRendering) reaches them with no change to the client.
 //
 // The inline body is decoded without the JSON routes' own refusal of U+0000
 // (readJSONBodyAllowingNUL): the text it carries is checked as the upload checks its own, under the
@@ -196,14 +196,14 @@ func (s *server) answerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request,
 		s.writeTextRefusal(w, r, refusal)
 		return
 	}
-	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument, s.seedRendering(r))
+	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument, s.replacementRendering(r), s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
 }
 
 // answerFileRoundTrip answers the file round trip of both versions for input, its body as decoded
 // (postFileRoundTrip, postFileRoundTripV2).
 func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, input fileRoundTripInput) {
-	stored, err := markdownRoundTrip(input.File, true, input.NewDocument, s.seedRendering(r))
+	stored, err := markdownRoundTrip(input.File, true, input.NewDocument, s.replacementRendering(r), s.seedRendering(r))
 	s.writeRoundTrip(w, r, stored, err)
 }
 
@@ -212,6 +212,14 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 func (s *server) seedRendering(r *http.Request) func(markdown string) (string, error) {
 	return func(markdown string) (string, error) {
 		return s.deps.Docs.SeedRendering(r.Context(), markdown)
+	}
+}
+
+// replacementRendering is the rendering the most permissive replacement stores of a text, its
+// searches made within a place of the documents service for r (docs.Service.ReplacementRendering).
+func (s *server) replacementRendering(r *http.Request) func(markdown string) (string, error) {
+	return func(markdown string) (string, error) {
+		return s.deps.Docs.ReplacementRendering(r.Context(), markdown)
 	}
 }
 

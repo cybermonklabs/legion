@@ -153,7 +153,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	if !markText(tree) {
 		t.Fatal("delete cell text missing")
 	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(testSearches(), tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)
@@ -175,7 +175,7 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
 	}
 	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(testSearches(), tree, ops, []tableAnchorSnapshot{snapshot}, "")
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
 		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -189,6 +191,32 @@ func TestAnEditInsertingOneBlockSpellsOnceBeforeItsLock(t *testing.T) {
 		}
 		check(t, writer, artifactID)
 	})
+}
+
+// An edit inserting a block after the 300-node paragraph, whose spelling stops at the work bound,
+// is stored in one try, as the release before stores it: the judgement of the text the edit stores
+// reads the stopped paragraph as its spelling stores it (boundedAsStored), so the block after it
+// reads back as written and nothing is refused.
+func TestAnInsertAfterAParagraphTheWorkBoundStopsIsStored(t *testing.T) {
+	t.Parallel()
+	service, artifactID, _ := roundTripService(t)
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
+	seedRoom(t, service, artifactID, "Start.\n", pmdoctest.CraftedDocument())
+
+	if tries := editRequest(t, service, artifactID, insertOneBlock, nil); tries != 1 {
+		t.Fatalf("the edit ran %d tries, want one", tries)
+	}
+	if counts := spellingEventCounts(t, registry); counts[spellingEventWorkBound] != 1 || counts[spellingEventRetry] != 0 || counts[spellingEventUnderLock] != 0 {
+		t.Fatalf("the series counts %v, want one stop at the work bound, no retry and no spelling under the lock", counts)
+	}
+	back, err := pmdoc.ParseRendering(latestVersionMarkdown(t, service, artifactID))
+	if err != nil {
+		t.Fatalf("the version does not read: %v", err)
+	}
+	if last := back.Children[len(back.Children)-1]; last.Type != "paragraph" || pmdoc.TextContent(last) != "Inserted." {
+		t.Fatalf("the version's last block reads %s %q, want the inserted paragraph", last.Type, pmdoc.TextContent(last))
+	}
 }
 
 // A settlement whose read another write's commit outdates three times, each while it spells,
@@ -538,6 +566,45 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		}
 		if room := liveTree(t, service, artifactID); !room.EqualWithBlockIDs(written) {
 			t.Fatal("the settlement changed the room's tree, want it kept as written")
+		}
+		requireOwesNothing(t, service, artifactID)
+	})
+
+	// A room holding a block no rendering of the hold path lets the reader take, a plan task of
+	// size zero, which the release before stores as it writes it: the settlement versions those
+	// bytes (pmdoc.BaseOutcome), counts its stop at the hold bound and owes nothing after.
+	t.Run("a settlement whose hold path finds no readable rendering", func(t *testing.T) {
+		service, artifactID, logs, registry := pastHold(t)
+		doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{
+			{Type: "text", Text: "see "},
+			{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some("a\nb")}}}}},
+		}}}}
+		pmdoc.EnsureBlockIDs(doc)
+		seedRoom(t, service, artifactID, "Start.\n", doc)
+		if err := service.srv.Apply(context.Background(), artifactID, func(live *crdt.Doc, transact func(func(*crdt.Transaction))) {
+			fragment := live.GetXmlFragment(fragmentName)
+			transact(func(tx *crdt.Transaction) { writeSizedTask(tx, fragment, fragment.Len(), "zero-sized", 0) })
+		}); err != nil {
+			t.Fatalf("plant the zero-sized task: %v", err)
+		}
+		waitForLandedAppends(t, service, artifactID)
+		written := liveTree(t, service, artifactID)
+		base, err := pmdoc.BaseOutcome(written)
+		if err != nil {
+			t.Fatalf("the release before refuses the room's tree: %v", err)
+		}
+		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
+		t.Cleanup(restore)
+
+		settleBrowserWrite(t, service, artifactID)
+		restore()
+
+		requireOneHoldStop(t, logs, registry, pathSettlement)
+		if counts := spellingEventCounts(t, registry); counts[spellingEventDeferral] != 0 {
+			t.Fatalf("the series counts %v, want no deferral", counts)
+		}
+		if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
+			t.Fatalf("the settlement versioned %q, want the release before's bytes %q", stored, base)
 		}
 		requireOwesNothing(t, service, artifactID)
 	})

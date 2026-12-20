@@ -486,5 +486,5 @@ func preconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, ids ...string) (
 	for _, id := range ids {
 		blocks = append(blocks, model.EditBlockPrecondition{ID: id, Token: "token"})
 	}
-	return requirePreconditionCoverage(newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, "")
+	return requirePreconditionCoverage(testSearches(), newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, "")
 }

@@ -10,5 +10,5 @@ import (
 // encoded (applyBatch's own arguments); a test holds a tree alone, so this is where that shape
 // lives now.
 func applyOperations(tree *pmdoc.Node, ops []model.EditOp) (editBatch, error) {
-	return applyBatch(newBatchTree(tree), ops, nil, "")
+	return applyBatch(testSearches(), newBatchTree(tree), ops, nil, "")
 }

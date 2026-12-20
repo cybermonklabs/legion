@@ -25,8 +25,8 @@ import (
 // it sends beside them (askBlockChildren). The merged list carries what the document already
 // holds under an option as well, which is not the caller's text: charging the write's budget for
 // it would refuse an edit of one option's line for the weight of another option's sub-list, which
-// the caller never sent and cannot make smaller.
-func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+// the caller never sent and cannot make smaller. Both renders and parses are made through w.
+func editedOptionList(w writeSearches, list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	merged := mergeAskOptions(list, options)
 	if len(merged) == 0 {
 		return nil, nil
@@ -39,7 +39,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 		return nil, err
 	}
 	if sent := callerSentItems(merged); len(sent.Children) > 0 {
-		if _, refusal, err := parsedBlockBody([]*pmdoc.Node{sent}, budget); err != nil {
+		if _, refusal, err := parsedBlockBody(w, []*pmdoc.Node{sent}, budget); err != nil {
 			return nil, err
 		} else if refusal != "" {
 			return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
@@ -52,7 +52,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 	for _, option := range merged {
 		written.Children = append(written.Children, option.written)
 	}
-	rebuilt, refusal, err := parsedBlockBody([]*pmdoc.Node{written}, pmdoc.NewWriteBudget())
+	rebuilt, refusal, err := parsedBlockBody(w, []*pmdoc.Node{written}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}

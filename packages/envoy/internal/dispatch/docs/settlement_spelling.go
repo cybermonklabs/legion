@@ -259,7 +259,7 @@ func (st *settlement) rendering(ctx context.Context, tree *pmdoc.Node) (string, 
 		return "", nil, err
 	}
 	if err != nil || !spelling.Rendered {
-		return renderTreeWithOffsets(tree)
+		return st.service.searchesOf(ctx).renderTreeWithOffsets(tree)
 	}
 	markdown, offsets := spelling.Markdown, spelling.Offsets
 	if spelling.Fitted && len(spelling.Losses) > 0 {

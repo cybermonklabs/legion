@@ -3587,7 +3587,7 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 		for index := range count {
 			options = append(options, model.AskOption{Label: fmt.Sprintf("Option %d", index), Description: "Pick it"})
 		}
-		_, err = askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		_, err = askBlockChildren(testSearches(), block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
 		if !errors.Is(err, pmdoc.ErrTooManyElements) || !strings.Contains(err.Error(), "this write's markdown makes more than") {
 			t.Fatalf("an edit sending %d new options beside its question = %v, want the refusal of what one write may make", count, err)
 		}
@@ -3609,7 +3609,7 @@ func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 			{Label: "Ship", Description: "Release it today"},
 			{Label: "Hold", Description: "Wait for review"},
 		}
-		children, err := askBlockChildren(block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
+		children, err := askBlockChildren(testSearches(), block, AskBlockEdit{Question: &question, Options: &options}, pmdoc.NewWriteBudget())
 		if err != nil {
 			t.Fatalf("an edit of one option's line beside a preserved sub-list of %d items: %v", count, err)
 		}

@@ -282,10 +282,15 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// the settlement stands at now, which its take reads again once the room is warm. An err that
 	// is the append gate's refusal of an update the room took after its issue closed, or the
 	// refusal of a flush of a room that holds an update the store never will, is no fault to
-	// retry: it ends the settlement (endsOnRefusal, endOnRefusedUpdate).
+	// retry: it ends the settlement (endsOnRefusal, endOnRefusedUpdate). A search the settlement's
+	// memo lacked under its lock (errSpellBeforeLock) starts it again once that search is made.
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
+		}
+		if errors.Is(err, errSpellBeforeLock) {
+			_, outcome := settle.startAgain()
+			return outcome
 		}
 		next := settleRetry
 		switch {
@@ -352,10 +357,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			s.log().Info("dispatch: a write let go of its lock to spell again",
 				"artifact", room, "path", alertPath(pathSettlement), "try", run.tries+1)
 		}
-		if wanted := run.takeWanted(); wanted != nil {
-			if err := run.spellWanted(ctx, *wanted); err != nil {
-				return settle.stoppedShort(err)
-			}
+		if _, err := run.spellMissed(ctx); err != nil {
+			return settle.stoppedShort(err)
 		}
 		settle = settle.again()
 	}
@@ -618,9 +621,16 @@ func (st *settlement) finishSlots() {
 // because the room's instance holds an update the store never will (errRoomDroppedRefusal): the
 // refusal that dropped it closes the room, and the room's failure closes it for a commit ygo
 // logged unobserved (classifyDrained).
+//
+// A search its memo lacked under the lock (errSpellBeforeLock), met before the settlement wrote
+// into the room, starts it again, once the search is made (settleRoomWithin).
 func (st *settlement) abandon(err error) settleOutcome {
 	if endsOnRefusal(err) {
 		return st.endOnRefusedUpdate()
+	}
+	if errors.Is(err, errSpellBeforeLock) && len(st.slots) == 0 {
+		_, outcome := st.startAgain()
+		return outcome
 	}
 	if len(st.slots) > 0 {
 		st.service.discardSuppressedPersistence(st.room, st.slots...)

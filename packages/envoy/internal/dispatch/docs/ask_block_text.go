@@ -92,7 +92,7 @@ func (s *Service) SetAskBlockText(
 			return err
 		}
 		tree := valid.Node()
-		next, want, err := askBlockEditTree(tree, blockID, edit)
+		next, want, err := askBlockEditTree(s.searchesOf(ctx), tree, blockID, edit)
 		if err != nil {
 			return err
 		}
@@ -129,9 +129,10 @@ func (s *Service) SetAskBlockText(
 }
 
 // askBlockEditTree is what SetAskBlockText writes of edit into the ask block blockID of tree, with
-// the ask as the written block reads it (want). The write under the owner lock and its build
-// before the lock (SpellAskBlockBeforeLock) both take it, so the two build one tree.
-func askBlockEditTree(tree *pmdoc.Node, blockID string, edit AskBlockEdit) (*pmdoc.Node, AskBlockText, error) {
+// the ask as the written block reads it (want), its renders and parses made through w. The write
+// under the owner lock and its build before the lock (SpellAskBlockBeforeLock) both take it, so the
+// two build one tree.
+func askBlockEditTree(w writeSearches, tree *pmdoc.Node, blockID string, edit AskBlockEdit) (*pmdoc.Node, AskBlockText, error) {
 	block, emptyQuestion, err := askBlockToEdit(tree, blockID)
 	if err != nil {
 		return nil, AskBlockText{}, err
@@ -191,7 +192,7 @@ func askBlockEditTree(tree *pmdoc.Node, blockID string, edit AskBlockEdit) (*pmd
 		if err := refuseLostOptionWords(block, edit); err != nil {
 			return nil, AskBlockText{}, err
 		}
-		children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
+		children, err := askBlockChildren(w, block, edit, pmdoc.NewWriteBudget())
 		if err != nil {
 			return nil, AskBlockText{}, err
 		}
@@ -216,7 +217,7 @@ func askBlockEditTree(tree *pmdoc.Node, blockID string, edit AskBlockEdit) (*pmd
 		// Attributes alone: every child keeps its nodes, its marks and its identity.
 		return nil, AskBlockText{}, err
 	}
-	if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
+	if err := verifyAskBlockRoundTrip(w, next, blockID, want, wroteBody); err != nil {
 		return nil, AskBlockText{}, err
 	}
 	return next, want, nil
@@ -276,7 +277,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
 // would move a person's words from one list into another. The readings the block closes with
 // (pmdoc.TypedContent) are no part of the question or the options, and close it as they stand.
-func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+func askBlockChildren(w writeSearches, current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
 	content, readings := pmdoc.TypedContent(current.node)
 	paragraphs := []*pmdoc.Node{}
 	for _, child := range content {
@@ -293,7 +294,7 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 		if edit.QuestionMarkdown {
 			build = questionMarkdownBlocks
 		}
-		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
+		rebuilt, err := build(w, normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
 			return nil, err
 		}
@@ -306,7 +307,7 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 				"bullet list, so an options edit cannot say which list an option is in; send the question alone, " +
 				"and edit the options once the decision reads as one"}
 		}
-		rebuilt, err := editedOptionList(optionListOf(lists), normalizeAskOptions(*edit.Options), budget)
+		rebuilt, err := editedOptionList(w, optionListOf(lists), normalizeAskOptions(*edit.Options), budget)
 		if err != nil {
 			return nil, err
 		}
@@ -344,11 +345,11 @@ func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 // (parsedBlockBody), so the question carries the attributes and block ids a parse gives rather
 // than the ones a hand-built node would invent. Text the pipeline reads as anything but
 // paragraphs, or as nothing at all, is no question, and is refused.
-func questionBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+func questionBlocks(w writeSearches, question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
 	if err := budget.RefusePlainText(question); err != nil {
 		return nil, err
 	}
-	rebuilt, refusal, err := parsedBlockBody(questionParagraphs(question), budget)
+	rebuilt, refusal, err := parsedBlockBody(w, questionParagraphs(question), budget)
 	if err != nil {
 		return nil, err
 	}
@@ -380,8 +381,8 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 // own pipeline, as an upload parses it, so its pictures, links and marks are the document's own
 // and its paragraphs carry the attributes and block ids a parse gives. Markdown that reads as
 // anything but paragraphs, or as nothing at all, is no question, and is refused.
-func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+func questionMarkdownBlocks(w writeSearches, question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	doc, err := w.memo().ParseFragment(question, false, budget)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -427,7 +428,9 @@ func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error
 
 // questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed
 // as a question is (normalizeAskQuestion); the option lists and the readings the block closes
-// with (pmdoc.TypedContent), which are no part of its question, are left out.
+// with (pmdoc.TypedContent), which are no part of its question, are left out. It is a reading, no
+// stored spelling, so it renders with no search (renderUnsearched): a block parsed from a stored
+// version renders at the rungs that version wrote it at.
 func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(block)
 	paragraphs := []*pmdoc.Node{}
@@ -436,7 +439,7 @@ func questionMarkdownOf(block *pmdoc.Node) (string, error) {
 			paragraphs = append(paragraphs, child)
 		}
 	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: paragraphs})
+	markdown, err := renderUnsearched(&pmdoc.Node{Type: "doc", Children: paragraphs})
 	if err != nil {
 		return "", err
 	}
@@ -501,16 +504,17 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 // RefusePlainText), or one of its own, which editedOptionList says when and why. refusal is why
 // the text cannot be held, when the renderer or the parser refuses it (ErrDocSchema,
 // pmdoc.ErrSchema); any other error - a refusal of its size, or a panic (pmdoc.ErrPanic), which
-// is pmdoc's bug rather than a reason - is err.
-func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+// is pmdoc's bug rather than a reason - is err. The render and the parse are the write's, made
+// through w.
+func parsedBlockBody(w writeSearches, nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
+	markdown, err := w.renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := w.memo().ParseFragment(markdown, false, budget)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}
@@ -524,8 +528,8 @@ func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*
 // settlement's own parser, and, when this edit rewrote text, the canonical markdown a version
 // records and an upload re-parses - and reports the first that does not return want. An error
 // writing or reading it that is no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug,
-// and is returned as it is.
-func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText, wroteBody bool) error {
+// and is returned as it is. Its render is the write's, made through w.
+func verifyAskBlockRoundTrip(w writeSearches, next *pmdoc.Node, blockID string, want AskBlockText, wroteBody bool) error {
 	block, err := askBlockOf(next, blockID)
 	if err != nil {
 		return err
@@ -536,7 +540,7 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	if !wroteBody {
 		return nil
 	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
+	markdown, err := w.renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return err
 	}
@@ -560,9 +564,9 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
+func decidedWording(w writeSearches, ask model.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
-		changed, err := writeDecidedWording(node, ask)
+		changed, err := writeDecidedWording(w, node, ask)
 		return err == nil && changed
 	}
 }
@@ -577,8 +581,8 @@ func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
 // It writes over what a person wrote under an option the decision never held, which the merge
 // drops (mergeAskOptions) and the ask-edit route refuses first (refuseLostOptionWords): no
 // caller here can answer a refusal, and a block left disagreeing with the row of the ask it was
-// decided on would disagree for good.
-func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
+// decided on would disagree for good. Its renders and parses are made through w.
+func writeDecidedWording(w writeSearches, node *pmdoc.Node, ask model.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
 		return false, err
@@ -587,7 +591,7 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if current.asks(decided) {
 		return false, nil
 	}
-	children, err := askBlockChildren(current, AskBlockEdit{Question: &decided.Question, Options: &decided.Options}, pmdoc.NewWriteBudget())
+	children, err := askBlockChildren(w, current, AskBlockEdit{Question: &decided.Question, Options: &decided.Options}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return false, err
 	}
@@ -864,8 +868,11 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
 }
 
+// renderBlock is block's markdown for a comparison of two blocks or a refusal's quote, which are no
+// stored spelling, so it renders with no search (pmdoc.RenderUnsearched).
 func renderBlock(block *pmdoc.Node) (string, error) {
-	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
+	markdown, _, err := pmdoc.RenderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
+	return markdown, err
 }
 
 // refuseAskContentEdit refuses every edit of block, an ask block breaking its content rule

@@ -371,7 +371,7 @@ var errMarkdownDocumentTooLarge = errorf(apicode.CapExceededTooLarge, "%s", cont
 // replaces (docs' ReplaceText). The upload makes them once, in that write (storeArtifact); the
 // round trips make the seed's through the same steps (docs.Service.SeedRendering) for a request
 // that asks for a new document's refusals, and otherwise those every replacement makes
-// (docs.ReplacementRendering).
+// (docs.Service.ReplacementRendering).
 func documentTextRefusal[T string | []byte](content T, file bool) error {
 	if len(content) > maxDocumentMarkdownBytes {
 		return errMarkdownDocumentTooLarge

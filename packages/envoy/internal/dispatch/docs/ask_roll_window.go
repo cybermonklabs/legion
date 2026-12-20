@@ -458,15 +458,16 @@ func holdsAnswerWords(node *pmdoc.Node) bool {
 // grownBy is document, the rendering of a document holding the block from, grown by what to, the
 // same block with other attributes, adds to the block's own rendering. An answer's words lengthen
 // the block's directive line, which carries every attribute quoted, and make no element, so the
-// document is measured as it was.
+// document is measured as it was. A weight is no stored spelling, so each block renders with no
+// search (renderUnsearched).
 //
 // kept for one release: roll-window-attributes
 func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
-	was, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
+	was, err := renderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
 	if err != nil {
 		return rendering{}, err
 	}
-	is, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
+	is, err := renderUnsearched(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
 	if err != nil {
 		return rendering{}, err
 	}
@@ -475,11 +476,11 @@ func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
 
 // answerHasRoom reports whether the document tree, which holds block, has room for block with
 // attrs, the attributes an answer's words are written into (rollWindowAskAttributes), by what one
-// upload may hold (weigh).
+// upload may hold (weigh), weighed on its rendering with no search (renderUnsearched).
 //
 // kept for one release: roll-window-attributes
 func answerHasRoom(tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
-	markdown, err := renderTree(tree)
+	markdown, err := renderUnsearched(tree)
 	if err != nil {
 		return false, err
 	}

@@ -229,7 +229,17 @@ func (s *stagedSpelling) rendering() *renderedTree {
 	if s == nil || !s.spelling.Rendered {
 		return nil
 	}
-	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: s.spelling.Losses}
+	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: spelledLosses(s.spelling)}
+}
+
+// spelledLosses is spelling's losses as a rendering of it carries them (renderedTree.losses):
+// none is an empty list, since nil stands for a render of a tree as it stands, whose losses a
+// version reads again (renderedTree.versionLosses).
+func spelledLosses(spelling pmdoc.DocumentSpelling) []pmdoc.Loss {
+	if spelling.Losses == nil {
+		return []pmdoc.Loss{}
+	}
+	return spelling.Losses
 }
 
 // The paths a write's losses are logged under (logLosses).

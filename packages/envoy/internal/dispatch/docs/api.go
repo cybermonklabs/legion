@@ -80,6 +80,7 @@ type API interface {
 	SpellAskBlockBeforeLock(ctx context.Context, artifactID, blockID string, edit AskBlockEdit)
 	SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string)
 	SeedRendering(ctx context.Context, markdown string) (string, error)
+	ReplacementRendering(ctx context.Context, markdown string) (string, error)
 }
 
 // VersionResult is a written document version together with what its markdown moved in the

@@ -272,8 +272,8 @@ func wrapUnlessTooLarge(err error, context string) error {
 // parseInput parses markdown a caller writes that replaces no live document: a new document's
 // first text, or the empty text a delete splices. Text an insert or an accept writes into a
 // document is parseFragmentInput's.
-func parseInput(markdown string) (*pmdoc.Node, error) {
-	return parseReplacing(nil, markdown)
+func (w writeSearches) parseInput(markdown string) (*pmdoc.Node, error) {
+	return w.parseReplacing(nil, markdown)
 }
 
 // parseFragmentInput parses text written into live, the document as the write found it - an
@@ -286,9 +286,10 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // version-16 build that stored the `m` form or as the plain count of minutes (90), its first value
 // in a document included, and after it, only to a count within the bound. A block id the text
 // repeats is refused, as parseInput refuses it. Its tables' short rows are padded on budget, which
-// the write's other markdown shares.
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
+// the write's other markdown shares. The parse is the write's memo's (writeSearches.memo), so a
+// try under the lock mints the ids the build before it minted.
+func (w writeSearches) parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	return uploadedInput(w.memo().ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
 // opensDocument reports whether text written at position lands where the document begins: before
@@ -309,18 +310,18 @@ func opensDocument(tree *pmdoc.Node, position int) bool {
 // parseReplacing parses markdown a caller writes over live, the document it replaces whole (nil
 // for none), refusing a block id the markdown repeats that live does not already repeat
 // (pmdoc.ParseForWrite).
-func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
+func (w writeSearches) parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
+	tree, _, err := w.parseWrittenReplacing(live, markdown)
 	return tree, err
 }
 
 // parseWrittenReplacing is parseReplacing with the read-back of the markdown the parse already
-// made (pmdoc.ParseWritten), which a write that stores that markdown and reads it again shares
-// rather than parsing it a second time (Ledger.ReadBackOf). The tree it returns is the parse's
-// as an upload is taken (asUploaded), so the read-back stands for what this write stores only
-// where the two render alike, which its caller compares markdown for.
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
+// made (pmdoc.Spellings.ParseWritten), which a write that stores that markdown and reads it again
+// shares rather than parsing it a second time (Ledger.ReadBackOf). The tree it returns is the
+// parse's as an upload is taken (asUploaded), so the read-back stands for what this write stores
+// only where the two render alike, which its caller compares markdown for.
+func (w writeSearches) parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := w.parseWritten(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
@@ -506,37 +507,6 @@ func writeJudged(form pmdoc.Form, transaction *crdt.Transaction, fragment *crdt.
 	return form.UpdateHolding(transaction, fragment, tree, tree)
 }
 
-func renderTree(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := renderTreeWithOffsets(tree)
-	return markdown, err
-}
-
-// renderTreeWithOffsets is renderTree with each identified block's byte range in the markdown,
-// which the same render records, so a write that stores the rendering indexes its blocks and cuts
-// its mentions' excerpts (indexDocument) from it rather than rendering the tree again for them.
-func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, renderTreeError(err)
-	}
-	return markdown, offsets, nil
-}
-
-// renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
-// from the same render: for a write that hands the operation it writes through the rendering it
-// made of the tree it wrote, which a warm operation offers the room's commit note, which may keep
-// it and splice later commits into the layout beside the markdown (writtenRendering,
-// roomRendering.note).
-func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, nil, renderTreeError(err)
-	}
-	return markdown, offsets, layout, nil
-}
-
 // renderTreeError is what a render of a tree a write parsed answers for err: a tree the renderer
 // refuses is that write's own refusal (ErrDocSchema), where a tree read from a document is the
 // document's (documentSchemaError).
@@ -547,19 +517,17 @@ func renderTreeError(err error) error {
 	return err
 }
 
-// documentMarkdown renders a tree treeOf read from a document, so a tree only the renderer refuses
-// is that document's OutsideSchemaError, as treeOf makes one the reader refuses.
-func documentMarkdown(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := documentMarkdownWithOffsets(tree)
-	return markdown, err
-}
-
-// documentMarkdownWithOffsets is documentMarkdown with each identified block's byte range, from the
-// same render.
-func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+// renderUnsearched is the markdown of tree with no search (pmdoc.RenderUnsearched): each node of
+// the five writers at its seed or its first choice, as every render that is no write's stored
+// spelling writes it, for a comparison, a message or a weight. A tree the renderer refuses is the
+// write's own refusal (renderTreeError).
+func renderUnsearched(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := pmdoc.RenderUnsearched(tree)
 	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
+	if err != nil {
+		return "", renderTreeError(err)
+	}
+	return markdown, nil
 }
 
 // unsearchedRendering is tree's markdown, block offsets and layout from one whole render with no
@@ -588,38 +556,6 @@ func unsearchedValidRendering(valid pmdoc.ValidDocument) (*layoutRendering, erro
 		return nil, nil
 	}
 	return layoutRenderingWith(markdown, offsets, layout), nil
-}
-
-// documentRenderingValidWithLayout is documentMarkdownWithOffsets with the rendering's pmdoc.Layout,
-// from the same render, of a tree readForkTree already validated, which the render then does not
-// validate again (pmdoc.ValidDocument.RenderWithLayout).
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-// documentMarkdownValid is documentMarkdown of a tree readForkTree already validated, which the
-// render then does not validate again (pmdoc.ValidDocument.RenderWithBlockOffsets).
-func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
-	markdown, _, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, err
-}
-
-// documentMarkdownValidWithOffsets is documentMarkdownWithOffsets of a validated tree.
-func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
-}
-
-// renderDocument is what doc renders now, or the error that stopped it being read or rendered.
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 // readFragmentForRendering is the tree fragment holds, read without pmdoc.Read's deep copy

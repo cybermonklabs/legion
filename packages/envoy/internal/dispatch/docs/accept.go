@@ -42,14 +42,14 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 }
 
 // settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
-// unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the
-// textblock it lands in go where the renderer does not write them, and the lists and list items in
-// the blocks it changed take the spread their markdown reads back with, except one it left
-// unchanged whose spread already read back otherwise. An empty replacement keeps the paragraph it
-// empties, which the renderer does not write beside other blocks. Everything else, block, mark and
-// node, stays as it was.
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
+// unambiguous (writeSearches.agreeWithReadBack): the empty halves a block replacement leaves of
+// the textblock it lands in go where the renderer does not write them, and the lists and list
+// items in the blocks it changed take the spread their markdown reads back with, except one it
+// left unchanged whose spread already read back otherwise. An empty replacement keeps the
+// paragraph it empties, which the renderer does not write beside other blocks. Everything else,
+// block, mark and node, stays as it was.
+func settleAccepted(w writeSearches, before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string) (*pmdoc.Node, error) {
+	return w.agreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "")
 }
 
 // acceptedCode is the code text an accepted suggestion writes over match in the code block at, as
@@ -107,14 +107,14 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 }
 
 // refuseMisreadAccept refuses an accept whose document reads back otherwise where it did not
-// before (pmdoc.NewMisread), its attributes and text as well as its blocks, such as a task item
-// emptied to `- [ ]`, which reads back as a plain item. A block that already read back otherwise
-// the same way before the accept, the one it changed included, is not the accept's. The checks
-// before it read one block at a time; this one reads the blocks beside each other. The refusal
-// names what reads back and advises rejecting. An error reading the document back that is no
-// refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
-	misread, err := pmdoc.NewMisread(before, after)
+// before (writeSearches.newMisread), its attributes and text as well as its blocks, such as a task
+// item emptied to `- [ ]`, which reads back as a plain item. A block that already read back
+// otherwise the same way before the accept, the one it changed included, is not the accept's. The
+// checks before it read one block at a time; this one reads the blocks beside each other. The
+// refusal names what reads back and advises rejecting. An error reading the document back that is
+// no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
+func refuseMisreadAccept(w writeSearches, before, after *pmdoc.Node, with string) error {
+	misread, err := w.newMisread(before, after)
 	if err != nil {
 		return err
 	}
@@ -301,28 +301,40 @@ func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
 }
 
 // blockReadBacks is the read-back of each document-level block the checks of one write read
-// (pmdoc.ReadBackBlock), so a block two or three of them read is rendered and parsed once rather
-// than once a check: the block a write lands in can hold the whole document's text, where
+// (writeSearches.readBackBlock), so a block two or three of them read is rendered and parsed once
+// rather than once a check: the block a write lands in can hold the whole document's text, where
 // rendering and parsing it again cost a one-word edit of a mebibyte-long paragraph about ten
 // mebibytes (sjawhar/legion#2519). One write's checks read trees no one changes while they run -
 // every pmdoc edit answers a copy, and a replace trims only nodes its splice made -
-// so a cache holds for one accept or an entire edit batch.
-type blockReadBacks map[*pmdoc.Node]pmdoc.BlockReadBack
+// so a cache holds for one accept or an entire edit batch. w is the write's memo access, through
+// which the batch's other renders, read-backs and parses are made too.
+type blockReadBacks struct {
+	w     writeSearches
+	backs map[*pmdoc.Node]pmdoc.BlockReadBack
+}
+
+func (w writeSearches) readBacks() blockReadBacks {
+	return blockReadBacks{w: w, backs: map[*pmdoc.Node]pmdoc.BlockReadBack{}}
+}
+
+// judges reports whether the run holding backs runs the checks that read what an operation wrote
+// back; a run over trees a run of the same batch judged already holds none (runBatch).
+func (backs blockReadBacks) judges() bool { return backs.backs != nil }
 
 // read is the parser's refusal of block's markdown, and shape what that markdown reads back as
-// where it is not blocks of the same shape (pmdoc.ReadBackBlock); both read one read-back of the
-// block.
+// where it is not blocks of the same shape (pmdoc.Spellings.ReadBackBlock); both read one
+// read-back of the block.
 func (backs blockReadBacks) read(block *pmdoc.Node) error { return backs.of(block).Read }
 
 func (backs blockReadBacks) shape(block *pmdoc.Node) error { return backs.of(block).Shape }
 
 func (backs blockReadBacks) of(block *pmdoc.Node) pmdoc.BlockReadBack {
-	if back, read := backs[block]; read {
+	if back, read := backs.backs[block]; read {
 		return back
 	}
-	back := pmdoc.ReadBackBlock(block)
+	back := backs.w.readBackBlock(block)
 	countBlockReadBack()
-	backs[block] = back
+	backs.backs[block] = back
 	return back
 }
 

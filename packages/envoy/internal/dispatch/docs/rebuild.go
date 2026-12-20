@@ -139,7 +139,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
 		// invalid markdown.
-		parsed, parseErr := pmdoc.ParseRendering(latest.markdown)
+		parsed, parseErr := s.searchesOf(ctx).memo().ParseRendering(latest.markdown)
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -151,7 +151,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if !open {
 			return RebuildReport{}, VersionResult{}, ErrIssueClosed
 		}
-		tree, err = parseInput(*markdown)
+		tree, err = s.searchesOf(ctx).parseInput(*markdown)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err

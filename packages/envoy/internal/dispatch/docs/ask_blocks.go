@@ -512,14 +512,15 @@ func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
 // document with room for it writes it back. A repair that then changes nothing is dropped with
 // its block.repaired. A document that does not render cannot be weighed, so its answers all stay
 // out, and the settlement that renders it next fails as it would have. The warning of answers
-// withheld goes to logger, the settling service's (logTo).
+// withheld goes to logger, the settling service's (logTo). The weighing runs under the
+// settlement's lock, so it weighs the document's rendering with no search (renderUnsearched).
 //
 // kept for one release: roll-window-attributes
 func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
 	if len(r.inStep) == 0 {
 		return
 	}
-	after, err := renderTree(tree)
+	after, err := renderUnsearched(tree)
 	rendered := err == nil
 	if rendered {
 		if err = weighRendering(before, after); err == nil {
@@ -565,7 +566,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 //
 // kept for one release: roll-window-attributes
 func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
+	left, err := renderUnsearched(tree)
 	if err != nil {
 		return
 	}
@@ -1056,13 +1057,13 @@ func (s *Service) reconcileAskBlocks(
 			// answer or resolution decides the question it was given on, so the block gets that
 			// wording back rather than the row taking the block's, which would show the decision on
 			// a question nobody decided. A person who wants another question writes a new ask block.
-			changed, err := writeDecidedWording(block.node, ask)
+			changed, err := writeDecidedWording(s.searchesOf(ctx), block.node, ask)
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
+				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(s.searchesOf(ctx), ask)))
 				reworded = true
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)

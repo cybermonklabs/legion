@@ -58,6 +58,15 @@ type spellRun struct {
 	// answers under its lock as that spelling would have.
 	wanted  *wantedSpelling
 	refused *refusedSpelling
+	// memo is the run's renders, read-backs, parses and stamps of block ids beside its spellings
+	// (writeSearches), and needs each search the try running now found missing from it under its
+	// lock, which the run makes before its next try (spellMissed). document and path are the
+	// document and write path the run last spelled, which a retry that only makes searches names.
+	// freshStamps is how many blocks the try running now gave fresh ids (writeSearches.stampFresh).
+	memo           pmdoc.Spellings
+	needs          []*pmdoc.NeedsSpelling
+	document, path string
+	freshStamps    int
 
 	// locked says a lock is held for the run: a request's try, from its start to its end, and a
 	// settlement's transaction from its owner lock on. spellingUnderLock says the spelling
@@ -78,6 +87,9 @@ type runSpelling struct {
 	tree             *pmdoc.Node
 	memo             pmdoc.Spellings
 	spelling         pmdoc.DocumentSpelling
+	// base says the spelling is the release before's outcome for tree, taken where the hold path
+	// found no rendering the reader takes (baseOutcomeSpelling): memo holds nothing of it.
+	base bool
 }
 
 // wantedSpelling is a tree a try found unspelled under its lock (spellRun.wanted).
@@ -108,11 +120,12 @@ func spellRunFrom(ctx context.Context) *spellRun {
 // write will store from what it can read in memory or on a connection it gives back, and spells
 // it, holding no lock and no connection; then try runs the request's transaction from its begin
 // to its commit or rollback, under the owner lock, where each spelling only reuses one made
-// before (spellInRun). A try that finds a tree unspelled under its lock unwinds before it commits
-// (errSpellBeforeLock, Ledger.Commit refuses it too), and the tree is spelled before the next try;
-// after maxSpellingTries spellings the next try spells under its lock, once, so no write is
-// refused for its tree changing under it. Its error is a wait for a place or a spelling that ctx
-// ended; a spelling's own refusal is the next try's to answer.
+// before (spellInRun) and each search only one its memo keeps (writeSearches). A try that finds a
+// tree unspelled or a search missing under its lock unwinds before it commits (errSpellBeforeLock,
+// Ledger.Commit refuses it too), and both are made before the next try; after maxSpellingTries
+// spellings the next try spells and searches under its lock, once, so no write is refused for its
+// tree changing under it. Its error is a wait for a place or a spelling that ctx ended; a
+// spelling's own refusal is the next try's to answer.
 func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error {
 	run := &spellRun{service: s}
 	defer run.end()
@@ -126,11 +139,9 @@ func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Co
 		}
 		run.startTry()
 		try(ctx)
-		wanted := run.endTry()
-		if wanted == nil {
-			return nil
-		}
-		if err := run.spellWanted(ctx, *wanted); err != nil {
+		run.endTry()
+		missed, err := run.spellMissed(ctx)
+		if err != nil || !missed {
 			return err
 		}
 	}
@@ -202,6 +213,7 @@ func baseOutcomeSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.document, r.path = artifactID, path
 	if spelling, index, ok := r.lookup(form, tree); ok {
 		r.used = append(r.used, index)
 		return spelling, nil
@@ -235,16 +247,26 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 
 // lookup is the spelling r made of tree in form, and its index in r.spelled. A tree that differs
 // from a spelled one only in the ids of blocks the write minted, which each build of the write
-// mints afresh, is given that spelling with its ids (carriedSpelling).
+// mints afresh, is given that spelling with its ids (carriedSpelling). A tree whose spelling is the
+// release before's outcome (runSpelling.base) is given it again where it is that very tree.
 func (r *spellRun) lookup(form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, int, bool) {
 	for index := range r.spelled {
-		if spelling, ok := r.spelled[index].memo.Lookup(form, tree); ok {
+		spelled := &r.spelled[index]
+		if spelled.base {
+			if spelled.form.In(nil) == form.In(nil) && spelled.tree.EqualWithBlockIDs(tree) {
+				spelling := spelled.spelling
+				spelling.Tree = tree
+				return spelling, index, true
+			}
+			continue
+		}
+		if spelling, ok := spelled.memo.Lookup(form, tree); ok {
 			return spelling, index, true
 		}
 	}
 	for index := range r.spelled {
 		spelled := &r.spelled[index]
-		if spelled.form.In(nil) != form.In(nil) || !spelled.tree.Equal(tree) {
+		if spelled.base || spelled.form.In(nil) != form.In(nil) || !spelled.tree.Equal(tree) {
 			continue
 		}
 		if spelling, ok := carriedSpelling(spelled, form, tree); ok {
@@ -269,21 +291,17 @@ func (r *spellRun) made(form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelli
 // spellLocked spells tree in form within r's place, which it takes at r's first spelling, and
 // keeps the spelling. Its caller holds r.mu.
 func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, int, error) {
-	if r.place == nil {
-		place, err := r.service.places.take(ctx, false)
-		if err != nil {
-			return pmdoc.DocumentSpelling{}, 0, err
-		}
-		place.run = r
-		r.place = place
+	if err := r.takePlace(ctx); err != nil {
+		return pmdoc.DocumentSpelling{}, 0, err
 	}
 	spelled := runSpelling{artifactID: artifactID, path: path, form: form.In(nil), tree: tree}
 	var err error
 	if spelled.spelling, err = spelled.memo.Spell(form.In(r.place), tree); errors.Is(err, pmdoc.ErrHoldUnreadable) {
-		if spelled.spelling, err = baseOutcomeSpelling(tree); err == nil {
-			spelled.memo = pmdoc.Spellings{}
+		if spelled.spelling, err = baseOutcomeSpelling(tree); err != nil {
+			return pmdoc.DocumentSpelling{}, 0, err
 		}
-		return spelled.spelling, r.keep(spelled), err
+		spelled.memo, spelled.base = pmdoc.Spellings{}, true
+		return spelled.spelling, r.keep(spelled), nil
 	}
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, 0, err
@@ -300,84 +318,151 @@ func (r *spellRun) keep(spelled runSpelling) int {
 	return len(r.spelled) - 1
 }
 
-// spellWanted spells, between two tries and holding no lock, the tree the try before found
-// unspelled under its lock. A try after the run's first spelling counts a retry, and a settlement's
-// loop counts its own (settleRoomWithin). A spelling that ctx ended ends the request.
-func (r *spellRun) spellWanted(ctx context.Context, wanted wantedSpelling) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.tries > 0 && !r.settlement {
-		r.service.countSpellingEvent(spellingEventRetry)
-		r.service.log().Info("dispatch: a write let go of its lock to spell again",
-			"artifact", wanted.artifactID, "path", alertPath(wanted.path), "try", r.tries+1)
+// takePlace takes r's place at its first spelling or search; r holds it to its end. Its caller
+// holds r.mu.
+func (r *spellRun) takePlace(ctx context.Context) error {
+	if r.place != nil {
+		return nil
 	}
-	_, _, err := r.spellBefore(ctx, wanted)
-	if err != nil && ctx.Err() != nil {
+	place, err := r.service.places.take(ctx, false)
+	if err != nil {
 		return err
 	}
+	place.run = r
+	r.place = place
 	return nil
 }
 
+// search runs fn on r's memo (writeSearches): within r's place where no lock is held for r, and on
+// a request's try under its lock after its tries; otherwise on the memo's lookup-only view, whose
+// answer to a search the memo lacks r records, to make before its next try (spellMissed), and
+// answers as errSpellBeforeLock, so the write unwinds.
+func (r *spellRun) search(ctx context.Context, fn func(memo *pmdoc.Spellings, form pmdoc.Form) error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.locked.Load() && !r.underLock {
+		err := fn(r.memo.LookupOnly(), pmdoc.Form{})
+		var need *pmdoc.NeedsSpelling
+		if errors.As(err, &need) {
+			r.needs = append(r.needs, need)
+			return errSpellBeforeLock
+		}
+		return err
+	}
+	if err := r.takePlace(ctx); err != nil {
+		return err
+	}
+	if r.locked.Load() {
+		r.spellingUnderLock.Store(true)
+		defer r.spellingUnderLock.Store(false)
+	}
+	return fn(&r.memo, pmdoc.Form{}.In(r.place))
+}
+
+// spellMissed makes, between two tries and holding no lock, what the try before found missing
+// under its lock, as one try of r's: the tree it found unspelled (spellBefore) and each search its
+// memo lacked, within r's place. A try after the run's first spelling counts a retry, and a
+// settlement's loop counts its own (settleRoomWithin). It answers false where the try found
+// nothing missing. A spelling or search that ctx ended ends the request; any other failure is the
+// next try's to meet.
+func (r *spellRun) spellMissed(ctx context.Context) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wanted, needs := r.wanted, r.needs
+	r.wanted, r.needs = nil, nil
+	if wanted == nil && len(needs) == 0 {
+		return false, nil
+	}
+	if wanted != nil {
+		r.document, r.path = wanted.artifactID, wanted.path
+	}
+	if r.tries > 0 && !r.settlement {
+		r.service.countSpellingEvent(spellingEventRetry)
+		r.service.log().Info("dispatch: a write let go of its lock to spell again",
+			"artifact", r.document, "path", alertPath(r.path), "try", r.tries+1)
+	}
+	if wanted != nil {
+		spelling, _, err := r.spellBefore(ctx, *wanted)
+		if err != nil && ctx.Err() != nil {
+			return true, err
+		}
+		// A request's spelling with losses is the one an edit's judgement of its stored text
+		// reads in the release before's bytes under the lock (judgedTexts), so that read is made
+		// with it; a settlement judges nothing.
+		if err == nil && len(spelling.Losses) > 0 && !r.settlement {
+			if _, err := r.memo.LossyAsBaseBytes(pmdoc.Form{}.In(r.place), boundedAsStored(wanted.form.Tree(wanted.tree), spelling)); err != nil && ctx.Err() != nil {
+				return true, err
+			}
+		}
+	} else {
+		r.counted()
+	}
+	if err := r.takePlace(ctx); err != nil {
+		return true, err
+	}
+	for _, need := range needs {
+		if err := r.memo.Fill(need, pmdoc.Form{}.In(r.place)); err != nil && ctx.Err() != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
 // spellBefore spells wanted holding no lock, a try of r's: a spelling that fails is the refusal a
-// later try answers for the same tree under its lock (refused), and once r has made
-// maxSpellingTries a request's next try spells under its lock. Its caller holds r.mu.
+// later try answers for the same tree under its lock (refused). Its caller holds r.mu.
 func (r *spellRun) spellBefore(ctx context.Context, wanted wantedSpelling) (pmdoc.DocumentSpelling, int, error) {
 	spelling, index, err := r.spellLocked(ctx, wanted.artifactID, wanted.path, wanted.form, wanted.tree)
 	if err != nil && ctx.Err() == nil {
 		r.refused = &refusedSpelling{wantedSpelling: wanted, err: err}
 	}
+	r.counted()
+	return spelling, index, err
+}
+
+// counted counts a try of r's made before the lock; once r has made maxSpellingTries, a request's
+// next try spells and searches under its lock. Its caller holds r.mu.
+func (r *spellRun) counted() {
 	r.tries++
 	if r.tries >= maxSpellingTries && !r.settlement {
 		r.underLock = true
 	}
-	return spelling, index, err
 }
 
 // startTry marks a request's try begun: from here to its end a lock may be held for it.
 func (r *spellRun) startTry() {
 	r.mu.Lock()
-	r.wanted, r.used, r.lockTaken = nil, nil, time.Time{}
+	r.wanted, r.needs, r.used, r.lockTaken, r.freshStamps = nil, nil, nil, time.Time{}, 0
 	r.mu.Unlock()
 	r.locked.Store(true)
 }
 
-// endTry marks the try ended, its transaction committed or rolled back, records its owner lock's
-// hold (noteOwnerLockHold), and answers the tree it found unspelled, nil for none.
-func (r *spellRun) endTry() *wantedSpelling {
+// endTry marks the try ended, its transaction committed or rolled back, and records its owner
+// lock's hold (noteOwnerLockHold).
+func (r *spellRun) endTry() {
 	r.locked.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.lockTaken.IsZero() {
 		r.service.noteOwnerLockHold(r.lockTaken, time.Now())
 	}
-	return r.wanted
 }
 
 // resetTry readies r for a settlement's next try, which holds no lock until its owner lock.
 func (r *spellRun) resetTry() {
 	r.mu.Lock()
-	r.wanted, r.used, r.lockTaken = nil, nil, time.Time{}
+	r.wanted, r.needs, r.used, r.lockTaken, r.freshStamps = nil, nil, nil, time.Time{}, 0
 	r.mu.Unlock()
 }
 
-// takeWanted answers and forgets the tree the last try found unspelled under its lock.
-func (r *spellRun) takeWanted() *wantedSpelling {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	wanted := r.wanted
-	r.wanted = nil
-	return wanted
-}
-
-// missed reports whether the try running now found a tree unspelled under its lock, which its
-// commit refuses (Ledger.Commit).
+// missed reports whether the try running now found a tree unspelled or a search missing under its
+// lock, which its commit refuses (Ledger.Commit).
 func (r *spellRun) missed() bool {
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.wanted != nil
+	return r.wanted != nil || len(r.needs) > 0
 }
 
 // end gives the run's place back.
