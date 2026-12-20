@@ -431,10 +431,8 @@ func ready(t testing.TB) {
 	if !shared.main {
 		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
-	raw, set, err := serverFromEnv()
-	if !set {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
-	}
+	SkipWithoutDatabase(t)
+	raw, _, err := serverFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,6 +440,17 @@ func ready(t testing.TB) {
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
+	}
+}
+
+// SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
+// reason every Postgres-backed test here skips with, and fails it with those words on GitHub
+// Actions (testdb.SkipOutsideCI): for a test that opens no database itself, such as one whose cases
+// each open their own.
+func SkipWithoutDatabase(t testing.TB) {
+	t.Helper()
+	if _, set, _ := serverFromEnv(); !set {
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 }
 
