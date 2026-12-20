@@ -103,6 +103,10 @@ The three share one module, which pins their dependency versions, and one image;
   Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write; so a change that adds an input of the read's filter, a rule that hides a row of a project from some of its readers, or a writer of those columns adds its queue row, the pick's live read of it, or the lock in the same pull request.
   The code-rule analyzer `internal/lint/searchitemswriters` holds the writers of `search_items` to the lock and keeps them out of every route's path.
 
+- Each Dispatch process keeps the words, issue and node of the queued items that the term picker reads in a cache held to a share of its memory limit (`memorybudget.Share`, `internal/dispatch/api/related_terms_cache.go`), under the identity and the version (`xmin`) of each source row they are made from, as the pick's snapshot reads them (`store.SearchItemQueuedVersionsSQL`): for an issue, its row and the latest version of its primary document, where no version is itself a value of the key; for a document, its artifact, its `document_search` row and the version that row names; for a comment, an ask and a message, its own row.
+  An item's words, issue and node are a function of the source rows that the cache's key names, through stable and immutable functions alone, and a change that makes them read another row adds that row to the key in the same pull request.
+  Each pick still reads live, in the same snapshot, whether the item's row exists, its project, the read's filter and the reader's visibility, so no answer depends on what the cache holds.
+
 ## Decisions
 
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.

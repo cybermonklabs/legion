@@ -101,10 +101,11 @@ type serverSearchState struct {
 	// until the bound ends it, so the bound and nothing else decides that case.
 	beforeDuplicateRead func(ctx context.Context) error
 	// betweenKeptCountReads runs inside a pick's read of the word counts the database keeps
-	// (readRelatedTermCounts), once it has read the counts and before it reads search_items_queue,
-	// and its error stands in for the read failing; nil, which every server the deployment builds
-	// leaves it, runs nothing. Only a test sets it: it is how a case commits a worker batch
-	// between the two reads, to read that the pick reads both in one snapshot.
+	// (readRelatedTermCounts), once it has read the queued items' keys and live rows and before
+	// the set statement reads the counts and the queue again, and its error stands in for the read
+	// failing; nil, which every server the deployment builds leaves it, runs nothing. Only a test
+	// sets it: it is how a case commits a worker batch between the reads, to read that the pick
+	// reads them all in one snapshot.
 	betweenKeptCountReads func(ctx context.Context) error
 	// nearCopyRowID overrides how a near_copy_checks row gets its id; nil, which every server the
 	// deployment builds leaves it, means a random uuid. Only a test sets it, to put a refused row in

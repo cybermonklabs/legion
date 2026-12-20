@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestThePickRelatedTermsSetStatementCountsAsTheLiveRowsReadInGo holds the pick's one statement
-// over the queue (relatedTermSetSQL), which reads the queue and rebuilds the queued items of the
-// pick's project alone, to the pick that read the queue, read every queued item's live row in Go
-// from the worker's own source and word function (store.SearchItemLiveRows), kept the rows of the
-// project that hold a word, each with the picked lexemes it holds, and bound them as arrays
+// TestThePickRelatedTermsSetStatementCountsAsTheLiveRowsReadInGo holds the pick
+// (readRelatedTermCounts), which reads the keys of its project's queued items, reads their live
+// rows through the process's cache (queuedLiveRowCache.read), rebuilding from their sources
+// (store.SearchItemQueuedLiveRowsSQL) the items the cache holds no row of under the versions its
+// snapshot reads, and binds those rows to its set statement (relatedTermSetSQL), which reads the
+// kept counts and the queue, to the pick that read the queue, read every queued item's live row in
+// Go from the worker's own source and word function (store.SearchItemLiveRows), kept the rows of
+// the project that hold a word, each with the picked lexemes it holds, and bound them as arrays
 // (pickSetOracleSQL, pickSetOracleArguments).
 //
 // From the seed of the kept counts' walk (wordCountWorld) it walks random steps over both
@@ -29,13 +32,16 @@ import (
 // delete of each kind, an issue moved to the other project with its spec, a spec of 10,000 words
 // rewritten after the worker took it, and a comment of words no pick holds, which must be one more
 // item with no word's count moved. After each step, in one snapshot, it compares for each project
-// the rows the statement rebuilds (store.SearchItemQueuedLiveRowsSQL) with the project's live rows
-// read in Go, and for each reader and excluded owner, over every word of the project and over a
-// random half of them, the item count and every word's count of the two picks.
+// the rows the rebuild makes (store.SearchItemQueuedLiveRowsSQL) with the project's live rows read
+// in Go, and for each reader and excluded owner, over every word of the project and over a random
+// half of them, the item count and every word's count of the Go-filtered pick with each of three
+// picks (comparePicksIn): the pick on the walk's server, whose cache the picks of every step before
+// it keep warm; a pick on a server whose cache holds nothing yet; and a pick on a server with no
+// cache, which rebuilds every queued item of the project.
 //
 // The rows are compared beside the counts because the reader's test re-reads each live row's
-// project (relatedTermRowReadable): a statement that rebuilt every project's queued items would
-// count the same, at the cost of every queued item's words.
+// project (relatedTermRowReadable): a rebuild of every project's queued items would count the
+// same, at the cost of every queued item's words.
 //
 // Negative controls, one head mutation each: the project test dropped from the rebuild (the rows
 // differ), and a row's lexemes left whole rather than cut to the pick's (the counts differ).
@@ -211,9 +217,9 @@ func (w *wordCountWorld) queueWordsNoPickHolds(t *testing.T, project string) []r
 	return nil
 }
 
-// pickSetRebuiltSQL reads the rows the set statement rebuilds of the queued items of the project
-// $1 (store.SearchItemQueuedLiveRowsSQL), over the queue as the statement reads it, each with its
-// words as an array, as store.SearchItemLiveRows answers a row.
+// pickSetRebuiltSQL reads the rows the pick's rebuild makes of the queued items of the project $1
+// (store.SearchItemQueuedLiveRowsSQL), over the queue as the pick reads it, each with its words as
+// an array, as store.SearchItemLiveRows answers a row.
 var pickSetRebuiltSQL = `
 with queued as materialized (
   select distinct q.kind, q.item_id as id from search_items_queue q
@@ -221,11 +227,10 @@ with queued as materialized (
 select s.kind, s.id, coalesce(s.issue_key, ''), s.node_kind, s.node_id, tsvector_to_array(s.words)
   from (` + store.SearchItemQueuedLiveRowsSQL("queued", "$1") + `) as s`
 
-// comparePickSet compares, in one snapshot, for each project the rows the set statement rebuilds
-// with the project's live rows read in Go, and for each of reads the counts of the new pick
-// (readRelatedTermCounts) and of the Go-filtered one (pickSetOracle) over every word of its
-// project and over a random half of them. It answers whether the queue held live rows of both
-// projects.
+// comparePickSet compares, in one snapshot, for each project the rows the pick's rebuild makes with
+// the project's live rows read in Go, and for each of reads the counts of the picks comparePicksIn
+// compares over every word of its project and over a random half of them. It answers whether the
+// queue held live rows of both projects.
 func (w *wordCountWorld) comparePickSet(t *testing.T, label string, reads []wordCountRead) bool {
 	t.Helper()
 	ctx := t.Context()
@@ -255,25 +260,50 @@ func (w *wordCountWorld) comparePickSet(t *testing.T, label string, reads []word
 			want := slices.DeleteFunc(slices.Clone(live), func(row store.SearchItemLiveRow) bool { return row.ProjectKey != project })
 			both = both && len(want) > 0
 			if diffs := pickSetRowDiffs(w.rebuiltRows(t, tx, project), want); len(diffs) > 0 {
-				t.Errorf("%s: the set statement rebuilds %s's queued items apart from their live rows read in Go: %s", label, project, strings.Join(diffs, "; "))
+				t.Errorf("%s: the pick's rebuild of %s's queued items differs from their live rows read in Go: %s", label, project, strings.Join(diffs, "; "))
 			}
 		}
-		for _, read := range reads {
-			viewer := w.viewer(t, viewers, read.reader)
-			for _, picked := range lexemes[read.project] {
-				items, df, err := w.served.readRelatedTermCounts(ctx, tx, read.project, picked, read.exclude, read.reader.who, viewer)
-				if err != nil {
-					t.Fatalf("%s: read %s: %v", label, read, err)
-				}
-				want := pickSetOracle(t, tx, read, viewer, picked, queued, live)
-				if diffs := pickSetTallyDiffs(wordCountTally{items: items, df: df}, want); len(diffs) > 0 {
-					t.Errorf("%s: %s over %d words reads %s apart from the pick over the live rows read in Go",
-						label, read, len(picked), strings.Join(diffs, "; "))
-				}
-			}
-		}
+		w.comparePicksIn(t, label, tx, reads, viewers, lexemes, queued, live)
 	})
 	return both
+}
+
+// comparePicksIn compares on tx, for each of reads over each of its project's lexemes, the counts
+// of the Go-filtered pick (pickSetOracle, over queued and their live rows read in Go on tx) with
+// those of three picks: the pick on the walk's server, whose cache the picks before it keep warm,
+// a pick on a server whose cache holds nothing yet, and a pick on a server with no cache.
+func (w *wordCountWorld) comparePicksIn(
+	t *testing.T, label string, tx pgx.Tx, reads []wordCountRead, viewers map[string]model.Viewer,
+	lexemes map[string][][]string, queued []store.SearchItemKey, live []store.SearchItemLiveRow,
+) {
+	t.Helper()
+	ctx := t.Context()
+	cold := directServer(w.deps)
+	cold.queuedLiveRows = newQueuedLiveRowCache(queuedLiveRowCacheBytes)
+	picks := []struct {
+		name   string
+		server *server
+	}{
+		{"the pick with its cache warm", w.served},
+		{"a pick with its cache cold", cold},
+		{"a pick with no cache", directServer(w.deps)},
+	}
+	for _, read := range reads {
+		viewer := w.viewer(t, viewers, read.reader)
+		for _, picked := range lexemes[read.project] {
+			want := pickSetOracle(t, tx, read, viewer, picked, queued, live)
+			for _, pick := range picks {
+				items, df, err := pick.server.readRelatedTermCounts(ctx, tx, read.project, picked, read.exclude, read.reader.who, viewer)
+				if err != nil {
+					t.Fatalf("%s: %s, read %s: %v", label, pick.name, read, err)
+				}
+				if diffs := pickSetTallyDiffs(wordCountTally{items: items, df: df}, want); len(diffs) > 0 {
+					t.Errorf("%s: %s, %s over %d words, reads %s apart from the pick over the live rows read in Go",
+						label, pick.name, read, len(picked), strings.Join(diffs, "; "))
+				}
+			}
+		}
+	}
 }
 
 // rebuiltRows runs pickSetRebuiltSQL for project on tx, its rows in key order.
@@ -349,8 +379,8 @@ func pickSetTallyDiffs(got, want wordCountTally) []string {
 	return diffs
 }
 
-// pickSetOracle is the pick's counts of lexemes for read as the pick counted before its set
-// statement read the queue itself: the kept counts, made the counts of the reader's rows by
+// pickSetOracle is the pick's counts of lexemes for read as the pick counted them before its live
+// rows went through a cache: the kept counts, made the counts of the reader's rows by
 // pickSetOracleSQL over queued, the items the queue names, and live, their live rows read in Go.
 func pickSetOracle(
 	t *testing.T, tx pgx.Tx, read wordCountRead, viewer model.Viewer, lexemes []string,
@@ -358,12 +388,14 @@ func pickSetOracle(
 ) wordCountTally {
 	t.Helper()
 	ctx := t.Context()
+	tally := wordCountTally{df: map[string]int{}}
 	if !viewerReads(viewer, read.project) {
-		return wordCountTally{df: map[string]int{}}
+		return tally
 	}
-	items, df, kept, err := readKeptRelatedTermCounts(ctx, tx, read.project, lexemes)
-	if err != nil {
-		t.Fatalf("read %s's kept counts: %v", read, err)
+	var kept bool
+	if err := tx.QueryRow(ctx, `select coalesce((select f.done from search_items_fill f), false) and not `+store.SearchWordCountsListedSQL,
+		read.project).Scan(&kept); err != nil {
+		t.Fatalf("read whether the kept counts answer for %s: %v", read, err)
 	}
 	if !kept {
 		t.Fatalf("the kept counts do not answer for %s, so neither pick reads a set statement and the comparison proves nothing", read)
@@ -373,18 +405,17 @@ func pickSetOracle(
 	if err != nil {
 		t.Fatalf("run the set statement over the live rows read in Go for %s: %v", read, err)
 	}
-	tally := wordCountTally{items: items, df: df}
 	if err := addRelatedTermCounts(rows, &tally.items, tally.df); err != nil {
 		t.Fatalf("run the set statement over the live rows read in Go for %s: %v", read, err)
 	}
 	return tally
 }
 
-// pickSetOracleSQL is the set statement as the pick ran it over the queue and the live rows it
-// read in Go: $1 to $6 as relatedTermSetSQL's, $7 and $8 the kind and id of each queued item, $9 to
-// $13 the kind, id, issue (null for none), node kind and node id of each live row of the project
-// that holds a word, and $14 and $15 each lexeme of $1 such a row holds, beside the row's place
-// among $9 to $13, from 1 (pickSetOracleArguments).
+// pickSetOracleSQL is the set statement as the pick ran it over the kept counts, the queue and the
+// live rows it read in Go: $1 to $6 as relatedTermSetSQL's, $7 and $8 the kind and id of each queued
+// item, $9 to $13 the kind, id, issue (null for none), node kind and node id of each live row of the
+// project that holds a word, and $14 and $15 each lexeme of $1 such a row holds, beside the row's
+// place among $9 to $13, from 1 (pickSetOracleArguments).
 var pickSetOracleSQL = `
 with queued as materialized (
   select q.kind, q.id from unnest($7::text[], $8::text[]) as q (kind, id)
@@ -452,10 +483,13 @@ changed (lexeme, delta) as (
   union all
   select u.lexeme, -1 from owned r cross join lateral unnest(r.search) u
 )
-select null::text, ((select count(*) from live) - (select count(*) from replaced) - (select count(*) from hidden))::int
+select null::text, (coalesce((select p.items from search_word_projects p where p.project_key = $2), 0)
+                    + (select count(*) from live) - (select count(*) from replaced) - (select count(*) from hidden))::int
 union all
 select c.lexeme, sum(c.delta)::int
-  from changed c
+  from (select w.word, w.items from search_word_counts w where w.project_key = $2
+        union all
+        select h.lexeme, h.delta from changed h) as c (lexeme, delta)
  where c.lexeme = any($1::text[])
  group by c.lexeme`
 

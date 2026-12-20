@@ -108,8 +108,17 @@ func documentNameExtension(name string) (stem, extension string) {
 // an author's jsonb does the same.
 type searchItemSource struct {
 	kind string
-	// selected is the select list and the from clause, with no where.
-	selected string
+	// columns is the statement's select list and from its from clause, with no where.
+	columns, from string
+	// versions names, as text, each row of from that the item's words, issue and node are made
+	// of, by its identity and its version (xmin): an issue's own row and the latest version of its
+	// primary document as issue_embedding_spec finds it, or none; a document's artifact, its
+	// document_search row and the version that row names; a comment's, an ask's and a message's own
+	// row. Every function the words, the issue and the node are made with is stable or immutable,
+	// so two reads that answer the same versions for an item answer the same words, issue and node
+	// for it, and a committed write of any of those rows gives the row a new version. A change that
+	// makes them read another row adds that row here (packages/envoy/ARCHITECTURE.md).
+	versions string
 	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
 	filter string
 	// key is the source's primary key, which the fill's keyset walks and the worker reads by,
@@ -120,17 +129,18 @@ type searchItemSource struct {
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
 
-	// byIDsQuery reads the items of the kind whose key is one of $1, for the worker. firstQuery
-	// reads the first $1 items of the kind in key order, and afterQuery the $2 items after $1, for
-	// the fill. They are two statements rather than one whose predicate tests whether the cursor
-	// is empty or the key is past it, so that each one's plan is a range of the primary key's
-	// index: an `or` the planner cannot resolve at plan time is no index condition, and a generic
-	// plan of that statement would read the kind from its first key in every batch. liveQuery
-	// reads byIDsQuery's items as SearchItemLiveRows answers them: each one's key, project, issue
-	// and node, and the words searchItemWords makes of its search text, and no text, which
-	// nothing of that answer needs. All four are built once, from the parts above, as
-	// searchItemSources is (withSearchItemStatements).
-	byIDsQuery, firstQuery, afterQuery, liveQuery string
+	// selected is the select list and the from clause, with no where. byIDsQuery reads the items
+	// of the kind whose key is one of $1, for the worker. firstQuery reads the first $1 items of
+	// the kind in key order, and afterQuery the $2 items after $1, for the fill. They are two
+	// statements rather than one whose predicate tests whether the cursor is empty or the key is
+	// past it, so that each one's plan is a range of the primary key's index: an `or` the planner
+	// cannot resolve at plan time is no index condition, and a generic plan of that statement
+	// would read the kind from its first key in every batch. liveQuery reads byIDsQuery's items as
+	// SearchItemLiveRows answers them: each one's key, project, issue and node, and the words
+	// searchItemWords makes of its search text, and no text, which nothing of that answer needs.
+	// All five are built once, from the parts above, as searchItemSources is
+	// (withSearchItemStatements).
+	selected, byIDsQuery, firstQuery, afterQuery, liveQuery string
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
@@ -147,68 +157,73 @@ type searchItemSource struct {
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
-		selected: `
-		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
+		columns: `i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
-		  from issues i`,
+		       coalesce(i.search, ''::tsvector)::text`,
+		from: `issues i`,
+		versions: `i.xmin::text || ' ' || coalesce((
+		         select v.artifact_id::text || ':' || v.number || ':' || v.xmin::text
+		           from artifacts a join artifact_versions v on v.artifact_id = a.id
+		          where a.issue_key = i.key and a.is_primary
+		          order by v.number desc
+		          limit 1), 'none')`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 	},
 	{
 		kind: "document",
-		selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		columns: `a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
-		  from artifacts a
+		       coalesce(d.search, ''::tsvector)::text`,
+		from: `artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-		filter: `a.kind = 'doc'`,
-		key:    "a.id", keyType: "uuid",
+		versions: `a.xmin::text || ' ' || d.xmin::text || ' ' || v.artifact_id::text || ':' || v.number || ':' || v.xmin::text`,
+		filter:   `a.kind = 'doc'`,
+		key:      "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
 	},
 	{
 		kind: "comment",
-		selected: `
-		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
+		columns: `c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
-		  from comments c
+		       coalesce(c.search, ''::tsvector)::text`,
+		from: `comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-		key: "c.id", keyType: "uuid",
+		versions: `c.xmin::text`,
+		key:      "c.id", keyType: "uuid",
 	},
 	{
 		kind: "ask",
-		selected: `
-		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
+		columns: `k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
-		  from asks k
+		       coalesce(k.search, ''::tsvector)::text`,
+		from: `asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
-		key: "k.id", keyType: "uuid",
+		versions: `k.xmin::text`,
+		key:      "k.id", keyType: "uuid",
 	},
 	{
 		kind: "message",
-		selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
+		columns: `m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
-		  from messages m
+		       coalesce(m.search, ''::tsvector)::text`,
+		from: `messages m
 		  join issues i on i.key = m.issue_key`,
-		key: "m.id", keyType: "uuid",
+		versions: `m.xmin::text`,
+		key:      "m.id", keyType: "uuid",
 	},
 })
 
@@ -220,11 +235,19 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
-// withSearchItemStatements sets each source's four statements from its parts and answers the
+// selectOf is the source's statement with extra after its select list, and no where.
+func (source searchItemSource) selectOf(extra string) string {
+	return `
+		select ` + source.columns + extra + `
+		  from ` + source.from
+}
+
+// withSearchItemStatements sets each source's five statements from its parts and answers the
 // sources.
 func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	for at := range sources {
 		source := &sources[at]
+		source.selected = source.selectOf("")
 		source.byIDsQuery = source.selected + `
 		 where ` + source.where(source.key+` = any($1::`+source.keyType+`[])`)
 		first := source.selected
@@ -269,15 +292,37 @@ const searchItemSourceColumns = `(id, project_key, issue_key, author, written_at
 // for one row, whatever the caller tests of the words. Inside the fence the source's statement is
 // folded into the select, as liveQuery's is, so no text is computed.
 func SearchItemQueuedLiveRowsSQL(queued, project string) string {
+	return searchItemQueuedSQL(queued, project, false,
+		`r.issue_key, r.node_kind, r.node_id, `+searchItemWords("r.search")+` as words`)
+}
+
+// SearchItemQueuedVersionsSQL is SearchItemQueuedLiveRowsSQL answering, in place of each item's
+// issue, node and words, the versions of the rows they are made of (searchItemSource.versions):
+// kind, id and versions, for the items of queued that would have a row of project were the worker
+// to take them now, read through the same from, joins and filter, and with no word made.
+func SearchItemQueuedVersionsSQL(queued, project string) string {
+	return searchItemQueuedSQL(queued, project, true, `r.versions`)
+}
+
+// searchItemQueuedSQL is the select SearchItemQueuedLiveRowsSQL describes, answering the kind and
+// then columns, a select list over each kind's row r, which holds the source's versions where
+// versions says so.
+func searchItemQueuedSQL(queued, project string, versions bool, columns string) string {
 	selects := make([]string, len(searchItemSources))
 	for at, source := range searchItemSources {
 		kind := QuoteLiteral(source.kind)
 		ids := `array(select q.id from ` + queued + ` q where q.kind = ` + kind + `)::` + source.keyType + `[]`
+		selected, named := source.selected, searchItemSourceColumns
+		if versions {
+			selected = source.selectOf(`,
+		       ` + source.versions)
+			named = strings.TrimSuffix(searchItemSourceColumns, ")") + `, versions)`
+		}
 		selects[at] = `(
-		select ` + kind + `::text as kind, r.id, r.issue_key, r.node_kind, r.node_id, ` + searchItemWords("r.search") + ` as words
-		  from (` + source.selected + `
+		select ` + kind + `::text as kind, r.id, ` + columns + `
+		  from (` + selected + `
 		 where ` + source.where(source.key+` = any(`+ids+`)`) + `
-		       ) as r ` + searchItemSourceColumns + `
+		       ) as r ` + named + `
 		 where r.project_key = ` + project + `
 		offset 0)`
 	}

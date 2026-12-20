@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -847,7 +848,7 @@ func explainSlowestRelatedPick(
 	lexemes := relatedPickLexemes(t, ctx, srv.deps.Store.Pool, text, create.title)
 	runner.AfterSeries(t, fmt.Sprintf("the count read of the slowest warm pick, %s for %s, %v over %d lexemes",
 		pick, create.key, relatedTimingRound(took), len(lexemes)),
-		relatedCountReadStatements(t, ctx, runner, project, lexemes, exclude, who, create.viewer))
+		relatedCountReadStatements(t, ctx, srv.deps.Store.Pool, project, lexemes, exclude, who, create.viewer))
 
 	if len(lexemes) == 0 {
 		t.Logf("%s for %s counted no lexeme, so no word of it is the most common", pick, create.key)
@@ -865,20 +866,41 @@ func explainSlowestRelatedPick(
 	}
 	runner.AfterSeries(t, fmt.Sprintf("the count read of the most common word of %s for %s, %q, which %d rows hold",
 		pick, create.key, commonest, df[commonest]),
-		relatedCountReadStatements(t, ctx, runner, project, []string{commonest}, exclude, who, create.viewer))
+		relatedCountReadStatements(t, ctx, srv.deps.Store.Pool, project, []string{commonest}, exclude, who, create.viewer))
 }
 
 // relatedCountReadStatements is the count read of a pick of lexemes by who under viewer's
 // projects, leaving exclude out, as readRelatedTermCounts sends it for a project off the not-filled
-// list and bound as it binds it now: the kept counts, and the set statement, which reads the queue
-// and rebuilds the project's queued items itself, read on the measurement connection.
+// list on a process whose cache holds no row of it, and bound as it binds it now: the read of the
+// queued items' keys, the rebuild of every one of them, and the set statement over the rows that
+// rebuild reads now on pool.
 func relatedCountReadStatements(
-	t *testing.T, ctx context.Context, runner *benchtime.Runner, project string, lexemes []string, exclude relatedExclusion,
+	t *testing.T, ctx context.Context, pool *store.Pool, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
 ) []benchtime.Statement {
+	t.Helper()
+	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	if err != nil {
+		t.Fatalf("begin the read of %s's queued items: %v", project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	keys, _, err := readRelatedTermQueuedKeys(ctx, tx, project)
+	if err != nil {
+		t.Fatalf("read the keys of %s's queued items: %v", project, err)
+	}
+	var cold *queuedLiveRowCache
+	live, err := cold.read(ctx, tx, project, keys, slog.Default())
+	if err != nil {
+		t.Fatalf("rebuild %s's queued items: %v", project, err)
+	}
+	kinds, ids := make([]string, len(keys)), make([]string, len(keys))
+	for at, key := range keys {
+		kinds[at], ids[at] = key.item.Kind, key.item.ID
+	}
 	return []benchtime.Statement{
-		{SQL: relatedTermKeptSQL, Args: []any{project, lexemes}},
-		{SQL: relatedTermSetSQL, Args: relatedTermSetArguments(project, lexemes, exclude, who, viewer)},
+		{SQL: relatedTermQueuedKeysSQL, Args: []any{project}},
+		{SQL: relatedTermQueuedRowsSQL, Args: []any{kinds, ids, project}},
+		{SQL: relatedTermSetSQL, Args: relatedTermSetArguments(project, lexemes, exclude, who, viewer, live)},
 	}
 }
 
@@ -981,9 +1003,9 @@ var relatedGateArms = []string{
 // create sent it under each plan (explainRelatedSent). Last it prints one line for each statement
 // and check, with what the generic plan costs against the plan for its values for each of the two
 // creates (relatedPlanVerdict), and the statements no create sent. A pick of a project on the walk's
-// list sends its live count (relatedTermCountsSQL) in place of its read of the kept counts, and the
-// measured project is off the list, so where no create sent the live count it is bound from each
-// pick's read of the kept counts as such a pick would bind it (relatedLiveCountSent).
+// list sends its live count (relatedTermCountsSQL) in place of its set statement, and the measured
+// project is off the list, so where no create sent the live count it is bound from each pick's set
+// statement as such a pick would bind it (relatedLiveCountSent).
 func explainRelatedCreates(
 	t *testing.T, ctx context.Context, conn *pgx.Conn, pool *store.Pool, creates []relatedPickCreate, readings []relatedPickReading,
 ) {
@@ -1017,7 +1039,7 @@ type relatedSender struct {
 
 // relatedSendersOf is every reading of readings whose check sent sql, in the order of their gate
 // and check together, and whether they are bound in place of what was sent: the live count of each
-// pick that read the kept counts (relatedLiveCountSent), where no pick sent one.
+// pick that sent its set statement (relatedLiveCountSent), where no pick sent one.
 func relatedSendersOf(
 	t *testing.T, creates []relatedPickCreate, readings []relatedPickReading, check, sql string,
 ) ([]relatedSender, bool) {
@@ -1031,8 +1053,8 @@ func relatedSendersOf(
 	bound := false
 	if len(senders) == 0 && sql == relatedTermCountsSQL {
 		for _, reading := range readings {
-			if kept, held := reading.sent[relatedSentKey{check: check, sql: relatedTermKeptSQL}]; held {
-				senders = append(senders, relatedSender{reading: reading, sent: relatedLiveCountSent(t, creates[reading.create], check, kept)})
+			if set, held := reading.sent[relatedSentKey{check: check, sql: relatedTermSetSQL}]; held {
+				senders = append(senders, relatedSender{reading: reading, sent: relatedLiveCountSent(t, creates[reading.create], set)})
 			}
 		}
 		bound = len(senders) > 0
@@ -1041,27 +1063,19 @@ func relatedSendersOf(
 	return senders, bound
 }
 
-// relatedLiveCountSent is the live count (relatedTermCountsSQL) that the pick which sent kept, its
-// read of the kept counts, sends for a project on the walk's list, bound as readRelatedTermCounts
-// binds it: the gate's pick as the creator with nothing left out, the check's as nobody with the
-// create's issue left out, each under the creator's projects.
-func relatedLiveCountSent(t *testing.T, create relatedPickCreate, check string, kept relatedSentStatement) relatedSentStatement {
+// relatedLiveCountSent is the live count (relatedTermCountsSQL) that the pick which sent set, its
+// set statement, sends for a project on the walk's list, bound as readRelatedTermCounts binds it:
+// the set statement's first six arguments, its lexemes, project, excluded owner and reader.
+func relatedLiveCountSent(t *testing.T, create relatedPickCreate, set relatedSentStatement) relatedSentStatement {
 	t.Helper()
-	if len(kept.args) != 2 {
-		t.Fatalf("a pick's read of the kept counts for %s was sent %d arguments, not its project and lexemes", create.key, len(kept.args))
+	args := slices.DeleteFunc(slices.Clone(set.args), func(argument any) bool {
+		_, mode := argument.(pgx.QueryExecMode)
+		return mode
+	})
+	if len(args) < 6 {
+		t.Fatalf("a pick's set statement for %s was sent %d arguments, fewer than the live count's six", create.key, len(args))
 	}
-	project, isProject := kept.args[0].(string)
-	lexemes, isLexemes := kept.args[1].([]string)
-	if !isProject || !isLexemes {
-		t.Fatalf("a pick's read of the kept counts for %s was sent a %T and a %T, not its project and lexemes", create.key, kept.args[0], kept.args[1])
-	}
-	exclude, who := relatedExclusion{issueKey: create.key}, model.Actor{}
-	if check == relatedSentByGate {
-		exclude, who = relatedExclusion{}, create.who
-	}
-	return relatedSentStatement{sql: relatedTermCountsSQL, args: []any{
-		lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(create.viewer),
-	}}
+	return relatedSentStatement{sql: relatedTermCountsSQL, args: args[:6]}
 }
 
 // explainRelatedSenders explains statement as check sent it for the median and the slowest of

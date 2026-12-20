@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,9 +38,11 @@ import (
 // of a create whose own queue row the worker has not taken, a project listed again and recounted
 // by the walk while another listed project's walk is partway through the table, one batch written
 // as the release before's worker writes it (plain statements that copy each table's search
-// column), and two soft deletes that a worker batch takes between a pick's read of the counts and
-// its read of the queue (betweenKeptCountReads). The texts hold slash-joined, dotted and colon
-// runs, and the documents names and slugs made of them.
+// column), two soft deletes that a worker batch takes between a pick's read of the queued items'
+// keys and its set statement (betweenKeptCountReads), a document given a new version and renamed
+// across a worker batch's edge (versionThenRename), and a document's value written back across a
+// worker batch's edge (writeBack). The texts hold slash-joined, dotted and colon runs, and the
+// documents names and slugs made of them.
 //
 // After each step, with the worker's last batch taken or not (the server's work after the commit
 // stopped: workStoppedOptions), it reads the counts the pick reads (readRelatedTermCounts) for the
@@ -43,21 +50,29 @@ import (
 // or a document excluded, and compares them, in the same snapshot, with a count of the same rows
 // that the read's filter admits over the five source tables (wordCountLiveSQL): each row's words
 // as search_items holds them for an item no committed queue row names, and for a queued item from
-// the worker's own source and word function (store.SearchItemLiveRows). Between steps it runs zero
-// to two batches of the head's worker, and after each batch that took a queue row every pick's
-// counts are the ones it read just before it. Then the walk fills both projects from the rows the
-// database holds, with worker batches between its batches that change rows on both sides of its
-// cursor, and the counts compare as above; and before a project is filled its pick reads this
-// head's statement over search_items (relatedTermCountsSQL), choosing the terms and idf the kept
-// counts choose once the walk has filled it. Each project is off the not-filled list from its
-// creation, and its first pick reads the kept counts with its queued first issue.
+// the worker's own source and word function (store.SearchItemLiveRows). Each pick runs three ways
+// (wordCountWorld.pickWays): with the process's cache of the queued items' live rows warm from the
+// earlier steps' picks, cold, and limited below the number of queued items so that it evicts.
+// Between steps it runs zero to two batches of the head's worker, and after each batch that took a
+// queue row every pick's counts are the ones it read just before it. Then the walk fills both
+// projects from the rows the database holds, with worker batches between its batches that change
+// rows on both sides of its cursor, and the counts compare as above; and before a project is
+// filled its pick reads this head's statement over search_items (relatedTermCountsSQL), choosing
+// the terms and idf the kept counts choose once the walk has filled it. Each project is off the
+// not-filled list from its creation, and its first pick reads the kept counts with its queued
+// first issue. Last, writes from other connections run while picks run beside them
+// (pickBesideWrites), and the limited cache must have logged its evictions, whose count the test
+// logs (requireEvictionsLogged).
 //
 // Negative controls, one head mutation each: the queued items' new words left out of a pick
 // (j), the counts kept only by the head's worker rather than by triggers (k), the insert trigger
 // counting a listed project's rows past its cursor (l), the excluded owner's queued rows counted
 // (m), a project with no row read as listed (n), the counts and the queue read in two READ
-// COMMITTED statements (o), the walk resuming after the furthest listed cursor (p), and a part of
-// the insert path's words left out of the pick's live words (q).
+// COMMITTED statements (o), the walk resuming after the furthest listed cursor (p), a part of
+// the insert path's words left out of the pick's live words (q), the cache keying a live row by
+// its queue rows alone (r: versionThenRename's second warm pick counts the document without its
+// new version's words), and a pick leaving out the items its cache evicted rather than counting
+// the rows it rebuilt (s: the limited run's counts differ).
 func TestTheKeptWordCountsAreALiveCountOfTheRowsEachReaderMayRead(t *testing.T) {
 	t.Parallel()
 	w := newWordCountWorld(t)
@@ -78,6 +93,8 @@ func TestTheKeptWordCountsAreALiveCountOfTheRowsEachReaderMayRead(t *testing.T) 
 	w.drain(t, "the end of the steps")
 	w.fillWithBatchesBetween(t)
 	w.fillThenPick(t)
+	w.pickBesideWrites(t)
+	w.requireEvictionsLogged(t)
 }
 
 // The seed of the walk, so every run makes the same steps on the same texts and ids.
@@ -192,20 +209,34 @@ type wordCountWorld struct {
 	database *store.Store
 	deps     Deps
 	served   *server
-	rng      *rand.Rand
-	items    []*wordCountItem
-	numbers  map[string]int
-	unique   int
+	// limited is a server whose cache of the queued items' live rows holds about
+	// wordCountLimitedEntries entries, fewer than the queue names at most steps, and whose lines,
+	// the cache's evictions among them, go to evictions.
+	limited   *server
+	evictions *logtest.Recorder
+	rng       *rand.Rand
+	items     []*wordCountItem
+	numbers   map[string]int
+	unique    int
 }
+
+// wordCountLimitedEntries is about how many entries the limited server's cache holds, each
+// costing queuedLiveRowEntryOverhead and the few hundred bytes of the walk's short texts.
+const wordCountLimitedEntries = 2
 
 func newWordCountWorld(t *testing.T) *wordCountWorld {
 	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, workStoppedOptions(t))
 	w := &wordCountWorld{
 		database: database, deps: deps, served: served,
-		rng:     rand.New(rand.NewPCG(wordCountSeedHigh, wordCountSeedLow)),
-		numbers: map[string]int{},
+		evictions: &logtest.Recorder{},
+		rng:       rand.New(rand.NewPCG(wordCountSeedHigh, wordCountSeedLow)),
+		numbers:   map[string]int{},
 	}
+	limitedDeps := deps
+	limitedDeps.Logger = slog.New(w.evictions)
+	w.limited = directServer(limitedDeps)
+	w.limited.queuedLiveRows = newQueuedLiveRowCache(wordCountLimitedEntries * (queuedLiveRowEntryOverhead + 256))
 	var filled bool
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce((select done from search_items_fill), false)`).Scan(&filled); err != nil {
 		t.Fatalf("read whether the search_items fill is done: %v", err)
@@ -332,6 +363,8 @@ var wordCountRequiredSteps = []wordCountStep{
 	{"recount a project while another's walk is partway", (*wordCountWorld).recountMidWalk},
 	{"write a batch as the release before's worker", (*wordCountWorld).releaseBeforeBatch},
 	{"soft-delete posts a batch takes between a pick's reads", (*wordCountWorld).softDeleteBetweenReads},
+	{"give a document a new version and rename it across a batch's edge", (*wordCountWorld).versionThenRename},
+	{"write a document's value back across a batch's edge", (*wordCountWorld).writeBack},
 }
 
 var wordCountExtraStepKinds = []wordCountStep{
@@ -1041,9 +1074,9 @@ func scanSearchItemKey(row pgx.CollectableRow) (searchItemKey, error) {
 }
 
 // softDeleteBetweenReads soft-deletes a comment and then a message the worker has written, and
-// has a worker batch that takes each delete commit between the pick's read of the counts and its
-// read of the queue: for the related-item check's pick, which reads in a transaction of its own,
-// and for the near-copy gate's, which reads in the gate's.
+// has a worker batch that takes each delete commit between the pick's read of the queued items'
+// keys and its set statement: for the related-item check's pick, which reads in a transaction of
+// its own, and for the near-copy gate's, which reads in the gate's.
 func (w *wordCountWorld) softDeleteBetweenReads(t *testing.T, project string) []relatedExclusion {
 	w.drain(t, "the soft deletes between a pick's reads")
 	alice := w.viewer(t, nil, wordCountReaders[1])
@@ -1095,6 +1128,201 @@ func (w *wordCountWorld) softDeleteBetweenReads(t *testing.T, project string) []
 		}
 	}
 	return nil
+}
+
+// queueFillers queues n rows that name comments no table holds, ahead of every row written after
+// them, so that the next worker batch's edge, store.SearchItemsQueueBatch rows on, falls where a
+// step needs it; the batch that takes them writes nothing of them.
+func (w *wordCountWorld) queueFillers(t *testing.T, n int) {
+	t.Helper()
+	seedExec(t, w.database, "queue comments that are gone, ahead of a step's rows",
+		`insert into search_items_queue (kind, item_id) select 'comment', gen_random_uuid()::text from generate_series(1, $1)`, n)
+}
+
+// queueRowsOf is the ids of the rows of search_items_queue that name item, ascending, read on q.
+func queueRowsOf(t *testing.T, q store.Queryer, item searchItemKey) []int64 {
+	t.Helper()
+	var rows []int64
+	if err := q.QueryRow(t.Context(), `
+		select coalesce(array_agg(q.id order by q.id), '{}') from search_items_queue q where q.kind = $1 and q.item_id = $2`,
+		item.kind, item.id).Scan(&rows); err != nil {
+		t.Fatalf("read the queue rows of %s %s: %v", item.kind, item.id, err)
+	}
+	return rows
+}
+
+// takeBatchToItsEdge runs one batch of the head's worker, which the step's filler rows fill to its
+// edge, and holds it to taking a whole batch.
+func (w *wordCountWorld) takeBatchToItsEdge(t *testing.T, label string) {
+	t.Helper()
+	taken, err := w.database.DrainSearchItemsQueue(t.Context())
+	if err != nil {
+		t.Fatalf("%s: run a batch of the worker: %v", label, err)
+	}
+	if taken != store.SearchItemsQueueBatch {
+		t.Fatalf("%s: a batch of the worker took %d queue rows, want %d, the filler rows and the step's first", label, taken, store.SearchItemsQueueBatch)
+	}
+}
+
+// projectReads is reads of project alone (wordCountWorld.reads).
+func (w *wordCountWorld) projectReads(project string) []wordCountRead {
+	return slices.DeleteFunc(w.reads(project, nil), func(read wordCountRead) bool { return read.project != project })
+}
+
+// compareWarmWithUncached holds, in one snapshot, for each of reads, the warm pick, on the walk's
+// server, whose cache the picks before it keep, to the uncached pick, on a server with no cache,
+// and both to a live count of the same rows, over every word the read's project holds; and answers
+// the queue rows that name item in that snapshot. The warm picks keep in the cache what they
+// rebuilt.
+func (w *wordCountWorld) compareWarmWithUncached(t *testing.T, label string, reads []wordCountRead, item searchItemKey) []int64 {
+	t.Helper()
+	ctx := t.Context()
+	viewers := map[string]model.Viewer{}
+	words := map[string][]string{}
+	for _, read := range reads {
+		if words[read.project] == nil {
+			words[read.project] = w.words(t, read.project)
+		}
+		w.viewer(t, viewers, read.reader)
+	}
+	uncached := directServer(w.deps)
+	var queued []int64
+	w.withSnapshot(t, func(tx pgx.Tx) {
+		queued = queueRowsOf(t, tx, item)
+		for _, read := range reads {
+			viewer := w.viewer(t, viewers, read.reader)
+			live := w.liveCount(t, tx, read, viewer, words[read.project])
+			for _, pick := range []struct {
+				name   string
+				server *server
+			}{{"the warm pick", w.served}, {"the uncached pick", uncached}} {
+				items, df, err := pick.server.readRelatedTermCounts(ctx, tx, read.project, words[read.project], read.exclude, read.reader.who, viewer)
+				if err != nil {
+					t.Fatalf("%s: %s, read %s: %v", label, pick.name, read, err)
+				}
+				if diffs := wordCountDiffs(wordCountTally{items: items, df: df}, live, words[read.project]); len(diffs) > 0 {
+					t.Errorf("%s: %s, %s, reads %s apart from a live count of the same rows in its snapshot",
+						label, pick.name, read, strings.Join(diffs, "; "))
+				}
+			}
+		}
+	})
+	return queued
+}
+
+// versionThenRename gives a project document a new version and renames it, in this order: the new
+// version's transaction writes its queue row and stays open, a rename of the document's name alone
+// commits its queue row, a warm pick caches the document's live row, the new version commits, and
+// a worker batch, whose edge filler queue rows put between the two, takes the new version's queue
+// row and not the rename's. The next warm pick finds the same queue rows of the document as the
+// first, so only the versions of the document's source rows tell the cached row from the one its
+// snapshot holds, and it must equal the uncached pick in the same snapshot. The rename goes by the
+// name alone because a slug's change takes a lock on the artifact that the new version's foreign
+// key waits for.
+func (w *wordCountWorld) versionThenRename(t *testing.T, project string) []relatedExclusion {
+	ctx := t.Context()
+	const label = "a document given a new version and renamed across a batch's edge"
+	document := w.target(t, project, "document", func(item *wordCountItem) bool { return item.projectDocument() && item.reserved == nil })
+	w.drain(t, label)
+	w.queueFillers(t, store.SearchItemsQueueBatch-1)
+	version, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: begin the new version: %v", label, err)
+	}
+	defer func() { _ = version.Rollback(context.WithoutCancel(ctx)) }()
+	if err := searchItemsRun(ctx, version, w.revise(document)); err != nil {
+		t.Fatalf("%s: write the new version: %v", label, err)
+	}
+	versionRows := queueRowsOf(t, version, document.key())
+	searchItemsCommit(t, w.database, label+": rename the document by its name alone", []searchItemsStatement{
+		// The rename takes no lock the open version holds; this bound fails the step rather than
+		// hangs it if one does.
+		searchItemsSQL(`set local lock_timeout = '10s'`),
+		searchItemsSQL(`update artifacts set name = $2 where id = $1`, document.id, w.uniqueWord()+".md"),
+	})
+	reads := w.projectReads(project)
+	first := w.compareWarmWithUncached(t, label+", with the new version open", reads, document.key())
+	if len(versionRows) != 1 || len(first) != 1 || first[0] <= versionRows[0] {
+		t.Fatalf("%s: the queue names the document by %v in the new version's transaction and by %v once the rename committed, want one row each, the rename's after the new version's",
+			label, versionRows, first)
+	}
+	if err := version.Commit(ctx); err != nil {
+		t.Fatalf("%s: commit the new version: %v", label, err)
+	}
+	w.takeBatchToItsEdge(t, label)
+	second := w.compareWarmWithUncached(t, label+", after a batch took the new version's queue row and not the rename's", reads, document.key())
+	if !slices.Equal(second, first) {
+		t.Fatalf("%s: the queue names the document by %v after the batch, want %v as the first warm pick read it", label, second, first)
+	}
+	return nil
+}
+
+// writeBack changes a project document in transaction B, a new version, and commits it while
+// transaction A, which queued the document earlier through its artifact by a write that changes
+// none of its values and is still open, then writes the document's search row back to what it was
+// before B and commits; a warm pick caches the document between B's commit and A's. A worker
+// batch, whose edge filler queue rows put after A's first queue row, takes that row and not B's,
+// and finds the document's row of search_items unchanged, since the document is again what that
+// row holds; the next warm pick must equal the uncached pick in the same snapshot.
+func (w *wordCountWorld) writeBack(t *testing.T, project string) []relatedExclusion {
+	ctx := t.Context()
+	const label = "a document's value written back across a batch's edge"
+	document := w.target(t, project, "document", func(item *wordCountItem) bool { return item.projectDocument() && item.reserved == nil })
+	w.drain(t, label)
+	stored := w.searchItemsVersion(t, label, document.key())
+	w.queueFillers(t, store.SearchItemsQueueBatch-1)
+	a, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: begin A: %v", label, err)
+	}
+	defer func() { _ = a.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := a.Exec(ctx, `update artifacts set name = name where id = $1`, document.id); err != nil {
+		t.Fatalf("%s: queue the document in A: %v", label, err)
+	}
+	aRows := queueRowsOf(t, a, document.key())
+	var number int
+	var createdAt time.Time
+	var search string
+	if err := a.QueryRow(ctx, `select number, created_at, search::text from document_search where artifact_id = $1`, document.id).
+		Scan(&number, &createdAt, &search); err != nil {
+		t.Fatalf("%s: read the document's search row before B: %v", label, err)
+	}
+	text := document.text
+	w.commit(t, label+": B gives a new version to", document, append([]searchItemsStatement{
+		// B takes no lock A holds; this bound fails the step rather than hangs it if it does.
+		searchItemsSQL(`set local lock_timeout = '10s'`),
+	}, w.revise(document)...))
+	reads := w.projectReads(project)
+	w.compareWarmWithUncached(t, label+", between B's commit and A's", reads, document.key())
+	if _, err := a.Exec(ctx, `update document_search set number = $2, created_at = $3, search = $4::tsvector where artifact_id = $1`,
+		document.id, number, createdAt, search); err != nil {
+		t.Fatalf("%s: write the document's search row back in A: %v", label, err)
+	}
+	if err := a.Commit(ctx); err != nil {
+		t.Fatalf("%s: commit A: %v", label, err)
+	}
+	document.text = text
+	w.takeBatchToItsEdge(t, label)
+	if left := queueRowsOf(t, w.database.Pool, document.key()); len(aRows) != 1 || len(left) != 2 || slices.Contains(left, aRows[0]) {
+		t.Fatalf("%s: the queue names the document by %v after the batch, want B's row and A's second, and not A's first %v", label, left, aRows)
+	}
+	if after := w.searchItemsVersion(t, label, document.key()); after != stored {
+		t.Fatalf("%s: the batch wrote the document's row of search_items (version %s, then %s), want it unchanged: A did not write back every value the row holds, so the step tests nothing",
+			label, stored, after)
+	}
+	w.compareWarmWithUncached(t, label+", after a batch took A's first queue row and wrote nothing", reads, document.key())
+	return nil
+}
+
+// searchItemsVersion is the version (xmin) of item's row of search_items.
+func (w *wordCountWorld) searchItemsVersion(t *testing.T, label string, item searchItemKey) string {
+	t.Helper()
+	var version string
+	if err := w.database.Pool.QueryRow(t.Context(), `select xmin::text from search_items where kind = $1 and id = $2`,
+		item.kind, item.id).Scan(&version); err != nil {
+		t.Fatalf("%s: read the version of %s %s's row of search_items: %v", label, item.kind, item.id, err)
+	}
+	return version
 }
 
 // The filling walk.
@@ -1647,8 +1875,29 @@ func (w *wordCountWorld) withSnapshot(t *testing.T, read func(pgx.Tx)) {
 	read(tx)
 }
 
-// compare holds the counts each of reads reads to a live count of the same rows in the same
-// snapshot, and a reader who may not read the project to reading none.
+// wordCountWay is one way a pick runs: on a server whose cache of the queued items' live rows is in
+// the state the way names.
+type wordCountWay struct {
+	name   string
+	server *server
+}
+
+// pickWays are the three ways compare runs each pick: on the walk's server, whose cache the picks
+// of every step before it keep warm; on a server whose cache holds nothing yet; and on the limited
+// server, whose cache evicts past about wordCountLimitedEntries entries.
+func (w *wordCountWorld) pickWays() []wordCountWay {
+	cold := directServer(w.deps)
+	cold.queuedLiveRows = newQueuedLiveRowCache(queuedLiveRowCacheBytes)
+	return []wordCountWay{
+		{"with its cache warm", w.served},
+		{"with its cache cold", cold},
+		{"with its cache limited", w.limited},
+	}
+}
+
+// compare holds the counts each of reads reads, each of the three ways (pickWays), to a live
+// count of the same rows in the same snapshot, and a reader who may not read the project to
+// reading none.
 func (w *wordCountWorld) compare(t *testing.T, label string, reads []wordCountRead) {
 	t.Helper()
 	ctx := t.Context()
@@ -1659,19 +1908,28 @@ func (w *wordCountWorld) compare(t *testing.T, label string, reads []wordCountRe
 			words[read.project] = w.words(t, read.project)
 		}
 		viewer := w.viewer(t, viewers, read.reader)
-		got, want := w.inSnapshotTallies(t, func(tx pgx.Tx) (wordCountTally, wordCountTally) {
-			live := w.liveCount(t, tx, read, viewer, words[read.project])
-			items, df, err := w.served.readRelatedTermCounts(ctx, tx, read.project, words[read.project], read.exclude, read.reader.who, viewer)
-			if err != nil {
-				t.Fatalf("%s: read %s: %v", label, read, err)
+		ways := w.pickWays()
+		got := make([]wordCountTally, len(ways))
+		var want wordCountTally
+		w.withSnapshot(t, func(tx pgx.Tx) {
+			want = w.liveCount(t, tx, read, viewer, words[read.project])
+			for index, way := range ways {
+				items, df, err := way.server.readRelatedTermCounts(ctx, tx, read.project, words[read.project], read.exclude, read.reader.who, viewer)
+				if err != nil {
+					t.Fatalf("%s: read %s %s: %v", label, read, way.name, err)
+				}
+				got[index] = wordCountTally{items: items, df: df}
 			}
-			return wordCountTally{items: items, df: df}, live
 		})
-		if diffs := wordCountDiffs(got, want, words[read.project]); len(diffs) > 0 {
-			t.Errorf("%s: %s reads %s apart from a live count of the same rows", label, read, strings.Join(diffs, "; "))
-		}
-		if !viewerReads(viewer, read.project) && (got.items != 0 || slices.ContainsFunc(words[read.project], func(word string) bool { return got.df[word] != 0 })) {
-			t.Errorf("%s: %s reads %d items and %v, want none: the reader may not read the project", label, read, got.items, got.df)
+		for index, way := range ways {
+			if diffs := wordCountDiffs(got[index], want, words[read.project]); len(diffs) > 0 {
+				t.Errorf("%s: %s %s reads %s apart from a live count of the same rows", label, read, way.name, strings.Join(diffs, "; "))
+			}
+			if !viewerReads(viewer, read.project) &&
+				(got[index].items != 0 || slices.ContainsFunc(words[read.project], func(word string) bool { return got[index].df[word] != 0 })) {
+				t.Errorf("%s: %s %s reads %d items and %v, want none: the reader may not read the project",
+					label, read, way.name, got[index].items, got[index].df)
+			}
 		}
 	}
 }
@@ -1811,4 +2069,163 @@ func (w *wordCountWorld) expectedPick(t *testing.T, tx pgx.Tx, read wordCountRea
 func wordCountPicksDiffer(got, want relatedTerms) bool {
 	return got.Items != want.Items || got.NoLexemes != want.NoLexemes || got.TextLexemes != want.TextLexemes ||
 		got.TSQuery != want.TSQuery || !slices.Equal(got.Terms, want.Terms)
+}
+
+// The picks beside writes.
+
+// wordCountBesideWrites is how many writes pickBesideWrites makes, and wordCountPickers how many
+// picks it runs at once.
+const (
+	wordCountBesideWrites = 30
+	wordCountPickers      = 3
+)
+
+// wordCountBesideWriteSteps are the writes pickBesideWrites makes while its picks run: the walk's
+// drawn steps, a rename and a rewrite of a document, and, as often as all the others, an edit of
+// an item the queue already names, which the picks since that item's last write have read and the
+// worker has not taken.
+var wordCountBesideWriteSteps = func() []wordCountStep {
+	steps := append(slices.Clone(wordCountExtraStepKinds),
+		wordCountStep{"rename a document", (*wordCountWorld).renameDocument},
+		wordCountStep{"rewrite a document", (*wordCountWorld).rewriteDocument},
+	)
+	for range len(steps) {
+		steps = append(steps, wordCountStep{"edit a queued item again", (*wordCountWorld).editQueuedItem})
+	}
+	return steps
+}()
+
+// editQueuedItem edits an item of project that a committed queue row names, or any item of project
+// where none is.
+func (w *wordCountWorld) editQueuedItem(t *testing.T, project string) []relatedExclusion {
+	queued := w.queued(t, w.database.Pool)
+	item := w.choose(project, func(item *wordCountItem) bool {
+		return item.editable() && slices.Contains(queued, store.SearchItemKey{Kind: item.kind, ID: item.id})
+	})
+	if item == nil {
+		return w.editItem(t, project)
+	}
+	w.commit(t, "edit again", item, w.edit(item))
+	return nil
+}
+
+// pickBesideWrites holds the cache to several picks at once while writes and worker batches run
+// beside them, from other connections. wordCountPickers pickers each pick, over and over, a random
+// read of either project over every word its project holds at the start, on the walk's server,
+// whose one cache they share, and, in the same snapshot, on a server with no cache. Meanwhile it
+// makes wordCountBesideWrites random writes to both projects, each followed by a batch of the
+// worker at times, and waits after each for every picker to have picked twice more. Every cached
+// pick must count as the uncached pick in its snapshot, and the cache must have answered some keys
+// from its entries and rebuilt others meanwhile.
+func (w *wordCountWorld) pickBesideWrites(t *testing.T) {
+	t.Helper()
+	reads := w.reads("", nil)
+	viewers := map[string]model.Viewer{}
+	lexemes := map[string][]string{}
+	for _, read := range reads {
+		w.viewer(t, viewers, read.reader)
+		if lexemes[read.project] == nil {
+			lexemes[read.project] = w.words(t, read.project)
+		}
+	}
+	uncached := directServer(w.deps)
+	before := w.served.queuedLiveRows.size()
+	ctx, stop := context.WithCancel(t.Context())
+	picks := make([]atomic.Int64, wordCountPickers)
+	var pickers sync.WaitGroup
+	defer func() {
+		stop()
+		pickers.Wait()
+	}()
+	for picker := range wordCountPickers {
+		pickers.Add(1)
+		go func() {
+			defer pickers.Done()
+			rng := rand.New(rand.NewPCG(uint64(picker), wordCountSeedLow))
+			for ctx.Err() == nil {
+				read := reads[rng.IntN(len(reads))]
+				viewer := everyProjectViewer
+				if read.reader.login != "" {
+					viewer = viewers[read.reader.login]
+				}
+				diffs, err := w.pickBesideUncached(ctx, uncached, read, viewer, lexemes[read.project])
+				switch {
+				case ctx.Err() != nil:
+					return
+				case err != nil:
+					t.Errorf("picker %d: %s: %v", picker, read, err)
+					return
+				case len(diffs) > 0:
+					t.Errorf("picker %d: %s reads %s apart from the uncached pick in its snapshot", picker, read, strings.Join(diffs, "; "))
+				}
+				picks[picker].Add(1)
+			}
+		}()
+	}
+	for write := range wordCountBesideWrites {
+		step := wordCountBesideWriteSteps[w.rng.IntN(len(wordCountBesideWriteSteps))]
+		project := wordCountProjects[w.rng.IntN(len(wordCountProjects))]
+		step.run(w, t, project)
+		if w.rng.IntN(2) == 0 {
+			if _, err := w.database.DrainSearchItemsQueue(t.Context()); err != nil {
+				t.Fatalf("write %d (%s, in %s): run a batch of the worker: %v", write+1, step.name, project, err)
+			}
+		}
+		// A pick that began before the write can end after it, so each picker picks twice.
+		for picker := range picks {
+			after := picks[picker].Load() + 2
+			testwait.Until(t, fmt.Sprintf("picker %d to pick again after write %d (%s, in %s)", picker, write+1, step.name, project),
+				func() (int64, bool) { return picks[picker].Load(), picks[picker].Load() >= after || t.Failed() })
+		}
+	}
+	stop()
+	pickers.Wait()
+	if size := w.served.queuedLiveRows.size(); size.hits == before.hits || size.misses == before.misses {
+		t.Errorf("the picks beside the writes read %d keys from the cache's entries and rebuilt %d, want some of each: the picks read no warm cache, or no write between them",
+			size.hits-before.hits, size.misses-before.misses)
+	}
+}
+
+// pickBesideUncached picks lexemes for read on the walk's server, and on uncached, a server with no
+// cache, in one snapshot of its own, and answers how the cached pick's counts differ from the
+// uncached pick's.
+func (w *wordCountWorld) pickBesideUncached(
+	ctx context.Context, uncached *server, read wordCountRead, viewer model.Viewer, lexemes []string,
+) ([]string, error) {
+	tx, err := w.database.Pool.BeginTx(ctx, relatedTermReadOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	items, df, err := w.served.readRelatedTermCounts(ctx, tx, read.project, lexemes, read.exclude, read.reader.who, viewer)
+	if err != nil {
+		return nil, fmt.Errorf("the cached pick: %w", err)
+	}
+	uncachedItems, uncachedDF, err := uncached.readRelatedTermCounts(ctx, tx, read.project, lexemes, read.exclude, read.reader.who, viewer)
+	if err != nil {
+		return nil, fmt.Errorf("the uncached pick: %w", err)
+	}
+	return pickSetTallyDiffs(wordCountTally{items: items, df: df}, wordCountTally{items: uncachedItems, df: uncachedDF}), nil
+}
+
+// requireEvictionsLogged holds the limited server's cache to having evicted entries past its limit
+// and logged them, and logs how many it evicted and how many of those its lines name.
+func (w *wordCountWorld) requireEvictionsLogged(t *testing.T) {
+	t.Helper()
+	size := w.limited.queuedLiveRows.size()
+	lines, logged := 0, int64(0)
+	for _, record := range w.evictions.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "evicted" {
+				lines++
+				logged += attr.Value.Int64()
+			}
+			return true
+		})
+	}
+	t.Logf("the limited runs' cache of %d bytes evicted %d entries, read %d keys from its entries and rebuilt %d; its %d eviction lines name %d of the evictions, since it logs at most once a %v",
+		w.limited.queuedLiveRows.limit, size.evictions, size.hits, size.misses, lines, logged, queuedLiveRowCacheLogEvery)
+	if size.evictions == 0 || lines == 0 {
+		t.Errorf("the limited runs' cache evicted %d entries and logged %d lines of them, want at least one eviction logged", size.evictions, lines)
+	}
 }
