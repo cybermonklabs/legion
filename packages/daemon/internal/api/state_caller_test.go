@@ -1618,6 +1618,21 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	}
 }
 
+// retiredStrandedContract is the contract whose entry in version.go added `retired` to the states
+// a stranded claim may be in, and this daemon's own contract is never below it: a caller at this
+// contract is served the retired entries.
+func TestTheRetiredStrandedContractIsTheContractThatAddedTheState(t *testing.T) {
+	const addedRetiredStranded = 56
+	if retiredStrandedContract != addedRetiredStranded {
+		t.Fatalf("retiredStrandedContract = %d, want %d, the contract whose entry in version.go added `retired` to a stranded claim's state",
+			retiredStrandedContract, addedRetiredStranded)
+	}
+	if retiredStrandedContract > DaemonAPIVersion() {
+		t.Fatalf("retiredStrandedContract = %d, above DaemonAPIVersion %d: no caller could be served a retired claim",
+			retiredStrandedContract, DaemonAPIVersion())
+	}
+}
+
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, update rounds and all.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
