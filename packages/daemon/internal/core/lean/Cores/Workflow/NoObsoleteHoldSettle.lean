@@ -5,8 +5,9 @@ import Cores.Workflow.NoObsoleteHoldSettleFrame
 
 `settle_leaves` proves `NoObsoleteHold.SettleLeaves` (`NoObsoleteHoldCompose.lean`): after a `Settle` from a state
 that meets the loader's contract, to a state that meets it, every task the core holds but one waiting for its agent has
-a reason the spec names, or the settle's next pass would act on it (`Unsettled`, the one exclusion, LEGION
-2026-12-18 01:41Z).
+a reason the spec names, or the settle's next pass would act on it (`Unsettled`, the exclusion that stands until
+`infra-6532/settle-fixpoint` (t-g1-sf) merges; Go backing: Go's settle makes the same single pass,
+`core/workflow/settle.go:34-42` at dd2687611432).
 
 The settle's state is its last pass's, `returnLacking` (`Step.lean` `settle`). The proof reads each held task `t` in
 that state, by the contract's states and waits there:
