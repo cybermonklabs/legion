@@ -198,11 +198,13 @@ def MergeMissingAttestationHead (s : State) : Prop :=
 instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
   unfold MergeMissingAttestationHead; infer_instance
 
-/-- **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)").** An
-open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's own
-approval (`WorkUnstood`): #10082's settle skips it (the unstood `continue`, before any rejoin), and no case of
-`NextMove` reads it but through its inputs. After-cutover PR: the review handler as an engine write
-(`infra-6532/review-handler`, its unstood rejoin). -/
+/-- An open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's
+own approval (`WorkUnstood`): the configuration of the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the
+unstood rejoin, completion time max(t, 1)", which the engine's review handler leaves (a person's decision written over a
+row no report completed). It is no stall of the close: the settle's pass rejoins such a task that implements nothing,
+and takes one that implements on to its review check, which enters its review again where no approval of its pull
+request's head decides it, a person's approval kept for the reviewer's report (LEGION 2026-12-19 20:38:36Z), and else
+moves it on (`Step.lean`'s `settlePass`); `ProgressCloseSettle.attestSettled_of_rel` reads the settle's fixpoint. -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t
@@ -235,7 +237,6 @@ structure Excluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   testerMissingAttestationHead : ¬ TesterMissingAttestationHead s
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
-  workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
   mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s

@@ -6721,14 +6721,14 @@
       "test": "TestLean_Progress_Close_Cx_unreadableGate_control"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
+      "name": "Workflow.Progress.Close.Cx.implUnstood_reenters",
       "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_cx_workNotStandingImpl"
+      "test": "TestLean_Progress_Close_Cx_implUnstood_reenters"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+      "name": "Workflow.Progress.Close.Cx.mainUnstood_rejoins",
       "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_cx_workNotStandingMain"
+      "test": "TestLean_Progress_Close_Cx_mainUnstood_rejoins"
     },
     {
       "name": "Workflow.Progress.Close.CxOrdering.cx_mergeMissingAttestationHead",
@@ -7786,9 +7786,9 @@
       "test": "TestLean_Progress_Stalls_mergeMissingHead_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.workNotStanding_stalls",
+      "name": "Workflow.Progress.Stalls.workUnstood_rejoins",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_workNotStanding_stalls"
+      "test": "TestLean_Progress_Stalls_workUnstood_rejoins"
     },
     {
       "name": "Workflow.Progress.Stalls.headsUnrecorded_stalls",
@@ -8294,6 +8294,106 @@
       "name": "Workflow.Witnesses.PullHead.readAnswer_guard",
       "module": "Cores.Workflow.Witnesses.PullHead",
       "test": "TestLean_Witnesses_PullHead_readAnswer_guard"
+    },
+    {
+      "name": "Workflow.UnstoodRules.keepHeldApproval_unreported",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_keepHeldApproval_unreported"
+    },
+    {
+      "name": "Workflow.UnstoodRules.keepHeldApproval_awaitsReport",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_keepHeldApproval_awaitsReport"
+    },
+    {
+      "name": "Workflow.UnstoodRules.keepHeldApproval_drops",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_keepHeldApproval_drops"
+    },
+    {
+      "name": "Workflow.UnstoodRules.keepHeldApproval_own",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_keepHeldApproval_own"
+    },
+    {
+      "name": "Workflow.UnstoodRules.awaitsReport_unstood",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_awaitsReport_unstood"
+    },
+    {
+      "name": "Workflow.UnstoodRules.pass_rejoins_unstood",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_pass_rejoins_unstood"
+    },
+    {
+      "name": "Workflow.UnstoodRules.pass_reenters_unstood",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_pass_reenters_unstood"
+    },
+    {
+      "name": "Workflow.UnstoodRules.settle_leaves_no_unstood",
+      "module": "Cores.Workflow.UnstoodRules",
+      "test": "TestLean_UnstoodRules_settle_leaves_no_unstood"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.route_reached",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_route_reached"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.settle_reenters",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_settle_reenters"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.reviewer_reports",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_reviewer_reports"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.report_refused_waiting",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_report_refused_waiting"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.own_approval_again",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_own_approval_again"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.merged",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_merged"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.control_reported",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_control_reported"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.waiting_rejoins",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_waiting_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodReentry.onMain_rejoins",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_onMain_rejoins"
+    },
+    {
+      "name": "Workflow.Faults.UnstoodWaits.rule",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "test": "TestLean_Faults_UnstoodWaits_rule"
+    },
+    {
+      "name": "Workflow.Faults.UnstoodWaits.decides",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "test": "TestLean_Faults_UnstoodWaits_decides"
+    },
+    {
+      "name": "Workflow.Faults.UnstoodWaits.report_stands",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "test": "TestLean_Faults_UnstoodWaits_report_stands"
     }
   ],
   "faults": [
@@ -10615,6 +10715,44 @@
       "test": "TestLean_Faults_ApprovalBehindWaits_refutes",
       "valid": "Workflow.Faults.ApprovalBehindWaits.control",
       "valid_test": "TestLean_Faults_ApprovalBehindWaits_control"
+    },
+    {
+      "id": "unstood-skip-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.rule",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_skip",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_skip",
+      "valid": "Workflow.Faults.UnstoodWaits.controls",
+      "valid_test": "TestLean_Faults_UnstoodWaits_controls"
+    },
+    {
+      "id": "unstood-skip-before-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.rule",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_base",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_base",
+      "valid": "Workflow.Faults.UnstoodWaits.controls",
+      "valid_test": "TestLean_Faults_UnstoodWaits_controls"
+    },
+    {
+      "id": "unstood-approval-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.decides",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_keep",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_keep",
+      "valid": "Workflow.Faults.UnstoodWaits.keep_control",
+      "valid_test": "TestLean_Faults_UnstoodWaits_keep_control"
+    },
+    {
+      "id": "report-at-time-zero-unstood",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.report_stands",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_time",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_time"
     }
   ]
 }

@@ -196,6 +196,9 @@ import Cores.Workflow.PullHeadRules
 import Cores.Workflow.Witnesses.PullHead
 import Cores.Workflow.Faults.PullMovedStays
 import Cores.Workflow.Faults.ApprovalBehindWaits
+import Cores.Workflow.UnstoodRules
+import Cores.Workflow.Witnesses.UnstoodReentry
+import Cores.Workflow.Faults.UnstoodWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
