@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -77,12 +78,25 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 			issue.Phase, issue.OwnState, tasksOf(t, rig.pool, rig.engine, waitRoot)["r"])
 	}
 
-	// The close: the production check passed, and the read of the checks finds them passing.
-	rig.seedCheck(waitRoot, gen, waitRootMerge, record.CheckRecorded)
-	rig.now = rig.now.Add(time.Minute)
-	answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
-	rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: gen, ReadAt: rig.now, Answer: &answer})
-	closedOnChecks(t, rig, waitRoot)
+	// The close, as a merge the walk stood in verifying closes (retroRig.closeOnChecks): the read of its checks,
+	// which finds no check and no child and opens the production check, the tester's pass of that check's first
+	// look, and the read after the pass.
+	read := func(after time.Duration) {
+		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: gen, ReadAt: rig.now.Add(after),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: waitRoot}}})
+	}
+	read(time.Second)
+	check := productionCheck(t, rig.pool, waitRoot)
+	if check == nil {
+		t.Fatalf("%s has no production check after the read of its checks; its stored wait is %+v", waitRoot, rig.stored(waitRoot))
+	}
+	mustTake(t, "the pass of the production check's first look", rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1,
+		OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the change works in production"}))
+	read(2 * time.Second)
+	if issue := rig.issue(waitRoot); issue.Phase != phase.Done {
+		t.Fatalf("after the production check passed and its checks were read again the issue stands in %s; its stored wait is %+v",
+			issue.Phase, rig.stored(waitRoot))
+	}
 	for id, task := range tasksOf(t, rig.pool, rig.engine, waitRoot) {
 		if task.StepWait != record.StepWaitNone {
 			t.Errorf("after the close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
