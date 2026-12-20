@@ -888,7 +888,12 @@ func fingerprintOf(build string, s Snapshot) string {
 	}
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
-		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].Rank = DeliveryRank{} // PLANTED FAULT F1a2: a change of rank alone runs no pass
+	}
+	if s.Bot != nil { // PLANTED FAULT F1a2: nor does a new event of the issue
+		bot := *s.Bot
+		bot.Revisions = nil
+		s.Bot = &bot
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
