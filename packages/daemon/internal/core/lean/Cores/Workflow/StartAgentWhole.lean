@@ -56,6 +56,24 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
 
+/-- The boot's conversion of a task held for its children at its merge keeps the per-agent invariant: it changes
+nothing, or it is the live entry of that task (`enter_keeps`), written where it stands. -/
+theorem convertLegacyMerge_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : AgentInv s) :
+    AgentInv (convertLegacyMerge s at_ p).1 := by
+  unfold convertLegacyMerge
+  split
+  · rename_i hc
+    simp only [convertsLegacyMerge, Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨⟨⟨⟨⟨hfound, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩, -⟩ := hc
+    have hlt := (C5Frames.taskIndex_found hfound).1
+    have hX : ({ s, effects := [], «at» := at_ } : Stepping) =
+        { ({ s, effects := [], «at» := at_ } : Stepping) with
+          s.tasks := s.tasks.set (taskIndex s.tasks p.task).1 (s.tasks.getD (taskIndex s.tasks p.task).1 default) } := by
+      simp only [C5Frames.set_getD_self]
+    exact (StartAgentSettle.enter_keeps' (B := { s, effects := [], «at» := at_ }) (i := (taskIndex s.tasks p.task).1)
+      (T' := s.tasks.getD (taskIndex s.tasks p.task).1 default) hX rfl hlt false default "" default h rfl).1
+  · exact h
+
 /-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off among them. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step s e).1 := by
   unfold step
@@ -83,6 +101,9 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · rw [if_pos h9]; exact convertLegacyMerge_keeps s e.«at» e.starting h
+  rw [if_neg h9]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

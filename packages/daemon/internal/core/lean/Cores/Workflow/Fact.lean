@@ -532,6 +532,23 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
                                                                    stopCause := StopLostRole }) [] []
+  /-- The boot's release of a task that a release before INFRA-3570's hold removal left held for its children at its
+  merge. The record row is `plan_tasks` `state = 'held'`, `hold_reason = 'children'`, `running_kind = 'merge'`, the
+  one row shape migration `20261219223719_children_holds` leaves. The loader reads such a row while it is unconverted
+  as held, of an unknown stop cause (`StopUnknown`; LEGION and Main, 2026-12-20). The engine writes the row running at
+  the same place, its step waiting for nothing, in the boot's transaction. That transaction then applies
+  `EventConvertLegacyMerge` of that task and place, which gives the start the write leaves to the fact (`pendAfter`).
+  Shaped as `CloseAct.readyMove`: one task's state written, nothing else. Its premises are the record's, as the engine
+  selects the row: the loader reads the row held with the unknown cause at its merge step, and the selection takes
+  only such rows of the issue's current generation. The core's state cannot tell this row from another stop of
+  unknown cause, so the engine's selection backs that (G1HOChildren's loader guard and its idempotent per-row boot
+  test). -/
+  | releaseLegacyMerge (s : State) (i : Nat) : i < s.tasks.length →
+      (s.tasks.getD i default).state = TaskHeld → (s.tasks.getD i default).stopCause = StopUnknown →
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true →
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase = Merging →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskRunning, wait := "", stopCause := "" })
+        [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] []
   /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
   model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
   the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this
@@ -559,10 +576,13 @@ def runActs (stepFn : State → Event → State × List Effect) (s : State) (act
 
 /-- The starts a fact still owes the core after the event `e`: a hand-off (`AwaitAgent`) gives the start of its task and
 place; a `SettleStart` ends the run of its place before the start it precedes in the same fact, which the engine's
-`StartRun` gives (`workflow/steps.go:344-369`, `corerun/workflowcore/events.go:89-116`). -/
+`StartRun` gives (`workflow/steps.go:344-369`, `corerun/workflowcore/events.go:89-116`); the boot's conversion of a task
+left held for its children at its merge (`EventConvertLegacyMerge`) gives the start its release left
+(`EngineWrite.releaseLegacyMerge`). -/
 def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) :=
   if e.kind = EventAwaitAgent then P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place)
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
+  else if e.kind = EventConvertLegacyMerge then P.filter fun p => !(p.1 == e.starting.task && p.2 == e.starting.place)
   else P
 
 /-- An act the engine makes inside the close of a fact (`closeFact`), at #10082's head 0d2156a2, before the close's
