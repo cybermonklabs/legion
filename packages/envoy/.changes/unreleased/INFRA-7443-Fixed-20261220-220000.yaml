@@ -7,7 +7,8 @@ body: |-
   older editor, or the settlement itself where the row was new; on a closed issue it then kept no
   editor, and the reopen moved the issue's approval request in the settlement's name, which wakes
   nobody, instead of the editor's. The settlement now reads the row's edit source and latest person
-  sender as the writes its transaction has queued leave them, and so does a live write's version.
+  sender as the writes its transaction has queued leave them, and a live write's version reads the
+  latest person sender the same way.
 time: 2026-12-20T22:00:00Z
 custom:
     Issue: INFRA-7443

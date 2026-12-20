@@ -255,14 +255,15 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 // appendWrites is every write of an append transaction whose gate passed at head, in the order the
 // transaction runs them, and the last version they store: the insert with its announcement and the
 // document's compaction entry (appendUpdatesStatement), the owed settlement written once
-// (updateOwedStatement), one doc_pending_authors upsert of every credited update's authors at that
-// update's own version (pendingAuthorsStatement), left out when no update credits anyone, and the
-// authors of the ask blocks the run's renders first showed (askAuthorsStatement), recorded with
-// the updates so a settlement on any process finds them, consumed credit or not: a version lists
-// authors, not ask blocks. The rows are exactly those the same updates leave appended one at a
-// time. A caller puts the statements on its transaction's write phase (appendPlan.send, which
-// queues each with writeStatement.queueWrite) or queues them itself into the batch its own
-// connection commits with (writeStatement.queue, appendRoomTx in room_appends.go).
+// (updateOwedStatement, queued with its record by queueOwedUpdates), one doc_pending_authors upsert
+// of every credited update's authors at that update's own version (pendingAuthorsStatement), left
+// out when no update credits anyone, and the authors of the ask blocks the run's renders first
+// showed (askAuthorsStatement), recorded with the updates so a settlement on any process finds
+// them, consumed credit or not: a version lists authors, not ask blocks. The rows are exactly
+// those the same updates leave appended one at a time. A caller puts the statements on its
+// transaction's write phase (appendPlan.send, which queues each with writeStatement.queueWrite) or
+// queues them itself into the batch its own connection commits with (writeStatement.queue,
+// appendRoomTx in room_appends.go).
 //
 // owes is whether the document owes a settlement from these updates. It is false for a room's
 // parked bytes alone (AppendParkedUpdate), which change nothing a settlement reads and credit
@@ -352,12 +353,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
+	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
 		return appendPlan{}, err
 	}
-	plan.add(owedStatement)
-	recordQueuedOwedRows(ctx, tx, []string{room}, owed.lastActor, owed.credited, owed.person, owed.setPerson)
 	// The pending authors and the authors of the ask blocks this run's renders first showed go
 	// through the one helper per table that queues the statement and records what it will leave
 	// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the

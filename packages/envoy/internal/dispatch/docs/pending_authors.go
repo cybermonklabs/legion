@@ -208,8 +208,9 @@ type authorCapture struct {
 	// (latestEditSource), nil when none is known: the person a version's edit notice names as the
 	// one who edited last (recordEditNotice), whoever writes the version.
 	latest *model.Actor
-	// durable is the document's latest person sender the capture read (readLastPerson), kept so a
-	// capture that drops its in-flight credits (withoutInflight) can name latest again without them.
+	// durable is the document's latest person sender the capture read (transactionLastPerson), kept
+	// so a capture that drops its in-flight credits (withoutInflight) can name latest again without
+	// them.
 	durable *model.Actor
 }
 
@@ -526,16 +527,37 @@ func updateOwedStatement(room string, owed owedUpdates) (writeStatement, error) 
 	return settlementPendingStatement([]string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
 }
 
+// queueOwedUpdates is updateOwedStatement queued in plan through queueSettlementPending, which
+// records the row it leaves on the ledger that queues tx's writes.
+func queueOwedUpdates(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, owed owedUpdates) error {
+	return queueSettlementPending(ctx, tx, plan, []string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
+}
+
 // markSettlementPending records, in tx, that each document of rooms owes a settlement
-// (settlementPendingStatement). It goes through write, so a transaction whose writes are queued
-// runs it in its write phase.
+// (queueSettlementPending). It goes through write, so a transaction whose writes are queued runs
+// it in its write phase.
 func markSettlementPending(ctx context.Context, tx pgx.Tx, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
+	var plan appendPlan
+	if err := queueSettlementPending(ctx, tx, &plan, rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson); err != nil {
+		return err
+	}
+	return plan.send(ctx, tx)
+}
+
+// queueSettlementPending adds settlementPendingStatement of rooms to plan and records what it
+// leaves in each row on the ledger that queues tx's writes (Ledger.queuedOwedRows): the one helper
+// every writer that queues the statement goes through, so none can queue it without the record. A
+// statement tx runs at once leaves it in the table, and nothing is recorded.
+func queueSettlementPending(ctx context.Context, tx pgx.Tx, plan *appendPlan, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
 	statement, err := settlementPendingStatement(rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson)
 	if err != nil {
 		return err
 	}
-	recordQueuedOwedRows(ctx, tx, rooms, lastActor, setLastActor, person, setPerson)
-	return statement.write(ctx, tx)
+	plan.add(statement)
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		ledger.queuedOwedRows(rooms, lastActor, setLastActor, person, setPerson)
+	}
+	return nil
 }
 
 // latestPersonOf is what an edit does to the document's latest person sender
@@ -622,31 +644,6 @@ type queuedOwedRow struct {
 	queued               bool
 	sourceSet, personSet bool
 	source, person       *model.Actor
-}
-
-// recordQueuedOwedRows records, on the ledger that queues tx's writes, what a
-// settlementPendingStatement of rooms queued there leaves in each row (Ledger.owedRows). A
-// statement tx runs at once leaves it in the table, and nothing is recorded. Every writer that
-// queues the statement records it here (markSettlementPending, appendWrites).
-func recordQueuedOwedRows(ctx context.Context, tx pgx.Tx, rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return
-	}
-	if ledger.owedRows == nil {
-		ledger.owedRows = make(map[string]queuedOwedRow, len(rooms))
-	}
-	for _, room := range rooms {
-		row := ledger.owedRows[room]
-		row.queued = true
-		if setLastActor {
-			row.sourceSet, row.source = true, lastActor
-		}
-		if setPerson {
-			row.personSet, row.person = true, person
-		}
-		ledger.owedRows[room] = row
-	}
 }
 
 // queuedOwedRowOf is room's row as the writes tx has queued leave it, the zero row where tx

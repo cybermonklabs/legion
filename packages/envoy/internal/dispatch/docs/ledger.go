@@ -188,11 +188,13 @@ type Ledger struct {
 	owedAuthors map[string]map[string]model.Actor
 	// owedRows holds, per document, its pending-settlement row's edit source and latest person
 	// sender as the doc_settlements_pending writes this transaction has queued leave them
-	// (recordQueuedOwedRows, which every writer that queues that row's statement records
-	// through): the appends it makes for a room name the edit source of the browser edits they
-	// store, and the table holds none of it until the write phase has run, so the versions this
-	// transaction writes read the row from here as well as from the table
-	// (readSettlementEditSource, transactionLastPerson).
+	// (queuedOwedRows, whose one caller is queueSettlementPending, the helper every writer that
+	// queues that row's statement goes through): the appends it makes for a room name the edit
+	// source of the browser edits they store, and the table holds none of it until the write
+	// phase has run, so the versions this transaction writes read the row from here as well as
+	// from the table (readSettlementEditSource, transactionLastPerson). A queued delete of the row
+	// (clearSettlementPending) is not recorded: a settlement queues it after its one read of the
+	// row, and nothing of the transaction reads the row after it.
 	owedRows map[string]queuedOwedRow
 	// askAuthors holds, per document, the durable ask block authors this transaction has queued
 	// writes of (queueAskAuthors, which every writer of doc_ask_block_authors' insert queues
@@ -558,6 +560,27 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 	for _, author := range authors {
 		mergeAuthor(owed, author.actor)
+	}
+}
+
+// queuedOwedRows records what a settlementPendingStatement of rooms this transaction has queued
+// leaves in each row (owedRows): the row is written, and its edit source and latest person sender
+// are the ones it sets, where it sets them. Its one caller is queueSettlementPending, which queues
+// that statement, so every queue of it is here.
+func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
+	if l.owedRows == nil {
+		l.owedRows = make(map[string]queuedOwedRow, len(rooms))
+	}
+	for _, room := range rooms {
+		row := l.owedRows[room]
+		row.queued = true
+		if setLastActor {
+			row.sourceSet, row.source = true, lastActor
+		}
+		if setPerson {
+			row.personSet, row.person = true, person
+		}
+		l.owedRows[room] = row
 	}
 }
 
@@ -1564,6 +1587,7 @@ func (l *Ledger) Discard() {
 	l.askParts = nil
 	l.askBlocks = nil
 	l.owedAuthors = nil
+	l.owedRows = nil
 	l.askAuthors = nil
 	l.anchors = nil
 	l.approvals = nil
