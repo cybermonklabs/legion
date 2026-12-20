@@ -5,9 +5,9 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go
-@@ -204,6 +204,16 @@
- // no first pass after a source that needs one.
- func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
+@@ -189,6 +189,16 @@
+ // the source with a marker. It is false while the read holds no pass after the source.
+ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubDecision, bool, error) {
  	src := item.src
 +	// Control backfill-today-authority: a backfilled repository's event is decided by the authority
 +	// in force at the registration, not at its own position.
@@ -16,9 +16,9 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 +			state, ok := p.state.Authority[project]
 +			return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 +		}
-+		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.cls.Key), fresh)
-+		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true
++		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.repository), fresh)
++		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true, nil
 +	}
- 	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
- 	setBefore := func(seq uint64) ([]string, bool) {
- 		var set []string
+ 	notRetained := githubDecision{reason: WithheldAuthorityNotRetained, marked: true}
+ 	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > src.Seq })
+ 	if at < 0 {

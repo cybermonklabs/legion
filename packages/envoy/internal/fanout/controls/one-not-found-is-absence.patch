@@ -1,0 +1,32 @@
+Control one-not-found-is-absence of fanout-v-engine, case (dl15): one "no message" answer to a read
+of a key is the key's absence, with no read of the stream's per-subject index, and the takeover's
+state scan takes a key it did not return as absent: a replica contends against a live owner whose
+liveness key answered not found once, and a takeover starts without the state of a context whose
+record the scan passed over.
+It must fail TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -39,6 +39,9 @@
+ // listed reports whether the index of the bucket's stream counts a message of key, from the
+ // stream's STREAM.INFO at its leader with the key's subject as its filter.
+ func listed(ctx context.Context, client *bus.Client, bucket, key string) (bool, error) {
++	// Control one-not-found-is-absence: one "no message" answer is the key's absence, with no
++	// read of the stream's index.
++	return false, nil
+ 	subject := "$KV." + bucket + "." + key
+ 	status, err := client.StreamStatus(ctx, "KV_"+bucket, subject)
+ 	if err != nil {
+@@ -315,6 +318,11 @@
+ 	for i, chunk := range chunks {
+ 		wg.Go(func() {
+ 			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
++			// Control one-not-found-is-absence: the scan takes the keys of a chunk answered "not
++			// found" as absent, with no read of them again.
++			if err != nil && strings.Contains(err.Error(), "status 404") {
++				return
++			}
+ 			if err == nil {
+ 				actual := values[checkpoint.Subject]
+ 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||

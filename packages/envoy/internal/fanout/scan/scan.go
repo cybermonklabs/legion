@@ -55,9 +55,10 @@
 // bucket's source stored it, and a head the context takes copies by waits until its authority parts
 // and its topics' texts are read, holding its source as every held read does. An owner recovers
 // each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
-// from the bucket. The epoch of the bucket's source the adapter knows comes from the arm's
-// configuration (Config.ContextEpoch), 0 being the first epoch, and a head of an epoch past it
-// holds its source. A registration the core would apply with no position is confirmed first; a
+// from the bucket. The epoch of the bucket's source the adapter knows is the one ENVOY_NOTIFICATIONS'
+// source names, by catch-up's rule (store.ReadContextEpoch), which the owner reads at its activation
+// and again at each recovery in place; a head of an epoch past it holds its source. A registration
+// the core would apply with no position is confirmed first; a
 // confirmation the head key does not settle yet holds its source too.
 package scan
 
@@ -68,7 +69,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
-	"math/rand/v2"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -161,10 +162,6 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// ContextEpoch is the epoch of envoy_context_records' source into ENVOY_NOTIFICATIONS, whose
-	// consumer each sourced head names (store.ContextHeadsConsumer): 1 for a bucket never restored,
-	// and 0 is taken as 1.
-	ContextEpoch uint64
 	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits
@@ -194,6 +191,10 @@ type Config struct {
 	Clock clock.Clock
 	// Logger takes what the arm reports and does not stop for; nil is slog.Default.
 	Logger *slog.Logger
+	// ClockSkew is the replica's reading of its clock against the NATS servers'
+	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
+	// or of the owner's own where Activate runs one alone.
+	ClockSkew *store.ClockSkew
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.
@@ -229,6 +230,14 @@ func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
 
+// withClockSkew is cfg with a ClockSkew of its own where it names none.
+func (cfg Config) withClockSkew() Config {
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	return cfg
+}
+
 // Counts are what a replica's owners counted since it started.
 type Counts struct {
 	// Stored is each source partition 0's owners took, each once: the stored series.
@@ -236,8 +245,11 @@ type Counts struct {
 	// Receipts, RefusedReceipts and DeliveredAgain are the positions readers' counts
 	// (store.PositionReader).
 	Receipts, RefusedReceipts, DeliveredAgain uint64
-	// ForeignDuplicates and MsgIDRefused are the copy writers' counts (store.CopyWriter).
-	ForeignDuplicates, MsgIDRefused uint64
+	// CopyWriter distinguishes proven foreign identities from unconfirmed duplicate replies.
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
+	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
+	// not recovery replay; each owner's activation starts at zero.
+	RefusedSenderNotices uint64
 }
 
 func (c *Counts) add(o Counts) {
@@ -246,11 +258,14 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
 
-// Arm is one replica's scan arm: it contends for each partition no live owner holds and runs each
-// partition it acquires until the partition's owner stops or the arm is stopped.
+// Arm runs the replica's acquired partitions. A local damage hold prevents the replica from
+// acquiring the same partition until its damaged record reads whole, is deleted or leaves the
+// stream. The damage alert requests operator investigation; the arm starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
@@ -258,22 +273,28 @@ type Arm struct {
 
 	mu sync.Mutex
 	// owned is each partition the arm runs now; ended counts what the partitions it ran before
-	// counted.
-	owned map[uint32]*Partition
-	ended Counts
-	runs  sync.WaitGroup
+	// counted; damaged holds each partition whose owner stopped at a record it cannot load.
+	owned   map[uint32]*Partition
+	ended   Counts
+	damaged map[uint32]*store.DamageHold
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
 
 // New is the scan arm of cfg on conn, a connection as fan-out's storage user, which every owner of
-// the replica shares.
+// the replica shares, as it shares the replica's ClockSkew.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}}, nil
+	cfg = cfg.withClockSkew()
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
+
+// ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
+// arm runs shares (Config.ClockSkew).
+func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {
@@ -299,14 +320,12 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run contends for partitions, at once and each ContendEvery after, and runs each it acquires in a
-// goroutine of its own, until ctx ends; then it waits for each partition's loop to end, leaving
-// each partition it owns for Drain, and returns. A round reads the liveness bucket once, unless
-// the arm runs every partition: a partition whose liveness key holds no value has no live owner,
-// and the arm acquires it while it runs fewer partitions than its share, the partition count over
-// the replicas the bucket names live with this one, rounded up. Before each acquisition it waits a
-// random part of a round and reads the bucket again, so replicas that start together share the
-// partitions out.
+// Run starts at most one acquisition per eligible partition each round, concurrently and
+// without an initial delay. The round's liveness snapshot only selects candidates; each
+// acquisition checks liveness again with its opening reads before attempting the owner-key
+// compare-and-set. Local damage holds are reconsidered before candidate selection.
+// Cancellation waits for every started acquisition and owner loop, leaving acquired partitions
+// for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("scan: the arm runs already")
@@ -323,7 +342,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
-		a.contend(ctx, liveness, every)
+		a.contend(ctx, liveness)
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
@@ -333,94 +352,142 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
-func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every time.Duration) {
+func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
+	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
 	}
 	live, ok := a.readLiveness(ctx, liveness)
+	if !ok {
+		return
+	}
+	var attempts sync.WaitGroup
 	for _, partition := range a.order() {
-		if ctx.Err() != nil || !ok {
-			return
+		if ctx.Err() != nil {
+			break
 		}
 		if !a.free(live, partition) {
 			continue
 		}
-		// A replica that started beside this one may be acquiring too: wait a random part of the
-		// round, then read again.
-		if a.cfg.clock().Sleep(ctx, rand.N(every/4+1)) != nil {
+		attempts.Add(1)
+		go func() {
+			defer attempts.Done()
+			a.startPartition(ctx, partition)
+		}()
+	}
+	attempts.Wait()
+}
+
+// startPartition leaves a canceled owner for Drain, but closes a stopped owner before making its
+// slot eligible again. A damage hold must replace ownership under the same lock.
+func (a *Arm) startPartition(ctx context.Context, partition uint32) {
+	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	a.owned[partition] = p
+	a.mu.Unlock()
+	a.runs.Add(1)
+	go func() {
+		defer a.runs.Done()
+		err := p.Run(ctx)
+		if ctx.Err() != nil {
+			// The arm is stopping: the partition stays owned, for Drain.
 			return
 		}
-		if live, ok = a.readLiveness(ctx, liveness); !ok || !a.free(live, partition) {
-			continue
-		}
-		p, err := Activate(ctx, a.conn, a.cfg, partition)
-		if err != nil {
-			if ctx.Err() == nil {
-				a.log.Info("the scan arm did not acquire a partition; it contends again next round",
-					"partition", partition, "holder", a.cfg.Holder, "error", err)
-			}
-			continue
-		}
-		live[partition] = a.cfg.Holder
-		a.mu.Lock()
-		a.owned[partition] = p
-		a.mu.Unlock()
-		a.runs.Add(1)
-		go func() {
-			defer a.runs.Done()
-			err := p.Run(ctx)
-			if ctx.Err() != nil {
-				// The arm is stopping: the partition stays owned, for Drain.
-				return
-			}
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		if damaged {
+			a.log.Warn("a partition's owner stopped at a record its stream cannot load; the replica contends for the partition again only once the damage ends",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		} else {
 			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
 				"partition", partition, "holder", a.cfg.Holder, "error", err)
-			p.Close()
+		}
+		p.Close()
+		a.mu.Lock()
+		delete(a.owned, partition)
+		a.ended.add(p.Counts())
+		if damaged {
+			a.damaged[partition] = hold
+		}
+		a.mu.Unlock()
+	}()
+}
+
+// release reads again each damaged record whose read is due (store.DamageHold.Release), and lets
+// the arm contend again for each partition whose damage has ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	if len(a.damaged) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	holds := maps.Clone(a.damaged)
+	a.mu.Unlock()
+	for partition, hold := range holds {
+		released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+		switch {
+		case err != nil:
+			a.log.Warn("the read of a damaged partition's record failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
+		case released:
+			a.log.Info("a damaged partition's record reads whole, is deleted or has left the stream; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
 			a.mu.Lock()
-			delete(a.owned, partition)
-			a.ended.add(p.Counts())
+			delete(a.damaged, partition)
 			a.mu.Unlock()
-		}()
+		}
 	}
 }
 
-// readLiveness is the holder of each partition whose liveness key holds a value, read from the
-// liveness bucket one key at a time, and false where a key cannot be read, so the arm acquires
-// nothing it cannot see is free.
+// readLiveness returns the round's candidate-selection snapshot. A missing value is not an
+// absence proof; the acquisition checks liveness again before writing the owner key.
 func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (map[uint32]string, bool) {
-	live := map[uint32]string{}
+	type read struct {
+		holder   string
+		held, ok bool
+	}
+	reads := make([]read, a.cfg.Partitions)
+	var readers sync.WaitGroup
 	for p := range a.cfg.Partitions {
-		entry, err := liveness.Get(ctx, store.LivenessKey(p))
-		switch {
-		case errors.Is(err, jetstream.ErrKeyNotFound):
-		case err != nil:
-			return nil, false
-		default:
-			value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
-			if err != nil {
-				return nil, false
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			entry, err := liveness.Get(ctx, store.LivenessKey(p))
+			switch {
+			case errors.Is(err, jetstream.ErrKeyNotFound):
+				reads[p].ok = true
+			case err != nil:
+			default:
+				value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
+				reads[p] = read{holder: value.Holder, held: true, ok: err == nil}
 			}
-			live[p] = value.Holder
+		}()
+	}
+	readers.Wait()
+	live := map[uint32]string{}
+	for p, r := range reads {
+		if !r.ok {
+			return nil, false
+		}
+		if r.held {
+			live[uint32(p)] = r.holder
 		}
 	}
 	return live, true
 }
 
-// free reports whether partition has no live owner in live, nor is one the arm runs, while the arm
-// runs fewer partitions than its share: the partition count over the live holders live names,
-// this replica among them, rounded up.
+// free excludes locally damaged partitions even after their liveness keys have aged out.
 func (a *Arm) free(live map[uint32]string, partition uint32) bool {
-	holders := map[string]bool{a.cfg.Holder: true}
-	for _, holder := range live {
-		holders[holder] = true
-	}
-	share := (int(a.cfg.Partitions) + len(holders) - 1) / len(holders)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned && len(a.owned) < share
+	_, held := a.damaged[partition]
+	return !mine && !owned && !held
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

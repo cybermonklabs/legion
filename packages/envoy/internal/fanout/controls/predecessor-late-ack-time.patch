@@ -1,0 +1,12 @@
+Control predecessor-late-ack-time of fanout-v-engine, case (dl17): a late acknowledgement's
+arrival time is named without reading the predecessor's stored time.
+It must fail TestALateAcknowledgementAndADuplicateNameTheStoredPredecessorTime:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALateAcknowledgementAndADuplicateNameTheStoredPredecessorTime$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -569,3 +569,3 @@
+-		if tip.readBack {
++		if tip.readBack && false {
+ 			msg, err := w.client.MessageAt(ctx, native.MailboxStream, tip.seq)
+ 			switch {

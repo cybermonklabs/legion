@@ -1,0 +1,20 @@
+Control authority-index-from-recovered-standing of fanout-v-eligibility: a new owner of partition
+0 takes its standing for its term's first pass from the state its activation recovered, with no
+validation record and no proof of any key's last record, so its index lists a key from a set a
+former owner's later record removed.
+It must fail TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -410,6 +410,10 @@
+ // message the walk needs that the stream does not hold and nothing proves aged out is the proof's
+ // error, and the writer takes nothing of it.
+ func (a *AuthorityWriter) prove(ctx context.Context) error {
++	if len(a.inForce) == 0 {
++		a.proved = true
++		return nil
++	}
+ 	keys := map[string]bool{}
+ 	for _, standing := range a.standing {
+ 		for _, repository := range standing.repositories {

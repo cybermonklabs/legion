@@ -7,14 +7,12 @@ It must fail TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -206,7 +206,9 @@
- 				return fmt.Errorf("store: read partition %d's fence %s: %w", c.cfg.Partition, f.Subject, err)
- 			}
+@@ -278,7 +278,7 @@
+ 		term := current.Term
+ 		for _, version := range versions {
  			if version != nil {
 -				term = max(term, version.fence.Term)
-+				// Control term-from-owner-key-only: the fences' terms take no part in the
-+				// contender's term.
 +				_ = version
  			}
  		}
- 		record := listenerwire.FanoutOwner{
+ 		if free != nil {

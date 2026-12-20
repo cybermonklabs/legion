@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -51,10 +52,15 @@ type Owner struct {
 	notifications listenerwire.RecoveryChain
 	// nonces are the partition's nonce keys, by the copy or marker id each re-stores (nonce.go):
 	// those its activation read, and those it recorded since.
-	nonces map[string]recordedNonce
+	nonces    map[string]recordedNonce
+	stateRead *takeoverRead
+	// mailboxes is ENVOY_MAILBOXES' identity the owner's fence deletes there are sent under: its
+	// contender's opening read's, or the one its copy writer took at a recovery in place, after
+	// both fences were found the owner's (CopyWriter.RecoverInPlace).
+	mailboxes string
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
-	// readable nor gone, and missedFirst when that read first missed it, by the owner's clock
-	// (ReadSkipped).
+	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
+	// the owner's clock (ReadSkipped).
 	missed      uint64
 	missedFirst time.Time
 
@@ -189,7 +195,7 @@ const maxBatchMessages = 1000
 
 // Advance records the owner's progress: checkpoint, the partition's checkpoint as of the last
 // source every copy of which is stored, and state, the keys of envoy_fanout that progress changed,
-// each with its new value, a context's state (context.<sid>.<ctx>) or a project's authority
+// each with its new value, a context's state (context.<partition>.<sid>.<ctx>) or a project's authority
 // (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
 // (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
 // replaces its value there. A checkpoint never goes back: under the identity of ENVOY_NOTIFICATIONS
@@ -332,8 +338,9 @@ func (o *Owner) ObserveNotifications(chain listenerwire.RecoveryChain) {
 // (commitBatch): the changed state keys, in ascending order, then the checkpoint, each message
 // conditional on the owner key's last sequence being the owner's revision, so the stream commits
 // all of it only while the owner key is the owner's, and none of it otherwise. A batch the stream
-// does not commit stops the owner (ErrStateWriteRefused). Then it purges each nonce key whose
-// source the committed checkpoint has settled (purgeSettledNoncesLocked).
+// does not commit stops the owner (ErrStateWriteRefused); one the replica's clock skew holds
+// (ClockSkew.Held) is not sent, stops nothing, and leaves the progress pending. Then it purges each
+// nonce key whose source the committed checkpoint has settled (purgeSettledNoncesLocked).
 func (o *Owner) Checkpoint(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -346,6 +353,9 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	if o.pending == nil {
 		return nil
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
 	}
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
@@ -377,12 +387,18 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // after; and records both new sequences in the owner key. The same call repairs a fence whose
 // versions are gone, or whose current version is a former owner's late install. A write it cannot
 // make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
-// owner key that moved, stops it superseded.
+// owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
+// owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it
+// restored (ErrRestored). While the replica's clock skew holds its writes (ClockSkew.Held) it
+// writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
 		return o.stopped
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
 	}
 	if err := o.writeRecordLocked(ctx, o.record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
@@ -397,7 +413,10 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
+		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
+		if errors.Is(err, ErrRestored) {
+			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
+		}
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
@@ -449,6 +468,14 @@ func (o *Owner) checkOwnerKey(ctx context.Context) error {
 	return nil
 }
 
+// takeMailboxes takes identity as ENVOY_MAILBOXES' identity the owner's fence deletes there are
+// sent under (Owner.mailboxes).
+func (o *Owner) takeMailboxes(identity string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.mailboxes = identity
+}
+
 // writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
 // and takes the revision it is stored at.
 func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.FanoutOwner) error {
@@ -457,7 +484,7 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 		return err
 	}
 	revision, err := o.h.state.Update(ctx, OwnerKey(o.cfg.Partition), value, o.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("the owner key moved past revision %d: %w: %w", o.revision, ErrSuperseded, err)
 	}
 	if err != nil {
@@ -496,47 +523,67 @@ func (o *Owner) RenewLiveness(ctx context.Context) error {
 // record that reads whole is a source to take, whatever kept it from the durable's deliveries. A
 // "no message" answer decides nothing by itself, since a deposed leader or a failed load answers so
 // for a record the stream holds; the owner then weighs the sequence by the stream's first sequence
-// and deleted list (readGap): below the first, it left by age, and the owner stops
-// (ErrLeftByAge), so its partition's next activation recovers from below the stream's first
-// sequence, as R6's restart path does; on the deleted list, it is passed. Any other is undecided:
-// the partition takes nothing past it (ErrUndecided), and only where a message get and a deleted
-// list whose answer reaches before still miss it DamageRecheck after the first miss, longer than a
-// deposed leader keeps answering, is it damage: the owner stops (ErrDamaged, DamagedError) with an
-// Error log naming the stream and the sequence.
-func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]bus.SubjectMessage, error) {
+// and deleted list (weigh).
+//
+// It answers the sources it read and through, the last sequence below before it decided: before-1
+// where it decided each, and otherwise the one before the first it could not decide, with why. The
+// caller takes those sources, which come before that sequence, and reads again from through.
+func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]bus.SubjectMessage, uint64, error) {
 	if err := o.Err(); err != nil {
-		return nil, err
+		return nil, after, err
 	}
+	o.mu.Lock()
+	missed := o.missed
+	o.mu.Unlock()
 	var skipped []bus.SubjectMessage
 	var gap *gapState
+	through := after
 	for seq := after + 1; seq < before; seq++ {
-		if gap != nil && gap.deleted[seq] {
-			continue
-		}
-		msg, err := o.h.client.MessageAt(ctx, bus.Stream, seq)
-		if err == nil {
-			if subjectMatches(filter, msg.Subject) {
-				skipped = append(skipped, msg)
-			}
-			continue
-		}
-		if !errors.Is(err, bus.ErrNoMessage) {
-			return nil, fmt.Errorf("store: read the source at %d before %d: %w", seq, before, err)
-		}
-		if gap == nil {
-			if gap, err = readGap(ctx, o.h.js, bus.Stream); err != nil {
-				return nil, fmt.Errorf("store: weigh the skipped sequence %d before %d: %w", seq, before, err)
+		if gap == nil || !gap.deleted[seq] {
+			msg, err := o.h.client.MessageAt(ctx, bus.Stream, seq)
+			if err == nil {
+				if subjectMatches(filter, msg.Subject) {
+					skipped = append(skipped, msg)
+				}
+			} else if gap, err = o.weigh(ctx, err, seq, before, gap); err != nil {
+				return skipped, through, err
 			}
 		}
-		switch {
-		case seq < gap.first:
-			return nil, o.stop(ErrLeftByAge, fmt.Errorf("the skipped sequence %d of %s is below the stream's first, %d", seq, bus.Stream, gap.first))
-		case gap.deleted[seq]:
-			continue
+		if seq == missed {
+			o.mu.Lock()
+			if o.missed == seq {
+				o.missed = 0
+			}
+			o.mu.Unlock()
 		}
-		return nil, o.missedAt(seq, before, gap)
+		through = seq
 	}
-	return skipped, nil
+	return skipped, through, nil
+}
+
+// weigh weighs seq, a skipped sequence below before whose message get failed with read, by gap,
+// the stream's first sequence and deleted list, read where gap is nil (readGap), and answers that
+// reading with nil where the deleted list names seq, which the stream passed, or else with why the
+// owner takes nothing from seq on. A sequence below the first left by age: the owner stops
+// (ErrLeftByAge), so its partition's next activation recovers from below the stream's first
+// sequence, as R6's restart path does. Any other is undecided (missedAt).
+func (o *Owner) weigh(ctx context.Context, read error, seq, before uint64, gap *gapState) (*gapState, error) {
+	if !errors.Is(read, bus.ErrNoMessage) {
+		return gap, fmt.Errorf("store: read the source at %d before %d: %w", seq, before, read)
+	}
+	if gap == nil {
+		var err error
+		if gap, err = readGap(ctx, o.h.js, bus.Stream); err != nil {
+			return nil, fmt.Errorf("store: weigh the skipped sequence %d before %d: %w", seq, before, err)
+		}
+	}
+	switch {
+	case seq < gap.first:
+		return gap, o.stop(ErrLeftByAge, fmt.Errorf("the skipped sequence %d of %s is below the stream's first, %d", seq, bus.Stream, gap.first))
+	case gap.deleted[seq]:
+		return gap, nil
+	}
+	return gap, o.missedAt(seq, before, gap)
 }
 
 // DamageRecheck is how long after a skipped sequence first reads neither whole nor gone the owner
@@ -548,7 +595,8 @@ const DamageRecheck = 30 * time.Second
 // missedAt weighs seq, a skipped sequence below before that a message get and the deleted list of
 // gap both missed: the first such miss of seq is undecided, and so is one less than DamageRecheck
 // after it, or one whose deleted list does not reach before; one at or past DamageRecheck after it
-// is damage, which stops the owner with an alert.
+// is damage, which stops the owner (ErrDamaged) with an alert that is only a candidate for the
+// stream-damage entry.
 func (o *Owner) missedAt(seq, before uint64, gap *gapState) error {
 	now := o.clock.Now()
 	o.mu.Lock()
@@ -558,13 +606,70 @@ func (o *Owner) missedAt(seq, before uint64, gap *gapState) error {
 	since := now.Sub(o.missedFirst)
 	o.mu.Unlock()
 	if since < DamageRecheck || gap.last < before {
-		return fmt.Errorf("store: %w: the skipped sequence %d of %s reads no message and its deleted list does not name it; it is read again %v after its first miss",
+		return fmt.Errorf("store: %w: the skipped sequence %d of %s reads no message and its deleted list does not name it; it is damage only where a read %v after the first misses it too",
 			ErrUndecided, seq, bus.Stream, DamageRecheck)
 	}
 	damaged := &DamagedError{Stream: bus.Stream, Seq: seq}
-	o.log.Error("a stored record of the partition's stream cannot be loaded; the owner stops at it",
+	o.log.Error("a stored record of the partition's stream cannot be loaded, a candidate for the stream-damage entry; the owner stops at it and restores nothing",
 		"partition", o.cfg.Partition, "stream", damaged.Stream, "seq", damaged.Seq, "delivered", before, "first_miss", since)
 	return o.stop(ErrDamaged, damaged)
+}
+
+// DamageRelease is how often a replica whose owner stopped at damage reads the damaged record
+// again (DamageCleared), and so the longest it keeps the partition stopped once the record reads
+// whole, is deleted or has left the stream's front.
+const DamageRelease = 5 * time.Minute
+
+// DamageCleared reads damaged's record again at its stream's leader on conn, a connection as
+// fan-out's storage user, and reports whether the damage the owner stopped at has ended: the record
+// reads whole, the stream's deleted list names it, or the stream's first sequence has passed it. A
+// stale answer can only release the partition early, and its next owner reads the gap again under
+// ReadSkipped's rule.
+func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
+	_, err := (&bus.Client{Conn: conn}).MessageAt(ctx, damaged.Stream, damaged.Seq)
+	switch {
+	case err == nil:
+		return true, nil
+	case !errors.Is(err, bus.ErrNoMessage):
+		return false, fmt.Errorf("store: read the damaged record of %s at %d again: %w", damaged.Stream, damaged.Seq, err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return false, fmt.Errorf("store: open JetStream: %w", err)
+	}
+	gap, err := readGap(ctx, js, damaged.Stream)
+	if err != nil {
+		return false, fmt.Errorf("store: weigh the damaged record of %s at %d again: %w", damaged.Stream, damaged.Seq, err)
+	}
+	return damaged.Seq < gap.first || gap.deleted[damaged.Seq], nil
+}
+
+// DamageHold is a replica's hold of a partition, or of the router slot, whose owner stopped at
+// damage: the replica contends for it again only once Release reports the damage ended.
+type DamageHold struct {
+	record *DamagedError
+	next   time.Time
+}
+
+// HoldDamage is the hold of a slot whose owner stopped with err at now, its first read of the
+// record due DamageRelease later, and false where err is no stop at damage.
+func HoldDamage(err error, now time.Time) (*DamageHold, bool) {
+	var damaged *DamagedError
+	if !errors.Is(err, ErrDamaged) || !errors.As(err, &damaged) {
+		return nil, false
+	}
+	return &DamageHold{record: damaged, next: now.Add(DamageRelease)}, true
+}
+
+// Release reads the damaged record again on conn where its read is due at now, and reports whether
+// the damage has ended (DamageCleared). A read that finds it still damaged, or fails, releases
+// nothing, and the next is due DamageRelease later; one before that reads nothing.
+func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time) (bool, error) {
+	if now.Before(h.next) {
+		return false, nil
+	}
+	h.next = now.Add(DamageRelease)
+	return DamageCleared(ctx, conn, h.record)
 }
 
 // gapState is what one STREAM.INFO of a stream answered about the sequences it no longer holds: its
@@ -632,7 +737,9 @@ func subjectMatches(filter, subject string) bool {
 // LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
 // each FenceRefreshEvery. Each next tick is armed once the work of the one before is done
 // (clock.Ticker). A liveness renewal that fails is reported and tried again at the next tick; a
-// state batch or a fence write that fails stops the owner.
+// state batch or a fence write that fails stops the owner. A batch or a refresh the replica's clock
+// skew holds (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick,
+// and the refresh is made at the first checkpoint tick the hold no longer keeps it from.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
@@ -640,6 +747,7 @@ func (o *Owner) Run(ctx context.Context) error {
 	defer liveness.Stop()
 	refreshes := clock.NewTicker(o.clock, cmp.Or(o.cfg.FenceRefreshEvery, FenceRefreshEvery), false)
 	defer refreshes.Stop()
+	refreshOwed := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -648,8 +756,14 @@ func (o *Owner) Run(ctx context.Context) error {
 			return o.Err()
 		case <-checkpoints.C():
 			checkpoints.Took()
-			if err := o.Checkpoint(ctx); err != nil {
+			if err := o.Checkpoint(ctx); err != nil && !errors.Is(err, ErrClockSkewHold) {
 				return err
+			}
+			if refreshOwed {
+				var err error
+				if refreshOwed, err = o.refresh(ctx); err != nil {
+					return err
+				}
 			}
 			checkpoints.Next()
 		case <-liveness.C():
@@ -664,10 +778,21 @@ func (o *Owner) Run(ctx context.Context) error {
 			liveness.Next()
 		case <-refreshes.C():
 			refreshes.Took()
-			if err := o.RefreshFences(ctx); err != nil {
+			var err error
+			if refreshOwed, err = o.refresh(ctx); err != nil {
 				return err
 			}
 			refreshes.Next()
 		}
 	}
+}
+
+// refresh refreshes both fences (RefreshFences), and reports whether the refresh is still owed:
+// the replica's clock skew held it.
+func (o *Owner) refresh(ctx context.Context) (bool, error) {
+	err := o.RefreshFences(ctx)
+	if errors.Is(err, ErrClockSkewHold) {
+		return true, nil
+	}
+	return false, err
 }

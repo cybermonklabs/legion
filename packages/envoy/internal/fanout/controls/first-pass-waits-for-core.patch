@@ -1,0 +1,19 @@
+Control first-pass-waits-for-core of fanout-v-eligibility: partition 0's new owner runs its first
+authority pass only once its core has applied every record below its copy-fence version, so a
+repository event its core holds for the first pass after it holds that pass, and every partition
+holds the event for good.
+It must fail TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -863,6 +863,9 @@
+ 	if p.authority == nil || p.clock.Now().Before(p.nextPass) {
+ 		return nil
+ 	}
++	if p.nextPass.IsZero() && p.core.State().Applied.Seq < p.owner.CopyFence().Seq {
++		return nil
++	}
+ 	p.nextPass = p.clock.Now().Add(cmp.Or(p.cfg.Authority.PassEvery, store.AuthorityPassEvery))
+ 	if err := p.Pass(ctx); err != nil {
+ 		if stop := p.stopped(ctx); stop != nil {

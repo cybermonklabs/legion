@@ -63,6 +63,7 @@ func Stores() []topology.Store {
 		native.ContextPrefix+">",
 		native.AuthorityRecordPrefix+">",
 		native.AuthorityPassSubject,
+		native.AuthorityIndexSubject,
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
@@ -195,7 +196,8 @@ func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs under the session account's import,
 // envoy.catchup.v1.<verb>.session.*.*; the Legion daemon's trusted read,
-// envoy.catchup.v1.read.daemon.*; and the operator's replay, envoy.catchup.v1.replay.operator.*.
+// envoy.catchup.v1.read.daemon.*; the operator's replay, envoy.catchup.v1.replay.operator.*; and
+// Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*.
 func EndpointSubjects() []string {
 	var subjects []string
 	for _, verb := range listenerwire.AllCatchupVerbs {
@@ -204,6 +206,7 @@ func EndpointSubjects() []string {
 	return append(subjects,
 		native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+"."+listenerwire.CatchupDaemonReadKind+".*",
 		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
+		listenerwire.CatchupDispatchUnfollowPattern,
 	)
 }
 

@@ -311,6 +311,15 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 			held: inMailbox(mailbox),
 		},
+		// A term marker takes the class of the write it comes before: here an ordinary copy's.
+		"term marker": {
+			class: softlimit.Ordinary,
+			write: func(t *testing.T) error {
+				_, err := a.cw.Store(testnats.Context(t), copyOf(src, sid, false), src)
+				return err
+			},
+			held: inMailbox(mailbox),
+		},
 		"registration marker":        marker(store.Marker{Kind: native.MarkerRegistration, Registration: src.Position(), RegistrationOrigin: "context-records-1", RegistrationRevision: 1}),
 		"rebuild_complete marker":    marker(store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: "recovery-1"}),
 		"retention marker":           marker(store.Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: w.notifications, Seq: 1}}),
@@ -320,8 +329,10 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 		"mailbox-fence record":       fence(native.MailboxStream, native.MailboxFenceSubject(p), a.MailboxFence),
 		// P01's answer owes a change record, which comes first; P02's owes none, so its pass
 		// stores its pass record alone.
-		"authority change": authority("P01"),
-		"pass record":      authority("P02"),
+		"authority change":  authority("P01"),
+		"pass record":       authority("P02"),
+		"validation record": authority("P01"),
+		"authority index":   authority("P02"),
 		"retirement request": {
 			class: softlimit.Ordinary,
 			write: func(t *testing.T) error {

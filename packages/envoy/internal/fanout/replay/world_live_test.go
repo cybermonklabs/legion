@@ -163,11 +163,16 @@ func (w *world) register(c string, topics []string) uint64 {
 }
 
 // publish stores, as the test writer, a source of model topic on its subject and returns its
-// sequence.
+// sequence. A source of G is a GitHub event that names repoG, the repository whose set in force
+// fan-out decides it by.
 func (w *world) publish(topic string) uint64 {
 	w.t.Helper()
 	subject := subjectOf(topic)
-	ack, err := w.writer.Publish(testnats.Context(w.t), subject, []byte(`{"test":"replay"}`))
+	data := []byte(`{"test":"replay"}`)
+	if topic == "G" {
+		data = fanouttest.GitHubEvent(w.t, subject, fanouttest.RepositoryPayload(repoG))
+	}
+	ack, err := w.writer.Publish(testnats.Context(w.t), subject, data)
 	if err != nil || ack.Stream != bus.Stream {
 		w.t.Fatalf("store a source on %s: %+v, %v; want it in %s", subject, ack, err, bus.Stream)
 	}
@@ -414,6 +419,9 @@ type mailboxMessage struct {
 	sourceSeq    uint64
 	// msgID is its Nats-Msg-Id, from which a repository_withheld marker's source is read.
 	msgID string
+	// writer names who wrote a message other than a term marker: the mailbox fence its write
+	// expects, which names the owner's term, and the ENVOY_MAILBOXES identity it names.
+	writer string
 }
 
 // mailbox is every message of model context c's mailbox, oldest first, at the leader.
@@ -423,12 +431,17 @@ func (w *world) mailbox(c string) []mailboxMessage {
 		header := natsgo.Header(msg.Header)
 		m := mailboxMessage{seq: msg.Sequence, kind: "copy", sourceStream: header.Get(native.HeaderSourceStreamID), msgID: header.Get(native.HeaderNatsMsgID)}
 		switch marker := header.Get(native.HeaderMarker); {
+		case marker == native.MarkerTerm:
+			m.kind = native.MarkerTerm
 		case marker == native.MarkerRegistration:
 			m.kind = "register"
 		case marker == native.MarkerRebuildComplete:
 			m.kind = "rebuild_complete"
 		case marker != "":
 			m.kind = header.Get(native.HeaderGapKind)
+		}
+		if m.kind != native.MarkerTerm {
+			m.writer = header.Get(native.HeaderNatsExpectedLastSubjectSequence) + "@" + header.Get(native.HeaderMailboxStreamID)
 		}
 		if seq := header.Get(native.HeaderSourceSeq); seq != "" {
 			n, err := strconv.ParseUint(seq, 10, 64)
@@ -453,6 +466,24 @@ func (w *world) awaitStored(what, stream, subject string, after uint64) bus.Subj
 		}
 		return bus.SubjectMessage{}, false
 	})
+}
+
+// passAfter is the first pass record ENVOY_NOTIFICATIONS holds past after, read at the leader,
+// past each validation record of the pass subject, which is no pass; false with none.
+func (w *world) passAfter(after uint64) (bus.SubjectMessage, bool) {
+	for _, msg := range w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
+		if msg.Sequence > after && len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0 {
+			return msg, true
+		}
+	}
+	return bus.SubjectMessage{}, false
+}
+
+// awaitPass waits until ENVOY_NOTIFICATIONS holds a pass record past after (passAfter), and returns
+// the first.
+func (w *world) awaitPass(what string, after uint64) bus.SubjectMessage {
+	w.t.Helper()
+	return testwait.Until(w.t, what, func() (bus.SubjectMessage, bool) { return w.passAfter(after) })
 }
 
 // waitPast sleeps on the wall clock until window has passed since at, so a record stored after it

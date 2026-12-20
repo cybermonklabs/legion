@@ -31,6 +31,7 @@ on:
       - "packages/claude-envoy/package.json"
       - "packages/test-fixtures/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - ".dockerignore"
       - ".bun-version"
       - ".github/workflows/release-envoy-listener.yaml"
@@ -735,7 +736,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
+          key: go-agent-secrets-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'scripts/go-third-party-notices.sh', 'tools/pinned/go-licenses/go.mod', 'tools/pinned/go-licenses/go.sum', '.github/go-release-targets.json', '.github/agent-secrets-client-targets.json') }}
       # CGO_ENABLED=0 for a static binary; each archive is wrapped in one agent-secrets directory,
       # which mise strips.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-agent-secrets-archives-are-static-and-wrapped-in-one-directory

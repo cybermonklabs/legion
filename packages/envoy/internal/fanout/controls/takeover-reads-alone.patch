@@ -1,0 +1,27 @@
+Control takeover-reads-alone of fanout-v-engine, case (dl1): the takeover takes its checkpoint read
+alone, with no rewrite witnessing it, and keeps whatever its state chunks returned, so a stale
+checkpoint read or an unloadable chunk loses committed state.
+It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -199,6 +199,8 @@
+ 		witnessedSeqHeader:      {strconv.FormatUint(read.stored, 10)},
+ 		witnessedIdentityHeader: {status.ID},
+ 	}
++	// Control takeover-reads-alone: no rewrite witnesses the read.
++	return read, read.seq, nil
+ 	// The first entry checks checkpoint currency; the second checks ownership.
+ 	// Both write identical bytes, and neither can commit without the other.
+ 	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
+@@ -335,7 +337,8 @@
+ 		})
+ 	}
+ 	wg.Wait()
+-	if err := errors.Join(errs...); err != nil {
++	// Control takeover-reads-alone: a chunk that failed takes nothing and refuses nothing.
++	if err := errors.Join(errs...); err != nil && false {
+ 		return nil, fmt.Errorf("%w: %w: witnessed state chunk: %w", ErrUndecided, ErrKeyUnavailable, err)
+ 	}
+ 	out := map[string][]byte{}

@@ -117,10 +117,6 @@ type Service struct {
 	// scope (originVisibility): visibilityFreshness, or a test's window
 	// (hooks.visibilityFreshness).
 	visibilityFreshness time.Duration
-	// unansweredGrace is how long after its attempt ended an unanswered ordinary write that no
-	// read-back finds may still be stored (resolveWrites): unansweredWriteGrace, or a test's
-	// window (hooks.unansweredGrace).
-	unansweredGrace time.Duration
 	// recordIndex makes each search for a change id read only the head records stored since the
 	// subject's previous search.
 	recordIndex *recordIndex
@@ -135,6 +131,9 @@ type Service struct {
 	// copiesRefused the stored items the frame builder refused, which no frame carries.
 	answersGivenUp *metrics.Counter
 	copiesRefused  *metrics.Counter
+	// githubWithheld counts the GitHub copies a stored read held back, by reason
+	// (repositoryVisible).
+	githubWithheld *metrics.Counter
 	// transferKeyMissing counts the registrations of a moved session refused transfer_pending
 	// because its transfer key is missing or names another transfer: the transfer gate's alert.
 	transferKeyMissing *metrics.Counter
@@ -142,6 +141,8 @@ type Service struct {
 	// of another message, under the nonce their record held, and which were stored again under a
 	// new nonce.
 	noticeNonceTaken *metrics.Counter
+	// unfinishedPasses counts the collection passes still running at their hour mark, each once.
+	unfinishedPasses *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -215,7 +216,6 @@ func New(cfg Config) (*Service, error) {
 		chain:               cfg.Chain,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
-		unansweredGrace:     cmp.Or(cfg.hooks.unansweredGrace, unansweredWriteGrace),
 		readers:             make(chan struct{}, maxReaders),
 		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
@@ -224,8 +224,13 @@ func New(cfg Config) (*Service, error) {
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
+	s.githubWithheld = s.registry.NewCounter(GitHubWithheldSeries, "GitHub copies a stored read held back, by reason: not_in_project, ambiguous_key and prototype_key, as the edge counts envoy_edge_github_withheld_total.")
+	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
+		s.githubWithheld.Declare([2]string{"reason", reason})
+	}
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
+	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
@@ -327,9 +332,9 @@ func (s *Service) start(ctx context.Context) error {
 
 // startCollection runs the replica's collection (runCollection) until the stop channel closes, on a
 // context that outlives Start's own: collection runs whether or not any partition owner does, its
-// first pass one collectionEvery after the start and then every hour. A replica runs no pass at its
-// start, so a rolling restart of every replica does not read the whole bucket from each of them at
-// once.
+// first pass one collectionEvery after the start and each next one as run schedules it. A replica
+// runs no pass at its start, so a rolling restart of every replica does not read the whole bucket
+// from each of them at once.
 func (s *Service) startCollection(ctx context.Context) {
 	collectCtx, stop := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	collecting := make(chan struct{})

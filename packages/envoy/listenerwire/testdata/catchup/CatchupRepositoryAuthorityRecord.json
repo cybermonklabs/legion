@@ -1,14 +1,22 @@
 {
-  "description": "A repository authority change record: the repository's key in the GitHub producers' lower-case encoding and the projects of its set, each once and in order; an empty set is no set.",
+  "description": "A repository authority change record on its key's subject: the sequence in ENVOY_NOTIFICATIONS of the message stored just before it on that subject, an authority record or a validation record, 0 where the subject held none; then each repository of the key, owner and name in lower case as Dispatch answers them, once and in ascending order of name, each with the projects of its set, each once and in order, at most 256 projects in all; no repository is no set. The largest legal record names a predecessor at the JSON sequence bound and lists 16 repositories of one key, owner and name at their longest, with 256 projects of ten characters among them.",
   "type": "CatchupRepositoryAuthorityRecord",
   "valid": [
     {
-      "name": "a set of two projects",
-      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+      "name": "two repositories that share one key",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site.io\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\",\"LEGION\"]}]}"
     },
     {
-      "name": "no set",
-      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[]}"
+      "name": "one repository, the first message on its subject",
+      "value": "{\"protocol\":3,\"predecessor_seq\":0,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}]}"
+    },
+    {
+      "name": "no repository, which is no set",
+      "value": "{\"protocol\":3,\"predecessor_seq\":812,\"repositories\":[]}"
+    },
+    {
+      "name": "the largest legal record",
+      "value": "{\"protocol\":3,\"predecessor_seq\":9007199254740991,\"repositories\":[{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n.n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n.n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n.n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n.n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n_n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n_n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n_n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n.n_n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n.n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n.n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n.n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n.n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n_n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n_n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n_n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]},{\"owner\":\"ooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"n_n_n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\"]}]}"
     }
   ],
   "refused": [
@@ -18,31 +26,115 @@
     },
     {
       "name": "no protocol",
-      "value": "{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+      "value": "{\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
     },
     {
-      "name": "protocol 2",
-      "value": "{\"protocol\":2,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+      "name": "protocol 1, the form of one repository",
+      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
     },
     {
-      "name": "protocol \"1\"",
-      "value": "{\"protocol\":\"1\",\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+      "name": "the form of one repository at protocol 3",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "protocol 1",
+      "value": "{\"protocol\":1,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "protocol \"3\"",
+      "value": "{\"protocol\":\"3\",\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
     },
     {
       "name": "a field the decoder does not know",
-      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"],\"later\":1}"
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}],\"later\":1}"
     },
     {
-      "name": "projects out of order",
-      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"LEGION\",\"INFRA\"]}"
+      "name": "17 repositories of one key",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"n.n.n.n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n.n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n.n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n.n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n_n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n_n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n_n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n.n_n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n.n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n.n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n.n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n.n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n_n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n_n.n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n_n_n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n.n_n_n_n_nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"n_n.n.n.n.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]}]}"
     },
     {
-      "name": "an owner of two tokens",
-      "value": "{\"protocol\":1,\"owner\":\"a.b\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+      "name": "257 projects in all, split across two repositories",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site.io\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\",\"P00000000G\",\"P00000000H\",\"P00000000I\",\"P00000000J\",\"P00000000K\",\"P00000000L\",\"P00000000M\",\"P00000000N\",\"P00000000O\",\"P00000000P\",\"P00000000Q\",\"P00000000R\",\"P00000000S\",\"P00000000T\",\"P00000000U\",\"P00000000V\",\"P00000000W\",\"P00000000X\",\"P00000000Y\",\"P00000000Z\",\"P000000010\",\"P000000011\",\"P000000012\",\"P000000013\",\"P000000014\",\"P000000015\",\"P000000016\",\"P000000017\",\"P000000018\",\"P000000019\",\"P00000001A\",\"P00000001B\",\"P00000001C\",\"P00000001D\",\"P00000001E\",\"P00000001F\",\"P00000001G\",\"P00000001H\",\"P00000001I\",\"P00000001J\",\"P00000001K\",\"P00000001L\",\"P00000001M\",\"P00000001N\",\"P00000001O\",\"P00000001P\",\"P00000001Q\",\"P00000001R\",\"P00000001S\",\"P00000001T\",\"P00000001U\",\"P00000001V\",\"P00000001W\",\"P00000001X\",\"P00000001Y\",\"P00000001Z\",\"P000000020\",\"P000000021\",\"P000000022\",\"P000000023\",\"P000000024\",\"P000000025\",\"P000000026\",\"P000000027\",\"P000000028\",\"P000000029\",\"P00000002A\",\"P00000002B\",\"P00000002C\",\"P00000002D\",\"P00000002E\",\"P00000002F\",\"P00000002G\",\"P00000002H\",\"P00000002I\",\"P00000002J\",\"P00000002K\",\"P00000002L\",\"P00000002M\",\"P00000002N\",\"P00000002O\",\"P00000002P\",\"P00000002Q\",\"P00000002R\",\"P00000002S\",\"P00000002T\",\"P00000002U\",\"P00000002V\",\"P00000002W\",\"P00000002X\",\"P00000002Y\",\"P00000002Z\",\"P000000030\",\"P000000031\",\"P000000032\",\"P000000033\",\"P000000034\",\"P000000035\",\"P000000036\",\"P000000037\",\"P000000038\",\"P000000039\",\"P00000003A\",\"P00000003B\",\"P00000003C\",\"P00000003D\",\"P00000003E\",\"P00000003F\",\"P00000003G\",\"P00000003H\",\"P00000003I\",\"P00000003J\",\"P00000003K\"]},{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\",\"P00000000G\",\"P00000000H\",\"P00000000I\",\"P00000000J\",\"P00000000K\",\"P00000000L\",\"P00000000M\",\"P00000000N\",\"P00000000O\",\"P00000000P\",\"P00000000Q\",\"P00000000R\",\"P00000000S\",\"P00000000T\",\"P00000000U\",\"P00000000V\",\"P00000000W\",\"P00000000X\",\"P00000000Y\",\"P00000000Z\",\"P000000010\",\"P000000011\",\"P000000012\",\"P000000013\",\"P000000014\",\"P000000015\",\"P000000016\",\"P000000017\",\"P000000018\",\"P000000019\",\"P00000001A\",\"P00000001B\",\"P00000001C\",\"P00000001D\",\"P00000001E\",\"P00000001F\",\"P00000001G\",\"P00000001H\",\"P00000001I\",\"P00000001J\",\"P00000001K\",\"P00000001L\",\"P00000001M\",\"P00000001N\",\"P00000001O\",\"P00000001P\",\"P00000001Q\",\"P00000001R\",\"P00000001S\",\"P00000001T\",\"P00000001U\",\"P00000001V\",\"P00000001W\",\"P00000001X\",\"P00000001Y\",\"P00000001Z\",\"P000000020\",\"P000000021\",\"P000000022\",\"P000000023\",\"P000000024\",\"P000000025\",\"P000000026\",\"P000000027\",\"P000000028\",\"P000000029\",\"P00000002A\",\"P00000002B\",\"P00000002C\",\"P00000002D\",\"P00000002E\",\"P00000002F\",\"P00000002G\",\"P00000002H\",\"P00000002I\",\"P00000002J\",\"P00000002K\",\"P00000002L\",\"P00000002M\",\"P00000002N\",\"P00000002O\",\"P00000002P\",\"P00000002Q\",\"P00000002R\",\"P00000002S\",\"P00000002T\",\"P00000002U\",\"P00000002V\",\"P00000002W\",\"P00000002X\",\"P00000002Y\",\"P00000002Z\",\"P000000030\",\"P000000031\",\"P000000032\",\"P000000033\",\"P000000034\",\"P000000035\",\"P000000036\",\"P000000037\",\"P000000038\",\"P000000039\",\"P00000003A\",\"P00000003B\",\"P00000003C\",\"P00000003D\",\"P00000003E\",\"P00000003F\",\"P00000003G\",\"P00000003H\",\"P00000003I\",\"P00000003J\"]}]}"
     },
     {
-      "name": "no projects",
-      "value": "{\"protocol\":1,\"owner\":\"a\",\"repo\":\"b\"}"
+      "name": "a repository of 257 projects",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P00000000A\",\"P00000000B\",\"P00000000C\",\"P00000000D\",\"P00000000E\",\"P00000000F\",\"P00000000G\",\"P00000000H\",\"P00000000I\",\"P00000000J\",\"P00000000K\",\"P00000000L\",\"P00000000M\",\"P00000000N\",\"P00000000O\",\"P00000000P\",\"P00000000Q\",\"P00000000R\",\"P00000000S\",\"P00000000T\",\"P00000000U\",\"P00000000V\",\"P00000000W\",\"P00000000X\",\"P00000000Y\",\"P00000000Z\",\"P000000010\",\"P000000011\",\"P000000012\",\"P000000013\",\"P000000014\",\"P000000015\",\"P000000016\",\"P000000017\",\"P000000018\",\"P000000019\",\"P00000001A\",\"P00000001B\",\"P00000001C\",\"P00000001D\",\"P00000001E\",\"P00000001F\",\"P00000001G\",\"P00000001H\",\"P00000001I\",\"P00000001J\",\"P00000001K\",\"P00000001L\",\"P00000001M\",\"P00000001N\",\"P00000001O\",\"P00000001P\",\"P00000001Q\",\"P00000001R\",\"P00000001S\",\"P00000001T\",\"P00000001U\",\"P00000001V\",\"P00000001W\",\"P00000001X\",\"P00000001Y\",\"P00000001Z\",\"P000000020\",\"P000000021\",\"P000000022\",\"P000000023\",\"P000000024\",\"P000000025\",\"P000000026\",\"P000000027\",\"P000000028\",\"P000000029\",\"P00000002A\",\"P00000002B\",\"P00000002C\",\"P00000002D\",\"P00000002E\",\"P00000002F\",\"P00000002G\",\"P00000002H\",\"P00000002I\",\"P00000002J\",\"P00000002K\",\"P00000002L\",\"P00000002M\",\"P00000002N\",\"P00000002O\",\"P00000002P\",\"P00000002Q\",\"P00000002R\",\"P00000002S\",\"P00000002T\",\"P00000002U\",\"P00000002V\",\"P00000002W\",\"P00000002X\",\"P00000002Y\",\"P00000002Z\",\"P000000030\",\"P000000031\",\"P000000032\",\"P000000033\",\"P000000034\",\"P000000035\",\"P000000036\",\"P000000037\",\"P000000038\",\"P000000039\",\"P00000003A\",\"P00000003B\",\"P00000003C\",\"P00000003D\",\"P00000003E\",\"P00000003F\",\"P00000003G\",\"P00000003H\",\"P00000003I\",\"P00000003J\",\"P00000003K\",\"P00000003L\",\"P00000003M\",\"P00000003N\",\"P00000003O\",\"P00000003P\",\"P00000003Q\",\"P00000003R\",\"P00000003S\",\"P00000003T\",\"P00000003U\",\"P00000003V\",\"P00000003W\",\"P00000003X\",\"P00000003Y\",\"P00000003Z\",\"P000000040\",\"P000000041\",\"P000000042\",\"P000000043\",\"P000000044\",\"P000000045\",\"P000000046\",\"P000000047\",\"P000000048\",\"P000000049\",\"P00000004A\",\"P00000004B\",\"P00000004C\",\"P00000004D\",\"P00000004E\",\"P00000004F\",\"P00000004G\",\"P00000004H\",\"P00000004I\",\"P00000004J\",\"P00000004K\",\"P00000004L\",\"P00000004M\",\"P00000004N\",\"P00000004O\",\"P00000004P\",\"P00000004Q\",\"P00000004R\",\"P00000004S\",\"P00000004T\",\"P00000004U\",\"P00000004V\",\"P00000004W\",\"P00000004X\",\"P00000004Y\",\"P00000004Z\",\"P000000050\",\"P000000051\",\"P000000052\",\"P000000053\",\"P000000054\",\"P000000055\",\"P000000056\",\"P000000057\",\"P000000058\",\"P000000059\",\"P00000005A\",\"P00000005B\",\"P00000005C\",\"P00000005D\",\"P00000005E\",\"P00000005F\",\"P00000005G\",\"P00000005H\",\"P00000005I\",\"P00000005J\",\"P00000005K\",\"P00000005L\",\"P00000005M\",\"P00000005N\",\"P00000005O\",\"P00000005P\",\"P00000005Q\",\"P00000005R\",\"P00000005S\",\"P00000005T\",\"P00000005U\",\"P00000005V\",\"P00000005W\",\"P00000005X\",\"P00000005Y\",\"P00000005Z\",\"P000000060\",\"P000000061\",\"P000000062\",\"P000000063\",\"P000000064\",\"P000000065\",\"P000000066\",\"P000000067\",\"P000000068\",\"P000000069\",\"P00000006A\",\"P00000006B\",\"P00000006C\",\"P00000006D\",\"P00000006E\",\"P00000006F\",\"P00000006G\",\"P00000006H\",\"P00000006I\",\"P00000006J\",\"P00000006K\",\"P00000006L\",\"P00000006M\",\"P00000006N\",\"P00000006O\",\"P00000006P\",\"P00000006Q\",\"P00000006R\",\"P00000006S\",\"P00000006T\",\"P00000006U\",\"P00000006V\",\"P00000006W\",\"P00000006X\",\"P00000006Y\",\"P00000006Z\",\"P000000070\",\"P000000071\",\"P000000072\",\"P000000073\",\"P000000074\"]}]}"
+    },
+    {
+      "name": "an upper-case name",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"Site_io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "an upper-case owner",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"Acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a repeated repository",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"LEGION\"]}]}"
+    },
+    {
+      "name": "repositories out of order",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"site.io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "repositories of two keys",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]},{\"owner\":\"acme\",\"repo\":\"web\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a repository of no project",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[]}]}"
+    },
+    {
+      "name": "a repository's projects out of order",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"LEGION\",\"INFRA\"]}]}"
+    },
+    {
+      "name": "a repository named ..",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"..\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a name of 101 characters",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "an owner of 40 characters",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"oooooooooooooooooooooooooooooooooooooooo\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "an owner with a dot",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"ac.me\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a repository with a field it does not know",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"],\"later\":1}]}"
+    },
+    {
+      "name": "protocol 2, the form before predecessor_seq",
+      "value": "{\"protocol\":2,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}]}"
+    },
+    {
+      "name": "no predecessor_seq",
+      "value": "{\"protocol\":3,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "protocol 4",
+      "value": "{\"protocol\":4,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a negative predecessor_seq",
+      "value": "{\"protocol\":3,\"predecessor_seq\":-1,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a fractional predecessor_seq",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4.5,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a predecessor_seq past the JSON sequence bound",
+      "value": "{\"protocol\":3,\"predecessor_seq\":9007199254740992,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a predecessor_seq of \"4\"",
+      "value": "{\"protocol\":3,\"predecessor_seq\":\"4\",\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
     }
   ]
 }

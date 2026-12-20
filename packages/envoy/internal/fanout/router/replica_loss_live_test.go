@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,6 +47,7 @@ import (
 // own version alone: no delete takes the current one.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
+	t.Run("four partitions, two answers lost per takeover", testFourPartitionsResumeTogether)
 	const (
 		resumes = iota
 		unavailable
@@ -159,6 +161,62 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			fanouttest.RequireNewVersionAlone(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0), mailboxFence)
 		})
 	}
+}
+
+func testFourPartitionsResumeTogether(t *testing.T) {
+	const partitions = 4
+	w := startWorld(t, partitions, fanouttest.Options{})
+	var sessions [partitions]string
+	for p := range uint32(partitions) {
+		sessions[p] = w.sessionIn(t, fmt.Sprintf("ses_four_%d", p), p)
+		w.register(t, sessions[p], ctxN(1), alpha)
+	}
+	armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	w.awaitAll(t, armA, "replica A to run the router and all four partitions")
+	for _, sid := range sessions {
+		w.awaitMarker(t, sid, ctxN(1))
+	}
+	var copyFences, mailboxFences [partitions]uint64
+	for p := range uint32(partitions) {
+		copyFences[p] = fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(uint64(p))).Sequence
+		mailboxFences[p] = fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(uint64(p))).Sequence
+	}
+	fanouttest.AwaitRenewal(t, w.ops, 0)
+	a.crash(t)
+	var renewed [partitions]time.Time
+	var sources [partitions]uint64
+	var earliest time.Time
+	for p := range uint32(partitions) {
+		renewed[p] = fanouttest.LastOn(t, w.ops.Leader(fanouttest.LivenessStream), fanouttest.LivenessStream,
+			fanouttest.LivenessSubject(store.LivenessKey(p))).Time
+		if earliest.IsZero() || renewed[p].Before(earliest) {
+			earliest = renewed[p]
+		}
+		sources[p] = w.directMail(t, sessions[p])
+	}
+	conn, proxy := w.rig.ConnectFanout(t, 1)
+	var lostCopy, lostMailbox [partitions]*testnats.LostAnswers
+	for p := range uint32(partitions) {
+		lostCopy[p] = fanouttest.LoseDeleteAnswers(proxy, bus.Stream, copyFences[p], 1)
+		lostMailbox[p] = fanouttest.LoseDeleteAnswers(proxy, native.MailboxStream, mailboxFences[p], 1)
+	}
+	testwait.Pause(time.Until(earliest.Add(fanouttest.SurvivorStart)))
+	cfg := w.config("replica-b", unbounded)
+	cfg.ContendEvery = 0
+	armB, _ := w.startArmOn(t, conn, proxy, cfg)
+	for p, sid := range sessions {
+		w.awaitCopies(t, "after the four-partition takeover", sid, ctxN(1), sources[p])
+		took := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), sources[p]).Sub(renewed[p])
+		if took > fanouttest.ReplicaLossBound {
+			t.Fatalf("partition %d resumed %v after its last renewal, past %v: the takeovers must run together", p, took, fanouttest.ReplicaLossBound)
+		}
+		t.Logf("partition %d resumed %v after its last renewal", p, took)
+		fanouttest.RequireLost(t, "the partition's copy-fence delete", lostCopy[p])
+		fanouttest.RequireLost(t, "the partition's mailbox-fence delete", lostMailbox[p])
+		fanouttest.RequireNewVersionAlone(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(uint64(p)), copyFences[p])
+		fanouttest.RequireNewVersionAlone(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(uint64(p)), mailboxFences[p])
+	}
+	w.awaitAll(t, armB, "replica B to run the router and all four partitions")
 }
 
 // While a second replica takes over the router and the only partition of a crashed one, the NATS

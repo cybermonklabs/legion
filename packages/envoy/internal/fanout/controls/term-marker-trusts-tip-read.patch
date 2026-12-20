@@ -1,0 +1,15 @@
+Control term-marker-trusts-tip-read of fanout-v-engine, case (dl17): the writer takes the mailbox's
+last message as its leader read answers it and stores no term marker, so a term's first write names
+whatever predecessor that read found, one a deposed leader or a failed load answers included.
+It must fail TestEachMailboxWriteNamesItsPredecessorAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEachMailboxWriteNamesItsPredecessorAcrossATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -630,5 +630,6 @@
+ 	default:
+ 		expected = mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}
+ 	}
++	return expected, nil
+ 	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+ 		Kind:            native.MarkerTerm,

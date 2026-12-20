@@ -328,7 +328,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
+		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
 		return info, nil
 	}
 }
@@ -404,6 +404,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	if sel.Info == nil {
 		return start, nil
 	}
+	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
 	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
@@ -437,7 +438,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return s.published(ctx, sel, result, filters)
 	}
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
+	return SessionConsumerStart{Name: sel.Record.Current, CreatedAt: sel.Info.Created, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
 }
 
 // freshCurrent is sessionID's current consumer and its info, or ErrSessionConsumerNotFound when
@@ -578,7 +579,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}, true, nil
+	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}, true, nil
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records

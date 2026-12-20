@@ -5,12 +5,21 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -376,6 +376,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- 	if w.ttl != "" {
- 		h.Set(native.HeaderNatsTTL, w.ttl)
+@@ -431,7 +431,8 @@
  	}
-+	// Control no-ttl: a session copy or marker is stored with no Nats-TTL.
+ 	if err := namePredecessor(h, tip); err != nil {
+ 		return 0, err
+ 	}
 +	h.Del(native.HeaderNatsTTL)
  	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
  	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
  	if err != nil {
+@@ -551,7 +552,8 @@
+ 	if err := namePredecessor(h, expected); err != nil {
+ 		return mailboxTip{}, err
+ 	}
++	h.Del(native.HeaderNatsTTL)
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
+ 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
+ 	if err != nil {
+ 		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, err)

@@ -1,0 +1,13 @@
+Control marker-past-stored-bound: a bodyless marker carries a header that fits JetStream but
+exceeds its capacity row's complete stored-record bound at the smallest context cap.
+It must fail TestEveryStoredFanoutMarkerHasAnEmptyBodyWithinItsCapacity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout=150s -run '^TestEveryStoredFanoutMarkerHasAnEmptyBodyWithinItsCapacity$' ./internal/fanout/store
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -444,2 +444,5 @@
++	if h.Get(native.HeaderMarker) != "" {
++		h.Set("Envoy-Marker-Capacity-Control", strings.Repeat("x", 7000))
++	}
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))

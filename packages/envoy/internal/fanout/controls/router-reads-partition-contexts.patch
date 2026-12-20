@@ -1,0 +1,16 @@
+Control router-reads-partition-contexts of fanout-v-engine, case (dl22g): the router's takeover
+lists and reads every partition's context keys beside its own view.
+It must fail TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/takeover_state.go
++++ b/packages/envoy/internal/fanout/store/takeover_state.go
+@@ -36,6 +36,7 @@
+ func statePrefixes(partition uint32) []string {
+ 	if partition == RouterSlot {
+-		return []string{RoutingPrefix}
++		// Control router-reads-partition-contexts: the router reads the owners' context keys.
++		return []string{RoutingPrefix, "context."}
+ 	}
+ 	return []string{ContextPrefix(partition), "authority." + partitionToken(partition) + ".", noncePrefix(partition)}
+ }

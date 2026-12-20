@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
@@ -28,7 +27,8 @@ type contextRecords struct {
 	admission *softlimit.Writer
 	// awaiting holds the ordinary writes that stay unreflected until the source stores their
 	// records, guarded by awaitingMu. resolveMu lets one resolveWrites at a time read and change
-	// them, so only appends and removals take awaitingMu.
+	// them, so only appends, removals and a later write's revision (awaitingWrite.later) take
+	// awaitingMu.
 	awaitingMu             sync.Mutex
 	awaiting               []*awaitingWrite
 	resolveMu              sync.Mutex
@@ -37,35 +37,33 @@ type contextRecords struct {
 	undecodableRetirements *metrics.Counter
 }
 
-// unansweredWriteGrace is how long after its attempt ended an ordinary write whose answer never came,
-// and that no read-back finds, may still be stored. A bus client keeps no reconnect buffer
-// (ReconnectBufSize in bus/connect.go), so a publish whose attempt ended was written to its
-// connection before then or never; nats-server v2.15.1 stores a publish it received or drops it
-// with its leader's uncommitted proposal within its lost-quorum interval of 10 seconds (raft.go,
-// lostQuorumIntervalDefault). A write stored after the grace counts nowhere until the next reading
-// reflects its bytes.
-const unansweredWriteGrace = 30 * time.Second
-
 // ordinaryWrite is what a read-back needs to find an ordinary write of the bucket: its key, its
 // body, and after: the key's revision a conditional write was conditional on, or the bucket stream's
 // last sequence before an unconditional one, so the write, once stored, is at a later sequence.
+// conn is the client an unconditional write was sent on.
 type ordinaryWrite struct {
 	key         string
 	after       uint64
 	conditional bool
 	body        []byte
+	conn        *bus.Client
 }
 
-// awaitingWrite is an ordinary write the bucket stored at revision, or, at revision 0, one whose
-// answer never came, which a read-back decides (readBack). The source stores its record in
-// ENVOY_NOTIFICATIONS after the bucket's acknowledgement, so the write counts as unreflected until a
-// reading that started after the source stored that revision (resolveWrites).
+// awaitingWrite is an ordinary write the bucket stored at revision, or whose record, if the bucket
+// stored one, lies at or below revision. At revision 0 its answer never came or a condition refused
+// it, and a later write of its key (later) or a read-back (readBack) bounds it. The source stores
+// its record in ENVOY_NOTIFICATIONS after the bucket's acknowledgement, so the write counts as
+// unreflected until a reading that started after the source stored that revision (resolveWrites).
 type awaitingWrite struct {
 	write    *softlimit.Write
 	revision uint64
 	ordinaryWrite
-	// ended is when the attempt of a write with no answer ended.
-	ended time.Time
+	// later is the revision of a later unconditional write of the same key acknowledged on the
+	// same client, one whose connection never reconnects, guarded by contextRecords.awaitingMu. A
+	// client keeps no reconnect buffer (ReconnectBufSize in bus/connect.go), so a write whose
+	// attempt ended reached its server before the later one was sent, or never did, and its
+	// record, if any, lies below later.
+	later uint64
 }
 
 // contextRecordsOf holds each replica's contextRecords, made at its first use, since Service holds
@@ -94,7 +92,8 @@ func (s *Service) records() (*contextRecords, error) {
 var contextRecordsMu sync.Mutex
 
 // newContextRecords is a replica's admission of ENVOY_NOTIFICATIONS under its settings, reading the
-// stream's stored bytes at its leader through the storage client, and its landing series.
+// stream's stored bytes at its leader through the storage client, and its landing series, the waits
+// declared under each landing path, so each path's series reads 0 before its first wait.
 func newContextRecords(s *Service) (*contextRecords, error) {
 	admission, err := softlimit.New(bus.Stream, softlimit.Settings{
 		SoftLimit:   s.settings.NotificationsSoftLimit,
@@ -110,9 +109,13 @@ func newContextRecords(s *Service) (*contextRecords, error) {
 	if err != nil {
 		return nil, err
 	}
+	waits := s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS, by the path that waits.")
+	for _, path := range landingPaths {
+		waits.Declare([2]string{"path", string(path)})
+	}
 	return &contextRecords{
 		admission:              admission,
-		landingWaits:           s.registry.NewCounter(LandingWaitsSeries, "Waits of catch-up for the record of a context's head value to land in ENVOY_NOTIFICATIONS."),
+		landingWaits:           waits,
 		landingSeconds:         s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}),
 		undecodableRetirements: s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode."),
 	}, nil
@@ -148,11 +151,16 @@ func (s *Service) admit(ctx context.Context, class softlimit.Class, size uint64)
 	return write, err
 }
 
-// settleOrdinary reports the bucket's answer to the ordinary write w: a refusal stored nothing; a
-// write stored at revision, or one whose answer never came, stays counted until the source stores
-// its record (resolveWrites).
+// settleOrdinary reports the bucket's answer to the ordinary write w. A write whose connection had
+// ended sent nothing (bus.ErrConnectionEnded), and an unconditional write the stream refused stored
+// nothing: each leaves the count at once. Every other write stays counted until the source stores
+// its record (resolveWrites): one stored at revision, and one whose revision is unknown, since its
+// answer never came or a condition refused it, an answer that a server that lost its leadership
+// gives while another stores the write. An unconditional write acknowledged on a client whose
+// connection never reconnects, any but the storage client, bounds each earlier write of its key on
+// that client whose revision is unknown (awaitingWrite.later).
 func (s *Service) settleOrdinary(write *softlimit.Write, err error, w ordinaryWrite, revision uint64) {
-	if errors.Is(err, bus.ErrWrongLastSequence) || errors.Is(err, bus.ErrStreamRefused) {
+	if errors.Is(err, bus.ErrConnectionEnded) || !w.conditional && errors.Is(err, bus.ErrStreamRefused) {
 		write.NotStored()
 		return
 	}
@@ -162,10 +170,17 @@ func (s *Service) settleOrdinary(write *softlimit.Write, err error, w ordinaryWr
 	}
 	a := &awaitingWrite{write: write, revision: revision}
 	if err != nil {
-		a.revision, a.ordinaryWrite, a.ended = 0, w, time.Now()
+		a.revision, a.ordinaryWrite = 0, w
 	}
 	records.awaitingMu.Lock()
 	defer records.awaitingMu.Unlock()
+	if err == nil && !w.conditional && w.conn != nil && w.conn != s.store {
+		for _, earlier := range records.awaiting {
+			if earlier.conn == w.conn && earlier.key == w.key && earlier.later == 0 {
+				earlier.later = revision
+			}
+		}
+	}
 	records.awaiting = append(records.awaiting, a)
 }
 
@@ -182,15 +197,22 @@ func (s *Service) readAdmission(ctx context.Context, records *contextRecords) er
 }
 
 // resolveWrites decides records' awaiting writes against what the stores show now, at their
-// leaders. A write whose answer never came is decided by its read-back (readBack): found, it waits
-// for the source at its revision; refused by another write, or found by no read-back within the
-// grace after its attempt ended, it was not stored. Each write at or below the last sourced revision
-// (lastSourcedRevision) is then marked stored.
+// leaders. A write whose revision is unknown takes the revision of a later write of its key that
+// bounds it (awaitingWrite.later), else its read-back's (readBack). A read-back that finds nothing
+// decides nothing: nats-server v2.15.4 answers "no message" for a load error and from a leader that
+// lost its quorum too, so the write stays counted. Each write at or below the last sourced revision
+// (lastSourcedRevision) is then marked stored: the source has stored its record or passed where it
+// would lie, so the next reading covers it.
 func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) error {
 	records.resolveMu.Lock()
 	defer records.resolveMu.Unlock()
 	records.awaitingMu.Lock()
 	awaiting := slices.Clone(records.awaiting)
+	for _, a := range awaiting {
+		if a.revision == 0 {
+			a.revision = a.later
+		}
+	}
 	records.awaitingMu.Unlock()
 	if len(awaiting) == 0 {
 		return nil
@@ -206,14 +228,8 @@ func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) er
 	known := false
 	for _, a := range awaiting {
 		if a.revision == 0 {
-			refused, err := s.readBack(ctx, a)
-			if err != nil {
+			if err := s.readBack(ctx, a); err != nil {
 				return err
-			}
-			if a.revision == 0 && (refused || time.Since(a.ended) >= s.unansweredGrace) {
-				a.write.NotStored()
-				settled[a] = true
-				continue
 			}
 		}
 		known = known || a.revision != 0
@@ -234,28 +250,26 @@ func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) er
 	return nil
 }
 
-// readBack looks for a, an ordinary write whose answer never came, among its key's records in the
-// bucket's stream, read at its leader, and sets its revision where it finds it. The key's first
-// record after a conditional write's revision is the one write the bucket took on that condition: a
-// record with a's body is a's, at that sequence, and any other refused a, which readBack answers
-// true. An unconditional write is the first record after its sequence that holds its body, and a
-// later read goes on from the last record this one read.
-func (s *Service) readBack(ctx context.Context, a *awaitingWrite) (bool, error) {
+// readBack bounds a, an ordinary write whose revision is unknown, by its key's records in the
+// bucket's stream, read at its leader, and sets its revision where it finds one. The key's first
+// record after a conditional write's revision is the one write the bucket took on that condition, or
+// a later write of the key that replaced it, since the bucket keeps one version of each key: a's
+// record, if the bucket stored one, lies at or below it, whatever it holds. An unconditional write
+// is the first record after its sequence that holds its body, and a later read goes on from the
+// last record this one read. A read that finds nothing sets nothing.
+func (s *Service) readBack(ctx context.Context, a *awaitingWrite) error {
 	subject := "$KV." + native.ContextRecordsBucket + "." + a.key
 	for {
 		msg, err := s.store.NextBySubject(ctx, contextRecordsStream, subject, a.after+1)
 		if errors.Is(err, bus.ErrNoMessage) {
-			return false, nil
+			return nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read back the write of %s after %d: %w", a.key, a.after, err)
+			return fmt.Errorf("read back the write of %s after %d: %w", a.key, a.after, err)
 		}
-		if headerValue(msg.Header, kvOperationHeader) == "" && bytes.Equal(msg.Data, a.body) {
+		if a.conditional || headerValue(msg.Header, kvOperationHeader) == "" && bytes.Equal(msg.Data, a.body) {
 			a.revision, a.body = msg.Sequence, nil
-			return false, nil
-		}
-		if a.conditional {
-			return true, nil
+			return nil
 		}
 		a.after = msg.Sequence
 	}
@@ -269,7 +283,14 @@ func (s *Service) lastSourcedRevision(ctx context.Context, conn *bus.Client) (re
 	if err != nil {
 		return 0, false, err
 	}
-	return epoch.lastSourced(ctx, conn)
+	revision, anchor, err := epoch.lastSourced(ctx, conn)
+	if err != nil || anchor.seq == 0 {
+		return 0, false, err
+	}
+	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return 0, false, err
+	}
+	return revision, true, nil
 }
 
 // recordCharge is the stored size in ENVOY_NOTIFICATIONS of the record the bucket's source stores on

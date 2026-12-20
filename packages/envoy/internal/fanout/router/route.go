@@ -60,16 +60,23 @@ type Router struct {
 	halted   chan struct{}
 	haltOnce sync.Once
 
-	// heads is the head-record adapter, reading envoy_context_records through client, and
-	// contexts each context's state as the router's index holds it, by the rule in force.
-	heads    *store.HeadRecords
-	contexts map[protocol.ContextKey]protocol.ContextState
+	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
+	// readAfterHold read last, and contexts each context's state as the router's index holds it, by
+	// the rule in force.
+	heads       *store.HeadRecords
+	contexts    map[protocol.ContextKey]protocol.ContextState
+	viewChanges []routingChange
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
-	// among them or routed.
+	// among them or routed, or that a read of skipped sources decided.
 	incoming []protocol.Source
 	seen     uint64
+	// behind are the delivered sources past the next one the router has not taken whose skipped
+	// sources a read has not decided yet, in stream order, and readAt when the router reads them
+	// again (takeBehind).
+	behind []protocol.Source
+	readAt time.Time
 	// deliveries are the durable's deliveries since the last CommitStep, each held by the router's
 	// owner there until a committed checkpoint covers it.
 	deliveries []delivery
@@ -108,9 +115,17 @@ type routedSource struct {
 // follows of every context the owners committed, up to that witness (recoverRouter); opens its
 // durable; and commits its first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
+	return activateRouter(ctx, conn, cfg, false)
+}
+
+// activateRouter is ActivateRouter; ifFree, it acquires the slot with store.AcquireIfFree, whose
+// first step checks the slot's liveness key again with its first reads, as the arm's acquisition
+// does.
+func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Router, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	cfg = cfg.withClockSkew()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("router: open JetStream: %w", err)
@@ -121,7 +136,6 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()
@@ -135,7 +149,7 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		}
 	}()
 	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
-		status, err := r.client.StreamStatus(ctx, bus.Stream, "")
+		status, err := cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
 		return status.Bytes, err
 	})
 	if err != nil {
@@ -149,10 +163,14 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		defer runs.Done()
 		_ = writer.Run(running)
 	}()
-	owner, err := store.Acquire(ctx, conn, store.Config{
+	acquire := store.Acquire
+	if ifFree {
+		acquire = store.AcquireIfFree
+	}
+	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer,
+		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		return nil, err
@@ -192,8 +210,10 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 // readAfterHold reads what a writer hold may have changed. It stops the router, which routes
 // nothing more, where a restore of envoy_fanout took the router's owner key back
 // (store.Owner.HoldsOwnerKey); it refreshes the source identity and recovery chain, since positions
-// above a restored tail name lost sources, not the new sources that reuse their sequences; and it
-// takes the router back to a checkpoint a restore of envoy_fanout put back (rewind).
+// above a restored tail name lost sources, not the new sources that reuse their sequences; it reads
+// the epoch of the bucket's source again (store.ReadContextEpoch), since a restore may have attached
+// the next epoch's consumer; and it takes the router back to a checkpoint a restore of envoy_fanout
+// put back (rewind).
 func (r *Router) readAfterHold(ctx context.Context) error {
 	reconnects, violation := r.conn.Stats().Reconnects, r.conn.LastError()
 	if !errors.Is(violation, nats.ErrPermissionViolation) {
@@ -219,6 +239,11 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	epoch, err := store.ReadContextEpoch(ctx, r.client)
+	if err != nil {
+		return err
+	}
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
 		mapPosition := func(seq uint64) uint64 {
 			mapped, _ := chain.Map(r.identity, seq)
@@ -228,14 +253,21 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 		r.incoming = slices.DeleteFunc(r.incoming, func(src protocol.Source) bool {
 			return mapPosition(src.Seq) != src.Seq
 		})
+		r.behind = slices.DeleteFunc(r.behind, func(src protocol.Source) bool {
+			return mapPosition(src.Seq) != src.Seq
+		})
 		for i := range r.incoming {
 			r.incoming[i].StreamID = chain.Identity
+		}
+		for i := range r.behind {
+			r.behind[i].StreamID = chain.Identity
 		}
 		r.seen = r.copied
 		if n := len(r.incoming); n > 0 {
 			r.seen = r.incoming[n-1].Seq
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
 		}
@@ -256,22 +288,32 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 // rewind takes the router back to its checkpoint where a restore of envoy_fanout put back one
 // below the last it committed, under the stream identity it routes: each owner's checkpoint went
 // back with it, so the router routes again every source after it, one CopyStep each and in stream
-// order, read from the stream, since its durable acknowledged them and delivers none of them again.
-// It reads the checkpoint witnessed by an unchanged rewrite (store.Owner.WitnessCheckpoint), as at
-// its takeover: a deposed leader's older checkpoint, or none, would take it back too far or not at
-// all. Before its first commit there is nothing to take back.
+// order, read from the stream, since its durable acknowledged them and delivers none of them again
+// (store.Owner.ReadSkipped): where that read does not decide each of them, the router routes none
+// of them yet, and the caller takes the whole step again. It reads the checkpoint witnessed by an
+// unchanged rewrite (store.Owner.WitnessCheckpoint), as at its takeover: a deposed leader's older
+// checkpoint, or none, would take it back too far or not at all. Before its first commit there is
+// nothing to take back.
 func (r *Router) rewind(ctx context.Context) error {
 	if r.committed == 0 {
 		return nil
 	}
-	checkpoint, _, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
 	if err != nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
 		return err
 	}
 	if err := r.owner.Rewind(*checkpoint); err != nil {
 		return err
 	}
-	again, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
+	view, err := store.ReadState(ctx, r.client, r.log, witness, store.RoutingPrefix)
+	if err != nil {
+		return err
+	}
+	if err := r.restoreView(ctx, view); err != nil {
+		return err
+	}
+	r.viewChanges = nil
+	again, _, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
 	if err != nil {
 		return err
 	}
@@ -287,15 +329,9 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// recoverRouter reads, at its takeover, the router's checkpoint at envoy_fanout's leader, witnessed
-// by an unchanged rewrite (store.Owner.WitnessCheckpoint), and the follows of every context the
-// owners committed, up to that witness (readFollows). It takes the checkpoint's source sequence as
-// its own, or 0 where the checkpoint names another identity of ENVOY_NOTIFICATIONS than the
-// stream's now, whose sequences a restore made another stream's. A read the rewrite cannot witness,
-// or a follows read that answers no message below the witness, decides nothing
-// (store.ErrUndecided), and the caller reads again.
+// recoverRouter recovers only the router's private checkpointed view.
 func (r *Router) recoverRouter(ctx context.Context) error {
-	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -306,24 +342,15 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 		r.committed = 0
 	}
 	r.seen, r.copied = r.committed, r.committed
-	return r.readFollows(ctx, witness)
+	states, err := r.owner.RecoveredState()
+	if err != nil {
+		return err
+	}
+	return r.restoreView(ctx, states)
 }
 
-// readFollows fills the index of contexts from the context states of envoy_fanout, read at the
-// stream's leader up to witness, the router checkpoint's witness rewrite (store.ReadState), as the
-// owners committed them, each with its scope and its topics' texts read from envoy_context_records
-// (store.HeadRecords.Resume). An owner commits a context's state with a checkpoint at or past its
-// head, and the router's checkpoint passes no head before that owner's does, so every state an
-// owner committed for a head at or below the router's checkpoint lies below the router's last
-// checkpoint message, and so below its witness; the index also holds a head above it that an owner
-// applied already, which only names a partition the router routes again to an owner past the
-// source anyway.
-func (r *Router) readFollows(ctx context.Context, witness uint64) error {
-	const prefix = "context."
-	states, err := store.ReadState(ctx, r.client, witness, prefix)
-	if err != nil {
-		return fmt.Errorf("router: read the context states: %w", err)
-	}
+func (r *Router) restoreView(ctx context.Context, states map[string][]byte) error {
+	const prefix = store.RoutingPrefix
 	clear(r.contexts)
 	for _, name := range slices.Sorted(maps.Keys(states)) {
 		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(name, prefix), ".")
@@ -466,7 +493,7 @@ func (r *Router) CommitStep(ctx context.Context) error {
 // (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
 func (r *Router) commit(ctx context.Context, through uint64) error {
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
-	if err := r.owner.Advance(ctx, checkpoint, nil); err != nil {
+	if err := r.commitView(ctx, through, checkpoint); err != nil {
 		return err
 	}
 	if err := r.owner.Checkpoint(ctx); err != nil {
@@ -553,7 +580,7 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)
 	}
 	return nil
@@ -590,13 +617,22 @@ func (r *Router) release() {
 	r.deliveries = nil
 }
 
-// receive pulls up to batch deliveries of the router's durable, waiting at most wait for the first
-// and taking the rest it has ready at once. Every delivery is kept for the next CommitStep to hold.
-// A delivery of a source the router has taken already is a delivery again, and adds nothing else;
-// a delivery past the next source it has not taken comes after sources a former router's
-// deliveries hold, which it reads from the stream directly (store.Owner.ReadSkipped) and takes
-// before it. A pull that ends with no delivery is no error.
+// receive takes the router's next sources. Where sources wait behind a gap whose read decided
+// nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again
+// (takeBehind). Otherwise it pulls up to batch deliveries of the router's durable, waiting at most
+// wait for the first and taking the rest it has ready at once, and takes each (take); a pull whose
+// delivery leaves sources behind a gap takes no more. A pull that ends with no delivery is no
+// error.
 func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) error {
+	if len(r.behind) > 0 {
+		if err := r.clock.Sleep(ctx, min(r.readAt.Sub(r.clock.Now()), wait)); err != nil {
+			return err
+		}
+		if r.clock.Now().Before(r.readAt) {
+			return nil
+		}
+		return r.takeBehind(ctx)
+	}
 	first, err := r.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {
 	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
@@ -608,8 +644,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		r.log.Warn("a pull of the router's durable failed; it pulls again", "error", err)
 		return r.clock.Sleep(ctx, r.cfg.retryEvery())
 	}
-	taking, err := r.take(ctx, first, true)
-	if err != nil || batch <= 1 {
+	if err := r.take(ctx, first); err != nil || batch <= 1 || len(r.behind) > 0 {
 		return err
 	}
 	rest, err := r.durable.FetchNoWait(batch - 1)
@@ -621,7 +656,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		return nil
 	}
 	for msg := range rest.Messages() {
-		if taking, err = r.take(ctx, msg, taking); err != nil {
+		if err := r.take(ctx, msg); err != nil {
 			return err
 		}
 	}
@@ -634,37 +669,62 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 	return nil
 }
 
-// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and, while
-// taking, takes its source and any a former router's deliveries hold before it. It answers whether
-// it still takes sources: a read of skipped sources that fails takes none of this pull's later
-// ones, which a later delivery's read takes again.
-func (r *Router) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and takes
+// its source after those a former router's deliveries hold before it (takeBehind). A delivery of a
+// source the router has taken already, or keeps behind a gap, is a delivery again, and adds
+// nothing else.
+func (r *Router) take(ctx context.Context, msg jetstream.Msg) error {
 	meta, err := msg.Metadata()
 	if err != nil {
 		r.log.Warn("a delivery of the router's durable carried no metadata", "subject", msg.Subject(), "error", err)
-		return taking, nil
+		return nil
 	}
 	seq := meta.Sequence.Stream
 	r.deliveries = append(r.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
-	if !taking || seq <= r.seen {
-		return taking, nil
+	if n := len(r.behind); seq <= r.seen || n > 0 && seq <= r.behind[n-1].Seq {
+		return nil
 	}
-	if seq > r.seen+1 {
-		skipped, err := r.owner.ReadSkipped(ctx, ">", r.seen, seq)
-		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
-				return false, stop
+	if len(r.behind) == 0 && seq == r.seen+1 {
+		r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+		r.seen = seq
+		return nil
+	}
+	r.behind = append(r.behind, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	if len(r.behind) > 1 {
+		return nil
+	}
+	return r.takeBehind(ctx)
+}
+
+// takeBehind takes each source behind, in order, each after the sources it skipped past the last
+// sequence the router took, which it reads from the stream directly (store.Owner.ReadSkipped). A
+// read that decides nothing, or fails, takes the sources it read before the first sequence it could
+// not decide, and leaves that source and those after it behind, to be read again a retry interval
+// later (receive): the router takes no later source meanwhile.
+func (r *Router) takeBehind(ctx context.Context) error {
+	for len(r.behind) > 0 {
+		src := r.behind[0]
+		if src.Seq > r.seen+1 {
+			skipped, through, err := r.owner.ReadSkipped(ctx, ">", r.seen, src.Seq)
+			for _, raw := range skipped {
+				r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
 			}
-			r.log.Warn("the router could not read the sources a delivery skipped; it reads them at a later delivery", "after", r.seen, "before", seq, "error", err)
-			return false, nil
+			r.seen = through
+			if err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				r.log.Warn("the router could not read the sources a delivery skipped; it reads them again a retry interval later", "after", r.seen, "before", src.Seq, "error", err)
+				r.readAt = r.clock.Now().Add(r.cfg.retryEvery())
+				return nil
+			}
 		}
-		for _, raw := range skipped {
-			r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
-		}
+		r.incoming = append(r.incoming, src)
+		r.seen = src.Seq
+		r.behind = r.behind[1:]
 	}
-	r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
-	r.seen = seq
-	return true, nil
+	r.behind = nil
+	return nil
 }
 
 // sourceOf is a stored message of ENVOY_NOTIFICATIONS as the router takes it.
@@ -766,6 +826,13 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 		}
 		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
 			r.contexts[key] = st
+			if value, ok := store.ContextStateValue(st, time.Time{}); ok {
+				encoded, err := listenerwire.EncodeFanout(value)
+				if err != nil {
+					return err
+				}
+				r.viewChanges = append(r.viewChanges, routingChange{seq: src.Seq, key: store.RoutingPrefix + key.Session + "." + key.Context, value: encoded})
+			}
 		}
 		return nil
 	}

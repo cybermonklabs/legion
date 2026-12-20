@@ -122,6 +122,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 	w.awaitCheckpoint(t, store.RouterSlot, last)
 	for _, box := range boxes {
 		w.requireCopies(t, "across the router's crash", box.sid, box.ctx, box.want...)
+		fanouttest.RequireMailboxPredecessors(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, box.sid, box.ctx)))
 		if got := w.markers(t, box.sid, box.ctx); !slices.Equal(got, []string{native.MarkerRegistration}) {
 			t.Fatalf("the mailbox of %s in %s holds the markers %v across the router's crash, want its one registration marker", box.sid, box.ctx, got)
 		}

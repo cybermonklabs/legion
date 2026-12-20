@@ -5,7 +5,7 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 
 --- a/packages/envoy/internal/fanout/protocol/authority.go
 +++ b/packages/envoy/internal/fanout/protocol/authority.go
-@@ -112,7 +112,9 @@
+@@ -231,7 +231,9 @@
  		p.state.Applied = src.Position()
  		return result, nil
  	}
@@ -13,6 +13,6 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 +	// Control b-for-t30: every GitHub source waits for the first pass after it, a source with a pass
 +	// in the 60 s before it included.
 +	if true {
- 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq}
- 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers}
+ 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
+ 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending

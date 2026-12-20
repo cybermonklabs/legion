@@ -62,9 +62,18 @@ type waiter struct {
 // InstallCopyFence, InstallMailboxFence and Activate), each step of the rebuild
 // (Owner.RebuildStep), and Owner.Start.
 func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Owner, error) {
+	return activateOwner(ctx, conn, cfg, partition, false)
+}
+
+// activateOwner is ActivateOwner; ifFree, its first step checks the partition's liveness key again
+// with its first reads (scan.Acquisition.CheckLiveness), as the arm's acquisition does.
+func activateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, ifFree bool) (*Owner, error) {
 	a, err := ContendOwner(ctx, conn, cfg, partition)
 	if err != nil {
 		return nil, err
+	}
+	if ifFree {
+		a.CheckLiveness()
 	}
 	o, err := a.activate(ctx)
 	if err != nil {
