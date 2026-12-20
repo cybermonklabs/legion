@@ -20,19 +20,20 @@
 # name of its own for it; a draft's starts gate, pr-title and ci-ok alone. A merge group, the
 # train and the merge bot's staging push start every test job and no build. The same fixtures
 # prove exactly one graph-check invocation per admitted route with a test job or a release:
-# test-arm64 leg 1 on a checked pull request, group, full and named test-arm64, and targets on
-# release and other named jobs. Drafts, held and stale pull requests' runs and refused routes
-# invoke none. Each test job's matrix is the legs targets writes (its `legs` output), and the
-# build job's its build legs (`build-legs`), each read by strategy.matrix alone; each build leg
-# builds the part targets packed for it. The jobs each route starts with every test job and build
-# at its most legs (ci-targets/targets.py's JOBS and BUILD_MAX_LEGS) are held to recorded numbers,
-# so a change that starts more jobs is seen. A leg that ci-leg.sh restores marks empty=true (an
-# empty part whose entry says no docker) runs only the leg's own steps, and leg 1 of test-arm64 the
-# graph checks' setup and the checks too, whatever restores' docker says; a leg with empty=false
-# runs its setup, and the check of the test Docker's contract exactly where docker is true, in
-# test-arm64 and test-x86_64 alone. The merge bot's staging push, a push of its
-# automation/merge-bot/ branch,
-# takes the group route, posts private-names on its first attempt, and is never cancelled; a push
+# build leg 1 on a checked pull request, which also fetches the history and sets up the Go and
+# Bazel they read; test-arm64 leg 1 on group, full and named test-arm64; and targets on release
+# and other named jobs. Drafts, held and stale pull requests' runs and refused routes invoke none.
+# Each test job's matrix is the legs targets writes (its `legs` output), and the build job's its
+# build legs (`build-legs`), each read by strategy.matrix alone; each build leg builds the part
+# targets packed for it. The jobs each route starts with every test job and build at its most legs
+# (ci-targets/targets.py's JOBS and BUILD_MAX_LEGS) are held to recorded numbers, so a change that
+# starts more jobs is seen. A leg that ci-leg.sh restores marks empty=true (an empty part whose
+# entry says no docker) runs only the leg's own steps, and off a pull request leg 1 of test-arm64
+# the graph checks' setup and the checks too, whatever restores' docker says; a leg with
+# empty=false runs its setup, and the check of the test Docker's contract exactly where docker is
+# true, in test-arm64 and test-x86_64 alone. The merge bot's staging push, a push of its
+# automation/merge-bot/ branch, takes the group route, posts private-names on its first attempt,
+# and is never cancelled; a push
 # of any other branch is refused. On every route that writes a manifest, the test jobs the
 # conditions start are exactly the jobs the readers of a run's evidence owe artifacts by: the
 # manifest's `started` jobs (ci-targets/targets.py's started_jobs), and none on a pull request
@@ -103,6 +104,11 @@ MERGE_BOT_PREFIX = "refs/heads/automation/merge-bot/"
 STAGING_REF = f"{MERGE_BOT_PREFIX}0193b6c4-1111-7000-8000-000000000001/1"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
+# The `if:` of the graph checks' step in test-arm64 (leg 1, off a pull request) and in build (leg 1),
+# which the broken copies move and widen.
+ARM_GRAPH_HELD = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
+ARM_GRAPH_IF = f"${{{{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && {ARM_GRAPH_HELD} }}}}"
+BUILD_GRAPH_IF = "${{ !cancelled() && matrix.leg == 1 }}"
 # ALL's clause for the train, as each job of ci.yaml writes it, which the broken copies take out.
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
                 "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
@@ -607,11 +613,17 @@ class Routes(unittest.TestCase):
         return invocations
 
     def test_exactly_one_graph_check_runs_on_every_admitted_route(self):
+        # build's leg 1 on a pull request the gate checks, off the test legs' path; test-arm64's
+        # leg 1 on the group and full routes and a named test-arm64; targets on the release route
+        # and the other named jobs. A draft's, a held and an older head's runs and refused routes
+        # run none.
         document = load(CI_TEXT)
         for case in CASES:
             with self.subTest(case=case.name):
                 if case.refusal or case.event == "pull_request" and case.decision != "check":
                     expected = []
+                elif case.event == "pull_request":
+                    expected = [("build", 1, GRAPH_COMMAND)]
                 elif case.route == "release" or (case.route == "named" and case.job != "test-arm64"):
                     expected = [("targets", None, GRAPH_COMMAND)]
                 else:
@@ -620,8 +632,8 @@ class Routes(unittest.TestCase):
 
     def test_a_checked_pull_request_starts_build_and_every_test_job(self):
         # A pull request whose gate decides check runs the cheap checks: gate, targets, pr-title,
-        # build, each test job at the legs its selection needs (the reached fast tests), the graph
-        # checks on test-arm64's leg 1, and ci-ok. One whose gate decides held or stale starts gate,
+        # build, whose leg 1 runs the graph checks, each test job at the legs its selection needs
+        # (the reached fast tests), and ci-ok. One whose gate decides held or stale starts gate,
         # targets, pr-title and ci-ok alone: no build, no leg, no Postgres or NATS service and no
         # graph check (dispatch://INFRA-6469/spec, R4).
         document = load(CI_TEXT)
@@ -634,21 +646,22 @@ class Routes(unittest.TestCase):
                 if case.decision == "check":
                     self.assertEqual(begun, EVERY_JOB)
                     self.assertEqual(started_jobs(document, case, tiny), len(EVERY_JOB))
-                    self.assertEqual(self.graph_check_invocations(document, case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
+                    self.assertEqual(self.graph_check_invocations(document, case, tiny), [("build", 1, GRAPH_COMMAND)])
                 else:
                     self.assertEqual(begun, {"gate", "targets", "pr-title", "ci-ok"})
                     self.assertEqual(started_jobs(document, case, MOST), 4)
                     self.assertEqual(self.graph_check_invocations(document, case, tiny), [])
         # The controls: test-arm64 without the gate's decision, as it was while a pull request's run
-        # tested whatever the gate decided, starts its legs and the graph checks on a held run; build
-        # without it builds a held head; and test-arm64 and build that read the gate's earlier
-        # decision `test` start on no checked run.
+        # tested whatever the gate decided, starts its legs on a held run; build without it builds a
+        # held head and runs the graph checks there; and test-arm64 and build that read the gate's
+        # earlier decision `test` start on no checked run.
         held = next(case for case in CASES if case.name == f"pull request labeled {HELD}")
         pull = next(case for case in CASES if case.name == "pull request")
         broken = mutate((job_head("test-arm64"), job_head("test-arm64").replace(DECIDED, "")))
-        self.assertEqual(self.graph_check_invocations(broken, held, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
+        self.assertEqual(started(broken, held, False)["test-arm64"], "success")
         broken = mutate((BUILD_DECIDED, "github.event_name == 'pull_request' }}"))
         self.assertEqual(started(broken, held, False)["build"], "success")
+        self.assertEqual(self.graph_check_invocations(broken, held, tiny), [("build", 1, GRAPH_COMMAND)])
         broken = mutate((job_head("test-arm64"), job_head("test-arm64").replace("'check'", "'test'")),
                         (BUILD_DECIDED, BUILD_DECIDED.replace("'check'", "'test'")))
         self.assertEqual({job: result for job, result in started(broken, pull, False).items() if job in ("build", "test-arm64")},
@@ -675,7 +688,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(started(broken, group, False)["test-arm64"], "skipped")
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
-        for job, leg, case_name in (("test-arm64", 1, "merge group"), ("targets", None, "release at a tag")):
+        for job, leg, case_name in (("build", 1, "pull request"), ("test-arm64", 1, "merge group"),
+                                    ("targets", None, "release at a tag")):
             case = next(case for case in CASES if case.name == case_name)
             invocation = (job, leg, GRAPH_COMMAND)
             self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case), [invocation])
@@ -694,19 +708,27 @@ class Routes(unittest.TestCase):
 
     def test_broken_graph_check_gates_change_observable_invocations(self):
         arm = ("test-arm64", 1, GRAPH_COMMAND)
+        build = ("build", 1, GRAPH_COMMAND)
         targets = ("targets", None, GRAPH_COMMAND)
-        held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64') }}", ") }}")],
              "named test-arm64 on a branch", [arm], []),
             ("the leg gate omits only merge groups",
-             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
-               f"${{{{ !cancelled() && matrix.leg == 1 && {held} && github.event_name != 'merge_group' }}}}")],
+             [(ARM_GRAPH_IF, ARM_GRAPH_IF.replace(" }}", " && github.event_name != 'merge_group' }}"))],
              "merge group", [arm], []),
             ("the leg gate is removed",
-             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}", f"${{{{ !cancelled() && {held} }}}}")],
+             [(ARM_GRAPH_IF, f"${{{{ !cancelled() && {ARM_GRAPH_HELD} }}}}")],
              "merge group", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, MOST["test-arm64"] + 1)]),
+            ("test-arm64's leg 1 runs them on a pull request too, as before build ran them",
+             [(ARM_GRAPH_IF, ARM_GRAPH_IF.replace("github.event_name != 'pull_request' && ", ""))],
+             "pull request", [build], [build, arm]),
+            ("build runs them on every leg",
+             [(BUILD_GRAPH_IF, "${{ !cancelled() }}")],
+             "pull request", [build], [("build", leg, GRAPH_COMMAND) for leg in range(1, MOST["build"] + 1)]),
+            ("build runs them on no leg",
+             [(BUILD_GRAPH_IF, "${{ !cancelled() && matrix.leg == 0 }}")],
+             "pull request", [build], []),
             ("the targets gate is removed",
              [("        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || "
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
@@ -775,15 +797,47 @@ class Routes(unittest.TestCase):
                 self.assertNotEqual(faults, [], label)
 
     def test_the_graph_checks_run_on_a_leg_every_selection_starts(self):
-        # A merge group whose arm64 class takes one leg still runs the graph checks, on leg 1; a
-        # gate on leg 3, as when every run took twelve legs, would run them nowhere.
-        case = next(case for case in CASES if case.name == "merge group")
+        # A merge group whose arm64 class takes one leg still runs the graph checks, on leg 1, and
+        # so does a pull request whose change fills one build leg, on build's leg 1 (targets writes
+        # build-legs [1] at least); a gate on leg 3, as when every run took twelve legs, or on build
+        # leg 2, would run them nowhere.
         tiny = {job: 1 for job in TEST_JOBS}
-        self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
-        held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
-        broken = mutate((f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
-                         f"${{{{ !cancelled() && matrix.leg == 3 && {held} }}}}"))
-        self.assertEqual(self.graph_check_invocations(broken, case, tiny), [])
+        for name, job, gate, broken_gate in (
+                ("merge group", "test-arm64", ARM_GRAPH_IF, ARM_GRAPH_IF.replace("matrix.leg == 1", "matrix.leg == 3")),
+                ("pull request", "build", BUILD_GRAPH_IF, BUILD_GRAPH_IF.replace("matrix.leg == 1", "matrix.leg == 2"))):
+            case = next(case for case in CASES if case.name == name)
+            with self.subTest(case=name):
+                self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [(job, 1, GRAPH_COMMAND)])
+                self.assertEqual(self.graph_check_invocations(mutate((gate, broken_gate)), case, tiny), [])
+
+    def build_steps(self, document, leg):
+        """The names of the steps build's leg runs on a checked pull request, every step before
+        succeeding: an action step by its action, without its pin."""
+        case = next(case for case in CASES if case.name == "pull request")
+        evaluator = Evaluator({**case.context(document), "needs": run_needs(case, MOST), "matrix": {"leg": leg}})
+        return [step.get("name") or str(step.get("uses", "")).split("@")[0] for step in document["jobs"]["build"]["steps"]
+                if runs(step, evaluator, f"build leg {leg}")]
+
+    def test_build_leg_1_sets_up_what_the_graph_checks_read(self):
+        # The graph checks read HEAD's and main's history, the selection's ci-executed.json, the
+        # host Go (go list) and Bazel with its Go environment, so build's leg 1 fetches the history,
+        # and every leg downloads the selection and sets up Go and Bazel before its build; only leg 1
+        # fetches history and runs the checks.
+        document = load(CI_TEXT)
+        graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
+        history = "Fetch HEAD's and main's history, without their files"
+        setup = ["Download this run's selection", "actions/setup-go", "Set up Bazel"]
+        leg1, leg2 = self.build_steps(document, 1), self.build_steps(document, 2)
+        self.assertEqual([name for name in [history, *setup, graph] if name in leg1], [history, *setup, graph])
+        self.assertLess(max(leg1.index(name) for name in [history, *setup]), leg1.index(graph))
+        self.assertEqual([name for name in [history, graph] if name in leg2], [])
+        self.assertEqual([name for name in setup if name in leg2], setup)
+        bazel = next(step for step in document["jobs"]["build"]["steps"] if step.get("name") == "Set up Bazel")
+        self.assertEqual(bazel["with"].get("export-go-env"), "true")
+        # The control: the history fetched on leg 2 leaves leg 1's checks with no history.
+        broken = mutate(("      - name: " + history + "\n        if: matrix.leg == 1\n",
+                         "      - name: " + history + "\n        if: matrix.leg == 2\n"))
+        self.assertNotIn(history, self.build_steps(broken, 1))
 
     def test_browser_widened_to_every_dispatch_is_caught(self):
         # Each test job needs gate and targets alone, so on an x86 dispatch the browser job's own
@@ -1519,7 +1573,8 @@ def leg_own(step):
 
 
 def graph_step(step):
-    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1."""
+    """The graph checks and the two steps that set up their Go and Bazel on an empty test-arm64 leg 1,
+    which run off a pull request alone (a pull request's run them in build's leg 1)."""
     return "graph-checks.sh" in str(step.get("run", "")) or str(step.get("name", "")).endswith("for the graph checks")
 
 
@@ -1536,10 +1591,11 @@ class EmptyLegs(unittest.TestCase):
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
 
-    def ran(self, document, job, leg, empty, docker="false", **tools):
-        """The steps of a leg of job that run on a pull request, where restores wrote empty, docker
-        and, for each variable tool named (uv, docker_plugin), its output."""
-        case = next(case for case in CASES if case.name == "pull request")
+    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
+        """The steps of a leg of job that run on the case (a pull request unless named), where
+        restores wrote empty, docker and, for each variable tool named (uv, docker_plugin), its
+        output."""
+        case = next(case for case in CASES if case.name == case_name)
         steps = document["jobs"][job]["steps"]
         outputs = {step["id"]: {"outcome": "success", "outputs": {}} for step in steps if "id" in step}
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
@@ -1549,40 +1605,46 @@ class EmptyLegs(unittest.TestCase):
         return [step for index, step in enumerate(steps) if runs(step, evaluator, f"{job} step {index}")]
 
     def test_an_empty_leg_runs_only_its_own_steps(self):
+        # On a merge group an empty test-arm64 leg 1 also sets up Go and Bazel and runs the graph
+        # checks; on a pull request build's leg 1 runs them, so no test leg does.
         document = load(CI_TEXT)
-        for job in TEST_JOBS:
-            for leg in (1, 2):
-                for docker in ("false", "true"):
-                    with self.subTest(job=job, leg=leg, docker=docker):
-                        steps = document["jobs"][job]["steps"]
-                        ran = self.ran(document, job, leg, "true", docker)
-                        graph = job == "test-arm64" and leg == 1
-                        self.assertEqual([step.get("name") or step.get("uses") for step in ran
-                                          if not leg_own(step) and not (graph and graph_step(step))], [])
-                        owed = [step for step in steps
-                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
-                                and "inputs.daily-comparison" not in str(step.get("if", ""))]
-                        self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
-                        self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
+        for case_name in ("pull request", "merge group"):
+            for job in TEST_JOBS:
+                for leg in (1, 2):
+                    for docker in ("false", "true"):
+                        with self.subTest(case=case_name, job=job, leg=leg, docker=docker):
+                            steps = document["jobs"][job]["steps"]
+                            ran = self.ran(document, job, leg, "true", docker, case_name)
+                            graph = job == "test-arm64" and leg == 1 and case_name != "pull request"
+                            self.assertEqual([step.get("name") or step.get("uses") for step in ran
+                                              if not leg_own(step) and not (graph and graph_step(step))], [])
+                            owed = [step for step in steps
+                                    if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
+                                    and "inputs.daily-comparison" not in str(step.get("if", ""))]
+                            self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
+                            self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
     def test_a_leg_with_tests_runs_its_setup(self):
         document = load(CI_TEXT)
-        for job in TEST_JOBS:
-            for docker in ("false", "true"):
-                with self.subTest(job=job, docker=docker):
-                    steps = document["jobs"][job]["steps"]
-                    ran = self.ran(document, job, 1, "false", docker)
-                    setup = [step for step in steps if "steps.restores.outputs.empty != 'true'" in str(step.get("if", ""))]
-                    self.assertTrue(setup)
-                    # The canary is set-up work too, which runs exactly where docker is true.
-                    canaries = [step for step in setup if step.get("name") == self.CANARY]
-                    self.assertEqual(len(canaries), self.CANARIES[job])
-                    self.assertEqual([step["name"] for step in canaries if (step in ran) != (docker == "true")], [])
-                    self.assertEqual([step.get("name") or step.get("uses") for step in setup
-                                      if step not in ran and step not in canaries], [])
-                    self.assertIn("Set up Bazel", [step.get("name") for step in ran])
-                    # The graph checks' own setup runs only on an empty leg 1: a leg with tests set up already.
-                    self.assertEqual([step["name"] for step in ran if str(step.get("name", "")).endswith("for the graph checks")], [])
+        for case_name in ("pull request", "merge group"):
+            for job in TEST_JOBS:
+                for docker in ("false", "true"):
+                    with self.subTest(case=case_name, job=job, docker=docker):
+                        steps = document["jobs"][job]["steps"]
+                        ran = self.ran(document, job, 1, "false", docker, case_name)
+                        setup = [step for step in steps if "steps.restores.outputs.empty != 'true'" in str(step.get("if", ""))]
+                        self.assertTrue(setup)
+                        # The canary is set-up work too, which runs exactly where docker is true.
+                        canaries = [step for step in setup if step.get("name") == self.CANARY]
+                        self.assertEqual(len(canaries), self.CANARIES[job])
+                        self.assertEqual([step["name"] for step in canaries if (step in ran) != (docker == "true")], [])
+                        self.assertEqual([step.get("name") or step.get("uses") for step in setup
+                                          if step not in ran and step not in canaries], [])
+                        self.assertIn("Set up Bazel", [step.get("name") for step in ran])
+                        # The graph checks' own setup runs only on an empty leg 1: a leg with tests
+                        # set up already.
+                        self.assertEqual([step["name"] for step in ran
+                                          if str(step.get("name", "")).endswith("for the graph checks")], [])
 
     def test_a_setup_step_without_the_empty_condition_is_caught(self):
         document = load(CI_TEXT)
