@@ -8711,7 +8711,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
+								headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
 								assertIdentifierHeadRefusal(t, id+" ("+form+", class="+string(spec.Class)+")", headWant, req.Method, ans, headWindow)
 								if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
@@ -9228,25 +9228,33 @@ var identifierChangedRoute = sync.OnceValues(func() (string, error) {
 	return identifierAPIStringConstant("statusChangeRoute")
 })
 
+// identifierV2PatchStatusChange is the status-change form of PATCH /api/v2/issues/{key}, the
+// inventory's branch for it: its refusals are written by the status change and its keyed layer
+// (writeStatusChangeRefusal, refuseStatusChangeKey), which add "changed":[] as that route's
+// declared refusal shapes say (route_api_v2_issues_{key}+patch.go, statusChangeRefusal).
+var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v2/issues/{key}", "status-change"}
+
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
-// route pattern, for the lone CR in field: the field's refusal (newLoneCRFieldError) in the body
-// every refusal writes (errorBody, api/server.go:2857-2889, which json.Encoder ends with a line
-// feed), with "changed":[] as its last member on the one route whose own layer adds it to each
-// refusal (identifierChangedRoute), under the headers the route's chain sets on it: the JSON type,
-// the Vary on Accept-Encoding that compression adds before the Vary on Dispatch-Trees
-// (api/server.go:1255, 1415), nosniff (api/response_compression.go:56), and the version's:
-// /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
+// route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
+// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2857-2889,
+// which json.Encoder ends with a line feed), with "changed":[] as its last member on the one route
+// whose own layer adds it to each refusal (identifierChangedRoute) and on the status-change form of
+// the v2 issue patch (identifierV2PatchStatusChange), under the headers the route's chain sets on
+// it: the JSON type, the Vary on Accept-Encoding that compression adds before the Vary on
+// Dispatch-Trees (api/server.go:1255, 1415), nosniff (api/response_compression.go:56), and the
+// version's: /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
 // (routes/router.go:1576) and the Link of the successor routes declares for the route
 // (identifierV1RefusalLink).
-func identifierExpectedHeadRefusal(method, pattern, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
+func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
 	if !renamed {
 		name = inventoryFieldWord(field)
 	}
 	message := name + identifierHeadRefusalWords
 	changedRoute, routeErr := identifierChangedRoute()
+	routeName := method + " " + pattern
 	var body bytes.Buffer
-	if routeErr == nil && method+" "+pattern == changedRoute {
+	if routeErr == nil && (routeName == changedRoute || routeName == identifierV2PatchStatusChange.route && branch == identifierV2PatchStatusChange.branch) {
 		_ = json.NewEncoder(&body).Encode(struct {
 			Code    string   `json:"code"`
 			Error   string   `json:"error"`
@@ -9258,7 +9266,7 @@ func identifierExpectedHeadRefusal(method, pattern, path string, status int, cod
 			Error string `json:"error"`
 		}{code, message})
 	}
-	want := identifierHeadRefusal{Route: method + " " + pattern, Status: status, Body: body.Bytes(), BodyErr: routeErr, Header: http.Header{
+	want := identifierHeadRefusal{Route: routeName, Status: status, Body: body.Bytes(), BodyErr: routeErr, Header: http.Header{
 		"Content-Type":           {"application/json"},
 		"Link":                   {wtobLinkV2ServiceDesc},
 		"Vary":                   slices.Clone(wtobVaryLines),
@@ -9281,13 +9289,13 @@ func identifierExpectedHeadRefusal(method, pattern, path string, status int, cod
 
 // identifierExpectedHeadRefusalOn is identifierExpectedHeadRefusal under the successors the route
 // files of the tree the harness runs declare.
-func identifierExpectedHeadRefusalOn(t *testing.T, method, pattern, path string, status int, code, field string) identifierHeadRefusal {
+func identifierExpectedHeadRefusalOn(t *testing.T, method, pattern, branch, path string, status int, code, field string) identifierHeadRefusal {
 	t.Helper()
 	routes, err := identifierTreeV1Routes()
 	if err != nil {
 		t.Fatalf("read the /api/v1 routes' successors from %s: %v", identifierAPIDir, err)
 	}
-	return identifierExpectedHeadRefusal(method, pattern, path, status, code, field, routes)
+	return identifierExpectedHeadRefusal(method, pattern, branch, path, status, code, field, routes)
 }
 
 // identifierV1Route is one /api/v1 route and the successor its declaration names, read as data
@@ -9866,9 +9874,9 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 	}
 	type linkMutant struct{ name, link string }
 	for _, c := range []struct {
-		name, method, pattern, path, code, field string
-		body, link                               string
-		mutants                                  []linkMutant
+		name, method, pattern, branch, path, code, field string
+		body, link                                       string
+		mutants                                          []linkMutant
 	}{
 		{
 			name: "v2", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", path: "/api/v2/issues/K-1?session=s",
@@ -9940,11 +9948,18 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 			link:    `</api/v2/issues/K-1>; rel="successor-version"`,
 			mutants: []linkMutant{{"generic-link", `</api/v2>; rel="successor-version"`}},
 		},
+		{
+			name: "v2-patch-status-change-form-carries-changed", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", branch: "status-change", path: "/api/v2/issues/K-1",
+			code: "ACTOR_KIND", field: "actor.id",
+			body:    `{"code":"ACTOR_KIND","error":"actor.id holds a lone carriage return; remove the lone carriage return","changed":[]}` + "\n",
+			link:    serviceDesc,
+			mutants: []linkMutant{{"successor-link-on-v2", `</api/v2/issues/K-1>; rel="successor-version"`}},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			v1 := strings.HasPrefix(c.pattern, "/api/v1/")
-			want := identifierExpectedHeadRefusal(c.method, c.pattern, c.path, http.StatusBadRequest, c.code, c.field, routes)
+			want := identifierExpectedHeadRefusal(c.method, c.pattern, c.branch, c.path, http.StatusBadRequest, c.code, c.field, routes)
 			if string(want.Body) != c.body {
 				t.Errorf("expected body = %q, want the field's refusal %q", want.Body, c.body)
 			}
@@ -10026,7 +10041,7 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		{"successor-the-handler-resolves-on-a-route-no-ruling-names", "/api/v1/issues/{key}/artifacts/{slug}/restores", "/api/v1/issues/K-1/artifacts/doc/restores", "{id}, a value only its handler resolves"},
 		{"route-no-file-declares", "/api/v1/issues/{key}/risks", "/api/v1/issues/K-1/risks", "no route file or row of package api declares POST /api/v1/issues/{key}/risks"},
 	} {
-		want := identifierExpectedHeadRefusal(http.MethodPost, c.pattern, c.path, http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
+		want := identifierExpectedHeadRefusal(http.MethodPost, c.pattern, "", c.path, http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
 		if want.LinkErr == nil || !strings.Contains(want.LinkErr.Error(), c.reason) {
 			t.Errorf("%s: the Link must not be derived, saying %q: %v", c.name, c.reason, want.LinkErr)
 		}
@@ -10049,8 +10064,8 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 			}
 		}
 	}
-	edits := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", "/api/v1/issues/K-1/artifacts/doc/edits", http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
-	answer := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer", http.StatusBadRequest, "ACT_SESSION_INPUT", "actor.id", routes)
+	edits := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", "", "/api/v1/issues/K-1/artifacts/doc/edits", http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
+	answer := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/asks/{id}/answer", "", "/api/v1/asks/a-1/answer", http.StatusBadRequest, "ACT_SESSION_INPUT", "actor.id", routes)
 	base := func(status int, link string) httpAnswer {
 		return httpAnswer{status: status, header: http.Header{"Link": {link}}}
 	}
