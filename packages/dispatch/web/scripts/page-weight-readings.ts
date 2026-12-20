@@ -555,8 +555,13 @@ export interface PageWeightTargetComparison {
   readonly id: string;
   readonly js: { readonly base: number | null; readonly head: number | null };
   readonly json: { readonly base: number | null; readonly head: number | null };
-  /** The files (by name without hash) one run fetched and the other did not, with bytes. */
-  readonly files: { readonly added: readonly Came[]; readonly dropped: readonly Came[] };
+  /** The files (by name without hash) one run fetched and the other did not, with bytes; and
+   *  those both fetched a different number of times, as a reload does, with the head's bytes. */
+  readonly files: {
+    readonly added: readonly Came[];
+    readonly dropped: readonly Came[];
+    readonly recounted: ReadonlyArray<{ readonly base: Came; readonly head: Came }>;
+  };
   /** The read paths, query kept, one run made and the other did not, with count and bytes. */
   readonly reads: { readonly added: readonly Came[]; readonly dropped: readonly Came[] };
   readonly verdict: "PASS" | "FAIL" | "UNKNOWN";
@@ -686,9 +691,15 @@ export function compareReadings(
         if (code === 0) code = 1;
       }
     }
+    const filesBefore = filesOf(before);
+    const filesAfter = filesOf(after);
     const files = {
-      added: onlyIn(filesOf(after), filesOf(before)),
-      dropped: onlyIn(filesOf(before), filesOf(after)),
+      added: onlyIn(filesAfter, filesBefore),
+      dropped: onlyIn(filesBefore, filesAfter),
+      recounted: [...filesAfter.values()].flatMap((head) => {
+        const base = filesBefore.get(head.name);
+        return base !== undefined && base.count !== head.count ? [{ base, head }] : [];
+      }),
     };
     const reads = {
       added: onlyIn(readsOf(after), readsOf(before)),
@@ -727,6 +738,10 @@ export function formatComparison(comparison: PageWeightComparison): string[] {
       lines.push(`  file only in head: ${file.name} ${file.bytes}`);
     for (const file of target.files.dropped)
       lines.push(`  file only in base: ${file.name} ${file.bytes}`);
+    for (const { base, head } of target.files.recounted)
+      lines.push(
+        `  file fetched ${base.count}x in base, ${head.count}x in head: ${head.name} ${head.bytes}`
+      );
     for (const read of target.reads.added)
       lines.push(`  read only in head: ${read.name} x${read.count} ${read.bytes}`);
     for (const read of target.reads.dropped)
