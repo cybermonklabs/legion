@@ -308,6 +308,8 @@ func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, ch
 
 // indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no
 // longer holds as the index named it: the index of subject is dropped, and the caller searches again.
+// A hit that answers "no message" is passed over only once the stream's first sequence, read after
+// the miss under the same identity, is above it; otherwise the search fails.
 func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, bool, error) {
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
@@ -326,7 +328,16 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 		}
 		msg, err := conn.MessageAt(ctx, bus.Stream, seq)
 		if errors.Is(err, bus.ErrNoMessage) {
-			continue
+			// "No message" proves no absence: a load error and a leader that lost its quorum give it
+			// too. A stale first sequence is never above the true one, so one above seq does.
+			after, err := conn.StreamStatus(ctx, bus.Stream, "")
+			if err != nil {
+				return headRecord{}, false, false, fmt.Errorf("read the state of %s after the record %d of %s read as none: %w", bus.Stream, seq, subject, err)
+			}
+			if after.ID == status.ID && after.FirstSequence > seq {
+				continue
+			}
+			return headRecord{}, false, false, fmt.Errorf("the record %d of %s read as none, at or above the first sequence %d of %s", seq, subject, after.FirstSequence, after.ID)
 		}
 		if err != nil {
 			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)

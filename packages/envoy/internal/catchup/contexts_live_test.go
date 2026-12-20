@@ -1757,11 +1757,13 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 				t.Fatalf("the repeat landed at %d, want after the change's own record at %d", repeated, commit.Seq)
 			}
 			if row.left {
+				// A record leaves ENVOY_NOTIFICATIONS from its front, so the first sequence passes it:
+				// one read as none above the first sequence proves nothing.
 				stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := stream.DeleteMsg(testnats.Context(t), commit.Seq); err != nil {
+				if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(commit.Seq+1)); err != nil {
 					t.Fatal(err)
 				}
 			}

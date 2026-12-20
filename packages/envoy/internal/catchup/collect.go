@@ -683,7 +683,7 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 }
 
 // landedByReads reports whether h, a head the fourth step read after the one proved, has landed, by
-// the second step's reads alone.
+// the second step's reads alone, under both streams' recovery state read before and after them.
 func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h head, bucket bus.StreamStatus) (bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
@@ -697,7 +697,14 @@ func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h 
 	if err != nil {
 		return false, err
 	}
-	return p.c.s.headLanded(ctx, conn, h, subject, epoch)
+	landed, err := p.c.s.headLanded(ctx, conn, h, subject, epoch)
+	if err != nil || !landed {
+		return false, err
+	}
+	if _, err := p.c.s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // keyAgain reads k's key again at the leader: its revision and stored time now, and held false when
@@ -767,32 +774,40 @@ func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collect
 }
 
 // retirementDating is what a pass dates the retirement in force by: the stored time of its record on
-// the head subject, zero once ENVOY_NOTIFICATIONS no longer holds it; the stored time of the head
-// key's own last message in the bucket; ENVOY_NOTIFICATIONS's first sequence; and restored_through
-// of its latest restore, 0 when it has no recovery record.
+// the head subject, zero where the pass found none; whether the pass proved that record gone, by a
+// later record of the head subject at or above the retirement's revision; the stored time of the
+// head key's own last message in the bucket; ENVOY_NOTIFICATIONS's first sequence; and
+// restored_through of its latest restore, 0 when it has no recovery record.
 type retirementDating struct {
 	record          time.Time
+	gone            bool
 	headWritten     time.Time
 	firstSeq        uint64
 	restoredThrough uint64
 }
 
 // passed reports whether the retirement took effect more than deleteAge before now: by its record
-// while the stream holds it; else only when the head key's own last message is older than
-// deleteAge, or when the stream's first sequence is above restored_through + 1, so the latest
-// restore's first sourced record has left by age. Otherwise the head waits.
+// where the pass found it; else when the head key's own last message is older than deleteAge; or,
+// once the record is proved gone, when the stream's first sequence is above restored_through + 1, so
+// the latest restore's first sourced record has left by age. A record the pass did not find and
+// did not prove gone may be one a read answered "no message" for, which the first sequence says
+// nothing of. Otherwise the head waits.
 func (d retirementDating) passed(now time.Time, deleteAge time.Duration) bool {
-	if !d.record.IsZero() {
+	switch {
+	case !d.record.IsZero():
 		return now.Sub(d.record) > deleteAge
+	case now.Sub(d.headWritten) > deleteAge:
+		return true
 	}
-	return now.Sub(d.headWritten) > deleteAge || d.firstSeq > d.restoredThrough+1
+	return d.gone && d.firstSeq > d.restoredThrough+1
 }
 
 // retirementPassed reports whether the retirement in force took effect more than deleteAge ago
 // (retirementDating). It searches the head subject for the retirement's record from the
 // registration's pair mapped through ENVOY_NOTIFICATIONS's recovery chain, as the resolver's fourth
-// row maps it, or from sequence 1 when the chain does not reach the pair's registration_stream; a
-// collection record repeats the retirement and dates nothing.
+// row maps it, or from sequence 1 when the chain does not reach the pair's registration_stream. A
+// collection record repeats the retirement and dates nothing; it, or any record at or above the
+// retirement's revision met first, proves the retirement's own record gone.
 func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (bool, error) {
 	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
@@ -810,6 +825,10 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 	if err != nil {
 		return false, err
 	}
+	retired := a.h.revision
+	if revision := a.h.value.Change.Identity.Revision; revision != nil {
+		retired = *revision
+	}
 	for from := retirementSearchStart(chain, a.h.value.Registration); ; {
 		record, found, err := p.c.s.nextRecord(ctx, conn, subject, from, sourcePrefix(notifications.Sources))
 		if err != nil {
@@ -821,6 +840,11 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 		from = record.seq + 1
 		if record.change() == a.h.change() && record.value.Collect == nil {
 			d.record = record.at
+			break
+		}
+		if record.revision >= retired {
+			// The retirement's own record, at its revision, comes before every record above it.
+			d.gone = true
 			break
 		}
 	}
@@ -850,20 +874,37 @@ func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.Ca
 }
 
 // touched adds to keep each topic a commit of the last deleteAge touched, read from the head
-// subject's records at the leader of ENVOY_NOTIFICATIONS. A record that repeats the change before
-// it, a confirmation or a collection record took no effect as a change.
+// subject's records at the leader of ENVOY_NOTIFICATIONS up to its last record, read first: a read
+// that answers "no message" below that record fails, since "no message" proves no record absent.
+// Every commit writes the head key, so a head key whose own last message is older than deleteAge
+// holds no commit of that age, and needs no read. A record that repeats the change before it, a
+// confirmation or a collection record took no effect as a change.
 func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *collection, now time.Time, keep map[string]bool) error {
+	if now.Sub(a.h.at) > p.c.deleteAge {
+		return nil
+	}
 	_, subject, err := headSubjects(a.sid, a.cid)
 	if err != nil {
 		return err
 	}
+	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
+	if err != nil {
+		return fmt.Errorf("read the last record of %s: %w", subject, err)
+	}
 	previous := ""
-	for from := uint64(1); ; {
-		r, found, err := p.c.s.nextRecord(ctx, conn, subject, from, a.prefix)
-		if err != nil || !found {
+	for from := uint64(1); from <= last.Sequence; {
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		if err != nil {
+			return fmt.Errorf("read the records of %s from %d, below its last record at %d: %w", subject, from, last.Sequence, err)
+		}
+		from = msg.Sequence + 1
+		r, ok, err := headRecordOf(msg, a.prefix)
+		if err != nil {
 			return err
 		}
-		from = r.seq + 1
+		if !ok {
+			continue
+		}
 		if r.value == nil {
 			previous = ""
 			continue
@@ -878,6 +919,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 			}
 		}
 	}
+	return nil
 }
 
 // record writes the collection record of keys keys over h, conditional on h's revision, as a settling
@@ -1058,9 +1100,11 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 
 // emptyPrefix reads at the leader of the bucket's stream its last sequence G and every key under
 // the context's <ckey>, in one answer (StreamStatus), then each key's last message, and reports G
-// and whether no key holds a value: a delete or purge marker holds none, nor does a key whose
-// marker has expired. One answer gives the last sequence and the keys the stream held at it, so
-// the read covers every message through G, and a key stored after G moves G.
+// and whether no key holds a value: a delete or purge marker holds none. A listed key whose read
+// answers "no message" counts as holding one, since the read proves no absence; one whose marker
+// expired after the listing keeps the head until a pass that no longer lists it. One answer gives
+// the last sequence and the keys the stream held at it, so the read covers every message through
+// G, and a key stored after G moves G.
 func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *collection) (uint64, bool, error) {
 	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
@@ -1073,7 +1117,7 @@ func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *c
 	for subject := range status.Subjects {
 		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {
-			continue
+			return status.LastSequence, false, nil
 		}
 		if err != nil {
 			return 0, false, fmt.Errorf("read the key %s: %w", subject, err)

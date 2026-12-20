@@ -55,10 +55,11 @@ var errHeadMoved = errors.New("another write of the head key came first")
 var errNoRegistrationInForce = errors.New("the head holds no registration in force to confirm or witness")
 
 // landing is where a head value's record landed: its sequence in ENVOY_NOTIFICATIONS, 0 for a value
-// that landed and whose record the stream no longer holds; or stale, a later value of the key has
-// landed, so the caller reads the key again. origin is the bucket stream's identity the wait read,
-// which a change committed on that value names as its identity's origin; a key with no message
-// reads none.
+// a sync proved landed whose record the read found none of, which names no position and proves
+// nothing about the record, since "no message" proves no absence; or stale, a later value of the
+// key has landed, so the caller reads the key again. origin is the bucket stream's identity the wait
+// read, which a change committed on that value names as its identity's origin; a key with no
+// message reads none.
 type landing struct {
 	seq    uint64
 	stale  bool
@@ -68,9 +69,10 @@ type landing struct {
 // awaitLanding waits until h's value has landed in ENVOY_NOTIFICATIONS, at most landing_wait, and
 // counts the wait under path. It reads the head subject's newest record at the stream's leader
 // until that names h's revision, a later one (stale) or, past landingGrace, syncs: once the sync
-// record has landed every write before it has, so a head subject that still names an older revision
-// lost h's record to the stream's limits. A value that has nothing to land, a key with no message,
-// has landed.
+// record has landed every write before it has, so h has landed wherever its record is. A value
+// that has nothing to land, a key with no message, has landed. Each decision stands only once both
+// streams' recovery state, read again after the record read, gives the epochs it was read under
+// (unchangedEpoch).
 func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head, path landingPath) (landing, error) {
 	return s.landingWait(ctx, conn, h, path, s.currentHeadEpoch)
 }
@@ -115,11 +117,11 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, pat
 		current := held && epoch.current(last)
 		switch {
 		case current && !last.marker && last.revision == h.revision:
-			return landing{seq: last.seq, origin: epoch.origin}, nil
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{seq: last.seq, origin: epoch.origin})
 		case current && last.revision > h.revision:
-			return landing{stale: true}, nil
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{stale: true})
 		case epoch.restoredValue(h, last, held):
-			return landing{origin: epoch.origin}, nil
+			return s.unchangedEpoch(ctx, wait, conn, epoch, landing{origin: epoch.origin})
 		}
 		if synced != 0 {
 			passed, err := s.syncLanded(wait, conn, epoch, synced)
@@ -127,7 +129,11 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, pat
 				return landing{}, s.landingEnded(ctx, wait, err)
 			}
 			if passed {
-				return s.landedAfterSync(wait, conn, epoch, subject, h)
+				landed, err := s.landedAfterSync(wait, conn, epoch, subject, h)
+				if err != nil {
+					return landing{}, err
+				}
+				return s.unchangedEpoch(ctx, wait, conn, epoch, landed)
 			}
 		} else if time.Since(started) >= landingGrace {
 			if synced, err = s.sync(wait, conn); err != nil {
@@ -153,8 +159,8 @@ func (s *Service) landingEnded(ctx, wait context.Context, err error) error {
 }
 
 // landedAfterSync decides h's landing once a sync after it has landed: the head subject's newest
-// record names h's revision, a later one, or an older one or none, when h's record has left the
-// stream.
+// record names h's revision, a later one, or an older one or none, when h has landed at no position
+// the read names.
 func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch headEpoch, subject string, h head) (landing, error) {
 	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
@@ -329,49 +335,40 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 }
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
-// classify: at its own record's position (ownRecord), h's own landing where h is that record or
-// else the registration's own record in the stream, under the identity that first stored that
-// sequence, with that pair as its witness; or, where the stream holds no such record, at the expiry
-// fallback's pair, the stream's first sequence under its identity now, with no witness. A head that
-// carries lost or is a retirement is errNoRegistrationInForce, with nothing read or written.
+// classify: at h's own landing where h is the registration's own record (ownRecord) and that
+// landing names a position, under the identity that first stored that sequence, with that pair as
+// its witness; else at the pair the resolver gives the registration (resolve), its witness too
+// unless the expiry fallback gave it. A landing that names no position proves nothing about the
+// registration's own record, so the fallback's position comes only from the resolver's sixth row,
+// and a registration the resolver gives no pair is not confirmed. A head that carries lost or is a
+// retirement is errNoRegistrationInForce, with nothing read or written.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
-	seq := landed.seq
-	if seq == 0 || !ownRecord(h.value, h.revision) {
-		_, subject, err := headSubjects(h.sid, h.cid)
+	if landed.seq == 0 || !ownRecord(h.value, h.revision) {
+		resolution, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
 		if err != nil {
 			return head{}, err
 		}
-		record, found, err := s.ownRecordOf(ctx, conn, subject, h.value.Registration.ID, 1)
-		if err != nil {
-			return head{}, err
+		if resolution.Outcome != listenerwire.CatchupResolutionPair {
+			return head{}, fmt.Errorf("the registration %s of %s.%s resolves %s, with no pair to confirm: %s", h.value.Registration.ID, h.sid, h.cid, resolution.Outcome, resolution.Cause)
 		}
-		seq = 0
-		if found {
-			seq = record.seq
-		}
+		return s.confirmAt(ctx, conn, h, *resolution.Pair, !resolution.Fallback())
 	}
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return head{}, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
 	}
-	witness, identity := seq != 0, status.ID
-	if witness {
-		chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, status.ID, status.Metadata)
-		if err != nil {
-			return head{}, fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
-		}
-		identity = chain.FirstStored(status.ID, seq)
-	} else {
-		seq = status.FirstSequence
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, status.ID, status.Metadata)
+	if err != nil {
+		return head{}, fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
 	}
-	stream, err := native.RegistrationStream(identity)
+	stream, err := native.RegistrationStream(chain.FirstStored(status.ID, landed.seq))
 	if err != nil {
 		return head{}, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
 	}
-	return s.confirmAt(ctx, conn, h, listenerwire.CatchupHeadPair{Seq: seq, Stream: stream}, witness)
+	return s.confirmAt(ctx, conn, h, listenerwire.CatchupHeadPair{Seq: landed.seq, Stream: stream}, true)
 }
 
 // confirmAt writes the confirmation of h's unconfirmed registration at pair, conditional on h's

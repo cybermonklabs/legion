@@ -878,7 +878,8 @@ func identityBefore(id listenerwire.CatchupHeadIdentity, physical uint64, origin
 }
 
 // headBefore reports whether h's head subject holds a head record, no creation record or marker,
-// stored before seq.
+// stored before seq. A read that answers "no message" below seq proves no such record absent, so it
+// fails unless the stream's first sequence, read after the miss, is at or above seq.
 func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq uint64) (bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
@@ -890,8 +891,22 @@ func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq 
 	}
 	for from := uint64(1); from < seq; {
 		record, found, err := s.nextRecord(ctx, conn, subject, from, prefix)
-		if err != nil || !found || record.seq >= seq {
+		if err != nil {
 			return false, err
+		}
+		if !found {
+			// A stale first sequence is never above the true one.
+			status, err := conn.StreamStatus(ctx, bus.Stream, "")
+			if err != nil {
+				return false, fmt.Errorf("read the state of %s after %s read as none from %d: %w", bus.Stream, subject, from, err)
+			}
+			if status.FirstSequence >= seq {
+				return false, nil
+			}
+			return false, fmt.Errorf("%s read as none from %d, below %d and at or above the first sequence %d of %s", subject, from, seq, status.FirstSequence, bus.Stream)
+		}
+		if record.seq >= seq {
+			return false, nil
 		}
 		if record.value != nil {
 			return true, nil
