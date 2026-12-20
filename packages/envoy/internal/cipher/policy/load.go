@@ -398,6 +398,11 @@ type Loader struct {
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
 	Groups record.Directory
+	// Rosters are groups no secret need name that every full load names to Groups beside the
+	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
+	// (podperson.Persons.RosterGroups), whose members a person's pod may act for.
+	// Groups' Want replaces the groups it reads, and a group a load leaves out admits nobody.
+	Rosters []string
 	// ProjectChecks is true when the broker holds a client of Dispatch's project access
 	// (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
 	// before Evaluate reads it. A loader without one refuses every secret carrying a

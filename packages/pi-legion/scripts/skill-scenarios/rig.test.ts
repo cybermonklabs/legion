@@ -2586,6 +2586,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
         "nats_endpoint",
         "owner_only",
         "services_up",
+        "batch_pg_url",
         "own_dispatch"
       ),
       'until_true() { shift 2; "$@"; }',
@@ -2654,6 +2655,99 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       SKILL_SCENARIOS_POSTGRES_URL: url,
     });
     expect(half).toEqual({ code: 0, stdout: "none\n", stderr: "" });
+  });
+});
+
+// A batch given no SKILL_SCENARIOS_POSTGRES_URL starts its own Postgres container (services_up,
+// `$tag-pg`), and each run makes its database there (own_dispatch).
+describe("a batch's own Postgres container", () => {
+  // Catches: a run's database made somewhere other than the batch's container, or its Dispatch
+  // started on another socket or database than the run's own there; a run whose label entry gets
+  // no login to the container, or one to another database than `postgres` (pg_url, which
+  // label_texts gives it as LEGION_TEST_PG_DSN, the login batch_pg_url sets for an owner-cases
+  // session); a dispatch.json that names something other than the container's id; and a run that
+  // goes on with no container. The control: in batch_pg_url, the container's `postgres` database
+  // written as `postgres_x`, which this row fails while the given-server row above still passes.
+  test("own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database", () => {
+    const id = "4be1c0ffee5e7a1d";
+    const socket = "/tmp/rig-pg.planted";
+    const script = [
+      "set -euo pipefail",
+      defs("fail", "note", "batch_pg_url", "own_dispatch"),
+      'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
+      "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
+      "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",
+      'mkdir -p "$R"',
+      "own_dispatch project /label/checkout",
+      'echo "pg_url $pg_url" >>"$calls"',
+      'jq -c . "$R/dispatch.json" >>"$calls"',
+    ].join("\n");
+    /** The script in a work directory of its own, with a docker stand-in that answers `inspect` of
+     * the container as docker renders the template asked for, the container's id for `{{.Id}}` and
+     * its socket's directory for the mount of /var/run/postgresql, or, with no CONTAINER, fails as
+     * docker does for a name it does not know; and every call it gets, in its directory's calls. */
+    const run = (name: string, container: boolean) => {
+      const dir = freshDir(name);
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      const calls = path.join(dir, "calls");
+      writeFileSync(
+        path.join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          `echo "docker $*" >>${JSON.stringify(calls)}`,
+          'case "$1" in inspect) ;; *) exit 0 ;; esac',
+          container ? "" : "exit 1",
+          "out=''",
+          `case "$*" in *'{{.Id}}'*) out=${id} ;; esac`,
+          `case "$*" in *'.Mounts'*) out="\${out:+$out }${socket}" ;; esac`,
+          'echo "$out"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        path.join(bin, "bun"),
+        `#!/bin/sh\necho "bun $*" >>${JSON.stringify(calls)}\n`,
+        {
+          mode: 0o755,
+        }
+      );
+      const result = bash(script, [root, dir], { PATH: `${bin}:${callerPath}` });
+      const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
+      return { result, seen };
+    };
+    const database = "run_0123456789abcdef";
+    const { result, seen } = run("own-container", true);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const execs = seen.filter((line) => line.startsWith("docker exec "));
+    expect(execs).toHaveLength(2);
+    expect(execs[0]).toBe(
+      `docker exec t-pg psql -U postgres -v ON_ERROR_STOP=1 -qc CREATE DATABASE ${database}`
+    );
+    expect(execs[1]).toStartWith(
+      `docker exec t-pg psql -U postgres -d ${database} -v ON_ERROR_STOP=1 -qc SELECT setval(pg_get_serial_sequence('events', 'id'), `
+    );
+    expect(seen.filter((line) => line.startsWith("start_dispatch "))).toEqual([
+      `start_dispatch postgres:///${database}?host=${socket}&user=postgres&sslmode=disable | /label/checkout`,
+    ]);
+    expect(seen.filter((line) => line.startsWith("pg_url "))).toEqual([
+      `pg_url postgres:///postgres?host=${socket}&user=postgres&sslmode=disable`,
+    ]);
+    expect(seen).toContain(
+      JSON.stringify({ postgres: id, database, port: 1, url: "http://127.0.0.1:1" })
+    );
+
+    const none = run("own-container-none", false);
+    expect(none.result.code).toBe(1);
+    expect(none.result.stderr).toContain(
+      "skill-scenarios: no Postgres container t-pg with its socket"
+    );
+    expect(
+      none.seen.filter(
+        (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
+      )
+    ).toEqual([]);
   });
 });
 
@@ -3817,12 +3911,24 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
  * gives that, and ends at `ends` tenths, or at once on an abort. Where the notice is `held`, the
  * fake makes `$SKILL_SCENARIO_RUN/hold` before the claim is ready, and answers get_state as
  * streaming while that file stands, so the session settles only once a run's own act check takes
- * it away: the test, not the clock, sets the look after which the turn reads settled.
+ * it away: the test, not the clock, sets the look after which the turn reads settled. Where the plan
+ * gives `reminders`, the fake writes that many `legion-phase-reminder` messages into a transcript in
+ * the `--session-dir` it was given, where the label's plugin's reminders land in a session's own.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+sessions=''
+while [ $# -gt 0 ]; do
+  [ "$1" != --session-dir ] || sessions=$2
+  shift
+done
+if [ -n "$sessions" ] && jq -e .reminders "$plan" >/dev/null; then
+  for ((i = 0; i < $(jq -r .reminders "$plan"); i++)); do
+    jq -cn --argjson n "$i" '{type: "custom_message", customType: "legion-phase-reminder", content: "reminder \($n)", display: true}'
+  done >>"$sessions/fake-omp.jsonl"
+fi
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c ".reports[$1] // {running: false}" "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
@@ -3879,8 +3985,12 @@ done
 `;
 
 interface FakeOmpPlan {
-  reports?: { running: boolean }[];
+  /** The activity report of each turn, in order: whether background work runs, and the reminder
+   * the claim has armed (`next`, its nextReminderAt), where it has one. */
+  reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** How many reminders of Legion's the session's transcript holds. */
+  reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
    * acts at, where it makes them, the tenth it ends at unless an abort ends it first, and whether
    * the session reads as streaming until the act check takes the hold away (`held`). */
@@ -3893,8 +4003,10 @@ let fakeOmpRelease: FakeRelease | undefined;
 
 /** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
  * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
- * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds. PANE's lines go after the
- * run's own, and its bin goes first on the pane's PATH and on the rig's. */
+ * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds; with SESSIONS, rpc_sessions
+ * that directory; with NOTICE, rpc_notice_publish that shell command, the owner's background
+ * catch-up publisher. PANE's lines go after the run's own, and its bin goes first on the pane's PATH
+ * and on the rig's. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -3905,7 +4017,16 @@ function rpcRun(
     check,
     bound = 30,
     poll = 0.3,
-  }: { thens?: string[]; check?: string; bound?: number; poll?: number } = {}
+    sessions,
+    notice,
+  }: {
+    thens?: string[];
+    check?: string;
+    bound?: number;
+    poll?: number;
+    sessions?: string;
+    notice?: string;
+  } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
@@ -3944,6 +4065,8 @@ function rpcRun(
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
+    ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
+    ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
@@ -4209,6 +4332,41 @@ describe("launch_rpc", () => {
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
 
+  // Catches: the reminders of a run held at its bound by an armed reminder counted in the run's
+  // sessions/ where Oh My Pi keeps its session elsewhere (rpc_sessions): an owner's question turn,
+  // which resumes the owner's transcript in the owner's run's sessions/, wrote "after 0 reminders"
+  // to question/held.txt however many its transcript held. The fake writes its plan's reminders
+  // into the --session-dir launch_rpc gave it. The controls: rpc_reminders reading "$R/sessions",
+  // which fails the first run; and reading "$rpc_sessions" alone, which fails the second.
+  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
+    const next = "2026-12-14T21:00:00.000Z";
+    for (const [name, sessions] of [
+      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
+      ["rpc-reminders-own", undefined],
+    ] as const) {
+      const ran = rpcRun(
+        name,
+        { reports: [{ running: false, next }], reminders: 2 },
+        ["The question.\n"],
+        {},
+        { bound: 2, sessions }
+      );
+      expect({
+        name,
+        code: ran.code,
+        stderr: ran.stderr,
+        out: ran.out,
+        held: readFileSync(path.join(ran.R, "held.txt"), "utf8"),
+      }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+        out: "exit=bound\n",
+        held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
+      });
+    }
+  });
+
   // Catches: a write of where the planning part ended that fails while the run goes on to the
   // question and exit=0: with no part-ended.txt the scorer reads every write the owner made, its
   // answer to the question among them, as the part's (run-files.ts partEndOf). The check makes a
@@ -4269,6 +4427,31 @@ describe("launch_rpc", () => {
     if (end === undefined || look === undefined)
       throw new Error(`no get_state after an agent_end in ${path.join(run.R, "rpc.jsonl")}`);
     expect(look.ms - end.ms).toBeLessThan((poll / 2) * 1000);
+  });
+
+  // Catches: a background catch-up publisher that fails with nobody reading its status, as
+  // rpc_end's `wait … || true` read it: the owner gets no catch-up, no turn starts, and the run
+  // waits out its whole bound to end exit=bound as "no turn started", its cause only in
+  // logs/notice.log. The look at the run's end reads the publisher's exit, so its failure fails the
+  // run at once, naming that log. The control: the look without that check, under which this run
+  // waits its 30 s bound and ends exit=bound.
+  test("a catch-up publisher that fails fails the run at once, naming its log", () => {
+    const started = Date.now();
+    const run = rpcRun(
+      "rpc-notice-fails",
+      {},
+      [],
+      {},
+      { notice: "echo 'the listener answered HTTP 403'; exit 3" }
+    );
+    const notice = path.join(run.evidence, "logs/notice.log");
+    expect({ code: run.code, out: run.out, log: readFileSync(notice, "utf8") }).toEqual({
+      code: 1,
+      out: "",
+      log: "the listener answered HTTP 403\n",
+    });
+    expect(run.stderr).toContain(`the owner's catch-up publisher exited 3; see ${notice}`);
+    expect(Date.now() - started).toBeLessThan(20_000);
   });
 });
 
@@ -4561,6 +4744,16 @@ export default function routeProbe(pi) {
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
           PI_NO_TITLE: "1",
+          // The listing reads the pinned build's bundled catalog alone, on every runner. With an
+          // empty cache `omp models` fetches the models.dev catalog online (the strategy
+          // "online-if-uncached", which packages/coding-agent/src/cli/models-cli.ts:411 hard-codes
+          // at the pin, with no flag or variable that turns it off), and that adds models the
+          // bundle lacks: the GPT file 73 and its control 80 with network, 63 and 70 without, as
+          // CI's Bazel sandbox runs it (build-cluster Job builds/legion-rt-q2xwt, INFRA-9170). Bun's
+          // fetch honours HTTPS_PROXY and NO_PROXY, so every outbound request goes to a closed port
+          // and fails, and the stand-in gateway on loopback still answers.
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          NO_PROXY: "127.0.0.1,localhost",
           ROUTE_PROBE_OUT: out,
           ROUTE_PROBE_PROVIDER: provider,
         },
@@ -4593,8 +4786,8 @@ export default function routeProbe(pi) {
   // (jobProfile), lists every model kind of the provider with the pinned omp, and reads each row's
   // baseUrl from the same registry (routeProbe). Its control is built first and listed beside
   // them: the GPT profile with the api moved back onto the provider and off each model, the shape
-  // scored-job.sh wrote before, which must leave rows off the gateway's root, with the same row
-  // count as the profile itself.
+  // scored-job.sh wrote before, which must leave rows off the gateway's root, and whose rows under
+  // the gateway's root are the profile's own rows.
   //
   // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
   // with the gateway key, and a listing that read nothing.
@@ -4640,7 +4833,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs };
+          return { read, off, root, runs, selectors: [...ids].sort() };
         };
       };
       // Every profile is built before any listing starts: jobProfile runs the planted Job and
@@ -4662,17 +4855,36 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
+      // A listing that read nothing, or shrank, passes no reading: the control and the file each
+      // list exactly the rows of their registry, each once, and at least the pin's bundled count,
+      // which registryRows reads with no network on every runner: 70 for the control and 63 for
+      // the file (build-cluster Job builds/legion-rt-q2xwt). A pin that adds models passes; one
+      // that drops them updates these floors on purpose.
+      for (const [reading, floor] of [
+        [control, 70],
+        [gpt, 63],
+      ] as const) {
+        expect({
+          enough: reading.read.listed.length >= floor,
+          listed: [...reading.read.listed].sort(),
+        }).toEqual({ enough: true, listed: reading.selectors });
+      }
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
-      // the control lists and holds as many as the file does.
-      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
+      // list names them (listedOnlySeedIds, catalog discovery/own-prefix.ts at the pin), and the
+      // stand-in lists none. With the api on the provider, only the seeds of that api are held to
+      // the list and the others stay on the vendor's host; with the api on each model, as the file
+      // has it, every seed is. So the file holds exactly the control's rows under the gateway's
+      // root, and none off it.
+      const offIds = new Set(control.off.map((entry) => entry.id));
       expect({
-        listed: gpt.read.listed.length,
-        rows: gpt.read.rows.length,
+        rows: gpt.read.rows.map((entry) => entry.id).sort(),
         off: gpt.off,
       }).toEqual({
-        listed: control.read.listed.length,
-        rows: control.read.rows.length,
+        rows: control.read.rows
+          .filter((entry) => !offIds.has(entry.id))
+          .map((entry) => entry.id)
+          .sort(),
         off: [],
       });
       // The runs' model keeps the Responses API at the gateway's /v1.
