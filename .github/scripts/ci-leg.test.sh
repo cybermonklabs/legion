@@ -54,7 +54,11 @@
 #     49732616412) holding targets' base rather than main's tip, a base off HEAD's history
 #     refused, and a checkout the history step never ran in refused with nothing fetched;
 #   - prepare's publication of @bun_checkout; its list of the part's Go tests, a go_test and a
-#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner;
+#     wrapper whose data holds a ci-inner go_test, never a shell harness or the inner, and for a
+#     part that holds one the Go SDK's test2json, built by Bazel, copied and recorded in
+#     leg/test2json, with no go run, a second prepare replacing the read-only copy, and a failed
+#     build a warning that leaves no record and prepare passing; for a part with none no
+#     test2json built;
 #     the listener image, built in the leg (uncached) only for its inheritors and the held-port
 #     image's, before the held-port image built on it, each built once (the ordinary run builds
 #     neither again) and read back by its ID and its linux/amd64 platform; a part with no
@@ -158,6 +162,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         set(//bazel/tools:omp //bazel/tools:omp_row)   name the Oh My Pi repository under
 #         $STUB_OUTPUT_BASE: its bin/omp and its ci_tools_row.txt, in external/$STUB_OMP_REPO
 #         (+_repo_rules2+omp_linux_amd64 by default, the name Bazel 8.9.0 gives it);
+#   build //bazel/go:test2json   writes the stand-in test2json, which prints that it ran, under
+#         bazel-bin (info bazel-bin names $RUNNER_TEMP/fake-bazel-bin);
 #   cquery, as Bazel's, reads one expression and exits 2 for more than one argument that is not
 #         an option (Bazel: "unexpected token ... after query expression");
 #   build exits 1 when any of its targets is $STUB_FAILING_BUILD;
@@ -215,6 +221,11 @@ case "$command" in
       printf '#!/bin/sh\n' > "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
       chmod +x "$RUNNER_TEMP/fake-bazel-bin/packages/envoy/envoy_stack_binaries/$name"
     done
+    mkdir -p "$RUNNER_TEMP/fake-bazel-bin/bazel/go"
+    rm -f "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    printf '#!/bin/sh\necho "stand-in test2json $*"\n' > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    # Read-only, as Bazel leaves its outputs.
+    chmod 0555 "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     ;;
   info)
     case "${!#}" in
@@ -1878,6 +1889,8 @@ query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_te
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
+check "builds no test2json, and records none" \
+  "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
 check "runs no go, and builds no Envoy stack" "$(is "$go_calls" "")"
@@ -1929,6 +1942,22 @@ check "lists public Go targets, never the harness or the inners" \
 //pkg:wrapped_test
 //pkg:service_test
 //pkg:timed_test")"
+check "builds the Go SDK's test2json for the evidence step's conversion" \
+  "$(is "$(grep -c -x -F 'build --config=ci //bazel/go:test2json' <<<"$calls" || true)" 1)"
+check "copies it out of Bazel's output tree and records its path in leg/test2json" \
+  "$(is "$(cat "$temp/leg/test2json") $("$temp/test2json" -t)" "$temp/test2json stand-in test2json -t")"
+check "runs no go" "$(is "$go_calls" "")"
+leg prepare test-arm64 1
+check "a second prepare in the same RUNNER_TEMP exits 0, replacing the read-only copy" "$(is "$status" 0)"
+check "  and records it again" "$(is "$(cat "$temp/leg/test2json")" "$temp/test2json")"
+export STUB_FAILING_BUILD=//bazel/go:test2json
+leg prepare test-arm64 1
+check "a failed build of it leaves prepare passing, so the tests still run" "$(is "$status" 0)"
+check "  warns, naming it and the evidence step's failure" \
+  "$(contains "$err" "::warning::ci-leg: test-arm64 leg 1: building //bazel/go:test2json failed, so the evidence step fails when it has a Go result to convert")"
+check "  and leaves no leg/test2json, which the evidence step then names" \
+  "$(is "$(test -e "$temp/leg/test2json" && echo record || echo none)" none)"
+unset STUB_FAILING_BUILD
 
 # The run's Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: ordinary writes invocations.jsonl, targets.txt and an empty executed.jsonl
