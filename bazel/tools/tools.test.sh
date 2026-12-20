@@ -28,7 +28,9 @@
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given;
-# - for weed: `weed version` names a SeaweedFS release.
+# - for weed: `weed version` names a SeaweedFS release;
+# - for wget: `wget --version` names a GNU Wget release, so the declared wget and the libraries it
+#   was unpacked with load.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -195,6 +197,12 @@ case $tool in
     out=$(weed version 2>&1) || fail "weed version failed: $out"
     [[ $out =~ version\ [^\ ]+\ [0-9]+\.[0-9]+ ]] || fail "weed version printed '$out', which names no release"
     echo "tools.test.sh $tool: weed version printed: $out"
+    ;;
+  wget)
+    declared wget >/dev/null
+    out=$(wget --version 2>&1) || fail "wget --version failed: $out"
+    [[ ${out%%$'\n'*} =~ ^GNU\ Wget\ [0-9]+\.[0-9]+ ]] || fail "wget --version printed '${out%%$'\n'*}', which names no GNU Wget release"
+    echo "tools.test.sh $tool: wget --version printed: ${out%%$'\n'*}"
     ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do

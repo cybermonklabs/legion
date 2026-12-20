@@ -20,9 +20,10 @@
 # master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
 # An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
 # an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
-# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
-# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
-# and the shard job runs its steps with `sh -e`. On a failure
+# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first; the browser groups
+# declare weed), and the first `wget` (the Bazel targets that run this declare Ubuntu's, the
+# SeaweedFS image has busybox's), and reads the server's log from the file named. It stays POSIX:
+# SeaweedFS's image uses busybox, and the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #

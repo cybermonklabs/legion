@@ -681,3 +681,12 @@ deb_package(
     executables = {"ip": "bin/ip"},
     package = "iproute2",
 )
+
+# wget, Ubuntu 24.04's build that the runner images install, with the libpsl, libidn2,
+# libunistring, libpcre2 and OpenSSL it links, without a host apt install (bazel/tools/defs.bzl's
+# wget tool): the master's /dir/status read of packages/envoy/internal/tests3/one-collection.sh.
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    package = "wget",
+)
