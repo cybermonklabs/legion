@@ -1,6 +1,7 @@
 import Cores.Workflow.StartOneDecider
 import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
+import Cores.Workflow.SignOffResettle
 
 /-!
 # The workflow core opens no run: at most one open run per task, place and role over every step
@@ -557,9 +558,8 @@ theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAt
   repeat' rf_step
 
 /-- The owner's sign-offs move tasks on through `moveOn` and write no open run (INFRA-6532 S4). -/
-theorem Rf.signOffLoop {st : Stepping} (h : Rf X G st) : Rf X G (signOffLoop st) := by
-  ok_unfold [Workflow.signOffLoop, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' rf_step
+theorem Rf.signOffLoop {st : Stepping} (h : Rf X G st) : Rf X G (signOffLoop st) :=
+  SignOffResettle.signOffLoop_of (Rf X G) (fun _ _ _ _ _ _ _ _ hK => Rf.acceptedMove (Rf.moveOn hK)) st h
 
 theorem Rf.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Rf X G st) :
     Rf X G (settleAttestationOf settled t st) := by

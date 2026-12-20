@@ -364,8 +364,9 @@ theorem settleSignOffs_keeps_of
     (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
   SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2 (signOffLoop_keeps_of hmove st h)
     fun _ hN hM =>
-      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (fun x ti hK _ => calm_keeps (rejoin_calm x ti) hK)
-        (fun x ti c n w _ hK hti _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
+      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (signOffLoop st)
+        (fun x ti hK _ _ => calm_keeps (rejoin_calm x ti) hK)
+        (fun x ti c n w _ hK hti _ _ _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
         _ _ hN hM (signOffLoop_keeps_of hmove st h)
 
 /-! ## The return pass -/

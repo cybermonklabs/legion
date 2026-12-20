@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKept
+import Cores.Workflow.SignOffResettle
 
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
@@ -851,9 +852,9 @@ theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
 
 /-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
 task's done reads. -/
-theorem KeepsPast.signOffLoop {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (signOffLoop x) := by
-  ok_unfold [Workflow.signOffLoop]
-  repeat' kp_step
+theorem KeepsPast.signOffLoop {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (signOffLoop x) :=
+  SignOffResettle.signOffLoop_of (KeepsPast a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
 
 theorem KeepsPast.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestationOf settled t x) := by

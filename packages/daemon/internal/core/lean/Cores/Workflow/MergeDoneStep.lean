@@ -165,8 +165,8 @@ theorem KeepsMain.signOffLoop {a x : Stepping} (h : KeepsMain a x) : KeepsMain a
 rejoins tasks and moves on a task that waits for its attestation, which no task does at a merge. -/
 theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffs x) :=
   SignOffResettle.settleSignOffs_induct (KeepsMain a) x h.nodup (KeepsMain.signOffLoop h) fun _ hN hM =>
-    SignOffResettle.resettleMoved_induct (KeepsMain a) (fun _ _ hK _ => KeepsMain.rejoinAttester hK)
-      (fun _ ti _ _ _ _ hK _ _ hcur _ hw hok => by
+    SignOffResettle.resettleMoved_induct (KeepsMain a) (signOffLoop x) (fun _ _ hK _ _ => KeepsMain.rejoinAttester hK)
+      (fun _ ti _ _ _ _ hK _ _ hcur _ _ _ hw hok => by
         have hph := (hK.task ti).2.2.2.2.1
         rw [hcur] at hph
         exact KeepsMain.acceptedMove (KeepsMain.moveOn hK (by rw [hcur]; exact hok) (by rw [hcur]; exact hph hw)))

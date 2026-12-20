@@ -228,9 +228,10 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSignOff ∧ SignOffEntry s task place
 
 /-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which only
-`settleAttestations` and the sign-off pass's re-settle call): a taken report, a `Settle`, or a sign-off of that very
-task (INFRA-6532 S4: the sign-off pass re-settles the attestations of the tasks it moved, so a sign-off rejoins the
-task it signed off, and no other), where the plan attests and does not linger, of a task that implements nothing, at
+`settleAttestations` and the sign-off pass's re-settle call): a taken report, a `Settle`, or a sign-off of a task that
+stood signed off at its owner's acceptance (INFRA-6532 S4: the sign-off pass re-settles the attestations of the tasks
+it moved, so a sign-off rejoins the tasks it signed off, and no other; read, as an entry is, where the input's task
+ids are distinct), where the plan attests and does not linger, of a task that implements nothing, at
 its first attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
 exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
 task ids are distinct, where it fixes the whole answer, the sign-off event's statement
@@ -239,7 +240,8 @@ taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.
 for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨
-      e.kind = EventSignOff ∧ SignOffEntry s task ((taskOf s.tasks task).1.«at» + 1)) ∧
+      e.kind = EventSignOff ∧ (DistinctTasks s → ∃ t ∈ s.tasks, t.id = task ∧ t.state = TaskRunning ∧
+        t.wait = "" ∧ (stepAt t t.«at»).1.phase = Accepting)) ∧
     s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 

@@ -1,6 +1,7 @@
 import Cores.Workflow.C5Answers
 import Cores.Workflow.C5Settle
 import Cores.Workflow.C5Queue
+import Cores.Workflow.SignOffResettle
 
 /-!
 # C5 for a held start: it leaves `AgentWaiters` only where the step ends it
@@ -804,9 +805,9 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
   ok_unfold [Workflow.settleAttestations]
   repeat' keeps_step
 
-theorem KeepsStarts.signOffLoop {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (signOffLoop x) := by
-  ok_unfold [Workflow.signOffLoop]
-  repeat' keeps_step
+theorem KeepsStarts.signOffLoop {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (signOffLoop x) :=
+  SignOffResettle.signOffLoop_of (KeepsStarts a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsStarts.acceptedMove (KeepsStarts.moveOn hK)) x h
 
 theorem KeepsStarts.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestationOf settled t x) := by

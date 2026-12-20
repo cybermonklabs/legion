@@ -89,9 +89,9 @@ theorem settleSignOffs_keeps {P : List (String × Int64)} (st : Stepping) (h : P
   rcases h with hb | hi
   · exact Or.inl (hb.grows (grows_settleSignOffs st))
   · exact SignOffResettle.settleSignOffs_induct (ProgressEntry.Keeps P) st (ProgressReport.invAt_nodup hi) hL
-      fun _ hN hM => SignOffResettle.resettleMoved_induct (ProgressEntry.Keeps P)
-        (fun _ ti hK _ => ProgressEntry.rejoinAttester_keeps hK ti)
-        (fun _ _ c n w t hK hti _ hcur hr _ hok => ProgressReport.acceptedMove_keeps
+      fun _ hN hM => SignOffResettle.resettleMoved_induct (ProgressEntry.Keeps P) (signOffLoop st)
+        (fun _ ti hK _ _ => ProgressEntry.rejoinAttester_keeps hK ti)
+        (fun _ _ c n w t hK hti _ hcur _ _ hr _ hok => ProgressReport.acceptedMove_keeps
           (ProgressEntry.moveOn_keeps hK hti (Or.inl ⟨by rw [hcur]; exact hr, by rw [hcur]; exact hok⟩)
             (fun _ hx _ => hx) c n w) _ t _)
         _ _ hN hM hL

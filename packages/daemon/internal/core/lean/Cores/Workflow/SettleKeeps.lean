@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleRules
+import Cores.Workflow.SignOffResettle
 
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
@@ -425,9 +426,8 @@ theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settle
   kept_unfold [Workflow.settleAttestations]
   repeat' kept_step
 
-theorem Kept.signOffLoop {st : Stepping} (h : Kept a st) : Kept a (signOffLoop st) := by
-  kept_unfold [Workflow.signOffLoop]
-  repeat' kept_step
+theorem Kept.signOffLoop {st : Stepping} (h : Kept a st) : Kept a (signOffLoop st) :=
+  SignOffResettle.signOffLoop_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
 
 theorem Kept.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Kept a st) :
     Kept a (settleAttestationOf settled t st) := by

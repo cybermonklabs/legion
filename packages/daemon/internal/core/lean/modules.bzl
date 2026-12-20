@@ -701,6 +701,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.C5": [
+        "Cores.Workflow.SignOffResettle",
         "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",

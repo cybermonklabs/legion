@@ -96,12 +96,18 @@ def SignOffOne (k : Nat) (X Y : Stepping) : Prop :=
 
 /-- S4's rule, the sign-off pass of a `Settle` from `st` to `out`: where the tree lingers or a hold on the acceptance
 holds, `out` is `st` (a hold refuses every sign-off); otherwise each task, in task order, signs off by `SignOffOne`
-from the stepping the task before it left. -/
+from the stepping the task before it left; then, on a plan that attests where the loop moved a task, the attestation
+settle again of each task the loop moved (`resettleMoved`), on the state the loop left: the pass records the accepted
+step's head as the task's joined head, which can leave a task that implements nothing with a join that is no longer
+current, and that task is joined again in the same pass (Go's `settleSignOffs`, `core/workflow/settle.go`). -/
 def SignOffsSettled (st out : Stepping) : Prop :=
   ((st.s.lingers = true ∨ AcceptanceHeld st.s) → out = st) ∧
   (st.s.lingers = false → ¬ AcceptanceHeld st.s →
-    ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = out ∧
-      ∀ k < st.s.tasks.length, SignOffOne k (X k) (X (k + 1)))
+    ∃ X : Nat → Stepping, X 0 = st ∧
+      (∀ k < st.s.tasks.length, SignOffOne k (X k) (X (k + 1))) ∧
+      (((X st.s.tasks.length).s.attests = false ∨ signOffMoved st = []) → out = X st.s.tasks.length) ∧
+      ((X st.s.tasks.length).s.attests = true → signOffMoved st ≠ [] →
+        out = resettleMoved (X st.s.tasks.length).s (signOffMoved st) (X st.s.tasks.length)))
 
 /-- The rule over a pass `p`, at every stepping whose tasks' ids are distinct (the input contract `settle_moves`
 takes: the step finds a task by its id). -/

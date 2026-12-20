@@ -775,9 +775,9 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
     (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (settleSignOffs x) :=
   have hL := AccIn.signOffLoop h hN hsh
   (SignOffResettle.settleSignOffs_induct (fun b => AccIn s b ∧ KeepsDone x b) x hN hL fun _ hN' hM =>
-    SignOffResettle.resettleMoved_induct (fun b => AccIn s b ∧ KeepsDone x b)
-      (fun _ _ hK _ => ⟨AccIn.rejoinAttester hK.1, KeepsDone.rejoinAttester hK.2⟩)
-      (fun _ ti _ _ _ t hK hti _ hcur hr _ _ =>
+    SignOffResettle.resettleMoved_induct (fun b => AccIn s b ∧ KeepsDone x b) (signOffLoop x)
+      (fun _ _ hK _ _ => ⟨AccIn.rejoinAttester hK.1, KeepsDone.rejoinAttester hK.2⟩)
+      (fun _ ti _ _ _ t hK hti _ hcur _ _ hr _ _ =>
         ⟨AccIn.acceptedMove (AccIn.moveOn hK.1)
             (by rw [← hcur]; exact linked_of_shapes (hK.2.shapes.trans hsh) hti) (fun e => e),
           KeepsDone.acceptedMove (KeepsDone.moveOn hK.2 fun hd =>
