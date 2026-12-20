@@ -265,6 +265,8 @@ def ci_run_targets():
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
+            "ci-quality-report.sh",
+            "ci-select.sh",
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
             "workflow_expressions.py",
@@ -288,8 +290,12 @@ def ci_run_targets():
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
+            "ci-event-fields.sh",
             "ci-ok-judge.sh",
+            "ci-quality-provenance.sh",
+            "ci-quality-report.sh",
             "ci-route.sh",
+            "ci-select.sh",
             "ci-targets/cancel-runs.sh",
             "ci-targets/fake-gh.py",
             "ci-targets/gate.py",

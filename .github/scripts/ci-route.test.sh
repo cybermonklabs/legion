@@ -498,7 +498,7 @@ class Routes(unittest.TestCase):
                              Evaluator({"inputs": {**inputs, "bazel-diff": given}}))["WITH_BAZEL_DIFF"] == "true"
 
     @staticmethod
-    def selection_calls(document, case):
+    def selection_calls(document, case, select_text=None):
         """The commands targets' select step runs on this case's route, each with its arguments
         (printf %q): the step's own script, run with stand-ins for bazel, impacted.sh and targets.py
         that record their arguments, over a base of b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand
@@ -511,13 +511,21 @@ class Routes(unittest.TestCase):
             (runner / "ci-targets").mkdir(parents=True)
             (runner / "route").write_text(f"{case.route}\n")
             (runner / "ci-targets/base.txt").write_text("b" * 40 + "\n")
+            select_script = workspace / step["run"]
+            select_script.parent.mkdir(parents=True, exist_ok=True)
+            select_script.write_text(select_text if select_text is not None else (REPO / step["run"]).read_text())
+            select_script.chmod(0o755)
             for stand_in in ("bin/bazel", "workspace/.github/scripts/ci-targets/impacted.sh",
                              "workspace/.github/scripts/ci-targets/targets.py"):
                 path = root / stand_in
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
                 path.chmod(0o755)
-            env = {**case.environment(), **evaluated_env(step, Evaluator(case.context(document))),
+            context = {**case.context(document), "job": {"check_run_id": 97}}
+            inputs = evaluated_env(step, Evaluator(context))
+            if inputs.get("CHECK_RUN_ID") != "97":
+                raise AssertionError(f"the select step does not receive its check run id: {inputs}")
+            env = {**case.environment(), **inputs,
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                    "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(workspace)}
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
@@ -565,10 +573,18 @@ class Routes(unittest.TestCase):
         pull = next(case for case in CASES if case.name == "pull request")
         self.assertFalse(self.bazel_diff(mutate(("bazel-diff: ${{ github.event_name == 'pull_request' }}",
                                                  "bazel-diff: ${{ github.event_name == 'merge_group' }}")), pull))
-        skipped = mutate(('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then'))
-        self.assertEqual(self.selection_calls(skipped, pull),
+        select_text = (REPO / ".github/scripts/ci-select.sh").read_text()
+        self.assertEqual(select_text.count('if [ "$route" = pull_request ]; then'), 1)
+        skipped = select_text.replace('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then', 1)
+        self.assertEqual(self.selection_calls(document, pull, select_text=skipped),
                          [impacted[1], f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
                                        f"--out {out}"])
+        without_id = load(CI_TEXT)
+        select = next(step for step in without_id["jobs"]["targets"]["steps"]
+                      if step.get("name") == "Select each leg's tests from the graph")
+        select["env"].pop("CHECK_RUN_ID")
+        with self.assertRaisesRegex(AssertionError, "does not receive its check run id"):
+            self.selection_calls(without_id, pull)
 
     def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
         module = targets_module()
@@ -943,8 +959,15 @@ class Routes(unittest.TestCase):
         self.assertIn(("pull request", self.BROWSER_ROWS[1], False), self.browser_rows_faults(broken))
 
 
-def quality_kind(job, step):
+def quality_command(step):
     command = str(step.get("run", ""))
+    if command in {".github/scripts/ci-quality-report.sh", ".github/scripts/ci-quality-provenance.sh"}:
+        return (REPO / command).read_text()
+    return command
+
+
+def quality_kind(job, step):
+    command = quality_command(step)
     action = str(step.get("uses", "")).split("@")[0]
     if "pr-title-check.sh" in command:
         return "title"
@@ -1182,7 +1205,7 @@ class QualityReport(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-route-quality-") as directory:
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": directory,
                    "GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "2", "HEAD_SHA": "a" * 40}
-            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", provenance["run"]],
+            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", provenance["run"]], cwd=REPO,
                                  env=env, capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(json.loads((Path(directory) / "quality/provenance.json").read_text()),
@@ -1212,7 +1235,7 @@ class QualityGoCache(unittest.TestCase):
             action = str(step.get("uses", "")).split("@")[0]
             if action == "actions/cache/restore":
                 active.append(("restore", index, step))
-            elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
+            elif re.search(r"(?m)^\s*go\s", quality_command(step)):
                 active.append(("go", index, step))
         report = case.event == "pull_request"
         self.assertEqual([kind for kind, _, _ in active], ["restore", "go"] if report else [], case.name)
@@ -1224,7 +1247,7 @@ class QualityGoCache(unittest.TestCase):
             self.assertIn(setup_index, [index for index, _, _ in walked_steps(document, case, name)[0]])
             self.assertEqual(restore_index, setup_index + 1)
             self.assertLess(restore_index, go_index)
-            self.assertIn("go -C tools/quality/cmd/quality build .", build["run"])
+            self.assertIn("go -C tools/quality/cmd/quality build .", quality_command(build))
 
     def test_only_pull_requests_restore_before_the_first_quality_go_build(self):
         document = load(CI_TEXT)
@@ -1260,7 +1283,7 @@ class QualityGoCache(unittest.TestCase):
                 if mutation == "after build":
                     steps.remove(restore)
                     build_index = next(index for index, step in enumerate(steps)
-                                       if "go -C tools/quality/cmd/quality build ." in str(step.get("run", "")))
+                                       if "go -C tools/quality/cmd/quality build ." in quality_command(step))
                     steps.insert(build_index + 1, restore)
                 elif mutation == "disabled on PR":
                     restore["if"] = "github.event_name != 'pull_request'"
@@ -2077,12 +2100,16 @@ class EventFields(unittest.TestCase):
     FIELDS = ("'{event_name: $event, sha: $sha, ref: $ref, "
               "pull_request: (.pull_request | if . then {number} else null end), inputs: .inputs}'")
 
-    def produce(self, document, payload, event, ref):
+    def produce(self, document, payload, event, ref, producer_text=None):
         step = next(step for step in document["jobs"]["targets"]["steps"] if step.get("name") == "Record dispatch inputs")
         with tempfile.TemporaryDirectory(prefix="ci-route-event-fields-") as directory:
             files = Path(directory)
             (files / "event.json").write_text(json.dumps(payload))
-            subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, text=True,
+            script = REPO / step["run"]
+            if producer_text is not None:
+                script = files / "producer.sh"
+                script.write_text(producer_text)
+            subprocess.run(["bash", "-e", str(script)], check=True, capture_output=True, text=True,
                            env={**os.environ, "GITHUB_EVENT_PATH": str(files / "event.json"), "RUNNER_TEMP": str(files),
                                 "GITHUB_EVENT_NAME": event, "GITHUB_SHA": "2" * 40, "GITHUB_REF": ref})
             return json.loads((files / "event-fields/event-fields.json").read_text())
@@ -2116,8 +2143,10 @@ class EventFields(unittest.TestCase):
         # the whole event keeps the sender beside the fields.
         narrowed = mutate((self.RECORD_IF, self.RECORD_IF.replace("github.event_name == 'pull_request' || ", "")))
         self.assertEqual(self.recording(narrowed)["pull request"], (False, True))
-        whole = mutate((self.FIELDS, "."))
-        self.assertEqual(self.produce(whole, payload, "workflow_dispatch", train), payload)
+        source = (REPO / ".github/scripts/ci-event-fields.sh").read_text()
+        self.assertEqual(source.count(self.FIELDS), 1)
+        whole = source.replace(self.FIELDS, ".", 1)
+        self.assertEqual(self.produce(document, payload, "workflow_dispatch", train, producer_text=whole), payload)
 
 
 class Verdict(unittest.TestCase):
