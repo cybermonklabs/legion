@@ -76,12 +76,14 @@ func answerOf(t *testing.T, outcome <-chan error) error {
 // Request nobody answered can still wait for its flush's answer before it returns (timedOut), which
 // is the connection's wait and not this one. A span of the row's own, or the bus's five seconds
 // that a zero Timeout takes (publishAcknowledgementTimeout), is a margin a loaded runner can pass.
-// Under -timeout 0, whose waits have no end, it is a day, because a Request's acknowledgement wait
-// has no unbounded form: window.request sets its deadline as time.Now().Add(timeout), and a zero
-// Timeout takes publishAcknowledgementTimeout's 5 s (async.go), so no window clock and no Timeout
-// removes it, and the Requests that take this span keep that day. A run with a deadline gets the
-// time left to the give-up. The Probes the probe row needs answered take it on a window clock that
-// arms their waits at the give-up, which arms no day (probeClock).
+// Under -timeout 0, whose waits have no end, it is a day, because Timeout has no unbounded value:
+// window.request sets its deadline as time.Now().Add(timeout), and a zero Timeout takes
+// publishAcknowledgementTimeout's 5 s (async.go). A publish-acknowledgement clock
+// (WithPublishAcknowledgementClock) can leave the acknowledgement wait itself unbounded, but that
+// deadline still bounds the read before the send and the flush, so the Requests that take this
+// span keep that day. A run with a deadline gets the time left to the give-up. The Probes the probe
+// row needs answered take it on a window clock that arms their waits at the give-up, which arms no
+// day (probeClock).
 func answeredTimeout(t *testing.T) time.Duration {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return time.Until(end)
@@ -400,9 +402,10 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 // Probe answers whether the window's connection still answers: nil while its server answers a
 // flush, ErrUnavailable when the flush runs out of time on a connection that stays connected (a
 // silent server), and ErrUnavailable once the connection is lost. The client's window clock
-// (probeClock) is the real clock, so the 200 ms Probes run out of their 200 ms; the two Probes the
-// row needs answered arm their waits, the pin's wait for a connection and the flush, at the
-// test's give-up, and with no deadline under -timeout 0.
+// (probeClock) is the real clock, so a 200 ms Probe's flush has its 200 ms, though the Probe of a
+// lost connection can answer before it flushes. The two Probes the row needs answered arm their
+// flushes at the test's give-up, and the first also its pin's wait for a connection (the second
+// finds the window pinned), each with no deadline under -timeout 0.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	t.Parallel()
 	windows := newProbeClock(t)
