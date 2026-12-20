@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -334,5 +337,33 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	goalCheckHistory(r, &out)
 	if !slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "the checkout is shallow, the ref is a range") }) {
 		t.Errorf("a shallow history read %+v; want UNKNOWN naming the short walk", out)
+	}
+}
+
+// GitHub's commits/pulls answer is read as one page of 100: 99 merged pull requests are the whole
+// answer, and a full page of 100 may not be, so it is an error naming the commit, never 100 pull
+// requests read as all of them.
+func TestGoalCommitPullsRefusesAFullPage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rows int
+		err  string
+	}{
+		{99, ""},
+		{100, "GitHub GET /repos/acme/widgets/commits/abc/pulls answers a full page of 100 pull requests"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rows := make([]map[string]any, tc.rows)
+			for i := range rows {
+				rows[i] = map[string]any{"number": i + 1, "merged_at": "2026-12-09T07:00:00Z", "merge_commit_sha": "abc", "base": map[string]string{"ref": "main"}}
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+		}))
+		client := apiClient{http: server.Client(), github: server.URL}
+		pulls, err := client.commitPulls(t.Context(), "acme/widgets", "abc")
+		server.Close()
+		if tc.err == "" && (err != nil || len(pulls) != tc.rows) || tc.err != "" && (err == nil || err.Error() != tc.err || pulls != nil) {
+			t.Errorf("%d rows gave %d pull requests and %v; want %q", tc.rows, len(pulls), err, tc.err)
+		}
 	}
 }

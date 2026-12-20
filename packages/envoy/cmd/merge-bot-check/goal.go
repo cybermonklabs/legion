@@ -206,7 +206,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.From, r.Days = from.UTC(), o.days
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
-	r.MainHistory = goalMainHistory(ctx, "", o.mainRef, end)
+	// Under `bazel run` the working directory is the binary's runfiles, and the checkout is
+	// BUILD_WORKSPACE_DIRECTORY.
+	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
 	c.budget = &goalBudget{remaining: -1}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand

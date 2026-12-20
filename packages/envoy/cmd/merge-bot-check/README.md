@@ -132,11 +132,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   prints the median wait of the merged pull requests and the runner job-minutes of both weeks,
   from `--job-minutes-file` (below); these gate nothing.
   Merges into `main` are read from `main`'s own first-parent history, which goal reads with `git
-  log --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in; fetch
-  the ref first. A pull request merged into `main` when its merge commit (`merge_commit_sha`) is a
-  first-parent commit, whatever its base, so a native stack's upper layer, based on the layer
-  below, counts; it counts in the week its `merged_at` falls in. The walk goes down from the newest
-  commit committed before the window's end to its boundary: the first commit whose pull request
+  log --first-parent` at `--main-ref` (`origin/main` by default) in the checkout it runs in, or in
+  `BUILD_WORKSPACE_DIRECTORY` under `bazel run`; fetch the ref first. A `--main-ref` that starts
+  with `-` is a usage error (exit 2). A pull request merged into `main` when its merge commit
+  (`merge_commit_sha`) is a first-parent commit, whatever its base, so a native stack's upper
+  layer, based on the layer below, counts; it counts in the week its `merged_at` falls in. The walk
+  goes down main's first-parent history from its tip, skipping each commit committed after the
+  window's end, to its boundary: the first commit whose pull request
   merged before the week before's start (with a minute's slack). It ends by `merged_at`, not by
   committer date, because a merge queue can commit a group hours before `main` reaches it, up to
   43 hours on cybermonklabs/legion.

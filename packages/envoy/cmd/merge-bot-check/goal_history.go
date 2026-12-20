@@ -13,9 +13,9 @@ import (
 )
 
 // goalHistory is main's first-parent history at Ref, read in the checkout goal ran in: the
-// committer date of Ref's tip and, newest first as main reached them, the first-parent commits from
-// the newest committed before the window's end down to the walk's boundary (goalBoundary), each
-// with GitHub's commits/pulls answer; or why it could not be read.
+// committer date of Ref's tip and, in first-parent order from the tip, each commit committed before
+// the window's end, down to the walk's boundary (goalBoundary), each with GitHub's commits/pulls
+// answer; or why it could not be read. Committer dates are not in order along it.
 type goalHistory struct {
 	Ref       string       `json:"ref"`
 	Tip       time.Time    `json:"tip_committed_at"`
@@ -56,12 +56,13 @@ type goalCommitPull struct {
 }
 
 // goalMainHistory reads ref's first-parent history with git in dir, the current directory when
-// empty, at no GitHub cost: the tip's committer date, and, newest first as main reached them, every
+// empty, at no GitHub cost: the tip's committer date, and, in first-parent order from the tip, every
 // commit committed before end (with goalBoundarySlack): a pull request merges no earlier than its
-// merge commit is committed, so a commit committed after the window's end merged after it. The
-// queue commits a group before main moves to it, so committer dates are out of order on main, and
-// how far down the walk goes is the collection's, by merged_at (goalBoundary). A ref git cannot
-// read is a read error naming it, and --end-of-options keeps a ref that looks like an option a ref.
+// merge commit is committed, so a commit committed after the window's end merged after it. No step
+// assumes committer dates are in order along main: each commit is kept or skipped by its own date,
+// and how far down the walk goes is the collection's, by merged_at (goalBoundary). A ref git cannot
+// read is a read error naming it; run refuses a ref that starts with '-', and --end-of-options
+// keeps git from reading one as an option.
 func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalHistory {
 	h := &goalHistory{Ref: ref}
 	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--no-show-signature", "--format=%H %cI", "--end-of-options", ref, "--")

@@ -389,6 +389,19 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 	}
 }
 
+// goal --main-ref names a ref: one that starts with '-' would read as an option of git, so it is a
+// usage error (exit 2) naming the flag, before any read.
+func TestGoalMainRefRefusesAnOption(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"-x", "--output=written"} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09T05:00:00Z", "--main-ref", ref, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+		if code != 2 || !strings.Contains(stderr.String(), "--main-ref") {
+			t.Errorf("--main-ref %s exit=%d, want 2 naming --main-ref: %s%s", ref, code, &stdout, &stderr)
+		}
+	}
+}
+
 // goalLeftOutUnranked makes the ready group leave #1 out beyond_size in a row recorded before the
 // groups read answered a left-out row's rank; the staging that starts at 06:05 ranks it.
 func goalLeftOutUnranked(r *goalRecord) {

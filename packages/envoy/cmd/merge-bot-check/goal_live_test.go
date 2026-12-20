@@ -71,7 +71,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	slices.SortStableFunc(history, func(a, b commit) int { return a.at.Compare(b.at) })
 	history = append(history, commit{"a direct push", fixture.From.Add(3 * 24 * time.Hour)})
 	repo := goalGitRepo(t, history)
-	t.Chdir(repo)
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", repo)
 	// Each merge into main's merge commit is its squash commit in the repository: the facts, the
 	// journal's layers and the stand-in's answers name those commits. The stand-in answers
 	// GET /repos/{repo}/commits/{sha}/pulls with the pull request each commit merged.
