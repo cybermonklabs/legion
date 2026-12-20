@@ -51,8 +51,8 @@ function checkRevision() {
   try {
     report = JSON.parse(readFileSync(json, "utf8"));
   } catch (error) {
-    console.log(`BISECT ${revision} SKIP missing or invalid report exit=${result.status}: ${error}`);
-    return 125;
+    console.log(`BISECT ${revision} ABORT missing or invalid report exit=${result.status}: ${error}`);
+    return 128;
   }
   const found = [];
   function visit(suite) {
@@ -61,28 +61,43 @@ function checkRevision() {
   }
   for (const suite of report.suites ?? []) visit(suite);
   const tests = found.flatMap((spec) => spec.tests ?? []);
-  if (found.length !== 1 || tests.length !== 1 || tests[0].projectName !== "chromium") {
-    console.log(`BISECT ${revision} SKIP selected=${found.length} tests=${tests.length} exit=${result.status}`);
+  if (found.length === 0) {
+    console.log(`BISECT ${revision} SKIP row did not run exit=${result.status}`);
     return 125;
   }
+  if (found.length !== 1 || tests.length !== 1 || tests[0].projectName !== "chromium") {
+    console.log(`BISECT ${revision} ABORT selected=${found.length} tests=${tests.length} exit=${result.status}`);
+    return 128;
+  }
   const runs = tests[0].results ?? [];
-  if (runs.length !== 1) {
-    console.log(`BISECT ${revision} SKIP attempts=${runs.length} exit=${result.status}`);
+  if (runs.length === 0) {
+    console.log(`BISECT ${revision} SKIP row did not run exit=${result.status}`);
     return 125;
+  }
+  if (runs.length !== 1) {
+    console.log(`BISECT ${revision} ABORT attempts=${runs.length} exit=${result.status}`);
+    return 128;
   }
   const run = runs[0];
   if (result.status === 0 && run.status === "passed" && report.stats?.expected === 1 && report.stats?.unexpected === 0 && report.stats?.skipped === 0) {
     console.log(`BISECT ${revision} GOOD test passed`);
     return 0;
   }
-  const errors = [run.error?.message, ...(run.errors ?? []).map((error) => error.message)].filter(Boolean).join("\n");
-  const scrollFailure = errors.includes("the page or a box in it scrolled as another tab replaced the open phone margin host");
-  if (result.status === 1 && run.status === "failed" && scrollFailure) {
-    console.log(`BISECT ${revision} BAD ${JSON.stringify(errors)}`);
+  const errors = [run.error?.message, ...(run.errors ?? []).map((error) => error.message)]
+    .filter(Boolean).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+  const scroll = errors.match(/"window": Array \[\s+0,\s+-\s*(\d+),\s*\+\s*(\d+),/);
+  if (scroll) console.log(`WINDOW_SCROLL expected=${scroll[1]} received=${scroll[2]}`);
+  if (run.status === "skipped") {
+    console.log(`BISECT ${revision} SKIP row did not run`);
+    return 125;
+  }
+  if (result.status === 1 && run.status === "failed" && scroll &&
+      errors.includes("the page or a box in it scrolled as another tab replaced the open phone margin host")) {
+    console.log(`BISECT ${revision} BAD exit=${result.status} status=${run.status} errors=${JSON.stringify(errors)}`);
     return 1;
   }
-  console.log(`BISECT ${revision} SKIP unexpected failure exit=${result.status} status=${run.status} errors=${JSON.stringify(errors)}`);
-  return 125;
+  console.log(`BISECT ${revision} ABORT unexpected row result exit=${result.status} status=${run.status} errors=${JSON.stringify(errors)}`);
+  return 128;
 }
 
 if (process.argv[2] === "test") process.exit(checkRevision());
@@ -95,14 +110,16 @@ const fetch = command("git", ["fetch", ...(shallow.stdout.trim() === "true" ? ["
 if (fetch.status !== 0) throw new Error("cannot fetch complete bisect history");
 const ancestor = command("git", ["merge-base", "--is-ancestor", good, bad]);
 if (ancestor.status !== 0) throw new Error("the requested good commit is not an ancestor of the bad commit");
-// The previous run observed this exact test fail at f45 and pass at the requested good endpoint.
-// Its old classifier incorrectly skipped a scroll to 9888 instead of 500; keep that observation
-// as bad, then run the corrected classifier through git bisect.
-const knownBad = "f45e4f47c9921a6989f0019daafd4d94398966fd";
+for (const [revision, expected] of [[good, 0], [bad, 1]]) {
+  const checkout = command("git", ["checkout", "--detach", revision], { stdio: "inherit" });
+  if (checkout.status !== 0) throw new Error(`cannot check out endpoint ${revision}`);
+  const actual = checkRevision();
+  console.log(`ENDPOINT ${revision} classifier=${actual} expected=${expected}`);
+  if (actual !== expected) throw new Error(`endpoint classifier mismatch at ${revision}`);
+}
 const start = command("git", ["bisect", "start", bad, good], { stdio: "inherit" });
 if (start.status !== 0) throw new Error("cannot start git bisect");
-const mark = command("git", ["bisect", "bad", knownBad], { stdio: "inherit" });
-if (mark.status !== 0) throw new Error("cannot mark the observed bad commit");
+// Do not pre-classify any other commit: git bisect run calls this driver itself.
 const bisect = command("git", ["bisect", "run", "bun", driver, "test"], { stdio: "inherit" });
 const log = command("git", ["bisect", "log"]);
 writeFileSync(join(out, "bisect.log"), `${log.stdout ?? ""}\n${log.stderr ?? ""}`);
