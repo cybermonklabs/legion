@@ -1703,6 +1703,7 @@ go_test(
         "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
+        "references_in_index_test.go",
         "references_in_plan_test.go",
         "references_jit_test.go",
         "references_linked_into_test.go",
