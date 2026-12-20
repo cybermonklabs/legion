@@ -13,33 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each door that writes done, one case for each row of the plan's table of doors (D16), by the
-// names there: an issue whose pull request merged closes only by its checks or by a person. Door 9,
-// admission's release of an unslotted root, is admission's (internal/admit), and doors 11 and 12
-// write nothing new.
-func TestEachDoorToDone(t *testing.T) {
-	t.Parallel()
-	for _, door := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{"1/TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass", TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass},
-		{"2/TestAMergeInRetroWaitsWhenTheIssueReachesMerging", TestAMergeInRetroWaitsWhenTheIssueReachesMerging},
-		{"3/the last child leaves, and the root closes", TestTheLastChildsLeaveQueuesARead},
-		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
-		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
-		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
-		{"5/TestAMemberOfALingeringTreeClosesOnItsChecks", TestAMemberOfALingeringTreeClosesOnItsChecks},
-		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
-		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
-		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
-		{"8/TestCloseRootRefusesARootWhosePullRequestMerged", TestCloseRootRefusesARootWhosePullRequestMerged},
-		{"10/TestTheStatusRepairWritesTestingForVerifying", TestTheStatusRepairWritesTestingForVerifying},
-	} {
-		t.Run(door.name, door.run)
-	}
-}
-
 // A restart between the merge and the first read loses nothing: the boot keeps the read the merge
 // queued and queues no second one, the issue stays in verifying, and the read closes it when it
 // comes.

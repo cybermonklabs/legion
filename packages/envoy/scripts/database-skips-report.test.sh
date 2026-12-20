@@ -25,6 +25,9 @@
 #      leaves out is not held; a line it takes and the report lacks reads UNKNOWN, naming that line
 #      alone; a pattern that is no list of whole test names is refused; a name with a non-ASCII
 #      letter is taken;
+#   6b. --shard holds a line whose test this shard runs (UNKNOWN when the report lacks it) and one
+#      whose test the binary does not declare, and no line of another shard's test; a shard list
+#      that cannot be read is UNKNOWN;
 #   7. the reader runs no go, and refuses a call without --report or --package, a second
 #      --package, and each option of the modes it no longer has.
 #
@@ -210,6 +213,25 @@ done
 run unicode "$reader" --report "$fixtures/expected.jsonl" "-run=^($anchor|$expected|TestÄnderungGibtEsNicht)\$" --package "$api"
 judge "$([ "$(code unicode)" = 0 ] && [ "$(out unicode)" = 'database_skips=0' ] && echo 0 || echo 1)" unicode \
   "case 6: a -run= name holding a non-ASCII letter is taken, as a test group takes it"
+
+echo "database-skips-report.test.sh: case 6b, --shard" >&2
+# One shard of a go_test with shards: the binary declares the anchor and every test the package's
+# EXPECTED_SKIPS lines name; this shard ran the anchor alone.
+{ echo "$anchor"; table_tests; } >"$work/declared"
+echo "$anchor" >"$work/shard-anchor"
+run shard-other "$reader" --report "$fixtures/passing.jsonl" --shard "$work/shard-anchor" "$work/declared" --package "$api"
+judge "$([ "$(code shard-other)" = 0 ] && [ "$(out shard-other)" = 'database_skips=0' ] && echo 0 || echo 1)" shard-other \
+  "case 6b: --shard holds no line whose test the binary declares and another shard runs, and the report passes"
+printf '%s\n' "$anchor" "$expected" >"$work/shard-both"
+run shard-mine "$reader" --report "$fixtures/passing.jsonl" --shard "$work/shard-both" "$work/declared" --package "$api"
+unknown shard-mine "EXPECTED_SKIPS names $api $expected, which" \
+  "case 6b: a line whose test this shard runs and the report lacks is UNKNOWN, and it alone is named"
+grep -vxF "$expected" "$work/declared" >"$work/declared-without"
+run shard-undeclared "$reader" --report "$fixtures/passing.jsonl" --shard "$work/shard-anchor" "$work/declared-without" --package "$api"
+unknown shard-undeclared "EXPECTED_SKIPS names $api $expected, which" \
+  "case 6b: a line whose test the binary does not declare is held in every shard, so a deleted test's line is UNKNOWN"
+run shard-unreadable "$reader" --report "$fixtures/passing.jsonl" --shard "$work/no-such-file" "$work/declared" --package "$api"
+unknown shard-unreadable "cannot be read" "case 6b: a shard list that cannot be read is UNKNOWN"
 
 echo "database-skips-report.test.sh: case 7, no go and no other mode" >&2
 run no-package "$reader" --report "$fixtures/passing.jsonl"

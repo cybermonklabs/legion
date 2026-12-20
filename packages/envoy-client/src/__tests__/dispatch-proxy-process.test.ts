@@ -550,20 +550,11 @@ test("exits with its command's status, removes its socket and ends with its exit
   expect(existsSync(run.socket)).toBe(false);
 }, 30_000);
 
-test("prints the exit line on every exit of a run: the command's end, a signal, a command that cannot run, and each start failure", async () => {
+test("prints the exit line on every exit of a run: a signal, a command that cannot run, and each start failure", async () => {
   const broker = stubBroker(3600);
   const dispatch = stubDispatch();
   const refusing = refusingBroker();
   const pod = podProxyEnvironment(broker.url, dispatch.url);
-
-  // The command's end.
-  const ending = spawnProxy(pod, () => ["bash", "-c", "exit 0"]);
-  const ended = await exitOf(ending);
-  expect({ code: ended.code, last: lastLine(ended.stderr) }).toEqual({
-    code: 0,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(ending.socket)).toBe(false);
 
   // A signal that ends the command: bash keeps no trap for SIGTERM, so it dies of it.
   const ready = join(makeDirectory("ready"), "ready");
