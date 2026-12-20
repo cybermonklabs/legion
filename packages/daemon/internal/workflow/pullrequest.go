@@ -1091,9 +1091,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The task's own pull request merged while its issue is held for its plan's tasks that no task
 	// needs, the task at its merge (record.SinksHold): the merge is that task's alone, and the issue
-	// stays held for the version its architect registers (takeHeldTaskMerge).
+	// stays held for the version its architect registers (takeHeldTaskMerge). The merged branch
+	// still ends the stacked-check wait of another issue whose own pull request merged into it, as
+	// every other path of this handler ends with (openStackedChecks): that wait is no part of this
+	// issue's hold, and nothing else opens it.
 	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
-		return intake.Result{}, e.takeHeldTaskMerge(ctx, tx, s, *pr)
+		if err := e.takeHeldTaskMerge(ctx, tx, s, *pr); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
 	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the

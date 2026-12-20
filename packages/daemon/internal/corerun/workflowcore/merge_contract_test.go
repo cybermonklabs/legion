@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -401,5 +402,59 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 				t.Errorf("the refused event was spent (%d events), want none", n)
 			}
 		})
+	}
+}
+
+// The hold of an issue for its plan's tasks that no task needs refuses each event of it but one:
+// the delivered of an owe (workflow.EventDelivered), which closes the owe its effect id names and
+// steps no work. The outbox sends it where a start it owed reached its claim, and where a row it
+// owed finished without one (the outbox's owedRowDropped); with it refused, the apply answered a
+// held subject with no error, the outbox finished the start row, and the owe stayed open, so a
+// later start of that task at that place, role and claim would be answered "already owed" and lost.
+//
+// The case opens the owe while the plan has one task that no task needs, makes b need nothing, so
+// no task of the plan merges and the issue is held, and then delivers. Controls: the issue is held
+// at the delivery (the hold's own words refuse another event of it, a report), and the owe is open
+// before it.
+func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
+	t.Parallel()
+	pair := []string{"implementer", "reviewer"}
+	r := newRig(t, phase.Implementing, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
+			return err
+		}
+		return standTask(ctx, tx, "a", contractStep(1), record.TaskRunning)
+	})
+	owe := workflow.Owe{Claim: "tok-implementer", Role: "implementer", Task: "a", Place: 1, Entry: 1}
+	r.carry("owe-a", nil, workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe))
+	owed := core.EffectID(0)
+	for _, id := range r.keptIDs() {
+		owed = id
+	}
+	if owed == 0 || liveOf(r, workflow.ObligationStep) != 1 {
+		t.Fatalf("the carry left effect %d kept and %d live step obligations, want an owe and one: the case's premise",
+			owed, liveOf(r, workflow.ObligationStep))
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update plan_tasks set needs = '{}' where issue = $1 and generation = 7 and task = 'b'`, issueKey)
+		return err
+	})
+	issue, refused := r.loadRefused(workflow.NewReport(0, workflow.Report{Task: "a", Role: "implementer"}))
+	var held *corerun.HeldSubject
+	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks {
+		t.Fatalf("the load of a report = %v, the issue %s (hold %+v), want it refused for the plan's tasks that no task needs",
+			refused, issue.Phase, issue.Hold)
+	}
+	result := r.apply(workflowcore.DeliveredKey(owed), workflow.NewDelivered(0, owed))
+	if result.Held != "" {
+		t.Fatalf("the delivered of the owe was refused %q, want it applied through the hold", result.Held)
+	}
+	if live := liveOf(r, workflow.ObligationStep); live != 0 {
+		t.Fatalf("after the delivery %s has %d live step obligations, want none: the owe stays open and a later start of task a is lost",
+			issueKey, live)
+	}
+	if owedNow := r.load(workflow.NewDelivered(0, owed)).Owed; len(owedNow) != 0 {
+		t.Fatalf("after the delivery the issue owes %+v, want nothing", owedNow)
 	}
 }

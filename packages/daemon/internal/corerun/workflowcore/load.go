@@ -48,6 +48,13 @@ import (
 // the one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and
 // the load of any other event logs nothing.
 //
+// One event of a held issue loads: the delivered of an owe (workflow.EventDelivered), which closes
+// the owe its effect id names and steps no work of the issue (the core's step: closeOwed). The
+// outbox sends it where a start it owed reached its claim, and where a row it owed finished without
+// one (the outbox's owedRowDropped); a refusal there would leave the owe open with nothing to close
+// it, and the core would answer a later start of that task at that place, role and claim "already
+// owed" and lose it.
+//
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
 // task IDs are unique within a generation, not across generations.
@@ -88,7 +95,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	if _, sinks := record.SinksHold(*issue, stored); sinks {
+	if _, sinks := record.SinksHold(*issue, stored); sinks && e.Kind != workflow.EventDelivered {
 		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
 		if err != nil {
 			return workflow.State{}, err

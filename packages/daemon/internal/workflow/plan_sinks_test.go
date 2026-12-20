@@ -545,6 +545,76 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	}
 }
 
+// The merge of a held task's pull request ends the stacked-check wait of another issue on its
+// branch, as every other path of the merge handler does (openStackedChecks): that wait belongs to
+// the issue whose own pull request merged into the branch, is no part of the hold of the task's
+// issue, and nothing else opens it. Here LEGION-209, done, merged its own pull request into b's
+// branch and waits for that branch; the person's merge of b spends the wait and opens LEGION-209's
+// production check on b's merge. Before, the held path returned before openStackedChecks and the
+// wait stood for ever. The control is the one-sink plan of (d), whose merge path always opened it.
+func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		shape mergeShape
+	}{
+		{name: "the issue is held", shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
+		{name: "the issue is not held", shape: mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root, _ := seedMergeShape(t, tc.shape)
+			const child = "LEGION-209"
+			merged := stepClock.Add(-time.Hour)
+			branch := taskBranch(t, pool, root.Key, "b")
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := seedIssueAt(t.Context(), tx, records, record.Issue{Key: child, Repo: root.Repo, DefaultBranch: "main",
+					GitHubRepo: root.Repo, Project: root.Project, Tree: child, Title: "stacked", Phase: phase.Done, Generation: 1,
+					Status: record.DoneStatus, HandedOver: true}, phase.Done); err != nil {
+					return err
+				}
+				if err := records.PutPullRequest(t.Context(), tx, record.PullRequest{State: record.PullRequestMerged, Issue: child,
+					Repo: root.Repo, Number: 60, Branch: "legion/" + child, Base: branch, HeadSHA: "head-child", MergeSHA: "merge-child",
+					MergedAt: merged, MergedIntoIssueBase: true, Failing: []string{}}); err != nil {
+					return err
+				}
+				return records.SetStackedCheckWait(t.Context(), tx, child, "legion/"+child, branch, merged)
+			})
+			assertStackedWait(t, pool, child, branch, merged)
+			mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
+				intake.PullRequestMerged{Repo: root.Repo, Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b", Base: "main",
+					MergedAt: merged.Add(time.Minute)}))
+			assertStackedWait(t, pool, child, "", time.Time{})
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-b" {
+				t.Fatalf("%s's production check after the merge of b = %+v, want it open on %s#45 at merge-b", child, check, root.Repo)
+			}
+		})
+	}
+}
+
+// taskBranch is the branch the record gave task of key at generation 1 (seedTaskPRs).
+func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
+	t.Helper()
+	var branch string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(t.Context(), tx, key, 1)
+		if err != nil {
+			return err
+		}
+		row, ok := stored.TaskOf(task)
+		if !ok {
+			return fmt.Errorf("%s has no task %s", key, task)
+		}
+		branch = row.Branch
+		return nil
+	})
+	if branch == "" {
+		t.Fatalf("task %s of %s has no branch", task, key)
+	}
+	return branch
+}
+
 // (d) The control of (a), (b) and (c): a plan of one task that no task needs, b needing a, a done
 // and b at its merge, is not held at the boot, and the merge of b's pull request moves the issue on
 // to verifying or done.
