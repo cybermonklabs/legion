@@ -206,7 +206,6 @@ def HeldCauseKnown (s : State) : Prop :=
     t.stopCause = StopOwner ∨ t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
 
 instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown; infer_instance
-instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 
 
 /-- The notice the engine writes the controller at a stop it can move, as the copy reads it: the recipient, the kind,
@@ -410,6 +409,8 @@ def NoOwnerStop (s : State) : Prop := ∀ t ∈ s.tasks, t.state = TaskHeld → 
 
 theorem NoOwnerStop.of_noHolds {s : State} (h : NoHolds s) : NoOwnerStop s :=
   fun t ht hh => absurd hh (h t ht)
+
+instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 
 /-! ## What a task carries from one fact to the next -/
 
