@@ -7,7 +7,8 @@
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
 # `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
-# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
+# `legion-assets` the publish job's; `tag`, `tagged`, `handed` and `history`
+# serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
@@ -101,6 +102,14 @@
 #            ::error:: on stderr naming it. A tag listing git fails to make is
 #            an ::error:: too, never nothing, which `version` would read as no
 #            earlier attempt.
+# history:   fetch what a job reads of git into the checkout it runs in, after
+#            actions/checkout fetched its one commit: HEAD's whole history
+#            without the file versions of older commits, each <tag-prefix> tag,
+#            and refs/remotes/origin/main on HEAD, or with --main-tip on main's
+#            tip and its history. fetch-history.sh beside this file does it and
+#            says what it fetches, how it retries and what it refuses; this
+#            command is the entry point of a job that holds a credential, which
+#            runs no script but this one, and of a release job.
 # pair-version: print the version npm carries for a package in this run:
 #            <released version> when the caller gives one, else the version of
 #            the newest <tag-prefix> tag when that tag's name is
@@ -429,7 +438,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh history [--main-tip] [<tag-prefix>]... | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1234,6 +1243,13 @@ case "$command" in
     else
       git tag "$tag" "$sha"
     fi
+    ;;
+  history)
+    # The header's `history` paragraph: fetch-history.sh beside this file does the fetch, as
+    # `version` leaves the version to release-bump.sh, so that a target which runs this command
+    # takes that small file rather than this one.
+    shift
+    exec "$(dirname -- "${BASH_SOURCE[0]}")/fetch-history.sh" "$@"
     ;;
   tagged)
     pushed_tag "${2:?tag prefix}"

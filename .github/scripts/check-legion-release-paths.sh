@@ -22,7 +22,10 @@
 #     step writes to $GITHUB_ENV or $GITHUB_PATH under any name for them (${GITHUB_ENV},
 #     ${{ github.env }}), unless that `run:`, stripped, is exactly
 #     `[ "$GITHUB_REF" = refs/heads/main ]`, the test that fails the job off main and writes
-#     nothing, the step sets no env, shell or working-directory, and its job's defaults and the
+#     nothing, or `"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history` with tag prefixes
+#     alone as its words, the fetch of the run's history, which writes nothing while release-push.sh
+#     names neither $GITHUB_ENV nor $GITHUB_PATH (the check reads the script for both), and the
+#     step sets no env, shell or working-directory, and its job's defaults and the
 #     workflow's leave it in bash; when its job's env or its own sets the variable; when the
 #     workflow's, the job's or the step's env sets BASH_ENV, ENV, SHELLOPTS or BASHOPTS, the
 #     names through which bash or sh reads a startup file or its options from the environment;
@@ -113,6 +116,7 @@ for target in "${targets[@]}"; do
 done
 
 if ! arguments=$(python3 - "$release" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -121,9 +125,20 @@ import yaml
 RELEASE = Path(sys.argv[1])
 COMMAND = ".github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS"
 LINE = f'{COMMAND} >> "$GITHUB_OUTPUT"'
-# The one command a step before the version step may run: the test that fails the job off main,
+# The commands a step before the version step may run. The test that fails the job off main,
 # which writes nothing a later step reads.
 MAIN_TEST = '[ "$GITHUB_REF" = refs/heads/main ]'
+# The fetch of the run's history and its release tags (release-push.sh's `history`, run through
+# the checkout's own copy as release.yaml writes it), with words that are tag prefixes alone. It
+# writes nothing a later step reads while neither release-push.sh nor the fetch-history.sh it runs
+# names $GITHUB_ENV or $GITHUB_PATH, which this check reads both scripts for. The job's and the
+# workflow's env reach git and the other programs that fetch runs, so a `PATH` or a `GIT_*` of
+# theirs could still put code of the checkout in its way; whoever writes those can write
+# LEGION_VERSION_ARGS itself, which this check reads straight from the workflow.
+HISTORY = '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history'
+TAG_PREFIX = re.compile(r"[A-Za-z0-9._-]+")
+SCRIPTS = (Path(".github/scripts/release-push.sh"), Path(".github/scripts/fetch-history.sh"))
+ENV_WRITE = re.compile(r"GITHUB_ENV|GITHUB_PATH|github\.env|github\.path")
 # The names through which bash or sh reads a startup file or its options from the environment.
 STARTUP = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
 
@@ -168,20 +183,44 @@ def label(step: dict, at: int) -> str:
 default_shell = run_default(job, "shell") or run_default(document, "shell")
 
 
+def plain(earlier: dict) -> bool:
+    """Whether a step sets no env, shell or working-directory of its own and runs in bash."""
+    return (not any(key in earlier for key in ("env", "shell", "working-directory"))
+            and default_shell in (None, "bash"))
+
+
 def main_test(earlier: dict) -> bool:
     """Whether a step before the version step runs MAIN_TEST alone, in bash, with no env, shell
     or working-directory of its own, so that it writes nothing to $GITHUB_ENV or $GITHUB_PATH."""
-    return (str(earlier.get("run", "")).strip() == MAIN_TEST
-            and not any(key in earlier for key in ("env", "shell", "working-directory"))
-            and default_shell in (None, "bash"))
+    return str(earlier.get("run", "")).strip() == MAIN_TEST and plain(earlier)
+
+
+try:
+    scripts_write_env = any(ENV_WRITE.search(script.read_text(encoding="utf-8")) for script in SCRIPTS)
+except OSError:
+    scripts_write_env = True
+
+
+def history_fetch(earlier: dict) -> bool:
+    """Whether a step before the version step runs HISTORY alone, with tag prefixes as its only
+    words, in bash, with no env, shell or working-directory of its own, while neither
+    release-push.sh nor fetch-history.sh writes to $GITHUB_ENV or $GITHUB_PATH."""
+    run = str(earlier.get("run", "")).strip()
+    if run != HISTORY and not run.startswith(HISTORY + " "):
+        return False
+    words = run[len(HISTORY):].split()
+    return (all(TAG_PREFIX.fullmatch(word) for word in words) and "\n" not in run
+            and plain(earlier) and not scripts_write_env)
 
 
 problems = []
 if (run := commands(step)) != [LINE]:
     problems.append(f"runs {' and '.join(f'`{line}`' for line in run)}, not `{LINE}` alone")
-problems += [f'comes after the step "{label(earlier, at)}", which runs a command (only `{MAIN_TEST}` alone, '
-             "in bash, with no env, shell or working-directory of its own, may come before it)"
-             for at, earlier in enumerate(job["steps"][:index]) if "run" in earlier and not main_test(earlier)]
+problems += [f'comes after the step "{label(earlier, at)}", which runs a command (only `{MAIN_TEST}` or '
+             f"`{HISTORY} <tag-prefix>...` alone, in bash, with no env, shell or working-directory of its own, "
+             "may come before it, the second while release-push.sh names neither $GITHUB_ENV nor $GITHUB_PATH)"
+             for at, earlier in enumerate(job["steps"][:index])
+             if "run" in earlier and not main_test(earlier) and not history_fetch(earlier)]
 envs = (("the workflow's env", document.get("env")), ("its job's env", job.get("env")), ("its env", step.get("env")))
 problems += [f"sets LEGION_VERSION_ARGS in {where}" for where, env in envs[1:]
              if isinstance(env, dict) and "LEGION_VERSION_ARGS" in env]

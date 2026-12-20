@@ -112,7 +112,7 @@ def github_targets():
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",

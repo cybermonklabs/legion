@@ -184,11 +184,12 @@ jobs:
       # An if: compares strings ignoring case, so github.ref == 'refs/heads/main' is also true on
       # a branch named Main; this test compares the ref exactly and fails the job on any other ref.
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      # why: .github/ci-notes/release.md#why-each-release-job-fetches-only-the-runs-history-and-its-own-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
+      - name: Fetch the run's history and the legion-v*, pi-envoy-v* and pi-legion-v* tags
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history legion-v pi-envoy-v pi-legion-v'
       # why: .github/ci-notes/release.md#why-legion_build-reads-the-tags-before-setup-go
       - name: Determine next version
         id: version
@@ -312,10 +313,12 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      # why: .github/ci-notes/release.md#why-each-release-job-fetches-only-the-runs-history-and-its-own-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the run's history and the pi-envoy-v* tags
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history pi-envoy-v'
 
       # why: .github/ci-notes/release.md#why-pi_envoy_build-reads-the-tags-before-setup-bun-and-what-a-re-run-releases
       - name: Determine next version
@@ -429,10 +432,12 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      # why: .github/ci-notes/release.md#why-each-release-job-fetches-only-the-runs-history-and-its-own-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the run's history and the pi-legion-v* tags
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history pi-legion-v'
 
       # why: .github/ci-notes/release.md#why-pi_legion_build-reads-the-tags-before-setup-bun
       - name: Determine next version
@@ -546,10 +551,12 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      # why: .github/ci-notes/release.md#why-each-release-job-fetches-only-the-runs-history-and-its-own-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the run's history and the claude-envoy-v* tags
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history claude-envoy-v'
 
       # why: .github/ci-notes/release.md#why-claude_envoy_build-reads-the-tags-before-setup-bun
       - name: Determine next version
@@ -721,12 +728,13 @@ jobs:
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
       # No credential is left in the checkout: the deploy key reaches the push steps alone.
+      # why: .github/ci-notes/release.md#why-each-release-job-fetches-only-the-runs-history-and-its-own-tags
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the run's history and the pi-envoy-v* and pi-legion-v* tags
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history pi-envoy-v pi-legion-v'
 
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0

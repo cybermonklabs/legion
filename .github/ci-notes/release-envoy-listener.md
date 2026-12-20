@@ -404,9 +404,12 @@ the legion-envoy-v* tags:
   and the two-build step reads the newest legion-envoy-v* tag merged into this commit.
 
 So both jobs check out the run's commit at depth 1, as every other job of this workflow does, and
-then run one identical step, one YAML anchor: it fetches the run's commit with `--unshallow` and
-the legion-envoy-v* tags, with `--filter=blob:none`, which leaves out every file version but the
-checkout's and makes the clone a partial one from there on. Every such tag is fetched, also one on a
+then run one identical step, one YAML anchor: `release-push.sh history legion-envoy-v`, which
+fetches the run's history with `--unshallow` and the legion-envoy-v* tags, with
+`--filter=blob:none`, which leaves out every file version but the checkout's and makes the clone a
+partial one from there on, in three attempts of 30 s each, as actions/checkout's own fetch was
+tried three times (fetch-history.sh, which that command runs and which says what it fetches;
+release.yaml's release jobs run the same command). Every such tag is fetched, also one on a
 commit after this run's (as on a re-run of an older run), as the full fetch gave them, so the version
 step bumps from the same tag. Two steps can read an old file version, and each fetches the few it
 reads from the same anonymous remote: fold-notes' rename check (`git diff-tree -M`, for a fragment

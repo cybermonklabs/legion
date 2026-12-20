@@ -597,11 +597,13 @@ jobs:
       retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
       rank-first: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
     steps:
-      # build-dispatch-build.sh resolves the release from the history and tags.
+      # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+      - name: Fetch main's history and the release tags, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

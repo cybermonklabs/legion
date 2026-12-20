@@ -114,7 +114,7 @@ def tree_checks_targets():
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
             "edited-migrations-base.sh",
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
@@ -226,7 +226,7 @@ def tree_checks_targets():
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "test-lib.sh",
         ],
     )
@@ -269,7 +269,7 @@ def tree_checks_targets():
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
-            "fetch-main-history.sh",
+            ":fetch_main_history",
             "test-lib.sh",
         ],
     )

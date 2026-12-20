@@ -73,6 +73,17 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a target needs to run fetch-main-history.sh: the script and the one it runs with exec.
+# Every target whose job or fixture fetches the history holds this in its data.
+filegroup(
+    name = "fetch_main_history",
+    srcs = [
+        "fetch-history.sh",
+        "fetch-main-history.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
     # dispatch's pull-request-lane test reads each shard lane's project selection.
@@ -103,7 +114,6 @@ exports_files(
         "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
         "fetch-ci-tool.sh",
-        "fetch-main-history.sh",
         "gh-read.sh",
         # ci-leg.sh prepare runs its real Runner.Worker case on a test leg's shell.
         "gh-read.test.sh",

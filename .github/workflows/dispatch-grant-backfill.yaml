@@ -63,8 +63,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch main's history and the release tags, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
       # First, before setup-go: no dependency code has run when the releases are read.
       # why: .github/ci-notes/dispatch-grant-backfill.md#which-releases-render-lists-and-its-bound
       - name: List the releases that lack the document

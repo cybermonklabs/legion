@@ -206,6 +206,45 @@ scope and no secret: whatever that code does to this VM (a planted binary on the
 environment variable for later steps, the runner's memory) never meets the deploy key, the write
 token or the OIDC token, which publish holds on a VM of its own.
 
+## Why each release job fetches only the run's history and its own tags
+
+actions/checkout with `fetch-depth: 0` fetches every branch and every tag: 10,335 branches and
+6,555 tags on 2026-12-17. In run 50034098422 that checkout took claude_envoy_build 384 s of its
+389 s, publish 317 s, pi_legion_build 212 s, pi_envoy_build 169 s and legion_build, which left out
+old file versions, 61 s. Each job reads the run's history and the tags of its own release lines,
+and nothing else:
+
+- Each build job's version step and fold-notes read its prefix's tags and HEAD's history.
+  legion_build also resolves the plugin pair from the pi-envoy-v* and pi-legion-v* tags
+  (.github/scripts/release-plugin-versions.sh), and daemon-contract-order.sh reads main's
+  first-parent line at refs/remotes/origin/main, which the fetch sets to the run's commit, where
+  actions/checkout of a run on main leaves it too (its fetch is `+<sha>:refs/remotes/origin/main`).
+  The fetch step is the one step besides the test of main that check-legion-release-paths.sh
+  admits before legion_build's version step: it runs release-push.sh, which runs fetch-history.sh,
+  and neither writes $GITHUB_ENV or $GITHUB_PATH (the check reads both scripts for them), so the
+  version step reads LEGION_VERSION_ARGS as the check does.
+- publish's plugin-pair reads the newest pi-envoy-v* and pi-legion-v* tags, each package's
+  `release-push.sh tag` fetches every tag itself (`refs/tags/*` alone) before it tags, and each
+  hand-over puts the checkout back on the run's commit.
+- release-envoy-infra.yaml's build reads the envoy-infra-v* tags; its publish reads no tag but
+  through `release-push.sh tag`'s own fetch.
+
+So each job checks out the run's commit at depth 1 and runs `release-push.sh history
+<tag-prefix>...`, as release-envoy-listener.yaml's release jobs do; that note says what the
+command fetches, how it retries, and which steps then fetch an old file on demand
+([release-envoy-listener.md](release-envoy-listener.md#why-the-release-jobs-fetch-only-the-runs-history-and-the-release-tags)).
+The fetch itself is .github/scripts/fetch-history.sh, a file of its own so that a target which
+runs it takes that file rather than the 1,900 lines of release-push.sh, whose every change would
+otherwise re-run it. The release jobs reach it through release-push.sh because a job that holds a
+credential runs no script but release-push.sh (.github/scripts/check-release-credentials.sh), as
+its `version` reaches release-bump.sh; CI's jobs reach it through
+.github/scripts/fetch-main-history.sh, the name every caller of CI's history fetch gives it, which
+fixes the arguments `--main-tip legion-envoy-v`. One retry loop serves them all.
+The publish jobs fetch the history too, though no step of theirs reads an old commit's files on
+purpose, so that `release-push.sh tag`'s fetch of every tag after it leaves out their files as
+well: in a shallow clone that is not a partial one, that fetch would bring every file of every
+tagged commit's history.
+
 ## Why legion_build reads the tags before setup-go
 
 First, before setup-go: no dependency code has run and no cache has been restored when the
@@ -229,7 +268,8 @@ plugin pair" refuses to release this legion unless npm then carries exactly this
 
 ## How legion_build stamps the contract order
 
-The checkout fetches every commit and tag, without the file versions of older commits, so `daemon-contract-order.sh --stamp HEAD` can read main's
+The job fetches the run's whole history, without the file versions of older commits, with
+refs/remotes/origin/main on the run's commit, so `daemon-contract-order.sh --stamp HEAD` can read main's
 merge order before dependency code runs. The build links that stamp into the archive.
 The smoke test checks the version, commit and linked plugins, then checks the contract
 count and every entry's number and slug against the stamp. An unstamped archive reports

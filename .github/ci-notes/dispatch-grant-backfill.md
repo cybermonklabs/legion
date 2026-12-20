@@ -80,8 +80,9 @@ that holds the one file, and upload checks them before it acts on them.
 
 ## Which releases render lists, and its bound
 
-The list step runs first, before setup-go, so no dependency code has run when the releases are
-read. It takes every legion-envoy-vX.Y.Z tag of the checkout, which fetches every tag, from `first`
+The list step runs before setup-go, so no dependency code has run when the releases are
+read. It takes every legion-envoy-vX.Y.Z tag, which the step before it fetches with main's history
+(`.github/scripts/fetch-main-history.sh`, CI's name for the release jobs' fetch), from `first`
 to the newest by version (`sort -V`), and asks GitHub for each tag's release
 (`GET /repos/{owner}/{repo}/releases/tags/{tag}`), which answers a published release alone and 404
 for a draft or for no release, as `.github/scripts/release-push.sh#release` relies on too. A tag

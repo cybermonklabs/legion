@@ -689,7 +689,7 @@ jobs:
           persist-credentials: false
       - &release_history
         name: Fetch the run's history and the legion-envoy-v* tags
-        run: git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" 'refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" history legion-envoy-v'
       # First, before setup-go: no dependency code has run when the tags are read.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version

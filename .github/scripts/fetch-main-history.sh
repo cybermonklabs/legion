@@ -17,30 +17,15 @@
 # Measured from a development machine on 2026-12-16, this fetch took 4.4 s and 33 MB, and the
 # fetch of every branch and tag that actions/checkout's fetch-depth: 0 makes took 52.8 s and 403 MB.
 #
-# Each of three attempts gets 30 s and a 5 s kill grace. An attempt that does not finish leaves
-# its git and its remote helper running, and a lock file behind it in .git, so before the next one
-# the script kills every git and git-remote-http process of the runner, waits until none is left
-# and deletes each lock file under .git. It exits 0 on the first attempt that completes, printing
-# the counts of commits in HEAD's history and of release tags (git's own line for each of the
-# more than a thousand tags it fetches is left out with --quiet, since every such job runs it), and
-# 1 with an error annotation when all three fail. Its tests are in fetch-main-history.test.sh,
-# which a test leg of ci.yaml runs.
+# ci-caches.yaml's dispatch-builds job and dispatch-grant-backfill.yaml's render job run it too,
+# before they read the release tags. The fetch itself is fetch-history.sh beside this file, which
+# says what it fetches, how it retries and what it refuses; the release jobs reach that script
+# through `release-push.sh history`, since a job that holds a credential runs no script but
+# release-push.sh.
+# This file keeps the name the CI jobs, the Bazel targets that run it in their fixtures and the
+# error messages of its readers give it, and fixes its arguments. Its tests are in
+# fetch-main-history.test.sh, which a test leg of ci.yaml runs; release-push.test.sh tests the
+# fetch itself.
 set -euo pipefail
 
-for attempt in 1 2 3; do
-  args=(--quiet --no-tags --filter=blob:none)
-  [[ -f .git/shallow ]] && args+=(--unshallow)
-  if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-    '+refs/heads/main:refs/remotes/origin/main' \
-    '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-    echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-    exit 0
-  fi
-  echo "attempt $attempt did not complete within 30 s"
-  pkill -KILL -x git || true
-  pkill -KILL -f git-remote-http || true
-  while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-  find .git -name '*.lock' -delete
-done
-echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-exit 1
+exec "$(dirname -- "${BASH_SOURCE[0]}")/fetch-history.sh" --main-tip legion-envoy-v
