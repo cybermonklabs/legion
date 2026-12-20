@@ -114,7 +114,10 @@ func dropFirst(r *rig, path string, decision standDrop) func(proxyrulestest.Requ
 	}
 }
 
-// writeLines is the call line of every keyed write, in order, read once there are n.
+// writeLines is the call line of every keyed write, in order, read once there are n. The proxy logs
+// a write's line after it settles the write's attempt, and the command can read the answer before
+// that, so a row waits for the line before it sends the next identical write: sent in that moment,
+// the write would join the attempt still open.
 func writeLines(t *testing.T, r *rig, n int) []logLine {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the proxy to write %d call lines of keyed writes", n), func() ([]logLine, bool) {
@@ -260,6 +263,7 @@ func TestEachSessionOfAGrantKeysItsOwnWrites(t *testing.T) {
 			})
 			close(release)
 			testwait.Receive(t, "the first comment's answer", first)
+			writeLines(t, r, 1)
 			fake.Advance(time.Second)
 			if answer := testwait.Receive(t, "the second comment's answer", second); answer.err != nil || answer.answer.StatusCode != http.StatusCreated {
 				t.Fatalf("the second comment = %v %q, %v; want 201", answer.answer, answer.body, answer.err)
@@ -289,6 +293,7 @@ func TestLostAnswerResendFindsTheMarker(t *testing.T) {
 	if lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the comment whose connection the stand-in dropped = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	posted := sentTo(r, http.MethodPost, keyedComments)
 	attempt := markedAttempt(bodyText(t, posted[0].Body))
 	if attempt == "" {
@@ -339,6 +344,7 @@ func TestLostAnswerWithNoCommentResendsUnderTheSameAttempt(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped comment = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	fake.Advance(time.Second)
 	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`)
 	fake.AwaitArmedAt(t, "the rerun's wait for the settle", fake.Now().Add(keyedSettle-time.Second))
@@ -468,6 +474,7 @@ func TestAMarkerPastTheReadBoundIsUnknown(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped comment = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	for i := range (keyedPages + 5) * keyedPage {
 		stand.addComment("acme/a#7", fmt.Sprint("another session's comment ", i), sentAt)
 	}
@@ -510,6 +517,7 @@ func TestAddCommentGraphQLIsKeyedLikeREST(t *testing.T) {
 			if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", row.body); lost.StatusCode != http.StatusBadGateway {
 				t.Fatalf("the dropped mutation = %d, want 502", lost.StatusCode)
 			}
+			writeLines(t, r, 1)
 			comments := stand.commentsOf("I_kwDOacme7")
 			if len(comments) != 1 || markedAttempt(comments[0].Body) == "" || !strings.HasPrefix(comments[0].Body, "looks good") {
 				t.Fatalf("the subject holds %v, want one comment whose text ends with the marker", comments)
@@ -631,6 +639,7 @@ func TestRerunOutcomeIsReadFromTheRun(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, ""); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped rerun = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	fake.Advance(time.Second)
 	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, path, "")
 	fake.AwaitArmedAt(t, "the rerun's wait for the settle", fake.Now().Add(keyedSettle-time.Second))
@@ -663,6 +672,7 @@ func TestDispatchWithoutRequestIDIsNeverResent(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped dispatch = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	for _, after := range []time.Duration{time.Second, 5 * time.Minute} {
 		fake.Set(sentAt.Add(after))
 		rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, path, body)
@@ -704,6 +714,7 @@ func TestDispatchWithRequestIDIsFoundByItsRun(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped dispatch = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	var sent workflowDispatch
 	if err := json.Unmarshal([]byte(sentTo(r, http.MethodPost, path)[0].Body), &sent); err != nil {
 		t.Fatal(err)
@@ -738,6 +749,7 @@ func TestLabelsResendAfterALostAnswer(t *testing.T) {
 	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body); lost.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the dropped labels = %d, want 502", lost.StatusCode)
 	}
+	writeLines(t, r, 1)
 	fake.Advance(time.Second)
 	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, path, body)
 	fake.AwaitArmedAt(t, "the rerun's wait for the settle", fake.Now().Add(keyedSettle-time.Second))
@@ -763,6 +775,7 @@ func TestAWriteAfterAnAnsweredOneIsNew(t *testing.T) {
 		if answer, body := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"again"}`); answer.StatusCode != http.StatusCreated {
 			t.Fatalf("comment %d = %d %q, want 201", i+1, answer.StatusCode, body)
 		}
+		writeLines(t, r, i+1)
 	}
 	posted := sentTo(r, http.MethodPost, keyedComments)
 	if len(posted) != 2 || len(stand.commentsOf("acme/a#7")) != 2 {
