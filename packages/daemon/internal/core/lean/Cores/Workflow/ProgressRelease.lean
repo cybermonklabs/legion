@@ -70,7 +70,9 @@ theorem finished_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t
 
 /-- Each notice a configuration owes names its task and place. -/
 theorem noticeOwed_place {s : State} {t : Task} {n : Notice} (h : NoticeOwed s t n) : n.task = t.id ∧ n.place = t.«at» := by
-  cases h <;> exact ⟨rfl, rfl⟩
+  cases h with
+  | stopped _ _ _ _ _ ht hp _ _ => exact ⟨ht, hp⟩
+  | _ => exact ⟨rfl, rfl⟩
 
 /-- With distinct ids, the task of a list of `t`'s id is the one at `t`'s index. -/
 theorem task_at_index {l : List Task} (hN : (l.map (·.id)).Nodup) {i : Nat} (hi : i < l.length) {u : Task}
@@ -462,7 +464,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
   have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
-  obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, -⟩, -, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
     obtain ⟨hf, hlt, hid⟩ := Workflow.taskIndex_found (List.mem_map_of_mem (f := (·.id)) hmem)
@@ -493,7 +495,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true,
         Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
@@ -607,6 +609,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   | pullRequestClosed _ _ hc =>
     have h2 : (PullRequestOpen : String) = PullRequestClosed := hc
     exact absurd h2 (by decide)
+  | stopped _ _ _ _ hk _ _ _ _ => rw [hk]; decide
   | _ => dsimp only; decide
 
 /-! ## M8 -/

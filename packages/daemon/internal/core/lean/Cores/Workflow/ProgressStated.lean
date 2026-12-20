@@ -54,20 +54,27 @@ def ContractL (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
+/-- The state the statement starts from: the loader's contract; every held task's cause one of the three the loader
+gives (`HeldCauseKnown`, so the hold the statement splits off is the owner's stop alone); where no stop the
+controller cannot move stands (`NoOwnerStop`: every held task was stopped for a lost role or for a cause the record
+does not establish), the running steps; and where no such stop and no PR-9 state (`Writes.ReadmitStalls`) stands,
+every task's history. The loader gives the stop's reading: a stopped task loads held, with the cause the record
+establishes and no wait of its step (`corerun/workflowcore/stop_premises_test.go`
+`TestALostRoleStopLoadsHeldForItsLostRoleWaitingForNothing`, `TestAStoredInvalidStopCauseLoadsUnknown`), and no
+running step names it (`TestALoadedLostRoleStopIsNoOccupant`). -/
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  ContractL s ∧ HeldCauseKnown s ∧ (NoOwnerStop s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
 /-- The contract on a list of acts as the statement reads it: `ActsOK` (`Progress.lean`) whose write clause asks of the
-state a write leaves `ContractL`, and the running steps where no hold stands; no `NoHolds` or `OwesApart`. -/
+state a write leaves `ContractL`, and the running steps where no stop the controller cannot move stands; no
+`NoOwnerStop` or `OwesApart`. -/
 def ActsL (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop) (final : State → Prop) :
     State → List (String × Int64) → List Act → Prop
   | s, P, [] => P = [] ∧ final s
   | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       ActsL stepFn guard final (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ ContractL s' ∧ (NoHolds s' → Occupants s') ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ ContractL s' ∧ (NoOwnerStop s' → Occupants s') ∧
       ActsL stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- The contract on the close of a fact as the statement reads it: `CloseOK` over `ActsL`. -/
@@ -105,17 +112,19 @@ theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
 
-theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+theorem invL_of {s : State} (h : Inv s) : InvL s :=
+  ⟨contractL_of h.1, fun t ht hh => Or.inr (h.2.1 t ht hh), fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
 
-theorem inv_of_L {s : State} (h : InvL s) (hn : NoHolds s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
+theorem inv_of_L {s : State} (h : InvL s) (hn : NoOwnerStop s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
     Inv s :=
-  ⟨contract_of_L h.1 ha, hn, (h.2 hn).2 hr, (h.2 hn).1⟩
+  ⟨contract_of_L h.1 ha, hn, (h.2.2 hn).2 hr, (h.2.2 hn).1⟩
 
-/-- `ActsL`, where every write leaves no hold and no owe beside a run of another place or generation, is `ActsOK`. -/
+/-- `ActsL`, where every write leaves no stop the controller cannot move and no owe beside a run of another place or
+generation, is `ActsOK`. -/
 theorem actsOK_of_actsL {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
     {final final' : State → Prop} (hf : ∀ x, final' x → final x) (acts : List Act) :
     ∀ (s : State) (P : List (String × Int64)), ActsL stepFn guard final' s P acts →
-      (∀ s', Act.write s' ∈ acts → NoHolds s' ∧ OwesApart s') → ActsOK stepFn guard final s P acts := by
+      (∀ s', Act.write s' ∈ acts → NoOwnerStop s' ∧ OwesApart s') → ActsOK stepFn guard final s P acts := by
   induction acts with
   | nil =>
     intro s P h _
@@ -162,7 +171,7 @@ theorem actsL_of_actsOK {stepFn : State → Event → State × List Effect} {gua
 
 theorem closeOK_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act} {s : State}
     (h : CloseOKL stepFn tm mid post s)
-    (hw : ∀ s', Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    (hw : ∀ s', Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoOwnerStop s' ∧ OwesApart s') :
     CloseOK stepFn tm mid post s :=
   ⟨h.1, actsOK_of_actsL
     (fun _ hx => ⟨hx.1, actsOK_of_actsL (fun _ hy => hy) post _ [] hx.2 fun s' hs => hw s' (Or.inr hs)⟩)
@@ -172,11 +181,11 @@ theorem closeOKL_of {stepFn : State → Event → State × List Effect} {tm : Co
     (h : CloseOK stepFn tm mid post s) : CloseOKL stepFn tm mid post s :=
   ⟨h.1, actsL_of_actsOK (fun _ hx => ⟨hx.1, actsL_of_actsOK (fun _ hy => hy) post _ [] hx.2⟩) mid _ [] h.2⟩
 
-/-- A fact that meets `FactActsL`, whose writes, its acts' and its close's, leave no hold and no owe beside a run of
-another place or generation, meets `FactActs`. -/
+/-- A fact that meets `FactActsL`, whose writes, its acts' and its close's, leave no stop the controller cannot move
+and no owe beside a run of another place or generation, meets `FactActs`. -/
 theorem factActs_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act}
     {s : State} {acts : List Act} (h : FactActsL stepFn tm mid post s [] acts)
-    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoOwnerStop s' ∧ OwesApart s') :
     FactActs stepFn tm mid post s [] acts :=
   actsOK_of_actsL (fun x hx => closeOK_of_L hx fun s' hs => hw s' (Or.inr hs)) acts s [] h
     fun s' hs => hw s' (Or.inl hs)

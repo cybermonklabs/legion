@@ -39,9 +39,17 @@ const (
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
 
-	// TaskHeld is a task held for a cause other than its children (its worker's claim failed, for
-	// one): it stands held, where no role works, so a report of its step is of no phase.
+	// TaskHeld is a stopped task (StopCause says by whom): it stands held, where no role works, so a
+	// report of its step is of no phase.
 	TaskHeld TaskState = "held"
+)
+
+// The causes of a held task's stop (Task.StopCause): its owner's stop, the loss of its step's role
+// or model to the deployment, or a cause the record does not know.
+const (
+	StopOwner    = "owner"
+	StopLostRole = "lost_role"
+	StopUnknown  = "unknown"
 )
 
 // Pull request states the record holds.
@@ -68,7 +76,6 @@ type State struct {
 	Tree        string
 	Generation  int64
 	Owner       string
-	Lingers     bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
@@ -87,23 +94,16 @@ type State struct {
 
 	OutOfWorkflow bool
 
-	OwnArchitect     string
-	ChildrenWait     ChildrenWait
-	ChildrenWaitedAt core.Time
-	OpenChildren     []OpenChild
-	Beneath          []string
-	Resting          []RestingRoot
-	Linked           []PullRequest
-	CloseHeld        bool
-	Entries          []RoleEntry
+	OwnArchitect string
+	Linked       []PullRequest
+	CloseHeld    bool
+	Entries      []RoleEntry
 
 	AgentWaiters       []AgentWaiter
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
 
-	OpenRuns        []OpenRun
-	TreeWaits       bool
-	MergeCannotLand bool
+	OpenRuns []OpenRun
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -151,7 +151,6 @@ type Task struct {
 	State                   TaskState
 	Pass                    int64
 	OwnersRetro             bool
-	RetroHeldTold           []string
 	Needs                   []string
 	PassedHead              string
 	JoinedHead              string
@@ -164,8 +163,6 @@ type Task struct {
 	PullHead                string
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
-
-	AgentHeldByChildren bool
 
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
@@ -216,7 +213,6 @@ type Run struct {
 	Phase     Phase
 
 	ReviewType bool
-	BeforeWait bool
 }
 
 type Row struct {
@@ -257,14 +253,12 @@ type Owed struct {
 }
 
 // AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
-// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
-// does not reserve an agent.
+// at. The record also lists held steps, which hold their agent as a running step does.
 type AgentOccupant struct {
-	Task         string
-	Place        int64
-	Agent        string
-	ClaimAgent   string
-	ChildrenHeld bool
+	Task       string
+	Place      int64
+	Agent      string
+	ClaimAgent string
 }
 
 // AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
@@ -272,17 +266,16 @@ type AgentOccupant struct {
 // obligation together, though the step still reads one as a wait it does not own. The slice is
 // sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
-	Generation   int64
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Agent        string
-	ClaimAgent   string
-	Since        core.Time
-	Episode      core.EffectID
-	ChildrenHeld bool
-	Start        Owe
+	Generation int64
+	Task       string
+	Place      int64
+	Role       string
+	Claim      string
+	Agent      string
+	ClaimAgent string
+	Since      core.Time
+	Episode    core.EffectID
+	Start      Owe
 }
 
 // AgentWaitIdentity stays on the retained await_agent effect after the task's wait row is cleared.
@@ -301,10 +294,10 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
-	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
-	// release of its own retro held for children once nothing holds it, and the join of its own tasks
-	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
-	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
+	// has decided it: the attestation settle, the end of the issue's own runs that are over, the join
+	// of its own tasks that a re-admission carried a join wait for, and the return of each task whose
+	// own head's read lacks an input. It is the one settler of those decisions for the issue's own
+	// objects; what a settle decides of other issues of the tree stays the engine's.
 	EventSettle EventKind = "settle"
 	// EventSettleStart is the settle before a start of a step (the engine's settleStart): it ends
 	// the issue's own runs that are over, the run of the place starting again among them, and runs
@@ -315,6 +308,11 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventConvertLegacyMerge is the boot's conversion of one task a release before the hold removal
+	// left held for its children at its merge, which the engine writes running there again in the
+	// same transaction first: the core enters its merge as a live move into it does. Starting names
+	// the task and the core's place of its merge.
+	EventConvertLegacyMerge EventKind = "convert_legacy_merge"
 )
 
 type Event struct {
@@ -408,6 +406,12 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
+}
+
+// NewConvertLegacyMerge converts task, left held for its children at its merge, whose core place on
+// the task's line is place.
+func NewConvertLegacyMerge(at core.Time, task string, place int64) Event {
+	return Event{Kind: EventConvertLegacyMerge, At: at, Starting: StartPlace{Task: task, Place: place}}
 }
 
 // NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy

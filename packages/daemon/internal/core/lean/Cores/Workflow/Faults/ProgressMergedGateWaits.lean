@@ -14,7 +14,7 @@ The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attes
 `settleAttestations` (`:534`), `applyOnMain` (`:572`), `pullRequestEvent` (`:617`) and `report` call;
 `pullRequestEvent` calls `applyOnMain` (`:605`), `report` calls `settleRound`, `report`'s
 `settleStep` and `settle` (`:1027`) call `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
-`settle` (`Step.lean:1036-1047`). #10082's engine review handler is the write `reviewWrite`, which admits any state
+`settle` (`Step.lean:1062-1074`). #10082's engine review handler is the write `reviewWrite`, which admits any state
 (`Fact.lean:329-333`), so no copy of it reads the gate. So this module copies each of these functions over a gate `gate`
 (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settleAttestationsGate`, `applyOnMainGate`,
 `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step
@@ -391,7 +391,7 @@ def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ :
   let st := returnLacking (joinCarried (endOverRuns (settleAttestationsGate gate st) none))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1036-1047`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1062-1074`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -403,6 +403,7 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
   else if e.kind == EventSettle then settleGate gate s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventConvertLegacyMerge then convertLegacyMerge s e.«at» e.starting
   else (s, [])
 
 /-! Over the copy's gate the copies are the copy's functions: they differ from them in the gate alone. -/
@@ -454,13 +455,6 @@ def stepWith : State → Event → State × List Effect := stepGate todayGate
 
 /-! ## Reading `Inv` -/
 
-instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-
-set_option synthInstance.maxSize 1024 in
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
-
 /-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
 local macro "inv_decide" : tactic => `(tactic| (
   try unfold Rows.Contract
@@ -470,6 +464,8 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold EntriesBelow
   try unfold RunsApart
   try unfold NoHolds
+  try unfold NoOwnerStop
+  try unfold MovableStop
   try unfold Ledger
   try unfold Occupants
   repeat' apply And.intro
@@ -572,7 +568,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 4's gate refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that keeps the
 invariant and `Kept` leaves `m` with no next move. -/

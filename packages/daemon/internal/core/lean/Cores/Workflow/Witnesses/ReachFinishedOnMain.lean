@@ -131,7 +131,7 @@ theorem witness_stuck :
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
+      (by decide +kernel) (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel, by decide +kernel,
     ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
       AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
@@ -152,7 +152,7 @@ theorem witness_off_main_stalls :
   exact ⟨Stalls.stalls_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel)
     (fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)),
+      (by decide +kernel) (by decide +kernel)),
     hc,
     ⟨inputAgain, offMain.tasks.getD 1 default, "a", by decide +kernel, by decide +kernel, by decide +kernel,
       by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
@@ -395,6 +395,7 @@ stands, and it waits for no task (`WaitsForCases` false of each: `b` is finished
 `a` passed). -/
 theorem a_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r5 (r5.tasks.getD 0 default) :=
   not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 /-- **The route reaches `FinishedAttesterUncovered`'s on-main case** (a reachability witness for the close's case split
 on `Close.FinishedAttesterUncovered`). From `r4`, which keeps `Inv` and `Kept` (and is reached from `r0` by facts 1-4),
@@ -450,7 +451,7 @@ theorem route_off_main_stalls :
       closeFact step r5o 700 [] [] = r5o :=
   ⟨⟨by inv_dec rank, by decide +kernel, acts5o_ok, by decide +kernel, by decide +kernel, by decide +kernel,
       fun _ => not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel)⟩,
+        (by decide +kernel) (by decide +kernel)⟩,
     ⟨r5o.tasks.getD 0 default, r5o.tasks.getD 1 default, (r5o.tasks.getD 0 default).id, by decide +kernel,
       by decide +kernel, by decide +kernel, by decide +kernel, AttestReach.self, by decide +kernel, by decide +kernel,
       by decide +kernel, by decide +kernel⟩,

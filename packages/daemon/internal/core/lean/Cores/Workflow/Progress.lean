@@ -180,6 +180,51 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 (`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
 def NoticePullRequestClosed : String := "pr-closed-unmerged"
 
+/-- The project's controller, the recipient of the daemon's controller notices (`record.ControllerNotice`, an outbox
+row of kind `controller_notice`; `claim.RoleController`). -/
+def Controller : String := "controller"
+
+/-- The kind of the notice the engine writes to the controller when a task is stopped and no agent may start it: the
+lost role's stop (`stopLostRole`, `keepLostStop`, `workflow/engine_phase_start.go`; test
+`workflow/lost_role_controller_test.go`) and the stop whose cause the record does not establish
+(`workflow/unknown_stop_cause.go`). Go's notice also carries a reason text, which the copy's state has no counterpart
+for. -/
+def NoticeTaskStopped : String := "task-stopped"
+
+/-- A stop the controller can move: the task's role or model is gone (`StopLostRole`), or the record does not
+establish why it was stopped (`StopUnknown`, LEGION 2026-12-19). The owner's stop (`StopOwner`) is not one: it stands
+until INFRA-3570 p-agents (B). -/
+def MovableStop (t : Task) : Prop := t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
+
+/-- The three causes the loader gives a held task: the owner's stop, the lost role's, and the stop whose cause the
+record does not establish. The loader normalizes every other stored cause to `StopUnknown`
+(`corerun/workflowcore`'s `TestAStoredInvalidStopCauseLoadsUnknown`), and the column's check limits it, so no held
+task the loader gives carries another. With it, `¬ NoOwnerStop` names the owner's stop alone. -/
+def HeldCauseKnown (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskHeld →
+    t.stopCause = StopOwner ∨ t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
+
+instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown; infer_instance
+
+/-- The role Go's notice of a stop names: the lost step's role for a lost role's stop (`record.ControllerNotice.Role`,
+`stopLostRole`), none for a stop of unknown cause (`workflow/unknown_stop_cause.go` writes only `Kind` and
+`Reason`). -/
+def stoppedRole (t : Task) : String := if t.stopCause = StopLostRole then (stepAt t t.«at»).1.role else ""
+
+/-- The phase Go's notice of a stop names: the phase the task stands at for a lost role's stop
+(`record.ControllerNotice.Phase`, `s.standsAt()`), none for a stop of unknown cause. -/
+def stoppedPhase (t : Task) : Phase := if t.stopCause = StopLostRole then phaseAt t else ""
+
+/-- The notice the engine writes the controller at a stop it can move, as the copy reads it: the recipient, the kind,
+the task, its place, and the role and phase Go names (`stoppedRole`, `stoppedPhase`). Go also writes a reason text,
+which the copy's state has no counterpart for (`NoticeOwed.stopped` owes every notice whose other fields are these). -/
+def stoppedNotice (t : Task) : Notice :=
+  { (default : Notice) with
+    to := Controller, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
+    role := stoppedRole t, phase := stoppedPhase t }
+
+instance (t : Task) : Decidable (MovableStop t) := by unfold MovableStop; infer_instance
+
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
 in. Each configuration names its notice by recipient, kind, task and place. -/
 inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
@@ -211,6 +256,18 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   decision it is to reopen, reassign or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
+  /-- R42 and INFRA-3570's design row 3, "Each step whose role or model is gone fails to start with that reason, and
+  the controller is told": the task is held for a lost role or model, or for a cause the record does not establish,
+  and the engine tells the controller once for the stop (`stopLostRole` and `keepLostStop`,
+  `workflow/engine_phase_start.go`; `workflow/unknown_stop_cause.go`, one notice per `(issue, task, stop_episode)`).
+  Go's notice (`record.ControllerNotice` of kind `task-stopped`) names, for a lost role, the step's role and the phase
+  the task stands at, and for an unknown cause neither (`stoppedRole`, `stoppedPhase`); it carries a reason text the
+  copy's state has no counterpart for: the configuration owes every notice whose recipient, kind, task, place, role
+  and phase are these, whatever its words (`why`, `summary`). The controller defines the role or the model again,
+  gives the step another role, or inspects the stop; no agent starts the step meanwhile. -/
+  | stopped {n : Notice} : t ∈ s.tasks → t.state = TaskHeld → MovableStop t →
+      n.to = Controller → n.kind = NoticeTaskStopped → n.task = t.id → n.place = t.«at» →
+      n.role = stoppedRole t → n.phase = stoppedPhase t → NoticeOwed s t n
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
@@ -343,17 +400,24 @@ def Contract (s : State) : Prop :=
 decision of 2026-12-18 15:01Z, `Task.stopCause`): the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept
 until INFRA-3570 p-agents (B) turns a stopped issue into backlog, and the stop of a lost role or model
 (`StopLostRole`, `EngineWrite.stopTask`), kept until p-agents (A); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses from the stop's reason text and whose move is one
-notice to the controller. The seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z);
-each is planted as a fault against guarantee 5 (`Faults/Hold*.lean`, `NoObsoleteHold.lean`). A held task has no next
-move `NextMove` names yet (`ProgressHolds.stopped_no_move`; `held_cx`, control `held_control`), and no state that meets
-`Ledger []` holds one (`ledger_unheld`); no engine write a constructor models makes one but the lost role's stop of a
-ready task's start (`write_keeps_unheld`). The proof's invariant keeps `NoHolds` (every core event keeps it); the
-statement does not assume it: `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a held task at the fact's
-first state or after a write, a `sorry` naming the owner's stop (plan task t-g1-stop, blocked on p-agents (B)), the lost
-role's stop and the stop of unknown cause, whose move, the controller's notice, is still to be proved
-(`ProgressHolds.holds_stalls` reaches it). -/
+whose cause the record does not name (`StopUnknown`), which the loader never guesses from the stop's reason text. The
+seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z); each is planted as a fault
+against guarantee 5 (`Faults/Hold*.lean`, `NoObsoleteHold.lean`). -/
 def NoHolds (s : State) : Prop := ∀ t ∈ s.tasks, t.state ≠ TaskHeld
+
+/-- No stop the controller cannot move stands: every held task was stopped for a lost role or model, or for a cause
+the record does not establish, and the controller is told of it (M7, `NoticeOwed.stopped`), which is its next move.
+The owner's stop is the one hold this refuses: it has no next move until INFRA-3570 p-agents (B) turns a stopped
+issue into backlog (`ProgressHolds.stopped_no_move`; `held_cx`, controls `lostRole_control` and `unknown_control`).
+The proof's invariant keeps `NoOwnerStop` (every core event and every write the copy models keeps it); the statement
+does not assume it: `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on an owner's stop at the fact's first
+state or after a write, a `sorry` naming plan task t-g1-stop (`ProgressHolds.holds_stalls` reaches it). -/
+def NoOwnerStop (s : State) : Prop := ∀ t ∈ s.tasks, t.state = TaskHeld → MovableStop t
+
+theorem NoOwnerStop.of_noHolds {s : State} (h : NoHolds s) : NoOwnerStop s :=
+  fun t ht hh => absurd hh (h t ht)
+
+instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -373,9 +437,11 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A held task carries that it is held and waits for nothing: the stop ends its step's
+wait (`record.Postgres.StopTask`); which stop it is `NoOwnerStop` says, not this. -/
 def Carried (s : State) (t : Task) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+      t.state = TaskHeld) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
@@ -385,6 +451,13 @@ def Carried (s : State) (t : Task) : Prop :=
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
+instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -413,7 +486,7 @@ def Occupants (s : State) : Prop :=
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
-def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
+def Inv (s : State) : Prop := Contract s ∧ NoOwnerStop s ∧ Ledger [] s ∧ Occupants s
 
 /-! ## The contract on a fact's events
 
@@ -432,6 +505,8 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
+
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
 of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
 `refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
@@ -445,6 +520,14 @@ def RefusedStart (s : State) (o : Owed) : Prop :=
 
 instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold RefusedStart; infer_instance
 
+/-- Where the boot's conversion (`convertLegacyMerge`) does not apply to its task and place, each task standing there
+carries what it must. -/
+def ConvertCarried (s : State) (e : Event) : Prop :=
+  convertsLegacyMerge s e.starting = false →
+    ∀ t ∈ s.tasks, t.id = e.starting.task → t.«at» = e.starting.place → Carried s t
+
+instance (s : State) (e : Event) : Decidable (ConvertCarried s e) := by unfold ConvertCarried; infer_instance
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
@@ -454,7 +537,11 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). The boot's conversion of a task
+left held for its children at its merge (`EventConvertLegacyMerge`) names a task and place where the conversion
+applies (`convertsLegacyMerge`, right after the engine's `releaseLegacyMerge` of that row in the boot's transaction),
+or where every task standing there carries what it must (a later boot's repeat of it, on the tasks the load read): the
+fact owes no start to a task the conversion leaves as it was (`ConvertCarried`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -465,7 +552,11 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  (e.kind = EventConvertLegacyMerge → ConvertCarried s e)
+
+set_option synthInstance.maxSize 256 in
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
 `guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of
@@ -478,7 +569,7 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
   | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       ActsOK stepFn guard final (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoOwnerStop s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
@@ -527,7 +618,7 @@ of a fact leaves a next move for each open task (`Close.CloseProgressKept`, `Pro
 
 /-- The invariant within a fact, the starts `P` still owed: every part of `Inv` but the history of a task whose start
 the fact still owes. -/
-def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
+def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoOwnerStop s ∧ Ledger P s ∧ Occupants s
 
 /-- An event of the kind `kind` keeps the invariant within a fact, wherever its contract holds. -/
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
@@ -537,7 +628,7 @@ def EventKeeps (stepFn : State → Event → State × List Effect) (kind : Event
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/
 def WriteKeeps : Prop :=
-  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
+  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoOwnerStop s' →
     Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
 
 /-! ## Reading the cases -/
@@ -569,11 +660,12 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, that is not held for a stop
+the controller can move, whose read is not due and that waits for no other task (the decidable test `WaitsForCases`
+false of every task): the form each refutation of progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
+    (hS : ¬ (t.state = TaskHeld ∧ MovableStop t))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
   intro h
   cases h with
@@ -583,7 +675,10 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
+  | notice _ hn _ =>
+    cases hn with
+    | stopped _ hh hm _ _ _ _ _ _ => exact hS ⟨hh, hm⟩
+    | _ => exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady hu _ => exact hI hu.idle
