@@ -143,11 +143,14 @@
 #                                         zipfile and anything else with `tar -xzO`. It is the
 #                                         one place this repository takes a member out of an
 #                                         archive: the npm fetch and both member fields below
-#                                         read theirs with it, and
+#                                         read theirs with it,
 #                                         .github/scripts/ci-tools-proof.sh takes the row's
 #                                         pinned member out of the archive it staged with
 #                                         ci_tools_fetch_primary rather than fetching that
-#                                         archive a second time.
+#                                         archive a second time, and
+#                                         .github/scripts/mirror-ci-tools.sh takes a row's
+#                                         `mirror_member` out of the asset it fills the copy
+#                                         from.
 #   ci_tools_blob_url <row>               that row's blob in the package `registry:` names: the
 #                                         address a ghcr-mirror row's second source is read
 #                                         from, and the one .github/scripts/mirror-ci-tools.sh
@@ -1068,8 +1071,9 @@ ci_tools__fetch_npm() {
 # non-zero and the caller places nothing.
 # It is public because .github/scripts/ci-tools-proof.sh takes a row's pinned member out of the
 # archive ci_tools_fetch_primary staged for it, rather than fetching that archive a second time
-# through ci_tools_fetch, and a second extractor there would be a second rule for how an
-# archive is read.
+# through ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member`
+# out of the asset it fills the copy from; a second extractor in either would be a second rule
+# for how an archive is read.
 ci_tools_extract() {
   local archive=$1 member=$2 destination=$3 url=$4 name reported='' status=0
   # The one failure of this run either arm can prove, and the one thing proved before a byte
