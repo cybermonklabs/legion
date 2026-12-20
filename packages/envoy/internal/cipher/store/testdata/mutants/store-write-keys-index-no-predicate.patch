@@ -1,0 +1,14 @@
+# store-write-keys-index-no-predicate: the unique index of a GitHub write's key holds every row, not the
+# open ones alone, so a settled attempt blocks its key, and a deliberate repeat is never admitted.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestSettledRowNoLongerBlocksTheKey
+
+--- a/packages/envoy/internal/cipher/store/migrations/0064_github_write_keys.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/0064_github_write_keys.up.sql
+@@ -48,5 +48,5 @@
+   answer_body bytea check (octet_length(answer_body) <= 1048576),
+   object_url text
+ );
+-create unique index if not exists github_write_keys_open on github_write_keys (key) where state in ('sending', 'unresolved', 'undelivered');
++create unique index if not exists github_write_keys_open on github_write_keys (key);
+ create index if not exists github_write_keys_first_sent on github_write_keys (first_sent);

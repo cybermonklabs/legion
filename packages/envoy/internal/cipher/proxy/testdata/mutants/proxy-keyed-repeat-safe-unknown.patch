@@ -1,0 +1,15 @@
+# proxy-keyed-repeat-safe-unknown: a repeat-safe write whose answer was lost is answered unknown, not
+# sent again, so labels added are left to the agent to check though a resend is GitHub's no-op.
+# must fail: TestLabelsResendAfterALostAnswer
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -262,7 +262,7 @@
+ 	}
+ 	switch t.write.class {
+ 	case writeClassRepeatSafe:
+-		return t.resend(out)
++		return t.unresolved(out, row, "MUTANT: a repeat-safe write whose answer was lost is answered unknown")
+ 	case writeClassMarker:
+ 		found, err := t.look(out, row)
+ 		if err != nil {

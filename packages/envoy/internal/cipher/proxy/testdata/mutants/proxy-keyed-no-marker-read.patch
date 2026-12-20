@@ -1,0 +1,15 @@
+# proxy-keyed-no-marker-read: a marker-class write whose answer was lost is sent again with no read of
+# its target for the attempt's marker, so a comment the lost send made is made twice.
+# must fail: TestLostAnswerResendFindsTheMarker
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -264,7 +264,7 @@
+ 	case writeClassRepeatSafe:
+ 		return t.resend(out)
+ 	case writeClassMarker:
+-		found, err := t.look(out, row)
++		found, err := (*writeFound)(nil), error(nil) // MUTANT: the target is never read for the attempt's marker.
+ 		if err != nil {
+ 			return t.unresolved(out, row, "the read of what attempt "+row.Attempt+" made failed ("+err.Error()+"), so it was not sent again")
+ 		}

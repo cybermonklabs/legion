@@ -1,0 +1,18 @@
+# proxy-keyed-unknown-resent: an unmarked write whose lost outcome no read finds is sent again, so a
+# dispatch whose send started a run starts a second.
+# must fail: TestDispatchWithoutRequestIDIsNeverResent
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -281,9 +281,9 @@
+ 		if found != nil {
+ 			return t.found(out, found)
+ 		}
+-		return t.unresolved(out, row, "no read found what attempt "+row.Attempt+" made")
++		return t.resend(out) // MUTANT: an unmarked write whose outcome no read found is sent again.
+ 	}
+-	return t.unresolved(out, row, "GitHub's answer to attempt "+row.Attempt+" was lost, and nothing it makes carries a mark that a read could find")
++	return t.resend(out) // MUTANT: an unmarked write whose outcome no read can find is sent again.
+ }
+ 
+ // resend sends the attempt this call claimed again, under the same id, once the row says so.

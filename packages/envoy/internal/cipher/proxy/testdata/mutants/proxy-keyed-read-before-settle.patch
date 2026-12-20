@@ -1,0 +1,15 @@
+# proxy-keyed-read-before-settle: what a lost attempt made is read at once, not 15 s after its last send,
+# so a comment GitHub makes after its own timeout is not yet there, and is made again.
+# must fail: TestLostAnswerResendFindsTheMarker
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -255,7 +255,7 @@
+ // and an unmarked write is read from its run where it has a look, and otherwise, or where that
+ // read finds nothing, answered that its outcome is unknown.
+ func (t *githubKeyedTransport) resolve(out *http.Request, row store.GitHubWriteRow) (*http.Response, error) {
+-	if wait := row.LastSent.Add(keyedSettle).Sub(t.clock.Now()); wait > 0 {
++	if wait := row.LastSent.Add(keyedSettle).Sub(t.clock.Now()); wait > 0 && false { // MUTANT: the outcome is read at once, before the settle.
+ 		if err := t.clock.Sleep(out.Context(), wait); err != nil {
+ 			return nil, err
+ 		}

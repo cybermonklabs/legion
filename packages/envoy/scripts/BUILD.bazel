@@ -42,8 +42,8 @@ harness_test(
 )
 
 # Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
-# database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests must apply
-# to the files it mutates.
+# database, model or Lean). Each mutant patch of proxyrules, proxy, policy, requests and store must
+# apply to the files it mutates.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
@@ -52,6 +52,7 @@ harness_test(
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cipher/requests:all_files",
+        "//packages/envoy/internal/cipher/store:all_files",
     ],
     deadline = 900,
     tags = ["x86_64"],

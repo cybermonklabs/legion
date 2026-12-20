@@ -71,6 +71,7 @@ go_test(
     ],
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(["testdata/**"]),
     embed = [":store"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],

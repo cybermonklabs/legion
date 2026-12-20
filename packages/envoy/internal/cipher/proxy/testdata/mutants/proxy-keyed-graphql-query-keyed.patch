@@ -1,0 +1,15 @@
+# proxy-keyed-graphql-query-keyed: a GraphQL query is keyed as a write, so two identical queries at
+# once are one, and a query whose answer was lost is answered unknown.
+# must fail: TestGraphQLQueryIsNotKeyed
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_class.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_class.go
+@@ -384,7 +384,7 @@
+ 	if !ok {
+ 		return w
+ 	}
+-	if op.kind != "mutation" {
++	if op.kind != "mutation" && false { // MUTANT: a query is keyed as a write.
+ 		return nil
+ 	}
+ 	names := make([]string, 0, len(op.selection.fields))

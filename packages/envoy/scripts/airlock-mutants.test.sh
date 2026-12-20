@@ -2,9 +2,10 @@
 # airlock-mutants.test.sh: what airlock-mutants.sh counts for a mutant held to the tests it names,
 # run against a fixture tree and a stand-in `go`, so no real package, database or model is used.
 #
-# The real script is copied into a fixture packages/envoy that holds two fixture packages, each
-# with one file, fixture.go: internal/cipher/requests, with requests-* mutants of it, and
-# internal/cipher/proxy, with proxy-* mutants of it. The stand-in go answers `go test -c -o <bin>`
+# The real script is copied into a fixture packages/envoy that holds three fixture packages, each
+# with one file, fixture.go: internal/cipher/requests, with requests-* mutants of it,
+# internal/cipher/store, with a store-* mutant of it, and internal/cipher/proxy, with proxy-*
+# mutants of it. The stand-in go answers `go test -c -o <bin>`
 # with a stand-in test binary, which answers `-test.run '^<Test>$'` from the fixture.go of the
 # directory it runs in: TestFixtureEnds passes while the requests fixture says ENDS=yes and fails
 # once a patch made it say ENDS=no, and every named test fails when BROKER_TEST_DATABASE_URL names
@@ -24,6 +25,8 @@
 #     unpatched copy hides no hole;
 #   - with no database, the mutant is UNKNOWN and the run exits 3; with --skip-database-mutants it
 #     is SKIPPED, and a run in which no mutant ran at all still exits 3, as UNKNOWN;
+#   - a store mutant is held to the store package's tests as a requests mutant is to its own: caught
+#     on a database that answers, UNKNOWN with no database;
 #   - a model mutant (lean-*) whose `lake build` fails in Airlock/Proofs.lean is PASS and names
 #     the theorem the error's line is in, and one whose build fails in another file is FAIL and
 #     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
@@ -102,6 +105,22 @@ EOF
 chmod +x "$work/bin/lake"
 mutant requests-fixture-caught '// ENDS=no' TestFixtureEnds
 mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
+
+store="$envoy/internal/cipher/store"
+mkdir -p "$store/testdata/mutants"
+printf 'package store\n\n// ENDS=yes\n' >"$store/fixture.go"
+cat >"$store/testdata/mutants/store-fixture-caught.patch" <<'EOF'
+# store-fixture-caught: a fixture store mutant.
+# must fail: TestFixtureEnds
+
+--- a/packages/envoy/internal/cipher/store/fixture.go
++++ b/packages/envoy/internal/cipher/store/fixture.go
+@@ -1,3 +1,3 @@
+ package store
+ 
+-// ENDS=yes
++// ENDS=no
+EOF
 
 proxy="$envoy/internal/cipher/proxy"
 mkdir -p "$proxy/testdata/mutants"
@@ -269,6 +288,12 @@ check "a run whose every mutant was skipped exits 3 as UNKNOWN" 3 "UNKNOWN: no m
 
 out="$(run "" --skip-database-mutants requests-fixture-caught requests-fixture-missed)"
 check "the SKIPPED line names the skipped mutant" 3 "SKIPPED: requests-fixture-caught" "$out" $?
+
+out="$(run "$live" store-fixture-caught)"
+check "a store mutant its named test catches, on a database that answers, is caught" 0 "PASS: store-fixture-caught" "$out" $?
+
+out="$(run "" store-fixture-caught)"
+check "with no database a store mutant is UNKNOWN, not run, as a requests mutant is" 3 "UNKNOWN: store-fixture-caught — not run" "$out" $?
 
 out="$(run "" lean-fixture-proof)"
 check "a model mutant whose build fails in a proof is caught, naming the theorem" 0 \

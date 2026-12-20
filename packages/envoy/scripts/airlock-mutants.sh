@@ -4,8 +4,9 @@
 # Proves that the airlock's tests and the Lean proofs catch a defect, which is the whole claim
 # behind a model that is only as good as the test tying it to the Go functions, and behind a
 # proxy whose wire handling no model covers. Each file of internal/cipher/proxyrules/testdata/mutants,
-# of internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
-# internal/cipher/requests/testdata/mutants is one defect as a unified diff. For each,
+# of internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants, of
+# internal/cipher/requests/testdata/mutants and of internal/cipher/store/testdata/mutants is one
+# defect as a unified diff. For each,
 # this script copies packages/envoy to a fresh directory under $TMPDIR, applies that one patch
 # there with patch -p1, and requires the copy to fail:
 #
@@ -32,7 +33,7 @@
 #     to the header and say why. The script then requires each named test to fail in that run
 #     and does not run the other protocol on the patched copy. The unpatched tests must still
 #     pass in both runs. The script refuses any other value, more than one `# fails in:` line,
-#     or a `# fails in:` line in a policy or requests mutant.
+#     or a `# fails in:` line in a policy, requests or store mutant.
 #   - a policy mutant (policy-*.patch, internal/cipher/policy/testdata/mutants) is held to the same
 #     rule against ./internal/cipher/policy/, in one run: every test its `# must fail: <Test>`
 #     lines name must run and fail. These are defects of what the policy load fingerprints, which
@@ -44,13 +45,17 @@
 #     check that reads this script must not take the run for a pass. --skip-database-mutants
 #     makes that a choice: each such mutant's line says SKIPPED, the run lists them at its end,
 #     and they alone no longer make it exit 3.
-#   - every proxy, policy and requests mutant's named tests are run first on an unpatched copy of
+#   - a store mutant (store-*.patch, internal/cipher/store/testdata/mutants) is held to the same
+#     rule as a requests mutant against ./internal/cipher/store/, whose tests need the same
+#     Postgres: what the broker's own tables hold, the keys of the GitHub writes the proxy sends
+#     among it (migration 0064). Without a database it is UNKNOWN or SKIPPED as a requests mutant is.
+#   - every proxy, policy, requests and store mutant's named tests are run first on an unpatched copy of
 #     the tree, in each run they are held to, and must pass there. One that fails there - a
 #     database that refuses connections, a test already broken on the head - would read as a
 #     catch once the mutant is applied, so the mutant is not run: its line says UNKNOWN ("its
 #     named tests fail without the mutant"), names each test and run that did not pass, and the
 #     run exits 3. A run in which no mutant ran at all exits 3 too.
-#   - each named test of a proxy, policy or requests mutant runs in a test binary run of its own,
+#   - each named test of a proxy, policy, requests or store mutant runs in a test binary run of its own,
 #     in each run it is held to, under a deadline of its own (-test.timeout, from
 #     AIRLOCK_MUTANT_RUN_TIMEOUT, 90s by default) and a kill a minute past it. A proxy run sets
 #     AIRLOCK_PROXY_TEST_PROTOCOL, so TestMain runs that one protocol alone. One go test of all the
@@ -64,14 +69,14 @@
 # and the run ends with jj's or git's status of the repository to show it is untouched.
 #
 # Usage: packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
-#        with no name, every mutant of the four testdata/mutants directories; a name is a patch's
+#        with no name, every mutant of the five testdata/mutants directories; a name is a patch's
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
 # Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1` applies
-# them where patch is not installed), coreutils timeout for the proxy, policy and requests
+# them where patch is not installed), coreutils timeout for the proxy, policy, requests and store
 # mutants, and, for the model mutants, lake from the Lean toolchain this environment names
 # (ELAN_HOME and PATH are taken as they are); a missing tool exits 2. The Go mutants need the
-# built model, and the proxy, policy and requests mutants need none. One PASS:, FAIL:, UNKNOWN: or
+# built model, and the proxy, policy, requests and store mutants need none. One PASS:, FAIL:, UNKNOWN: or
 # SKIPPED: line per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not
 # run (UNKNOWN), else 0.
 set -euo pipefail
@@ -84,6 +89,7 @@ MUTANT_DIR="$AIRLOCK_PKG_DIR/testdata/mutants"
 PROXY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/proxy/testdata/mutants"
 POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
+STORE_MUTANT_DIR="$ENVOY_DIR/internal/cipher/store/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
 
 usage() {
@@ -91,40 +97,41 @@ usage() {
 usage: airlock-mutants.sh [--skip-database-mutants] [<name>...]
 
 Applies each mutant of internal/cipher/proxyrules/testdata/mutants, of
-internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
-internal/cipher/requests/testdata/mutants to a copy of packages/envoy under $TMPDIR and
-requires that copy to fail: a go-*.patch must fail the comparison fuzz test over the committed
-seed corpus, a lean-*.patch must fail `lake build` in a theorem of Airlock/Proofs.lean, because
-a proof no longer holds (an error in any other file fails the run), or that
-same comparison against the mutated model, and a proxy-*.patch, policy-*.patch or
-requests-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
+internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants, of
+internal/cipher/requests/testdata/mutants and of internal/cipher/store/testdata/mutants to a copy
+of packages/envoy under $TMPDIR and requires that copy to fail: a go-*.patch must fail the
+comparison fuzz test over the committed seed corpus, a lean-*.patch must fail `lake build` in a
+theorem of Airlock/Proofs.lean, because a proof no longer holds (an error in any other file fails
+the run), or that same comparison against the mutated model, and a proxy-*.patch, policy-*.patch,
+requests-*.patch or
+store-*.patch must fail every test of its package its own `# must fail: <Test>` lines name,
 and is counted by those tests alone, after those tests pass on an unpatched copy; a mutant whose
 tests fail there is not run, is reported UNKNOWN, and the run exits 3. By default a proxy-*.patch must fail
 each of them in both runs of the proxy package's TestMain, the HTTP/1.1 one and the h2-only one,
 and must pass each in both on the unpatched copy. Each named test runs in a test binary run of its
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
-minutes above 30s (90s by default). A requests-*.patch needs the Postgres
+minutes above 30s (90s by default). A requests-*.patch or store-*.patch needs the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
 or `# fails in: h2`. Say in the header why only that run is affected. Each named test must
 still pass in both runs on the unpatched copy and must fail in the named run on the patched
 copy. The script refuses any other value, more than one `# fails in:` line, or a `# fails in:`
-line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
+line in a policy-*.patch, requests-*.patch or store-*.patch. The PASS line says which runs caught the mutant.
 
-  --skip-database-mutants   choose not to run the requests-* mutants when
+  --skip-database-mutants   choose not to run the requests-* and store-* mutants when
                             BROKER_TEST_DATABASE_URL names no database: each is reported
                             SKIPPED and listed at the end, and they alone do not make the run
                             exit 3
   <name>                    a patch's file name, with or without the .patch suffix (for example
                             go-carries-value or proxy-connect-carried); with no name, every
-                            mutant of the four directories
+                            mutant of the five directories
 
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
 was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT it does not take or a missing tool (go, both patch and git,
-timeout for the proxy, policy and requests mutants, lake for the model mutants).
+timeout for the proxy, policy, requests and store mutants, lake for the model mutants).
 EOF
 }
 
@@ -184,30 +191,32 @@ apply_patch() {
 	fi
 }
 
-# mutant_file is the patch a mutant's name names: a proxy-*, policy-* or requests-* mutant's under
-# that package's own testdata, every other under the airlock's.
+# mutant_file is the patch a mutant's name names: a proxy-*, policy-*, requests-* or store-*
+# mutant's under that package's own testdata, every other under the airlock's.
 mutant_file() {
 	case "$1" in
 	proxy-*) echo "$PROXY_MUTANT_DIR/$1.patch" ;;
 	policy-*) echo "$POLICY_MUTANT_DIR/$1.patch" ;;
 	requests-*) echo "$REQUESTS_MUTANT_DIR/$1.patch" ;;
+	store-*) echo "$STORE_MUTANT_DIR/$1.patch" ;;
 	*) echo "$MUTANT_DIR/$1.patch" ;;
 	esac
 }
 
-# The mutants to run: the names given, else every patch of the four testdata/mutants, in name order.
+# The mutants to run: the names given, else every patch of the five testdata/mutants, in name order.
 mutants=()
 if [[ ${#names[@]} -gt 0 ]]; then
 	for name in "${names[@]}"; do
 		name="${name%.patch}"
 		if [[ ! -f "$(mutant_file "$name")" ]]; then
-			echo "airlock-mutants: no mutant named $name in $MUTANT_DIR, $PROXY_MUTANT_DIR, $POLICY_MUTANT_DIR or $REQUESTS_MUTANT_DIR" >&2
+			echo "airlock-mutants: no mutant named $name in $MUTANT_DIR, $PROXY_MUTANT_DIR, $POLICY_MUTANT_DIR, $REQUESTS_MUTANT_DIR or $STORE_MUTANT_DIR" >&2
 			exit 2
 		fi
 		mutants+=("$name")
 	done
 else
-	for patch_file in "$MUTANT_DIR"/*.patch "$PROXY_MUTANT_DIR"/proxy-*.patch "$POLICY_MUTANT_DIR"/policy-*.patch "$REQUESTS_MUTANT_DIR"/requests-*.patch; do
+	for patch_file in "$MUTANT_DIR"/*.patch "$PROXY_MUTANT_DIR"/proxy-*.patch "$POLICY_MUTANT_DIR"/policy-*.patch "$REQUESTS_MUTANT_DIR"/requests-*.patch "$STORE_MUTANT_DIR"/store-*.patch; do
+		[[ -e "$patch_file" ]] || continue
 		mutants+=("$(basename "$patch_file" .patch)")
 	done
 fi
@@ -215,7 +224,7 @@ fi
 # database_mutant_unrun answers whether <name> is a mutant whose tests need the Postgres
 # BROKER_TEST_DATABASE_URL names, on a run where it names none.
 database_mutant_unrun() {
-	[[ "$1" == requests-* && -z "${BROKER_TEST_DATABASE_URL:-}" ]]
+	[[ ("$1" == requests-* || "$1" == store-*) && -z "${BROKER_TEST_DATABASE_URL:-}" ]]
 }
 
 needs_lake=false
@@ -224,7 +233,7 @@ needs_timeout=false
 for name in "${mutants[@]}"; do
 	case "$name" in
 	lean-*) needs_lake=true ;;
-	proxy-* | policy-* | requests-*) needs_timeout=true ;;
+	proxy-* | policy-* | requests-* | store-*) needs_timeout=true ;;
 	*) needs_model=true ;;
 	esac
 done
@@ -310,7 +319,7 @@ failed_proofs() {
 	done < <(sed -n 's|^error: \([^:]*\):\([0-9][0-9]*\):.*|\1:\2|p' "$log")
 }
 
-# must_fail lists the tests a proxy, policy or requests mutant's header names, one
+# must_fail lists the tests a proxy, policy, requests or store mutant's header names, one
 # `# must fail: <Test>` line each.
 must_fail() {
 	sed -n 's|^# must fail: \(Test[A-Za-z0-9_]*\)[[:space:]]*$|\1|p' "$1"
@@ -417,7 +426,7 @@ for name in "${mutants[@]}"; do
 	copy="$WORK_DIR/$name"
 	patch_file="$(mutant_file "$name")"
 	log="$WORK_DIR/$name.log"
-	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* || "$name" == store-* ]]; then
 		# Read only the header before the unified diff. Keep whole lines, so even an empty
 		# value or two identical lines cannot look like a missing or valid directive.
 		fails_in="$(sed -n '/^--- /q; /^# fails in:/p' "$patch_file")"
@@ -457,6 +466,7 @@ for name in "${mutants[@]}"; do
 		case "$name" in
 		policy-*) package=./internal/cipher/policy/ ;;
 		requests-*) package=./internal/cipher/requests/ ;;
+		store-*) package=./internal/cipher/store/ ;;
 		*)
 			package=./internal/cipher/proxy/
 			RUNS=(http/1.1 h2)
@@ -503,7 +513,7 @@ for name in "${mutants[@]}"; do
 		continue
 	fi
 
-	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
+	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* || "$name" == store-* ]]; then
 		bin="$copy/mutant.test"
 		build_log="$bin.build.log"
 		if ! build_tests "$copy" "$package" "$bin" "$build_log"; then
@@ -586,7 +596,7 @@ if [[ ${#skipped[@]} -gt 0 ]]; then
 	echo "skipped by --skip-database-mutants, so neither caught nor missed: ${skipped[*]}"
 fi
 if [[ ${#unrun[@]} -gt 0 ]]; then
-	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), and a mutant whose named tests fail without it needs those tests fixed first"
+	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-* or store-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), and a mutant whose named tests fail without it needs those tests fixed first"
 fi
 # A run that left every mutant out, by --skip-database-mutants or for any other reason, caught
 # nothing at all, which is no pass either.
