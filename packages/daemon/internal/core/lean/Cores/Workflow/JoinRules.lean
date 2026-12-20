@@ -561,6 +561,10 @@ theorem servesNoRun_other {st : Stepping} {T : Task} {r : Report} (hm : r.role �
   unfold servesNoRun
   simp [recovers_other hm, hb]
 
+theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
+
+theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
+
 /-- Rule 3's answer, a merger's report included: where the report repeats no completion a receipt of this generation
 says was taken (`recoversByReceipt`, answered 409 `HANDOFF_ALREADY_RECORDED`), it is refused 409 `HANDOFF_NO_RUN`. -/
 theorem servesNoRun_noRun {st : Stepping} {T : Task} {r : Report} (hr : recoversByReceipt st.s r = false) :
