@@ -582,19 +582,19 @@ theorem control_reviewer_naming_without_verdict_taken :
       attested (step (integration default false) (reviewOf "c" "c1" "" ["a"])).1 "c" 1 = [("a", VerdictFail)] := by
   decide +kernel
 
-/-! ## A report-decided attester passes at its own pull request's head
+/-! ## A report-decided attester passes at the head its review read
 
-Go's `TestAReportDecidedAttesterPassesAtItsPullRequestsHead` (`passedReviewHead`): `c` reviews `a`, `a` on main, so `c`'s
-report decides its step; GitHub's approval is at `c0`, `c`'s own pull request at `c1`, and `c`'s reviewer reports at
-`c1`. `c` passes and ends at `c1`, its pull request's head, which its gate waits on, not at the set-aside approval's head.
-The control, `a` off main: GitHub decides the step, its approval is behind `c`'s head, so the round waits and nothing
-ends. -/
+Go's `TestAReportDecidedAttesterPassesAtTheHeadItsReviewRead` (`passedReviewHead`): `c` reviews `a`, `a` on main, so
+`c`'s report decides its step; `c` joined at `c1`, its own pull request stands at `c1`, GitHub's approval is at `c0`, and
+`c`'s reviewer reports at `c1`. `c` passes and ends at `c1`, its joined head, the head its review read, not at the
+set-aside approval's head. The control, `a` off main: GitHub decides the step, its approval is behind `c`'s head, so the
+round waits and nothing ends. -/
 
 /-- The commits each end of `c`'s run names, and `c`'s joined head. -/
 def cEndedAt (out : State × List Effect) : List String × String :=
   (endsOf "c" out, ((out.1.tasks.find? (·.id == "c")).getD default).joinedHead)
 
-theorem case_attester_passes_at_pull_head :
+theorem case_attester_passes_at_head_review_read :
     cEndedAt (step (integration (decision DecisionApproved "c0") true) (reviewOf "c" "c1" VerdictPass [])) =
       (["c1"], "c1") := by
   decide +kernel
@@ -641,6 +641,63 @@ theorem case_pass_naming_beside_request_refused :
 theorem guard_pass_naming_beside_request_refused_on_main :
     refusedOf (step (integration (decision DecisionChangesRequested "c1") true) (reviewOf "c" "c1" VerdictPass ["a"])) =
       ["FAILED_TASKS_NEED_FAILURE"] := by
+  decide +kernel
+
+/-! ## A push after the review's pass
+
+Go's `wovPushed` fixture: `c` on `line`, waiting for its attestation, its reviewer's row completed at `c1` and holding
+`d`, its own pull request pushed to `c2` outside Legion where `pushed` holds, and `onMain` on `a`.
+
+- `guard_push_after_approval_holds_github_decided`: Go's `TestAPushAfterTheApprovalHoldsTheGitHubDecidedAttester`. `a`
+  off main, so GitHub decides `c`'s step; its approval at `c1` names a head the pull request left, so the settle holds
+  `c` at its review: no end, no join. It held before the push fix too (a guard). The control moves `c` on, no push.
+- `case_push_after_report_sends_back_to_review`: Go's `TestAPushAfterTheReportSendsAReportDecidedAttesterBackToReview`.
+  `a` on main, so `c`'s report decides its step, but only for `c1`, the head its review read: once its pull request
+  left it, the settle joins `c` again (attempt 2) for a review of `c2`, and no merge is taken. The control, no push,
+  keeps `c` at its gate at `c1`, not joined again. -/
+
+/-- Go's `wovPushed line d pushed`, with the ancestry fact `onMain` on `a`. -/
+def pushedIntegration (line : List LineStep) (d : ReviewDecision) (pushed onMain : Bool) : State :=
+  let s := integration d onMain
+  { s with
+    pullRequest := if pushed then { s.pullRequest with head := "c2" } else s.pullRequest,
+    tasks := s.tasks.map fun u =>
+      if u.id == "c" then { u with line, wait := WaitAttestation, pullHead := if pushed then "c2" else u.pullHead } else u,
+    rows := s.rows.map fun r => { r with commit := "c1", record := "rec-rev", completed := 250 } }
+
+/-- Whether the step asked any join. -/
+def joinedAny (out : State × List Effect) : Bool :=
+  out.2.any (·.kind == EffectJoin)
+
+/-- The settle of `c` at its review, GitHub deciding (`a` off main), after a push where `pushed` holds. -/
+def githubPushed (pushed : Bool) : State × List Effect :=
+  step (pushedIntegration [reviewStep] (decision DecisionApproved "c1") pushed false) (NewSettle 300)
+
+theorem guard_push_after_approval_holds_github_decided :
+    cEnded (githubPushed true) = false ∧ joinedAny (githubPushed true) = false := by
+  decide +kernel
+
+theorem control_no_push_moves_github_decided :
+    cEnded (githubPushed false) = true := by
+  decide +kernel
+
+/-- The settle of `c` at its review before its merge, its report deciding (`a` on main), after a push where `pushed`
+holds. -/
+def reportPushed (pushed : Bool) : State × List Effect :=
+  step (pushedIntegration [reviewStep, mergeStep] default pushed true) (NewSettle 300)
+
+/-- `c` as the step leaves it. -/
+def cAfter (out : State × List Effect) : Task :=
+  (out.1.tasks.find? (·.id == "c")).getD default
+
+theorem case_push_after_report_sends_back_to_review :
+    (reportPushed true).2.any (·.kind == EffectTakeMerge) = false ∧ (cAfter (reportPushed true)).joinAttempt = 2 ∧
+      (cAfter (reportPushed true)).wait ≠ WaitAttestation ∧ joinedAny (reportPushed true) = true := by
+  decide +kernel
+
+theorem control_no_push_keeps_report_decided_at_gate :
+    (cAfter (reportPushed false)).joinAttempt = 1 ∧ (cAfter (reportPushed false)).joinedHead = "c1" ∧
+      joinedAny (reportPushed false) = false := by
   decide +kernel
 
 /--
@@ -902,11 +959,11 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verd
 -/
 #guard_msgs in #print axioms control_reviewer_naming_without_verdict_taken
 /--
-info: 'Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_pull_head' depends on axioms: [propext,
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_attester_passes_at_head_review_read' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms case_attester_passes_at_pull_head
+#guard_msgs in #print axioms case_attester_passes_at_head_review_read
 /--
 info: 'Workflow.Witnesses.WorkOnMainVerdict.control_attester_round_waits_off_main' depends on axioms: [propext,
  Classical.choice,
@@ -937,5 +994,29 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_pass_naming_beside_request_ref
  Quot.sound]
 -/
 #guard_msgs in #print axioms guard_pass_naming_beside_request_refused_on_main
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_push_after_approval_holds_github_decided' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms guard_push_after_approval_holds_github_decided
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_no_push_moves_github_decided' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_no_push_moves_github_decided
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_push_after_report_sends_back_to_review' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_push_after_report_sends_back_to_review
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_no_push_keeps_report_decided_at_gate' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_no_push_keeps_report_decided_at_gate
 
 end Workflow.Witnesses.WorkOnMainVerdict
