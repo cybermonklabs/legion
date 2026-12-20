@@ -120,6 +120,7 @@ worker_background_hours: 6
 pod_update_max_open_rounds: 6
 pod_update_rounds_per_minute: 2
 controller: daemon
+consumer_names: fresh
 worker_backends: {tester: omp}
 repository_renames:
   - {from: acme/widgets-legacy, to: acme/widgets}

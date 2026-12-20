@@ -212,11 +212,12 @@ func userinfoURL(urls []string, setting string) error {
 // CONNECT to the NATS auth service, which verifies the token and answers its account with the
 // grant the broker's BROKER_NATS_SERVICES lists it for (natsgrant.Daemon() under a daemon/-/*
 // entry). A server URL that cannot be read as written (unreadableURL), or that carries userinfo
-// (userinfoURL), is refused by its position in urls before any dial. It pings and names itself as
-// Connect does, and a connect that fails prints as Connect's does, as its class alone
-// (natsconn.ConnectionError), errors.Is and errors.As still reading the error beneath it. Its
-// replies come on nats.go's own inbox prefix, _INBOX, the replies natsgrant.Daemon() lets the
-// daemon subscribe.
+// (userinfoURL), is refused by its position in urls before any dial. It pings, keeps no reconnect
+// buffer and names itself as Connect does (dial), so a create sent while it is cut never reaches
+// the server after the cut on its own, and a connect that fails prints as Connect's does, as its
+// class alone (natsconn.ConnectionError), errors.Is and errors.As still reading the error beneath
+// it. Its replies come on nats.go's own inbox prefix, _INBOX, the replies natsgrant.Daemon() lets
+// the daemon subscribe.
 //
 // Three things a seed's connection does not do:
 //   - It retries a refusal: natscred.Service sets nats.go's IgnoreAuthErrorAbort, since the auth
@@ -229,8 +230,8 @@ func userinfoURL(urls []string, setting string) error {
 //     (natscred's Keeper, started once the connection is made and ended by its close, the daemon's
 //     own Close included), since the user the auth service answers expires with its token.
 //
-// The credential, the refusal report, the pings and the name are appended after the caller's own
-// options, so they hold whatever a caller passed before them.
+// The credential, the refusal report, the pings, the empty reconnect buffer and the name are
+// appended after the caller's own options, so they hold whatever a caller passed before them.
 func ConnectService(urls []string, tokenFile, setting, name string, options ...nats.Option) (*nats.Conn, error) {
 	if err := unreadableURL(urls); err != nil {
 		return nil, err
