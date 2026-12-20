@@ -224,7 +224,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 			}
 			return err
 		}
-		stored, err := store.TryWrite(r.Context(), tx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, created.Key)
+		stored, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, created.Key)
 		if err != nil {
 			return err
 		}
