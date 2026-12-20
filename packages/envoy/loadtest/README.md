@@ -4850,6 +4850,9 @@ script's header describes in full:
   `issues_rank_list_order` built again on the seeded template by its migration's own `create index
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
   `rank-index-build.tsv`, since the migration built it at setup over an empty `issues`; then
+  `person-2` made a restricted member on `P01`'s access list alone in that template
+  (`limited_caller`), so the filtered groups have a caller who may read fewer issues than it may
+  not (`limited-caller.log`); then
   `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` against the
   Job's own PostgreSQL 18, its captured fixtures in `continuation-fixtures.tgz` (the place section
   10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
@@ -4886,7 +4889,7 @@ script's header describes in full:
 
 `loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
 <login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]
-[-quiet-wait <duration>] [-node <name>]` refuses a Dispatch that is not on this machine's loopback,
+[-quiet-wait <duration>] [-node <name>] [-limited-token-file <file> -limited-caller <login>]` refuses a Dispatch that is not on this machine's loopback,
 since each first page it sends writes a continuation. `-node`, the node the Job's pod runs on
 (`CONTINUATION_NODE`, the downward API's `spec.nodeName`, which `run.txt` names too), goes into
 `summary.json` (`node`) and `report.md`. As the caller, one request at a time, at `limit=250`:
@@ -4982,8 +4985,28 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    its elapsed time, is in the Job's logs. Then it resets `log_autovacuum_min_duration`. A wait that
    reaches 10 minutes is recorded (`timed_out`), not a failure. The judge's verdict covers both
    groups.
-5. Once every list's timed phases and dirty groups have run and the wait for an autovacuum of
-   `issues` has ended, and outside every timed sample, the reads of the server's own executions,
+5. Then the filtered groups, still before any window that vacuums: 50 first pages with
+   `continuation=true` each, one request at a time at `limit=250`, every group after the gate (5
+   quiet reads in a row) and a reading of `relpages` and `relallvisible` of `issues`
+   (`summary.json`'s `filtered_groups[].issues_pages_at_start`). For each list and each of
+   `sort=status` and `sort=rank` (`filtered-<list>-<sort>-<filter>`), each filter: `open=true`;
+   `label=` of the label most issues hold; `priority=` of the level most issues resolve to (the
+   route's own totals of 0 to 3); `priority=none`; every level and `none` together, which keeps
+   every issue; `advances=` of the priority whose list holds the most issues (the route's totals of
+   each priority in `priority_nodes`); `advances=none&advances=any`, which keeps every issue; an
+   `updated_from` that keeps nine in ten issues (`percentile_disc(0.1)` of `updated_at`); that
+   `updated_from` with that `label=`; and `route_status=no_holder` (`continuationFilterValuesStatement`
+   and `chooseFilters` in `continuation_filtered.go`; `summary.json`'s `filters`). With
+   `-limited-token-file` and `-limited-caller`, the run first counts the issues that caller may and
+   may not read (the largest list's `total` as each caller reads it; `limited_caller`), stops unless
+   it may read fewer than it may not, and last sends `priority=` of that level and `priority=none`
+   on the largest list as that caller (`filtered-limited-<filter>`). A first page that does not
+   answer within the client's 2 minutes counts against its group, which stops at its second, so a
+   form that never answers costs the run 4 minutes. Each group names its caller, the keys its list
+   holds (its first pages' `total`), its first pages sent, unanswered and that made a continuation.
+6. Once every list's timed phases and dirty groups and the filtered groups have run and the wait
+   for an autovacuum of `issues` has ended, and outside every timed sample, the reads of the
+   server's own executions,
    for the largest list and then the project's list: for one second page and one last page of a new
    continuation of that list (`measure-walk-<list>`, then `measure-second-<list>` and
    `measure-last-<list>`), each try first runs
@@ -5004,7 +5027,7 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    the largest list's dirty group, before any window, the run reads the largest continuation's size
    with its header and every column of its key rows, its keys alone, its key rows and its largest
    key row.
-6. The judge, `loadgen continuation-judge` in the same process, over the access log.
+7. The judge, `loadgen continuation-judge` in the same process, over the access log.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
 after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
@@ -5025,7 +5048,11 @@ its second page, and the verdict names each page's rows and bytes of both tables
 own verdict also fails `first-issues-rank` or a dirty group where fewer than its 200 first pages
 made a continuation (answered 200 with a `rel="next"` link; `summary.json`'s
 `first_page_group_wal[].continuations_made`), as a list's timed first pages that made fewer leave
-its second-page group short; `continuation-judge` alone reads no `summary.json`. `--by
+its second-page group short. It holds each filtered group whose list holds more keys than a page,
+or that left a first page unanswered, to the same p95 and p99, and fails it for each first page that
+did not answer and for each answered one that made no continuation; a filtered group whose list fits
+one page is shown and judged by nothing (`addFilteredGroups`). `continuation-judge` alone reads no
+`summary.json`. `--by
 continuation` groups production's lines by their `continuation` field, first pages and later
 pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are; a line
 with no such field, an offset page among them, is in neither. Every percentile is by nearest rank,

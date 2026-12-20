@@ -690,11 +690,20 @@ func isKeyStatementName(name string) bool {
 // page's statements"): over the plain list the priority filter's priority_inherited, the advances
 // filter's advances_relations and, by own=, advancing or advances_originating; over a set with
 // ancestor= or key=, filter_priority and filter_advances, each with filter_chain, and none of the
-// plain list's.
+// plain list's; and in the stored form the stored texts' terms (issueChainFilterTermsV2Stored),
+// the list's own read of the stored membership: priority_keys beside the advances filter's three,
+// and no priority_inherited, since it walks no chain for a reader who sees every project.
 func keyStatementTerms(name string) map[string]bool {
 	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
 	plain := strings.HasPrefix(name, "plain")
+	if strings.Contains(name, "_stored_") {
+		return map[string]bool{
+			"priority_keys": true, "priority_inherited": false, "advances_relations": true, "advancing": true, "advances_originating": true,
+			"filter_chain": false, "filter_priority": false, "filter_advances": false,
+		}
+	}
 	return map[string]bool{
+		"priority_keys":        false,
 		"priority_inherited":   plain && priority,
 		"advances_relations":   plain && advances,
 		"advancing":            plain && advances && !own,

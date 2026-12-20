@@ -78,7 +78,7 @@ func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFil
 	largest := func(form string, values []string, query func(string) string) (string, error) {
 		chosen, most := "", -1
 		for _, value := range values {
-			page, err := r.client.get(ctx, continuationIssues.Path+"?limit=1&"+query(value), "choose-"+form)
+			page, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit)+"&"+query(value), "choose-"+form)
 			if err != nil {
 				return "", err
 			}
@@ -146,11 +146,11 @@ func (r *continuationCost) filteredGroups(ctx context.Context) error {
 		}
 	}
 	if r.limited != nil {
-		everyone, err := r.client.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+		everyone, err := r.client.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit), "limited-count")
 		if err != nil {
 			return err
 		}
-		readable, err := r.limited.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+		readable, err := r.limited.get(ctx, continuationIssues.Path+"?limit="+strconv.Itoa(continuationLimit), "limited-count")
 		if err != nil {
 			return err
 		}
