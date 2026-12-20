@@ -31,7 +31,6 @@ Put the command in single quotes inside `sh -c`, and give `curl` the header on s
 sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H @- https://slack.com/api/auth.test'
 ```
 
-In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
 Your deployment's instructions can name stores that hold GitHub Actions runs and jobs, and for each the program that reads it, what the store lacks and how many calls a read spends of the GitHub budget of an App's installation, which every session using that installation shares; a read of such a store covers only the days the store holds.
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
@@ -39,6 +38,12 @@ Send the body to `jq` straight from `curl` or through `printf '%s'`, never throu
 Slack's read methods go through `curl` under this client.
 Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
 Each call permits at most 4,000 characters and one send.
+
+## GitHub
+
+Where `gh` runs `agent-secrets gh` (boxes and hosts from INFRA-3663's dotfiles release, Legion implement-App pods from its daemon release; `agent-secrets gh -h` answers there), call GitHub with plain `gh` and no `GH_TOKEN` or `GITHUB_TOKEN`: cipher picks each repository's secret, and refuses by name a call whose repository it cannot see.
+A GitHub token you set is kept; any other value there is refused.
+Elsewhere, `gh` in a pod refuses `GH_TOKEN`: use `curl` as above, under a profile such as `GITHUB_READ`.
 
 ## The value never reaches your transcript
 
