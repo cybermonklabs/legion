@@ -46,6 +46,7 @@ go_test(
         "group_decided_test.go",
         "group_held_runs_test.go",
         "group_invariant_test.go",
+        "group_member_wait_test.go",
         "group_return_test.go",
         "group_settle_test.go",
         "late_report_table_test.go",
