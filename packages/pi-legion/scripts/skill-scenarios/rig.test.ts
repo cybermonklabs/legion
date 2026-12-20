@@ -4640,7 +4640,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs };
+          return { read, off, root, runs, selectors: [...ids].sort() };
         };
       };
       // Every profile is built before any listing starts: jobProfile runs the planted Job and
@@ -4662,13 +4662,14 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
-      // A listing that read nothing passes no reading: the control and the file each list every
-      // row of their registry, and at least 70 models (73 and 80 at the pin).
+      // A listing that read nothing passes no reading: the control and the file each list exactly
+      // the rows of their registry, each once, and at least 70 models (the file 73 and the control
+      // 80 at the pin).
       for (const reading of [control, gpt]) {
         expect({
-          listed: reading.read.listed.length >= 70,
-          rows: reading.read.rows.length,
-        }).toEqual({ listed: true, rows: reading.read.listed.length });
+          enough: reading.read.listed.length >= 70,
+          listed: [...reading.read.listed].sort(),
+        }).toEqual({ enough: true, listed: reading.selectors });
       }
       expect(control.off.length).toBeGreaterThan(0);
       // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
