@@ -10,10 +10,9 @@
 // key owner.router and the checkpoint checkpoint.router in envoy_fanout, its own term, its liveness
 // key and its own copy fence, notifications.envoy.fanout.owner.router, taken by the same
 // acquisition (store.Acquire), which a takeover of the router runs again at a higher term. Its
-// state batch, the router checkpoint alone, commits only while the owner key is still at the
-// router's revision, and it acknowledges a delivery of its durable only once a checkpoint it
-// committed passes the source, a source no partition concerns included; so a router crash repeats
-// work but discards no source an owner has not confirmed.
+// state batches save its private routing view beside its checkpoint under the
+// router owner revision. It acknowledges a delivery only once that checkpoint
+// passes its source, so a crash repeats work but discards no unconfirmed source.
 //
 // # Routes
 //
@@ -26,9 +25,8 @@
 // sender notice; for a topic or a repository's event, each partition with a registered context
 // that follows it, from the router's own index of contexts); a context's head, its session's
 // partition; an authority change or pass record, every partition; and nothing else. The index
-// takes each head through the head-record adapter in source order, by the rule in force, and
-// starts from the context states the owners committed, so it may name a partition a source does
-// not reach, which the owner's core then copies nothing to, and never leaves out one it reaches.
+// takes each head through the head-record adapter in source order and starts
+// from its own checkpointed routing view, never partition context keys.
 //
 // # A source's two steps
 //

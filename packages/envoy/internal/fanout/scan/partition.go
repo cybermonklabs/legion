@@ -354,12 +354,11 @@ func (a *Acquisition) InstallMailboxFence(ctx context.Context) error {
 
 // Close stops the writers of an acquisition that made no owner, or the owner it made
 // (Partition.Close).
-func (a *Acquisition) Close() { a.p.Close() }
+func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
 // Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
-// and keeps the owner's intervals from then on; opens the copy writer, reads the recovery
-// (store.CopyWriter.Recover), whose checkpoint it witnesses, and the partition's state up to that
-// witness (readState); makes the core and, for partition 0, the authority writer, from the
+// and keeps the owner's intervals from then on; opens the copy writer, reads recovery from the
+// checkpoint witnessed after the owner-key CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority writer, from the
 // authority that state holds; and starts the rebuild through the owner
 // (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
 // decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
@@ -971,7 +970,7 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != p.cfg.Holder || value.Term != p.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("scan: take partition %d's liveness out: %w", p.partition, err)
 	}
 	return nil

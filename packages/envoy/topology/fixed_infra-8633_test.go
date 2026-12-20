@@ -111,4 +111,3 @@ func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 		t.Fatalf("the liveness bucket's stream is %+v, want an age and a duplicate window of 10s and values of at most %d bytes", got, listenerwire.FanoutLivenessMaxBytes)
 	}
 }
-

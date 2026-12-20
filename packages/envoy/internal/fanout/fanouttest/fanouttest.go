@@ -77,6 +77,10 @@ func declared(options Options) []topology.Store {
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state := topology.FanoutStateFixedSettings()
+	stateConfig := state.Config()
+	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
 	for _, row := range []*topology.Store{&presence, &positions} {
 		config := row.Config()
@@ -86,7 +90,7 @@ func declared(options Options) []topology.Store {
 	return []topology.Store{
 		notifications,
 		mailboxes,
-		topology.FanoutStateFixedSettings(),
+		state,
 		topology.FanoutLivenessFixedSettings(),
 		presence,
 		positions,

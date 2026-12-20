@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,34 +61,6 @@ func body(request any) string {
 		panic(err)
 	}
 	return string(out)
-}
-
-// StateReadOf is the body of fan-out's takeover read of envoy_fanout that returns the message at
-// seq (store.ReadState): the read of the stream's message at or after the sequence after the
-// message before seq, as the takeover finds the stream, read at its leader through leader now. The
-// takeover finds the stream as it is now below seq, since no former owner's batch lands after it,
-// but for the keys of rewritten, whose messages it replaces before it reads (the owner key it
-// writes, and the checkpoint it witnesses), each of which the bucket keeps one message of.
-func StateReadOf(t testing.TB, leader *bus.Client, seq uint64, rewritten ...string) string {
-	t.Helper()
-	all := StateSubject(">")
-	from := uint64(1)
-	for next := uint64(1); ; {
-		msg, err := leader.NextBySubject(testnats.Context(t), StateStream, all, next)
-		if err != nil {
-			t.Fatalf("read %s from %d at the leader: %v", StateStream, next, err)
-		}
-		if msg.Sequence >= seq {
-			if msg.Sequence != seq {
-				t.Fatalf("%s holds no message at %d", StateStream, seq)
-			}
-			return NextRead(from, all)
-		}
-		next = msg.Sequence + 1
-		if !slices.ContainsFunc(rewritten, func(key string) bool { return msg.Subject == StateSubject(key) }) {
-			from = next
-		}
-	}
 }
 
 // RequireReplaced fails t unless replaced has put its answer in place of the server's by the time

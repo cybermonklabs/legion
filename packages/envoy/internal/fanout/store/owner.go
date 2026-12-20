@@ -52,7 +52,8 @@ type Owner struct {
 	notifications listenerwire.RecoveryChain
 	// nonces are the partition's nonce keys, by the copy or marker id each re-stores (nonce.go):
 	// those its activation read, and those it recorded since.
-	nonces map[string]recordedNonce
+	nonces    map[string]recordedNonce
+	stateRead *takeoverRead
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
 	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
 	// the owner's clock (ReadSkipped).
@@ -190,7 +191,7 @@ const maxBatchMessages = 1000
 
 // Advance records the owner's progress: checkpoint, the partition's checkpoint as of the last
 // source every copy of which is stored, and state, the keys of envoy_fanout that progress changed,
-// each with its new value, a context's state (context.<sid>.<ctx>) or a project's authority
+// each with its new value, a context's state (context.<partition>.<sid>.<ctx>) or a project's authority
 // (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
 // (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
 // replaces its value there. A checkpoint never goes back: under the identity of ENVOY_NOTIFICATIONS
@@ -458,7 +459,7 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 		return err
 	}
 	revision, err := o.h.state.Update(ctx, OwnerKey(o.cfg.Partition), value, o.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("the owner key moved past revision %d: %w: %w", o.revision, ErrSuperseded, err)
 	}
 	if err != nil {

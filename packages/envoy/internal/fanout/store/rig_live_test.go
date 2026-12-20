@@ -572,7 +572,7 @@ func stateValue(t *testing.T, cut uint64) []byte {
 func contextKey(t *testing.T, partition uint32) string {
 	t.Helper()
 	_, ctx := mailbox(t, partition)
-	return "context." + sid(partition) + "." + ctx
+	return store.ContextPrefix(partition) + sid(partition) + "." + ctx
 }
 
 // stateAt reads key of envoy_fanout at its leader, and whether it holds a value.

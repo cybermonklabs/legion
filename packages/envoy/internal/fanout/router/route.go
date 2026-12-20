@@ -62,8 +62,9 @@ type Router struct {
 
 	// heads is the head-record adapter, reading envoy_context_records through client, and
 	// contexts each context's state as the router's index holds it, by the rule in force.
-	heads    *store.HeadRecords
-	contexts map[protocol.ContextKey]protocol.ContextState
+	heads       *store.HeadRecords
+	contexts    map[protocol.ContextKey]protocol.ContextState
+	viewChanges []routingChange
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
@@ -258,6 +259,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 			r.seen = r.incoming[n-1].Seq
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
 		}
@@ -288,13 +290,21 @@ func (r *Router) rewind(ctx context.Context) error {
 	if r.committed == 0 {
 		return nil
 	}
-	checkpoint, _, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
 	if err != nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
 		return err
 	}
 	if err := r.owner.Rewind(*checkpoint); err != nil {
 		return err
 	}
+	view, err := store.ReadState(ctx, r.client, r.log, witness, store.RoutingPrefix)
+	if err != nil {
+		return err
+	}
+	if err := r.restoreView(ctx, view); err != nil {
+		return err
+	}
+	r.viewChanges = nil
 	again, _, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
 	if err != nil {
 		return err
@@ -311,15 +321,9 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// recoverRouter reads, at its takeover, the router's checkpoint at envoy_fanout's leader, witnessed
-// by an unchanged rewrite (store.Owner.WitnessCheckpoint), and the follows of every context the
-// owners committed, up to that witness (readFollows). It takes the checkpoint's source sequence as
-// its own, or 0 where the checkpoint names another identity of ENVOY_NOTIFICATIONS than the
-// stream's now, whose sequences a restore made another stream's. A read the rewrite cannot witness,
-// or a follows read that answers no message below the witness, decides nothing
-// (store.ErrUndecided), and the caller reads again.
+// recoverRouter recovers only the router's private checkpointed view.
 func (r *Router) recoverRouter(ctx context.Context) error {
-	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
+	checkpoint, _, err := r.owner.TakeoverCheckpoint()
 	if err != nil {
 		return err
 	}
@@ -330,25 +334,15 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 		r.committed = 0
 	}
 	r.seen, r.copied = r.committed, r.committed
-	return r.readFollows(ctx, witness)
+	states, err := r.owner.RecoveredState()
+	if err != nil {
+		return err
+	}
+	return r.restoreView(ctx, states)
 }
 
-// readFollows fills the index of contexts from the context states of envoy_fanout, read at the
-// stream's leader up to witness, the router checkpoint's witness rewrite, and checked against the
-// stream's index of the keys (store.ReadState), as the owners committed them, each with its scope
-// and its topics' texts read from envoy_context_records (store.HeadRecords.Resume). An owner
-// commits a context's state with a checkpoint at or past its head, and the router's checkpoint
-// passes no head before that owner's does, so every state an owner committed for a head at or
-// below the router's checkpoint lies below the router's last checkpoint message, and so below its
-// witness, unless the owner rewrote it since, which the index lists and the read takes by key; the
-// index also holds a head above it that an owner applied already, which only names a partition the
-// router routes again to an owner past the source anyway.
-func (r *Router) readFollows(ctx context.Context, witness uint64) error {
-	const prefix = "context."
-	states, err := store.ReadState(ctx, r.client, r.log, witness, prefix)
-	if err != nil {
-		return fmt.Errorf("router: read the context states: %w", err)
-	}
+func (r *Router) restoreView(ctx context.Context, states map[string][]byte) error {
+	const prefix = store.RoutingPrefix
 	clear(r.contexts)
 	for _, name := range slices.Sorted(maps.Keys(states)) {
 		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(name, prefix), ".")
@@ -491,7 +485,7 @@ func (r *Router) CommitStep(ctx context.Context) error {
 // (store.Owner.Advance, store.Owner.Checkpoint), which acknowledges each held delivery it covers.
 func (r *Router) commit(ctx context.Context, through uint64) error {
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.identity, SourceSeq: through, MailboxStreamID: r.mailboxes}
-	if err := r.owner.Advance(ctx, checkpoint, nil); err != nil {
+	if err := r.commitView(ctx, through, checkpoint); err != nil {
 		return err
 	}
 	if err := r.owner.Checkpoint(ctx); err != nil {
@@ -578,7 +572,7 @@ func (r *Router) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != r.cfg.Holder || value.Term != r.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	if err := liveness.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("router: take its liveness out: %w", err)
 	}
 	return nil
@@ -824,6 +818,13 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 		}
 		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
 			r.contexts[key] = st
+			if value, ok := store.ContextStateValue(st, time.Time{}); ok {
+				encoded, err := listenerwire.EncodeFanout(value)
+				if err != nil {
+					return err
+				}
+				r.viewChanges = append(r.viewChanges, routingChange{seq: src.Seq, key: store.RoutingPrefix + key.Session + "." + key.Context, value: encoded})
+			}
 		}
 		return nil
 	}

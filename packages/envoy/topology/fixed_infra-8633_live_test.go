@@ -57,7 +57,8 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 		{topology.FanoutStateBucket, fanoutstore.OwnerKey(fanoutstore.RouterSlot)},
 		{topology.FanoutStateBucket, fanoutstore.CheckpointKey(fanoutstore.RouterSlot)},
 		// The scan package does not export its context and authority key builders.
-		{topology.FanoutStateBucket, "context." + sid + "." + ctx},
+		{topology.FanoutStateBucket, fanoutstore.ContextPrefix(partition) + sid + "." + ctx},
+		{topology.FanoutStateBucket, fanoutstore.RoutingPrefix + sid + "." + ctx},
 		{topology.FanoutStateBucket, "authority." + strconv.Itoa(partition) + "." + project},
 		{topology.FanoutLivenessBucket, fanoutstore.LivenessKey(partition)},
 		{topology.FanoutLivenessBucket, fanoutstore.LivenessKey(fanoutstore.RouterSlot)},

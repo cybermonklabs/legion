@@ -685,6 +685,7 @@ type Withheld struct {
 	late     bool
 	replaces *ReplacedAnswers
 	records  *RecordedAnswers
+	stream   *streamReplacement
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -1369,6 +1370,8 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []
 			if w.meet() {
 				w.records.keep(w, body[:s.headers], body[s.headers:])
 			}
+		case w.stream != nil:
+			crosses, decided = w.stream.instead(w, s.message[:s.body], body[:s.headers]), true
 		case w.replaces != nil:
 			if w.meet() {
 				crosses, decided = w.replaces.instead(w, s.message[:s.body]), true

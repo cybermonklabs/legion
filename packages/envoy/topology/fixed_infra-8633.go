@@ -15,12 +15,12 @@ const (
 	// FanoutStateBucket holds each partition's owner key owner.<partition> and checkpoint
 	// checkpoint.<partition>, each project's authority state on each partition
 	// authority.<partition>.<project>, which matches that partition's checkpoint, each context's
-	// state context.<sid>.<ctx>, and each re-store's nonce nonce.<partition>.<copy id>, the copy or
-	// marker id it re-stores, until the partition's checkpoint settles its source (listenerwire's
-	// FanoutOwner, FanoutCheckpoint, FanoutAuthorityState, FanoutContextState and FanoutNonce). A
-	// partition owner writes its owner key by compare-and-set on its revision, creates a nonce key
-	// by compare-and-set on the key holding no value, and writes the rest, and deletes a nonce key,
-	// in atomic batches that the owner key's revision conditions.
+	// state context.<partition>.<sid>.<ctx>, the router's private routing.router.<sid>.<ctx>,
+	// and each re-store's nonce nonce.<partition>.<copy id>, until its source settles
+	// (FanoutOwner, FanoutCheckpoint, FanoutAuthorityState, FanoutContextState and FanoutNonce).
+	// A partition owner writes its owner key by compare-and-set on its revision.
+	// Every state mutation, including nonce creation and the router's view,
+	// commits in an atomic batch fenced by the owner revision.
 	FanoutStateBucket = "envoy_fanout"
 	// FanoutLivenessBucket holds one key for each partition, <partition>, whose owner renews it
 	// (listenerwire.FanoutLiveness); a readiness report reads every partition's.
@@ -177,7 +177,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes, measured by TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes; one checkpoint for each partition",
 		},
 		{
-			Store: FanoutStateBucket, Form: "context.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,
+			Store: FanoutStateBucket, Form: "context.<partition>.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,
 			Source: "listenerwire.FanoutContextState at FanoutContextStateMaxBytes, measured by TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes, which holds the digests of a context's accepted and followed topics, the number of its authority parts, its cut and its retirement sequence, and no topic text; one state for each live context and for each absent context that the 72-hour absence bound keeps (protocol.AbsenceLimit)",
 		},
 		{
@@ -195,6 +195,10 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: FanoutStateBucket, Form: "checkpoint.router", Count: FanoutOne, MaxBytes: listenerwire.FanoutCheckpointMaxBytes,
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes; the read-once arm's one router slot",
+		},
+		{
+			Store: FanoutStateBucket, Form: "routing.router.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,
+			Source: "listenerwire.FanoutContextState at FanoutContextStateMaxBytes; one private view entry for each context applied by the read-once router, saved with its checkpoint in owner-fenced batches; topic texts and authority bytes remain in envoy_context_records; the router-context count, complete stored-key/header envelope and ten-times transfer bytes remain unmeasured",
 		},
 		{
 			Store: FanoutLivenessBucket, Form: "<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutLivenessMaxBytes,

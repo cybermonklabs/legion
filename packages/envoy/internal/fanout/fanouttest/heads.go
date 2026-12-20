@@ -340,7 +340,7 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
 	}
 	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		// The real owner can confirm while this writer waits for the commit to be sourced.
 		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
 		if err != nil {

@@ -60,6 +60,10 @@ func UnavailableKeyAlert(records []slog.Record, stream, key string) bool {
 				gotStream = attr.Value.String()
 			case "key":
 				gotKey = attr.Value.String()
+			case "keys":
+				if keys, ok := attr.Value.Any().([]string); ok && slices.Contains(keys, key) {
+					gotKey = key
+				}
 			case "error":
 				err, ok := attr.Value.Any().(error)
 				unavailable = ok && errors.Is(err, store.ErrKeyUnavailable)

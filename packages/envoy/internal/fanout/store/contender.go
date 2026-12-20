@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -157,7 +158,11 @@ type Contender struct {
 	// installed.
 	copySeq, mailboxSeq uint64
 	// deletes is the delete budget both installs share.
-	deletes deleteBudget
+	deletes                                deleteBudget
+	stateRead                              *takeoverRead
+	stateIdentity                          string
+	openingCheckpoint                      storedCheckpoint
+	openingNotifications, openingMailboxes bus.StreamStatus
 }
 
 // NewContender is cfg's contender on conn, a connection as fan-out's storage user. A configuration
@@ -190,6 +195,7 @@ func acquire(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Ow
 	if err != nil {
 		return nil, err
 	}
+	defer c.Close()
 	if err := c.takeOwnerKey(ctx, ifFree); err != nil {
 		return nil, err
 	}
@@ -239,7 +245,30 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 	for range maxAttempts {
 		var current listenerwire.FanoutOwner
 		var revision uint64
-		entry, err := c.h.state.Get(ctx, key)
+		var entry jetstream.KeyValueEntry
+		var ownerErr error
+		fences := fencesOf(c.cfg.Partition)
+		versions := make([]*fenceVersion, len(fences))
+		errs := make([]error, len(fences)+4)
+		var stateStatus bus.StreamStatus
+		var reads sync.WaitGroup
+		reads.Go(func() { entry, ownerErr = c.h.state.Get(ctx, key) })
+		for i, f := range fences {
+			reads.Go(func() { versions[i], errs[i] = currentVersion(ctx, c.h.client, f) })
+		}
+		base := len(fences)
+		reads.Go(func() {
+			c.openingCheckpoint, errs[base] = readCheckpoint(ctx, c.h.client, logger(c.cfg), c.cfg.Partition)
+		})
+		reads.Go(func() { c.openingNotifications, errs[base+1] = c.h.client.StreamStatus(ctx, bus.Stream, "") })
+		reads.Go(func() { c.openingMailboxes, errs[base+2] = c.h.client.StreamStatus(ctx, native.MailboxStream, "") })
+		reads.Go(func() { stateStatus, errs[base+3] = c.h.client.StreamStatus(ctx, stateStream, "") })
+		reads.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
+		c.stateIdentity = stateStatus.ID
+		err := ownerErr
 		switch {
 		case errors.Is(err, jetstream.ErrKeyNotFound):
 		case err != nil:
@@ -251,11 +280,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			revision = entry.Revision()
 		}
 		term := current.Term
-		for _, f := range fencesOf(c.cfg.Partition) {
-			version, err := currentVersion(ctx, c.h.client, f)
-			if err != nil {
-				return fmt.Errorf("store: read partition %d's fence %s: %w", c.cfg.Partition, f.Subject, err)
-			}
+		for _, version := range versions {
 			if version != nil {
 				term = max(term, version.fence.Term)
 			}
@@ -283,7 +308,7 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			written, err = c.h.state.Update(ctx, key, value, revision)
 		}
 		var refused *jetstream.APIError
-		if errors.Is(err, jetstream.ErrKeyExists) || revision == 0 && errors.As(err, &refused) {
+		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) || revision == 0 && errors.As(err, &refused) {
 			moved = err
 			continue
 		}
@@ -291,6 +316,12 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
 		}
 		c.record, c.revision = record, written
+		// A created owner key rewrote the checkpoint it read; only an update keeps that read current.
+		var opening *storedCheckpoint
+		if revision != 0 {
+			opening = &c.openingCheckpoint
+		}
+		c.startStateRead(ctx, opening)
 		return nil
 	}
 	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
@@ -306,19 +337,10 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 // key's owner lost to a restore of envoy_fanout, the batch writes it again unchanged. A stale read
 // is refused by the batch's conditions, and the caller reads and writes again.
 func (c *Contender) createKey(ctx context.Context, key string, value []byte) (uint64, error) {
-	read, err := readCheckpoint(ctx, c.h.client, logger(c.cfg), c.cfg.Partition)
-	if err != nil {
-		return 0, err
-	}
+	read := c.openingCheckpoint
+	var err error
 	if read.value == nil {
-		notifications, err := c.h.client.StreamStatus(ctx, bus.Stream, "")
-		if err != nil {
-			return 0, fmt.Errorf("store: read %s's identity for partition %d's first checkpoint: %w", bus.Stream, c.cfg.Partition, err)
-		}
-		mailboxes, err := c.h.client.StreamStatus(ctx, native.MailboxStream, "")
-		if err != nil {
-			return 0, fmt.Errorf("store: read %s's identity for partition %d's first checkpoint: %w", native.MailboxStream, c.cfg.Partition, err)
-		}
+		notifications, mailboxes := c.openingNotifications, c.openingMailboxes
 		floor := notifications.FirstSequence
 		if floor > 0 {
 			floor--
@@ -373,13 +395,9 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 	return seq, nil
 }
 
-// Activate is step 3: it reads the partition's nonce keys (readNonces), and writes the owner key
-// active with both fence sequences, by compare-and-set on the revision step 1 wrote, and returns
-// the partition's owner, which recovers those nonces. With both of this term's fences installed, a
-// former owner lands no further copy, so the nonce of every re-store a former owner may have
-// landed is among the keys it reads, each created before that re-store. A key another contender
-// wrote since, a contender whose fences are not both installed, and nonce keys it cannot read
-// refuse it with a StopError (ErrActivationRefused).
+// Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its
+// nonce keys, writes the owner key active with both fence sequences, and returns the owner. It
+// therefore cannot admit or settle anything before both fences and the state branch finish.
 func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
@@ -388,9 +406,21 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
 			c.revision, c.copySeq, c.mailboxSeq))
 	}
-	nonces, err := readNonces(ctx, c.h.client, c.cfg.Partition)
+	if c.stateRead == nil {
+		return refused(errors.New("no raw state read started"))
+	}
+	select {
+	case <-ctx.Done():
+		c.Close()
+		return refused(ctx.Err())
+	case <-c.stateRead.done:
+	}
+	if c.stateRead.err != nil {
+		return refused(c.stateRead.err)
+	}
+	nonces, err := c.stateRead.nonces(c.cfg.Partition)
 	if err != nil {
-		return refused(fmt.Errorf("read the partition's nonce keys: %w", err))
+		return refused(err)
 	}
 	record := c.record
 	record.Phase = listenerwire.FanoutPhaseActive
@@ -400,13 +430,15 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(err)
 	}
 	revision, err := c.h.state.Update(ctx, OwnerKey(c.cfg.Partition), value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyExists) {
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return refused(fmt.Errorf("the owner key moved past revision %d: %w: %w", c.revision, ErrSuperseded, err))
 	}
 	if err != nil {
 		return refused(fmt.Errorf("write the owner key active at revision %d: %w", c.revision, err))
 	}
-	return newOwner(c.cfg, c.h, record, revision, nonces), nil
+	owner := newOwner(c.cfg, c.h, record, revision, nonces)
+	owner.stateRead = c.stateRead
+	return owner, nil
 }
 
 func logger(cfg Config) *slog.Logger {

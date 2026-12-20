@@ -92,7 +92,7 @@
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
-// and no ctx beside the one its key context.<sid>.<ctx> names; a context whose head in force
+// and no ctx beside the one its key context.<partition>.<sid>.<ctx> names; a context whose head in force
 // carries a loss mark is kept there with the status unknown, and whether the mark was kept or
 // stale stays in the head records, where the follow state at an earlier position reads it.
 //

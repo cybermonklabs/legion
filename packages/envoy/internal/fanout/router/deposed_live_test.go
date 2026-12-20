@@ -161,15 +161,14 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			w.awaitCheckpoint(t, store.RouterSlot, passed)
 			committed := w.checkpointOf(t, store.RouterSlot)
 			state := fanouttest.LastOn(t, w.ops.Leader(fanouttest.StateStream), fanouttest.StateStream,
-				fanouttest.StateSubject("context."+sid+"."+contextOf(t, sid, ctxN(2))))
+				fanouttest.StateSubject(store.RoutingPrefix+sid+"."+contextOf(t, sid, ctxN(2))))
 			a.crash(t)
-			github := w.topic(t, "notifications.github.acme.widgets.pr")
+			githubSubject := "notifications.github.acme.widgets.pr"
+			github := w.publish(t, &natsgo.Msg{Subject: githubSubject, Data: fanouttest.GitHubEvent(t, githubSubject, fanouttest.RepositoryPayload("acme/widgets"))})
 
 			var replaced []*testnats.ReplacedAnswers
 			if row.staleState {
-				read := fanouttest.StateReadOf(t, w.ops.Leader(fanouttest.StateStream), state.Sequence,
-					store.OwnerKey(store.RouterSlot), store.CheckpointKey(store.RouterSlot))
-				replaced = append(replaced, bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), read, 1))
+				replaced = append(replaced, bProxy.NoMessageAnswers(t, "$JS.API.DIRECT.GET."+fanouttest.StateStream, state.Subject, 1))
 			}
 			if row.staleCheckpt {
 				replaced = append(replaced, bProxy.StaleAnswers(fanouttest.MessageGet(fanouttest.StateStream), checkpointRead, 1, older))
@@ -380,20 +379,13 @@ func (r *takeoverRig) contextSubject(t *testing.T) string {
 
 // contextKey is the key of context 2's state in envoy_fanout.
 func (r *takeoverRig) contextKey(t *testing.T) string {
-	return "context." + r.sid + "." + contextOf(t, r.sid, ctxN(2))
+	return store.RoutingPrefix + r.sid + "." + contextOf(t, r.sid, ctxN(2))
 }
 
-// skipContext has B's router's state scan pass over context 2's state, as a reader passes over a
-// stored record it cannot load: the read that returns it is answered with the message after it,
-// n times. A has crashed.
+// skipContext injects a failed exact load into the router's private state chunk.
 func (r *takeoverRig) skipContext(t *testing.T, n int) *testnats.ReplacedAnswers {
 	t.Helper()
-	after := fanouttest.NextRead(r.state.Sequence+1, fanouttest.StateSubject(">"))
-	recorded := r.bProxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), after)
-	request(t, r.bConn, fanouttest.MessageGet(fanouttest.StateStream), after)
-	read := fanouttest.StateReadOf(t, r.ops.Leader(fanouttest.StateStream), r.state.Sequence,
-		store.OwnerKey(store.RouterSlot), store.CheckpointKey(store.RouterSlot))
-	return r.bProxy.StaleAnswers(fanouttest.MessageGet(fanouttest.StateStream), read, n, recorded.Answers()[0])
+	return r.bProxy.NoMessageAnswers(t, "$JS.API.DIRECT.GET."+fanouttest.StateStream, r.contextSubject(t), n)
 }
 
 // startB starts replica B on the rig's connection, logging into the rig's logs.
@@ -479,7 +471,6 @@ func TestAKeyTheIndexListsThatReadsAsNotFoundAgainStopsTheStepWithAnAlert(t *tes
 	r := startTakeoverRig(t)
 	r.a.crash(t)
 	skipped := r.skipContext(t, testnats.UntilReleased)
-	missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(r.contextSubject(t)), testnats.UntilReleased)
 	b := r.startB(t)
 	testwait.Until(t, "B to alert that context 2's state is unavailable", func() (int, bool) {
 		return len(r.logs.Records()), fanouttest.UnavailableKeyAlert(r.logs.Records(), fanouttest.StateStream, r.contextKey(t))
@@ -488,7 +479,6 @@ func TestAKeyTheIndexListsThatReadsAsNotFoundAgainStopsTheStepWithAnAlert(t *tes
 		t.Fatal("B's router took its term while a context state it lists reads as not found")
 	}
 	skipped.Release()
-	missing.Release()
 	r.requireRoutedToBoth(t, b)
 }
 

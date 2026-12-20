@@ -703,7 +703,7 @@ func (w *world) proveCheckpointInterval() {
 		}
 		return false, false
 	})
-	key := "context." + c.SID + "." + c.Ctx
+	key := store.ContextPrefix(0) + c.SID + "." + c.Ctx
 	if _, exists := w.lastState(key); exists {
 		t.Fatal("the arm stored context state before the one-second checkpoint boundary")
 	}

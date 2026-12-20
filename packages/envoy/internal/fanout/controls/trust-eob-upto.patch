@@ -1,0 +1,30 @@
+Control trust-eob-upto of fanout-v-engine, case (dl22c): a state chunk is accepted on an
+end-of-batch answer whose Nats-UpTo-Sequence repeats W, without the checkpoint message at W or the
+subjects it asked for.
+It must fail TestAnEndOfBatchEchoWithoutWProvesNoState and TestOldAAndUnloadableCurrentBPlusWNeverAuthenticateEachOther:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestAnEndOfBatchEchoWithoutWProvesNoState|TestOldAAndUnloadableCurrentBPlusWNeverAuthenticateEachOther)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/bus/snapshot_reads.go
++++ b/packages/envoy/internal/bus/snapshot_reads.go
+@@ -146,7 +146,8 @@
+ 			return nil, c.readConnectionError(err)
+ 		}
+ 		if status := msg.Header.Get("Status"); status != "" {
+-			if status != "204" || msg.Header.Get("Nats-Num-Pending") != "0" || len(out) != len(asked) {
++			// Control trust-eob-upto: the terminator's echo of up_to_seq stands for the chunk.
++			if status != "204" || msg.Header.Get("Nats-UpTo-Sequence") != strconv.FormatUint(through, 10) {
+ 				return nil, fmt.Errorf("bus: incomplete direct multi-last: status %s, pending %q, received %d of %d", status, msg.Header.Get("Nats-Num-Pending"), len(out), len(asked))
+ 			}
+ 			return out, nil
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -293,7 +293,8 @@
+ 	for i, chunk := range chunks {
+ 		wg.Go(func() {
+ 			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
+-			if err == nil {
++			// Control trust-eob-upto: the chunk needs no checkpoint message of its own.
++			if err == nil && false {
+ 				actual := values[checkpoint.Subject]
+ 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
+ 					nats.Header(actual.Header).Get(witnessedSeqHeader) != nats.Header(checkpoint.Header).Get(witnessedSeqHeader) ||

@@ -151,31 +151,31 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		native.MarkerRebuildComplete)
 }
 
-func TestTheTakeoverListsItsStateKeysBesideTheWitnessScan(t *testing.T) {
+func TestTheTakeoverListsItsPartitionPrefixesTogether(t *testing.T) {
 	w := startWorld(t)
 	conn, js, proxy := w.fanout(t, 0)
 	a, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, config(0, holderA)))
 	if err != nil {
-		t.Fatalf("acquire the partition: %v", err)
+		t.Fatal(err)
 	}
 	_, witness, err := a.WitnessCheckpoint(testnats.Context(t))
 	if err != nil {
-		t.Fatalf("witness the checkpoint: %v", err)
+		t.Fatal(err)
 	}
-	proxy.TakeSubjects(t)
-	scan := proxy.Withhold(fanouttest.MessageGet(fanouttest.StateStream),
-		fanouttest.NextRead(1, fanouttest.StateSubject(">")))
-	done := make(chan error, 1)
 	ctx := testnats.Context(t)
+	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject("context.0.>")))
+	authority := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject("authority.0.>")))
+	done := make(chan error, 1)
 	go func() {
-		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.")
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.0.", "authority.0.")
 		done <- err
 	}()
-	testwait.Receive(t, "the witness scan's first read", scan.Held())
-	fanouttest.RequireTogether(t, proxy, []string{fanouttest.StreamInfo(fanouttest.StateStream)})
-	scan.Release()
-	if err := testwait.Receive(t, "the scan and its key listing", done); err != nil {
-		t.Fatalf("read the witnessed state with its key listing: %v", err)
+	testwait.Receive(t, "context inventory while authority is unanswered", index.Held())
+	testwait.Receive(t, "authority inventory while context is unanswered", authority.Held())
+	index.Release()
+	authority.Release()
+	if err := testwait.Receive(t, "the complete snapshot", done); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -192,22 +192,18 @@ func TestTheTakeoverDoesNotReadStateWrittenAboveItsWitness(t *testing.T) {
 	}
 	ctx := testnats.Context(t)
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream),
-		fanouttest.IndexRead(fanouttest.StateSubject("context.>")))
-	scan := proxy.Withhold(fanouttest.MessageGet(fanouttest.StateStream),
-		fanouttest.NextRead(1, fanouttest.StateSubject(">")))
+		fanouttest.IndexRead(fanouttest.StateSubject("context.0.>")))
 	done := make(chan error, 1)
 	go func() {
-		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.")
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.0.")
 		done <- err
 	}()
 	testwait.Receive(t, "the state's index request", index.Held())
-	testwait.Receive(t, "the witness scan's first read", scan.Held())
 	if _, err := w.ops.Leader(fanouttest.StateStream).PublishIfLastSubjectSequence(ctx, fanouttest.StateStream,
-		bus.SubjectWrite{Subject: fanouttest.StateSubject("context.later"), Data: []byte("{}")}, "", 0); err != nil {
+		bus.SubjectWrite{Subject: fanouttest.StateSubject("context.0.later"), Data: []byte("{}")}, "", 0); err != nil {
 		t.Fatalf("store state after the witness: %v", err)
 	}
 	index.Release()
-	scan.Release()
 	if err := testwait.Receive(t, "the state read after a key moved above its witness", done); !errors.Is(err, store.ErrUndecided) {
 		t.Fatalf("the state read answered %v, want it undecided rather than taking state above witness %d", err, witness)
 	}
