@@ -1209,7 +1209,7 @@ theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
     | (exfalso; simp_all)
 
 /-- A return of the reporting task `ti`, which runs at a step of its line: off main as `KeepsMerged.returnWork`; on main
-it returns the inputs it names, or records its own defect and goes on as after a pass (R7), a move on. -/
+it returns the inputs it names, or records its own defect, marks its row and goes on as after a pass (R7), a move on. -/
 theorem KeepsMerged.returnWork' {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
     (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
@@ -1220,21 +1220,26 @@ theorem KeepsMerged.returnWork' {a x : Stepping} {ti : Nat} {rt : Int64} {c : Ha
   have hR : KeepsMerged a (Workflow.returnAttested x ti c).2 := KeepsMerged.returnAttested h
   have hF : (Workflow.returnAttested x ti c).1 = false → (Workflow.returnAttested x ti c).2 = x :=
     C5Reach.returnAttested_false
-  unfold Workflow.returnWork
-  generalize Workflow.returnAttested x ti c = p at hR hF ⊢
-  obtain ⟨b, y⟩ := p
-  cases b
-  · have hy : y = x := hF rfl
-    subst hy
-    simp only [Id.run_bind, hm, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
-    have hD : (Workflow.recordDefect y (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).id w.role c.head
-        c.summary w.record "" false).s.tasks = y.s.tasks := by
-      unfold Workflow.recordDefect
+  cases hb : (Workflow.returnAttested x ti c).1
+  · have he : Workflow.returnAttested x ti c = (false, x) := Prod.ext hb (hF hb)
+    rw [Rows.returnWork_onMain x ti rt c reason n w he hm]
+    have hD : (Rows.ownMarked x (x.s.tasks.getD ti default) c w).s.tasks = x.s.tasks := by
+      unfold Rows.ownMarked Workflow.recordDefect
       dsimp only
       rw [emit_eq]
-    exact KeepsMerged.goesOnFailed (KeepsMerged.recordDefect h) (by rw [hD]; exact hti) hl (by rw [hD]; exact hok)
-      (by rw [hD]; exact hN)
-  · simp only [Id.run_bind, id_pure, id_run, id_bind, ↓reduceIte]
+    have hO : KeepsMerged a (Rows.ownMarked x (x.s.tasks.getD ti default) c w) :=
+      KeepsMerged.mk (KeepsMerged.recordDefect (t := x.s.tasks.getD ti default)
+        (failed := (x.s.tasks.getD ti default).id) (role := w.role) (head := c.head) (summary := c.summary)
+        (record := w.record)
+        (key := (rowAt x.s.rows (x.s.tasks.getD ti default).id (x.s.tasks.getD ti default).«at» w.role).reportKey)
+        (b := true) h) rfl
+    exact KeepsMerged.goesOnFailed hO (by rw [hD]; exact hti) hl (by rw [hD]; exact hok) (by rw [hD]; exact hN)
+  · unfold Workflow.returnWork
+    generalize Workflow.returnAttested x ti c = p at hR hb ⊢
+    obtain ⟨b, y⟩ := p
+    simp only at hb
+    subst hb
+    simp only [Id.run_bind, id_pure, id_run, id_bind, ↓reduceIte]
     split
     · exact KeepsMerged.emit hR
     · exact hR

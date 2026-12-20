@@ -1,20 +1,22 @@
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.MergedFailureFrames
 
 /-!
-# MergedFailureStandsStep: R7's taking of a failure of work on main, over every report (INFRA-6532)
+# MergedFailureReads: what `report` reads and writes of a failure that names only work on main (INFRA-6532)
 
-`MergedNeverBack.MergedFailureStands` over the copy's `step`: a current report the copy takes, not a late review,
-whose failure names only tasks whose work is on main, stands, records one defect of each, and the step's task goes on as
-after a pass. With `MergedNeverBackStep.step_none_sent_back` it gives `step_merged_never_back`.
+The base of `MergedFailureStandsStep`, which proves `MergedNeverBack.MergedFailureStands` over the copy's `step`.
 
-The report's own move: the failure names only work on main (`MergedFailed`: `reportedFailureNames` is what
-`recordMergedDefects` reads, `names_reported`), so `report` records the defects and moves the task on from there
-(`merged_goes_on`, `Proofs.clause_merged`'s case).
+- The rows and the evidence sorted and unique by key (`SortedUniqueRows`, `SortedUniqueEvidence`): `putRow` and
+  `putAttestation` keep them so, and `rowAt` and `evidenceOf` read back what was written (`rowAt_putRow_self`,
+  `evidenceOf_of_mem`, `evidenceOf_put_ne`).
+- The failure `report` reads is the statement's (`reportedFailureNames_eq`, `names_on`, `mergedOf_eq`): where every
+  task it names is on main it is `MergedFailed`, so `report` records the defects and moves the task on from there
+  (`merged_goes_on`, `Proofs.clause_merged`'s case), then settles (`report_eq`, over `preSettle`).
 -/
 
 namespace Workflow
-namespace MergedFailureStandsStep
+namespace MergedFailureReads
 
 open MergedNeverBack
 
@@ -473,5 +475,54 @@ theorem merged_goes_on (hv : Workflow.Valid s r) (hl : Case.late s r = false) (h
 
 end
 
-end MergedFailureStandsStep
+/-! ## The report's steppings, under `MergedFailureStands`' premises -/
+
+/-- `MergedFailureStands`' premises for the report `r` of `s`: the rows' contract, taken, current, no late review,
+the loader's sorted, unique rows and evidence, and a failure that names tasks, each on main. -/
+structure Prem (s : State) (r : Report) : Prop where
+  contract : Rows.Contract s
+  taken : Taken s r
+  current : Current s r
+  late : Case.late s r = false
+  rows : SortedUniqueRows s
+  evidence : SortedUniqueEvidence s
+  named : reportedFailureNames s r ≠ []
+  onMain : ∀ id ∈ reportedFailureNames s r, onMain (taskOf s.tasks id).1 = true
+
+/-- The stepping the failure's report continues from: rule 17's taken step, or the step taken, its defects recorded. -/
+def failSt (s : State) (t : Core.Time) (r : Report) : Stepping := (failureSt s t r).2
+
+/-- The task's move on as after a pass, its run ending failed (`goesOnFailed`). -/
+def failMove (s : State) (t : Core.Time) (r : Report) : Stepping :=
+  moveOn (failSt s t r) (Case.index s r) (carried s t r) (ended s t r) { worked s t r with result := ResultFailed }
+
+/-- The stepping before the settle: the move, then the technical reads. -/
+def preSettle (s : State) (t : Core.Time) (r : Report) : Stepping :=
+  readStep s t r (rateStep s t r (failMove s t r))
+
+section
+variable {s : State} {t : Core.Time} {r : Report}
+
+theorem Prem.valid (h : Prem s r) : Workflow.Valid s r := ⟨h.taken, h.current⟩
+
+theorem Prem.merged (h : Prem s r) : MergedFailed s t r := mergedFailed_of h.current h.named h.onMain
+
+/-- Under the premises, `report` is the settle of `preSettle`, and the failure's stepping holds the closes and then the
+defects. -/
+theorem report_eq (h : Prem s r) :
+    report s t r = ((settleAttestations (preSettle s t r)).s, (settleAttestations (preSettle s t r)).effects) ∧
+    Same (failSt s t r).effects (closes s r ++ defectsOf s t r) := by
+  obtain ⟨hS, pre, hpre, hp⟩ := merged_goes_on (t := t) h.valid h.late h.merged
+  refine ⟨?_, hS⟩
+  rw [hpre, hp]
+  rfl
+
+/-- The copy's `step` on a report event is its `report`. -/
+theorem step_report {e : Event} (he : e.kind = EventReport) : step s e = report s e.«at» e.report := by
+  unfold step
+  simp only [he, beq_self_eq_true, ↓reduceIte]
+
+end
+
+end MergedFailureReads
 end Workflow

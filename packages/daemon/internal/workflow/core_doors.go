@@ -216,11 +216,9 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // white space folded, is an open reported defect's of the issue is that defect, and nothing is
 // written; otherwise the defect is recorded at the issue's generation for role at head, the stored
 // wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
-// (defect-reported). The next change of the issue carries it (R22). That change starts in any phase
-// of an issue in the workflow once no run of the issue is open, of any generation: here where its
-// moment has come and no run is open (in verifying through the judge of the close), and otherwise
-// no sooner than the end of the last open run, whose settle judges the start again
-// (startChangeIfDue, changeAfterRunEnds).
+// (defect-reported). The next change of the issue carries it (R22), starting as every change does:
+// in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
+// starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
 func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string, source *record.MainFailureSource) error {
 	link := func(id int64) error {
 		if source == nil {
@@ -248,13 +246,6 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
 		return err
-	}
-	// In verifying the judge of the close asks the start (judgeCloseNoting); in any other phase the
-	// change starts here where no run of the issue is open.
-	if issue.Phase != phase.Verifying && !record.OnNextChange(issue) {
-		if _, err := e.startChangeIfDue(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",

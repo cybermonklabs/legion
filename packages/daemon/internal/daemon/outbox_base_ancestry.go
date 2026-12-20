@@ -2,17 +2,24 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// baseAncestryRead reads, for each task of the generation with a passed head its base is not yet
+// known to hold, whether the base holds it. One task's answer never stops the others: a base that
+// cannot hold the head is that task's "not held", and a transient failure fails the row only once
+// every other task is read, so its retry reads that task again.
 func (r *outbox) baseAncestryRead(ctx context.Context, row record.OutboxRow, payload record.BaseAncestryRead) error {
 	var issue *record.Issue
 	var plan *record.StoredPlan
@@ -42,27 +49,38 @@ func (r *outbox) baseAncestryRead(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	tips := make(map[string]string)
+	var transient error
 	for _, task := range plan.Tasks {
 		if task.PassedHead == "" || task.PassedHeadOnBase == task.PassedHead {
 			continue
 		}
 		base, err := plan.BaseOf(*issue, task.Task)
 		if err != nil {
-			return err
+			r.log.Warn("base ancestry read skips a task whose base the plan does not name", "issue", issue.Key, "task", task.Task, "error", err)
+			continue
 		}
 		tip, ok := tips[base]
 		if !ok {
 			tip, err = ghbranch.Head(ctx, github, repo, base)
-			if err != nil {
-				return fmt.Errorf("read base %s of %s: %w", base, issue.Key, err)
+			if err == nil {
+				tips[base] = tip
 			}
-			tips[base] = tip
 		}
-		held, err := ghbranch.Holds(ctx, github, repo, tip, task.PassedHead)
-		if err != nil {
+		held := false
+		if err == nil {
+			held, err = ghbranch.Holds(ctx, github, repo, tip, task.PassedHead)
+		}
+		var answer *githubrest.Answer
+		switch {
+		case errors.As(err, &answer) && answer.RateLimited:
+			// Every later task's read spends the budget the limit holds; the row's retry waits it out.
 			return fmt.Errorf("read base ancestry of task %s of %s: %w", task.Task, issue.Key, err)
-		}
-		if !held {
+		case err != nil && !cannotHold(err):
+			if transient == nil {
+				transient = fmt.Errorf("read base ancestry of task %s of %s: %w", task.Task, issue.Key, err)
+			}
+			continue
+		case !held:
 			continue
 		}
 		key := fmt.Sprintf("base-ancestry:%s:%d:%s:%d:%s:%s:%s", issue.Key, issue.Generation, task.Task, row.ID, issue.Repo, base, task.PassedHead)
@@ -76,5 +94,13 @@ func (r *outbox) baseAncestryRead(ctx context.Context, row record.OutboxRow, pay
 			return fmt.Errorf("base ancestry fact of task %s of %s was not accepted: %+v", task.Task, issue.Key, result.Refusal)
 		}
 	}
-	return nil
+	return transient
+}
+
+// cannotHold says whether err is GitHub's answer that the base cannot hold the head: the base
+// branch is gone (a merged need's branch GitHub deleted), or the compare's 404 for a commit
+// GitHub does not have.
+func cannotHold(err error) bool {
+	var answer *githubrest.Answer
+	return ghbranch.NoBranch(err) || errors.As(err, &answer) && answer.Status == http.StatusNotFound
 }

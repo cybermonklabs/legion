@@ -723,9 +723,9 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // other event. An issue that does not stand in verifying starts no change: no change is due before
 // the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
 // waits for the join of its needs has no open run, so a change started outside verifying would
-// replace the plan in force in the middle of its work (the start in any phase served only the
-// core's record_defect, which is gone). An issue out of the
-// workflow starts no change either (InWorkflow: a status a person or the controller parks or
+// replace the plan in force in the middle of its work (a defect the workflow core records of a
+// failure of work on main, its record_defect, waits for that change and starts none). An issue out
+// of the workflow starts no change either (InWorkflow: a status a person or the controller parks or
 // closes with, or the phase done), even while it still stands in verifying. The guard is the
 // engine's alone: the workflow core holds no rule of it.
 //

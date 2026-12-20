@@ -6283,6 +6283,16 @@
       "test": "TestLean_Witnesses_MergedFailureEvidence_unread_no_run_mark_rejoins"
     },
     {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.left_main_rejoins",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_left_main_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.own_leaves_main_control",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_own_leaves_main_control"
+    },
+    {
       "name": "Workflow.Witnesses.MergedFailureEvidence.gate_opened_failure_ends_failed",
       "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
       "test": "TestLean_Witnesses_MergedFailureEvidence_gate_opened_failure_ends_failed"

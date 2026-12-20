@@ -194,8 +194,9 @@ func onMainByOwnPullRequest(t Task) bool {
 
 // onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or
 // a person merged it outside Legion's merge"): its own pull request merged to main
-// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of the issue's base
-// branch (PassedHeadOnMain, the fact the loader reads with each task). Every rule of merged work
+// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of its base, the
+// branch its own pull request targets (PassedHeadOnMain, the fact the loader reads with each task;
+// record.StoredPlan.BaseOf). Every rule of merged work
 // reads this one fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z,
 // INFRA-3570).
 func onMain(t Task) bool {
@@ -265,14 +266,25 @@ func namedFailed(s State, t Task, row Row) []string {
 	return failed
 }
 
-// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt.
-// A later merge does not turn an older returned failure into a recorded defect. A failure recorded
-// with no run of its step (MainFailureNoRun, a held claim's completion) stands only while the step
-// still has no run: a run started there is no longer that failure's run.
+// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt
+// that still holds no task: every task other than t that it names (namedFailed) is still on main. A
+// later merge does not turn an older returned failure into a recorded defect, and an input that
+// leaves main again (its base's ancestry cleared) makes the failure one of work not on main, which
+// the settle judges as any other. A failure of t's own work keeps its mark: t's move on, as after a
+// pass, writes its passed head, which can clear t's own ancestry fact in the same step, and that
+// must not send back a task the pass would let go on. A failure recorded with no run of its step
+// (MainFailureNoRun, a held claim's completion) stands only while the step still has no run: a run
+// started there is no longer that failure's run.
 func mergedFailure(s State, t Task, row Row) bool {
 	entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
-	return row.MainFailureRecorded && row.MainFailureNoRun == !ok && row.MainFailureEntry == entry.Entry &&
-		row.MainFailureAttempt == t.JoinAttempt
+	if !row.MainFailureRecorded || row.MainFailureNoRun != !ok || row.MainFailureEntry != entry.Entry ||
+		row.MainFailureAttempt != t.JoinAttempt {
+		return false
+	}
+	return !slices.ContainsFunc(namedFailed(s, t, row), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return id != t.ID && !onMain(input)
+	})
 }
 
 // mayRejoinAttester says whether the failure of t's own step, where it stood and was recorded as a

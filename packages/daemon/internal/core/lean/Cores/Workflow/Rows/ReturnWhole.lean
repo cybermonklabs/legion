@@ -82,7 +82,7 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
     (onMain T = true ∧ out = goesOnFailed
-      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+      (ownMarked st T c worked) ti c ended worked) ∨
     (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
@@ -111,7 +111,7 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
     (onMain T = true ∧ out = goesOnFailed
-      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+      (ownMarked st T c worked) ti c ended worked) ∨
     (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
@@ -135,7 +135,7 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     (onMain T = true ∧ out = goesOnFailed
-      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+      (ownMarked st T c worked) ti c ended worked) ∨
     (onMain T = false ∧ (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
@@ -397,7 +397,7 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 
 /-! ## The theorem -/
 
-attribute [local irreducible] returnWork goesOnFailed recordDefect
+attribute [local irreducible] returnWork goesOnFailed recordDefect ownMarked
 
 theorem return_exact : ReturnExact returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt

@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+import Cores.Workflow.MergedNeverBack
 
 /-!
 # Frames of a failure that names only work on main: what a move on and the settle keep
@@ -13,6 +14,11 @@ what those functions keep of it.
 - L2, the marked row and the run: a move on and the settle leave the row of a key whose failure was recorded as a defect
   (`mainFailureRecorded`), and a move on leaves the entry `entryRun` reads, at every place no task of that id stands
   below (`rowAt_moveOn`, `rowAt_settleAttestations`, `entryRun_moveOn`).
+- L3, the settle ends the run of the failed task at its place only failed and returned nowhere, where a failure of
+  work on main holds its wait there (`endSteps_settleAttestations`).
+- L4, the settle leaves that task as it was, gone on as after a pass, or rejoined for a join no longer current, never
+  rejoined for the failure itself (`task_settleAttestations`).
+- L5, a move on's own task goes on as after a pass, keeping its id, line, needs and join attempt (`task_moveOn`).
 
 L2 holds for a state whose tasks have distinct ids (`C5Frames.DistinctTasks`, the State's input contract:
 `plan.FromBlocks` refuses one id on two task blocks, `plan_tasks` is keyed by `(issue, generation, task)`, and the
@@ -1153,6 +1159,1056 @@ theorem rowAt_settleAttestations (st : Stepping) (id : String) (p : Int64) (role
     · refine ⟨by rw [hids0]; exact hN', fun u hu => by rw [← hids0]; exact List.mem_map_of_mem hu, hids0,
         by unfold rowAt; rw [hrows0], fun _ => above_of hids0 (fun k _ => hW.2 k) hp⟩
 
+/-! ## L5: the move on's own task -/
+
+/-- The fields of a task a pass and a finish keep: its id, line, needs, join attempt, pass count and place. -/
+def key6 (t : Task) : String × List LineStep × List String × Int64 × Int64 × Int64 :=
+  (t.id, t.line, t.needs, t.joinAttempt, t.pass, t.«at»)
+
+theorem getD_key {a b : List Task} (h : b.map key6 = a.map key6) (k : Nat) :
+    key6 (b.getD k default) = key6 (a.getD k default) := by
+  have h' := congrArg (fun m => m[k]?) h
+  simp only [List.getElem?_map] at h'
+  simp only [List.getD_eq_getElem?_getD]
+  cases hb : b[k]? <;> cases ha : a[k]? <;> simp_all <;> rfl
+
+theorem map_key_set {l : List Task} {j : Nat} {x : Task} (h : key6 x = key6 (l.getD j default)) :
+    (l.set j x).map key6 = l.map key6 := by
+  rw [List.map_set]
+  conv => rhs; rw [← SettleFrame.set_getD_self l j, List.map_set]
+  rw [h]
+
+theorem map_key_doneEvery {a b : List Task} (h : DoneEvery a b) : b.map key6 = a.map key6 := by
+  have e : ∀ k, key6 (b.getD k default) = key6 (a.getD k default) := by
+    intro k
+    rcases h.2.2 k with hk | hk <;> rw [hk] <;> rfl
+  apply List.ext_getElem (by simp [h.1])
+  intro k hb ha
+  simp only [List.getElem_map]
+  have := e k
+  rwa [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using hb),
+    List.getElem?_eq_getElem (by simpa using ha), Option.getD_some, Option.getD_some] at this
+
+theorem passRecorded_key (st : Stepping) (ti : Nat) :
+    key6 (passRecorded st ti).1 = key6 (st.s.tasks.getD ti default) := by
+  unfold passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> rfl
+  · rfl
+
+/-- A pass, the merge's gate and the wait it leaves keep every task's id, line, needs, join attempt, pass count and
+place. -/
+theorem passAttested_key (st : Stepping) (j : Nat) :
+    (passAttested st j).2.s.tasks.map key6 = st.s.tasks.map key6 := by
+  rw [passAttested_eq, recordThen_eq, passGate_eq]
+  have hR := passRecorded_key st j
+  have hP : (putTask st.s.tasks j (passRecorded st j).1).map key6 = st.s.tasks.map key6 := map_key_set hR
+  have hM : (mergeAttested { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j).2.s.tasks.map key6 =
+      (putTask st.s.tasks j (passRecorded st j).1).map key6 :=
+    map_key_doneEvery (mergeAttested_tasks _ j)
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j = R at hM ⊢
+  split
+  · split
+    · obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws R.2 j
+      show (waitAttestation R.2 j).s.tasks.map key6 = _
+      rw [ht, map_key_set (x := { R.2.s.tasks.getD j default with wait := WaitAttestation }) rfl, hM, hP]
+    · split
+      · show (putTask R.2.s.tasks j _).map key6 = _
+        rw [putTask, map_key_set (x := { R.2.s.tasks.getD j default with wait := "" }) rfl, hM, hP]
+      · show R.2.s.tasks.map key6 = _
+        rw [hM, hP]
+  · split
+    · show (putTask st.s.tasks j _).map key6 = _
+      rw [putTask, map_key_set (x := { (passRecorded st j).1 with wait := "" }) hR]
+    · rfl
+
+/-- The fields of a task the reading of a recorded failure reads of the tasks (`namedFailed`, `onMainFailure`): its id,
+needs and line, and whether its work is on main. -/
+def mview (u : Task) : String × List String × List LineStep × String × Bool × Bool :=
+  (u.id, u.needs, u.line, u.pullState, u.pullMergedIntoIssueBase, u.passedHeadOnMain)
+
+/-- The task an entry writes (`Entry`): the entered task, with its state, its told retro holds or its wait for an agent
+written, and nothing else. -/
+def EntryTask (T X : Task) : Prop :=
+  X.id = T.id ∧ X.line = T.line ∧ X.needs = T.needs ∧ X.joinAttempt = T.joinAttempt ∧ X.pass = T.pass ∧
+    X.«at» = T.«at» ∧ (X.wait = T.wait ∨ X.wait = WaitAgent) ∧ mview X = mview T
+
+theorem EntryTask.refl (T : Task) : EntryTask T T := ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩
+
+theorem entry_task {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) :
+    ∃ X, s'.tasks = B.s.tasks.set i X ∧ EntryTask T' X := by
+  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → (∃ X, next.tasks = B.s.tasks.set i X ∧ EntryTask T' X) →
+      ∃ X, s'.tasks = B.s.tasks.set i X ∧ EntryTask T' X := by
+    intro next last ra pre suf ho hn
+    rw [ho.1]
+    exact hn
+  have hw : EntryTask T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
+    split
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩
+    · exact EntryTask.refl T'
+  obtain ⟨w1, w2, w3, w4, w5, w6, w7, w8⟩ := hw
+  unfold Entry at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  cases hh : (retroHoldOf B.s T').2
+  · cases hc : childrenHold B T' ended.phase
+    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+      · exact fin (h3 hh hc ha) ⟨_, rfl, EntryTask.refl T'⟩
+      · refine by_prop (h4 hh hc ha)
+          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
+          (fun ho => fin ho ⟨_, rfl, w1, w2, w3, w4, w5, w6, Or.inr rfl, w8⟩) (fun hr => ?_)
+        obtain ⟨i5, i6, i7⟩ := hr
+        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+          (fun ho => fin ho ⟨_, rfl, w1, w2, w3, w4, w5, w6, w7, w8⟩) (fun hr => ?_)
+        obtain ⟨j6, j7⟩ := hr
+        exact by_bool j6 j7 (fun ho => fin ho ⟨_, rfl, w1, w2, w3, w4, w5, w6, w7, w8⟩)
+          (fun ho => fin ho ⟨_, rfl, w1, w2, w3, w4, w5, w6, w7, w8⟩)
+    · exact fin (h2 hh hc) ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩
+  · exact fin (h1 hh) ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩
+
+theorem emit_tasks (st : Stepping) (e : Effect) : (emit st e).2.s.tasks = st.s.tasks := rfl
+
+theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks = st.s.tasks := by
+  unfold tellEnded
+  split <;> rfl
+
+theorem stepsPassed_doneState (s : State) (t : Task) : stepsPassed { t with state := doneState s t } = true := by
+  unfold stepsPassed doneState
+  split <;> simp [TaskPassed, TaskDone, TaskVerifying]
+
+/-- A step place is at most the line's length. -/
+theorem at_le_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).2 = true) : p ≤ Int64.ofNat t.line.length := by
+  unfold stepAt at h
+  split at h
+  · exact absurd h Bool.false_ne_true
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, gt_iff_lt] at hc
+    have h2 := hc.2
+    rw [Int64.lt_iff_toInt_lt] at h2
+    rw [Int64.le_iff_toInt_le]
+    omega
+
+/-- A place at most a line's length below `2 ^ 62` moves on to a later place. -/
+theorem lt_succ_of_le_len {a : Int64} {n : Nat} (h : a ≤ Int64.ofNat n) (hn : n < 2 ^ 62) : a < a + 1 := by
+  rw [Int64.le_iff_toInt_le, Int64.toInt_ofNat'] at h
+  rw [Int64.lt_iff_toInt_lt, Int64.toInt_add]
+  have h1 : (1 : Int64).toInt = 1 := by decide
+  rw [h1]
+  have hs : Int64.size = 2 ^ 64 := by decide
+  try simp only [hs] at h
+  try simp only [hs]
+  have := Int64.le_toInt a
+  have := Int64.toInt_le a
+  have hmax : Int64.maxValue.toInt = 9223372036854775807 := by decide
+  have hmin : Int64.minValue.toInt = -9223372036854775808 := by decide
+  simp only [Int.bmod] at h ⊢
+  split at h <;> split <;> omega
+
+/-- A move on leaves the task at its index with its id, line, needs, join attempt, pass count and place, waiting for
+its attestation or with every step passed; or enters it one place on, waiting for nothing or for its agent. -/
+theorem moveOn_task_shape (B : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hi : i < B.s.tasks.length) (hN : (B.s.tasks.map (·.id)).Nodup) :
+    (key6 ((moveOn B i c n w).s.tasks.getD i default) = key6 (B.s.tasks.getD i default) ∧
+      (((moveOn B i c n w).s.tasks.getD i default).wait = WaitAttestation ∨
+        stepsPassed ((moveOn B i c n w).s.tasks.getD i default) = true)) ∨
+    (((moveOn B i c n w).s.tasks.getD i default).id = (B.s.tasks.getD i default).id ∧
+      ((moveOn B i c n w).s.tasks.getD i default).line = (B.s.tasks.getD i default).line ∧
+      ((moveOn B i c n w).s.tasks.getD i default).needs = (B.s.tasks.getD i default).needs ∧
+      ((moveOn B i c n w).s.tasks.getD i default).joinAttempt = (B.s.tasks.getD i default).joinAttempt ∧
+      ((moveOn B i c n w).s.tasks.getD i default).pass = (B.s.tasks.getD i default).pass ∧
+      ((moveOn B i c n w).s.tasks.getD i default).«at» = (B.s.tasks.getD i default).«at» + 1 ∧
+      (((moveOn B i c n w).s.tasks.getD i default).wait = "" ∨
+        ((moveOn B i c n w).s.tasks.getD i default).wait = WaitAgent)) := by
+  have hK := passAttested_key B i
+  have hT := getD_key hK i
+  cases hh : (passAttested B i).1
+  · obtain ⟨-, hw0, -⟩ := passAttested_through hi hh
+    have hm := moveOn_through (c := c) (n := n) (w := w) hh
+    dsimp only at hm
+    rw [hm]
+    have hlen' : i < (passAttested B i).2.s.tasks.length := by
+      have := congrArg List.length hK
+      simp only [List.length_map] at this
+      rw [this]
+      exact hi
+    have hN' : ((passAttested B i).2.s.tasks.map (·.id)).Nodup := by
+      rw [(passAttested_frameAt B i).2.1]
+      exact hN
+    generalize (passAttested B i).2 = B' at hT hlen' hN' hw0 ⊢
+    generalize hTd : B'.s.tasks.getD i default = T' at hT hw0 ⊢
+    split
+    · left
+      rw [emit_tasks, tellEnded_tasks]
+      show key6 ((B'.s.tasks.set i { T' with state := doneState B'.s T' }).getD i default) = _ ∧ _
+      rw [SettleFrame.getD_set_self hlen']
+      exact ⟨hT, Or.inr (stepsPassed_doneState _ _)⟩
+    · right
+      have hti : (taskIndex (Leaves B' T'.id T'.«at»).s.tasks ({ T' with «at» := T'.«at» + 1 } : Task).id).1 = i := by
+        show (taskIndex B'.s.tasks T'.id).1 = i
+        rw [← hTd, SettleFrame.taskIndex_nodup hN' hlen']
+      obtain ⟨-, -, -, hE⟩ := enters (B := Leaves B' T'.id T'.«at») (i := i) (T' := { T' with «at» := T'.«at» + 1 })
+        (by show (B'.s.tasks.getD i default).id = T'.id; rw [hTd]) hti hlen' false c "" n
+      obtain ⟨X, hX, x1, x2, x3, x4, x5, x6, x7, -⟩ := entry_task hE
+      rw [Leaves_tasks] at hX
+      rw [emit_tasks, hX, SettleFrame.getD_set_self hlen']
+      simp only [key6, Prod.mk.injEq] at hT
+      obtain ⟨t1, t2, t3, t4, t5, t6⟩ := hT
+      refine ⟨x1.trans t1, x2.trans t2, x3.trans t3, x4.trans t4, x5.trans t5, by rw [x6]; show T'.«at» + 1 = _; rw [t6],
+        ?_⟩
+      rcases x7 with x7 | x7
+      · left
+        rw [x7]
+        exact hw0
+      · exact Or.inr x7
+  · left
+    have hm := moveOn_held (c := c) (n := n) (w := w) hh
+    rw [hm]
+    have hw := passAttested_held_wait hi hh
+    split
+    · exact ⟨hT, Or.inl hw⟩
+    · exact ⟨hT, Or.inl hw⟩
+
+/-- L5: a move on of the task at `i`, at a step of its line, goes on as after a pass: no return counted, no earlier
+place, one place on or waiting for its attestation at its place, or with every step passed; and it keeps the task's
+id, line, needs, join attempt and the number of tasks. -/
+theorem task_moveOn (B : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hN : C5Frames.DistinctTasks B.s) (hi : i < B.s.tasks.length)
+    (hstep : (stepAt (B.s.tasks.getD i default) (B.s.tasks.getD i default).«at»).2 = true)
+    (hlen : (B.s.tasks.getD i default).line.length < 2 ^ 62) :
+    let T := B.s.tasks.getD i default
+    let M := (moveOn B i c n w).s.tasks.getD i default
+    MergedNeverBack.GoesOnAsPass T M ∧ M.id = T.id ∧ M.line = T.line ∧ M.needs = T.needs ∧
+      M.joinAttempt = T.joinAttempt ∧ (M.wait = WaitAttestation → M.«at» = T.«at») ∧
+      (moveOn B i c n w).s.tasks.length = B.s.tasks.length := by
+  intro T M
+  have hlenM : (moveOn B i c n w).s.tasks.length = B.s.tasks.length :=
+    SettleFrame.length_of_ids (SettleFrame.moveOn_frame B i c n w hi hN).1.1.2.2.1
+  rcases moveOn_task_shape B i c n w hi hN with ⟨hk, hw⟩ | ⟨h1, h2, h3, h4, h5, h6, h7⟩
+  · simp only [key6, Prod.mk.injEq] at hk
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hk
+    exact ⟨⟨h5, by show T.«at» ≤ M.«at»; rw [h6]; exact Int64.le_refl _, Or.inr hw⟩, h1, h2, h3, h4,
+      fun _ => h6, hlenM⟩
+  · have hlt : T.«at» < T.«at» + 1 := lt_succ_of_le_len (at_le_of_stepAt hstep) hlen
+    have hle : T.«at» ≤ T.«at» + 1 :=
+      Int64.le_iff_toInt_le.mpr (Int.le_of_lt (Int64.lt_iff_toInt_lt.mp hlt))
+    refine ⟨⟨h5, by show T.«at» ≤ M.«at»; rw [h6]; exact hle, Or.inl (by show T.«at» < M.«at»; rw [h6]; exact hlt)⟩,
+      h1, h2, h3, h4, fun hw => ?_, hlenM⟩
+    exfalso
+    rcases h7 with h7 | h7 <;> rw [h7] at hw <;> exact absurd hw (by decide)
+
+/-! ## L3 and L4: the settle of the attestations and the task whose failure stood -/
+
+theorem endingOf_end (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
+    (endingOf s t p row entry).2.task = t.id ∧ (endingOf s t p row entry).2.place = t.«at» ∧
+      (endingOf s t p row entry).2.returnedTo = 0 := by
+  unfold endingOf
+  dsimp only [Id.run, pure, bind]
+  split <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- One pass of the settle's loop over the task `t`, by its branches: it leaves the stepping; it rejoins the task of
+`t`'s id, which implements nothing, idle with a join no longer current, or waiting for its attestation with a join no
+longer current or no recorded failure of work on main; or it moves that task on, waiting for its attestation at a step
+of its line, ending the run of `t`'s step at `t`'s place, returned nowhere, and failed where the row's failure was
+recorded as defects of work on main. -/
+theorem settleBody_cases (settled : State) (t : Task) (x : Stepping) :
+    ∃ y, SettleAttest.settleBody settled t x = pure (ForInStep.yield y) ∧
+      (y = x ∨
+       (y = rejoinAttester x (taskIndex x.s.tasks t.id).1 ∧ implements t = false ∧
+         (joinedCurrent settled.tasks t = false ∧ (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "") ∨
+          t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+            (joinedCurrent settled.tasks t = false ∨
+              mergedFailure x.s t (rowAt x.s.rows t.id t.«at» (stepRole t)) = false))) ∨
+       (∃ c n w, y = moveOn x (taskIndex x.s.tasks t.id).1 c n w ∧ t.state = TaskRunning ∧
+         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧ w.task = t.id ∧ w.place = t.«at» ∧
+         w.returnedTo = 0 ∧
+         (mergedFailure x.s t (rowAt x.s.rows t.id t.«at» (stepRole t)) = true → w.result = ResultFailed))) := by
+  unfold SettleAttest.settleBody
+  rcases hti : taskIndex x.s.tasks t.id with ⟨ti, b⟩
+  rcases hj : joinInputs settled.tasks t with ⟨ins, ready⟩
+  have hsr : (stepAt t t.«at»).2 = true → stepRole t = (stepAt t t.«at»).1.role := by
+    intro hok
+    unfold stepRole
+    rcases hs : stepAt t t.«at» with ⟨step, ok⟩
+    rw [hs] at hok
+    dsimp only at hok ⊢
+    rw [hok]
+    rfl
+  rcases hs : stepAt t t.«at» with ⟨step, ok⟩
+  rw [hs] at hsr
+  dsimp only at hsr
+  dsimp only [Id.run, pure, bind]
+  split
+  · rename_i h1
+    simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq] at h1
+    obtain ⟨⟨⟨⟨hi, -⟩, hst⟩, hjc⟩, -⟩ := h1
+    refine ⟨_, rfl, Or.inr (Or.inl ⟨rfl, hi, Or.inl ⟨hjc, ?_⟩⟩)⟩
+    rcases hst with h | ⟨⟨h, h'⟩, -⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨h, h'⟩
+  · rename_i h1
+    split
+    · exact ⟨_, rfl, Or.inl rfl⟩
+    · rename_i h2
+      have hr : t.state = TaskRunning := Classical.byContradiction fun hc => h2 (by simp [hc])
+      have hw : t.wait = WaitAttestation := Classical.byContradiction fun hc => h2 (by simp [hc])
+      have hok : ok = true := Classical.byContradiction fun hc => h2 (by simp [hc])
+      have hrole := hsr hok
+      split
+      · exact ⟨_, rfl, Or.inl rfl⟩
+      · split
+        · rename_i h4
+          simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true] at h4
+          refine ⟨_, rfl, Or.inr (Or.inl ⟨rfl, h4.1, Or.inr ⟨hr, hw, ?_⟩⟩)⟩
+          rcases h4.2 with h | ⟨h, -⟩
+          · exact Or.inl h
+          · right
+            unfold mayRejoinAttester at h
+            simpa using h
+        · split
+          · exact ⟨_, rfl, Or.inl rfl⟩
+          · rcases hh : handoffOf step.phase with ⟨word, writer⟩
+            rcases hen : entryRun x.s.runs t.id t.«at» step.role with ⟨entry, er⟩
+            dsimp only
+            have he := endingOf_end x.s t step.phase (rowAt x.s.rows t.id t.«at» step.role) entry
+            rcases hend : endingOf x.s t step.phase (rowAt x.s.rows t.id t.«at» step.role) entry with
+              ⟨ended, worked⟩
+            rw [hend] at he
+            obtain ⟨e1, e2, e3⟩ := he
+            dsimp only
+            refine ⟨_, rfl, Or.inr (Or.inr ⟨_, _, _, rfl, hr, hw, hok, ?_, ?_, ?_, ?_⟩)⟩
+            · split <;> exact e1
+            · split <;> exact e2
+            · split <;> exact e3
+            · intro hm
+              rw [hrole] at hm
+              simp only [hm, ↓reduceIte]
+
+/-- What the settle's pass over another task keeps of the key of task `id`: its row and the entry `entryRun` reads. -/
+def KeyFix (a b : Stepping) (id : String) (p : Int64) (role : String) : Prop :=
+  rowAt b.s.rows id p role = rowAt a.s.rows id p role ∧
+    (entryRun b.s.runs id p role).1.entry = (entryRun a.s.runs id p role).1.entry ∧
+    (entryRun b.s.runs id p role).2 = (entryRun a.s.runs id p role).2
+
+theorem KeyFix.refl (a : Stepping) (id : String) (p : Int64) (role : String) : KeyFix a a id p role :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem KeyFix.trans {a b c : Stepping} {id : String} {p : Int64} {role : String} (h1 : KeyFix a b id p role)
+    (h2 : KeyFix b c id p role) : KeyFix a c id p role :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+
+theorem rowOf_map_fix (g : Row → Row) {id : String} {p : Int64} {role : String}
+    (hkey : ∀ r, keyM id p role (g r) = keyM id p role r) (hfix : ∀ r, keyM id p role r = true → g r = r) :
+    ∀ rows : List Row, rowOf (rows.map g) id p role = rowOf rows id p role
+  | [] => rfl
+  | x :: rows => by
+    rw [List.map_cons, rowOf_cons, rowOf_cons]
+    have hk : ((g x).task == id && (g x).place == p && (g x).role == role) =
+        (x.task == id && x.place == p && x.role == role) := hkey x
+    rw [hk]
+    split
+    · rename_i hx
+      rw [hfix x hx]
+    · exact rowOf_map_fix g hkey hfix rows
+
+/-- A rejoin of the task at `j` keeps the key of any other task. -/
+theorem keyFix_rejoin (x : Stepping) (j : Nat) {id : String} {p : Int64} {role : String}
+    (hne : (x.s.tasks.getD j default).id ≠ id) : KeyFix x (rejoinAttester x j) id p role := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact KeyFix.refl _ _ _ _
+  · refine ⟨?_, ?_, ?_⟩
+    · unfold rowAt
+      simp only [emit, clearRejoinedRound_eq, (mootOwed_rows_runs _ _ _).1]
+      rw [rowOf_map_fix _ (fun r => ?_) (fun r hr => ?_)]
+      · unfold keyM
+        split
+        · unfold rejoinedRow
+          split <;> rfl
+        · rfl
+      · have ht : r.task = id := by
+          unfold keyM at hr
+          simp only [Bool.and_eq_true, beq_iff_eq] at hr
+          exact hr.1.1
+        have hb : (r.task == (x.s.tasks.getD j default).id) = false := by
+          rw [ht]
+          exact beq_eq_false_iff_ne.mpr (Ne.symm hne)
+        simp only [hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    · simp only [emit, clearRejoinedRound_eq, (mootOwed_rows_runs _ _ _).2]
+    · simp only [emit, clearRejoinedRound_eq, (mootOwed_rows_runs _ _ _).2]
+
+/-- A move on of the task at `j` keeps the key of any other task. -/
+theorem keyFix_moveOn (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hN : (x.s.tasks.map (·.id)).Nodup) {id : String} {p : Int64} {role : String}
+    (hne : (x.s.tasks.getD j default).id ≠ id) : KeyFix x (moveOn x j c n w) id p role := by
+  rcases moveOn_writes x j c n w hN with ⟨hr, hu⟩ | ⟨T, -, hid, -, hR, hU⟩
+  · exact ⟨by rw [hr], by rw [hu], by rw [hu]⟩
+  · have hT : T.id ≠ id := by rw [hid]; exact hne
+    refine ⟨?_, ?_⟩
+    · rcases hR with hR | ⟨row, hrt, -, hR⟩
+      · rw [hR]
+      · unfold rowAt
+        rw [hR, rowOf_putRow_key (keyM_false fun ht => absurd (hrt.symm.trans ht) hT)]
+    · rcases hU with hU | hU | ⟨run, hrt, -, hU⟩
+      · rw [hU]
+        exact ⟨rfl, rfl⟩
+      · rw [hU]
+        exact entryRun_beforeWait _ _ _ _
+      · rw [hU, entryRun_filter (putRun _ _),
+          filter_putRun_key (atStep_false fun ht => absurd (hrt.symm.trans ht) hT), ← entryRun_filter]
+        exact ⟨rfl, rfl⟩
+
+/-! ### What the reading of a recorded failure reads of the state -/
+
+theorem getD_mview {a b : List Task} (h : b.map mview = a.map mview) (k : Nat) :
+    mview (b.getD k default) = mview (a.getD k default) := by
+  have h' := congrArg (fun m => m[k]?) h
+  simp only [List.getElem?_map] at h'
+  simp only [List.getD_eq_getElem?_getD]
+  cases hb : b[k]? <;> cases ha : a[k]? <;> simp_all <;> rfl
+
+theorem ids_of_mview {a b : List Task} (h : b.map mview = a.map mview) : b.map (·.id) = a.map (·.id) := by
+  have := congrArg (List.map Prod.fst) h
+  simpa [List.map_map, Function.comp_def, mview] using this
+
+theorem onMain_of_mview {u v : Task} (h : mview u = mview v) : onMain u = onMain v := by
+  simp only [mview, Prod.mk.injEq] at h
+  obtain ⟨-, -, -, h1, h2, h3⟩ := h
+  unfold onMain onMainByOwnPullRequest
+  rw [h1, h2, h3]
+
+theorem taskOf_mview {a b : List Task} (h : b.map mview = a.map mview) (id : String) :
+    (taskOf b id).2 = (taskOf a id).2 ∧ mview (taskOf b id).1 = mview (taskOf a id).1 := by
+  unfold taskOf
+  rw [taskIndex_map (ids_of_mview h) id]
+  generalize taskIndex a id = p
+  obtain ⟨i, ok⟩ := p
+  cases ok
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, getD_mview h i⟩
+
+theorem visitInputs_mview {a b : List Task} (h : b.map mview = a.map mview) :
+    ∀ (fuel : Nat) (id : String) (acc : List String × List String),
+      visitInputs b fuel id acc = visitInputs a fuel id acc
+  | 0, _, _ => rfl
+  | fuel + 1, id, (seen, found) => by
+    have ih := visitInputs_mview h fuel
+    obtain ⟨hok, hv⟩ := taskOf_mview h id
+    simp only [visitInputs]
+    generalize taskOf b id = p at hok hv
+    generalize taskOf a id = q at hok hv
+    obtain ⟨u, ok⟩ := p
+    obtain ⟨v, ok'⟩ := q
+    dsimp only at hok hv ⊢
+    subst hok
+    simp only [mview, Prod.mk.injEq] at hv
+    obtain ⟨-, hn, hl, -⟩ := hv
+    have himp : implements u = implements v := by unfold implements; rw [hl]
+    have hfun : (fun acc need => visitInputs b fuel need acc) = (fun acc need => visitInputs a fuel need acc) := by
+      funext acc need
+      exact ih need acc
+    simp only [himp, hn, hfun]
+
+theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map (·.id)) (init : β)
+    (f : Task → β → Id (ForInStep β)) (hf : ∀ u v r, u.id = v.id → f u r = f v r) :
+    forIn a init f = forIn b init f := by
+  induction a generalizing b init with
+  | nil =>
+    cases b with
+    | nil => rfl
+    | cons _ _ => simp at h
+  | cons x xs ih =>
+    cases b with
+    | nil => simp at h
+    | cons y ys =>
+      simp only [List.map_cons, List.cons.injEq] at h
+      rw [List.forIn_cons, List.forIn_cons, hf x y init h.1]
+      congr 1
+      funext r
+      cases r with
+      | done _ => rfl
+      | yield r => exact ih h.2 r
+
+theorem implementationInputs_mview {a b : List Task} (h : b.map mview = a.map mview) (t : Task) :
+    implementationInputs b t = implementationInputs a t := by
+  have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) := by
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × Bool × Bool =>
+      v.2.1.length)) h
+    simpa [List.map_map, Function.comp_def, mview] using this
+  have hfuel : needsFuel b t = needsFuel a t := by unfold needsFuel; rw [hneeds]
+  unfold implementationInputs
+  simp only [hfuel, visitInputs_mview h]
+  congr 1
+  congr 1
+  funext s
+  congr 1
+  exact forIn_congr_ids (ids_of_mview h) _ _ fun u v r huv => by simp only [huv]
+
+theorem namedFailed_congr {s1 s2 : State} (ha : s1.attests = s2.attests) (hv : s1.tasks.map mview = s2.tasks.map mview)
+    (t : Task) (row : Row) : namedFailed s1 t row = namedFailed s2 t row := by
+  unfold namedFailed attestedInputs
+  rw [ha, implementationInputs_mview hv t]
+
+theorem mergedFailure_congr {s1 s2 : State} {t : Task} {row : Row}
+    (he : (entryRun s1.runs t.id row.place row.role).1.entry = (entryRun s2.runs t.id row.place row.role).1.entry)
+    (hf : (entryRun s1.runs t.id row.place row.role).2 = (entryRun s2.runs t.id row.place row.role).2)
+    (ha : s1.attests = s2.attests) (hv : s1.tasks.map mview = s2.tasks.map mview) :
+    mergedFailure s1 t row = mergedFailure s2 t row := by
+  have hany : (namedFailed s1 t row).any (fun id => id != t.id && !onMain (taskOf s1.tasks id).1) =
+      (namedFailed s2 t row).any (fun id => id != t.id && !onMain (taskOf s2.tasks id).1) := by
+    rw [namedFailed_congr ha hv]
+    congr 1
+    funext id
+    rw [onMain_of_mview (taskOf_mview hv id).2]
+  unfold mergedFailure
+  rw [hany]
+  generalize entryRun s1.runs t.id row.place row.role = A at he hf ⊢
+  generalize entryRun s2.runs t.id row.place row.role = B at he hf ⊢
+  obtain ⟨a1, a2⟩ := A
+  obtain ⟨b1, b2⟩ := B
+  dsimp only at he hf ⊢
+  rw [he, hf]
+
+/-- A stepping that keeps the key of `T`, whether the plan attests, and every task's id, needs, line and standing on
+main reads the same recorded failure of work on main there. -/
+theorem mergedFailure_keyFix {a b : Stepping} {T : Task} {p : Int64} {role : String}
+    (h : KeyFix a b T.id p role) (ha : b.s.attests = a.s.attests) (hv : b.s.tasks.map mview = a.s.tasks.map mview) :
+    mergedFailure b.s T (rowAt b.s.rows T.id p role) = mergedFailure a.s T (rowAt a.s.rows T.id p role) := by
+  rw [h.1]
+  apply mergedFailure_congr _ _ ha hv
+  · rw [(rowAt_key a.s.rows T.id p role).2.1, (rowAt_key a.s.rows T.id p role).2.2]
+    exact h.2.1
+  · rw [(rowAt_key a.s.rows T.id p role).2.1, (rowAt_key a.s.rows T.id p role).2.2]
+    exact h.2.2
+
+/-! ### The settle keeps what that reading reads: the tasks' views and whether the plan attests -/
+
+theorem map_mview_set {l : List Task} {j : Nat} {x : Task} (h : mview x = mview (l.getD j default)) :
+    (l.set j x).map mview = l.map mview := by
+  rw [List.map_set]
+  conv => rhs; rw [← SettleFrame.set_getD_self l j, List.map_set]
+  rw [h]
+
+theorem map_mview_doneEvery {a b : List Task} (h : DoneEvery a b) : b.map mview = a.map mview := by
+  have e : ∀ k, mview (b.getD k default) = mview (a.getD k default) := by
+    intro k
+    rcases h.2.2 k with hk | hk <;> rw [hk] <;> rfl
+  apply List.ext_getElem (by simp [h.1])
+  intro k hb ha
+  simp only [List.getElem_map]
+  have := e k
+  rwa [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using hb),
+    List.getElem?_eq_getElem (by simpa using ha), Option.getD_some, Option.getD_some] at this
+
+/-- A pass of a task that waits for its attestation records nothing of it (`passRecorded`). -/
+theorem passRecorded_waiting (st : Stepping) (ti : Nat)
+    (hw : (st.s.tasks.getD ti default).wait = WaitAttestation) :
+    (passRecorded st ti).1 = st.s.tasks.getD ti default := by
+  unfold passRecorded
+  dsimp only
+  split
+  · rename_i hc
+    rw [List.getD_eq_getElem?_getD] at hw
+    simp [hw] at hc
+  · rfl
+
+theorem passAttested_attests (st : Stepping) (j : Nat) : (passAttested st j).2.s.attests = st.s.attests := by
+  rw [passAttested_eq, recordThen_eq, passGate_eq]
+  obtain ⟨t1, o1, r1, L1, e1⟩ :=
+    mergeAttested_held { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j = R at e1 ⊢
+  have hR : R.2.s.attests = st.s.attests := by
+    rw [e1]
+  split
+  · split
+    · show (waitAttestation R.2 j).s.attests = st.s.attests
+      obtain ⟨t2, o2, r2, L2, O2, e2⟩ := waitAttestation_held R.2 j
+      rw [e2]
+      exact hR
+    · split
+      · exact hR
+      · exact hR
+  · split
+    · rfl
+    · rfl
+
+/-- A pass of a task that waits for its attestation keeps every task's view. -/
+theorem passAttested_mview (st : Stepping) (j : Nat) (hw : (st.s.tasks.getD j default).wait = WaitAttestation) :
+    (passAttested st j).2.s.tasks.map mview = st.s.tasks.map mview := by
+  rw [passAttested_eq, recordThen_eq, passGate_eq]
+  have hR : mview (passRecorded st j).1 = mview (st.s.tasks.getD j default) := by
+    rw [passRecorded_waiting st j hw]
+  have hP : (putTask st.s.tasks j (passRecorded st j).1).map mview = st.s.tasks.map mview := map_mview_set hR
+  have hM : (mergeAttested { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j).2.s.tasks.map mview =
+      (putTask st.s.tasks j (passRecorded st j).1).map mview :=
+    map_mview_doneEvery (mergeAttested_tasks _ j)
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j (passRecorded st j).1 } j = R at hM ⊢
+  split
+  · split
+    · obtain ⟨-, -, -, -, ht, -⟩ := waitAttestation_withdraws R.2 j
+      show (waitAttestation R.2 j).s.tasks.map mview = _
+      rw [ht, map_mview_set (x := { R.2.s.tasks.getD j default with wait := WaitAttestation }) rfl, hM, hP]
+    · split
+      · show (putTask R.2.s.tasks j _).map mview = _
+        rw [putTask, map_mview_set (x := { R.2.s.tasks.getD j default with wait := "" }) rfl, hM, hP]
+      · show R.2.s.tasks.map mview = _
+        rw [hM, hP]
+  · split
+    · show (putTask st.s.tasks j _).map mview = _
+      rw [putTask, map_mview_set (x := { (passRecorded st j).1 with wait := "" }) hR]
+    · rfl
+
+theorem tellEnded_attests (st : Stepping) (n : Notice) : (tellEnded st n).s.attests = st.s.attests := by
+  unfold tellEnded
+  split <;> rfl
+
+theorem forget_attests (st : Stepping) (task : String) :
+    (forgetRunningAgent st task).s.attests = st.s.attests := by
+  rw [forgetRunningAgent_spec]
+
+/-- A move on of a task that waits for its attestation keeps every task's view and whether the plan attests. -/
+theorem moveOn_mview (B : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hi : i < B.s.tasks.length) (hN : (B.s.tasks.map (·.id)).Nodup)
+    (hw : (B.s.tasks.getD i default).wait = WaitAttestation) :
+    (moveOn B i c n w).s.tasks.map mview = B.s.tasks.map mview ∧ (moveOn B i c n w).s.attests = B.s.attests := by
+  have hMv := passAttested_mview B i hw
+  have hAt := passAttested_attests B i
+  cases hh : (passAttested B i).1
+  · have hm := moveOn_through (c := c) (n := n) (w := w) hh
+    dsimp only at hm
+    rw [hm]
+    have hlen' : i < (passAttested B i).2.s.tasks.length := by
+      rw [(passAttested_frameAt B i).1]
+      exact hi
+    have hN' : ((passAttested B i).2.s.tasks.map (·.id)).Nodup := by
+      rw [(passAttested_frameAt B i).2.1]
+      exact hN
+    generalize (passAttested B i).2 = B' at hMv hAt hlen' hN' ⊢
+    generalize hTd : B'.s.tasks.getD i default = T' at ⊢
+    split
+    · refine ⟨?_, ?_⟩
+      · rw [emit_tasks, tellEnded_tasks]
+        show (B'.s.tasks.set i { T' with state := doneState B'.s T' }).map mview = _
+        exact (map_mview_set (by rw [hTd]; rfl)).trans hMv
+      · show (tellEnded _ n).s.attests = _
+        rw [tellEnded_attests]
+        show (forgetRunningAgent (Leaves B' T'.id T'.«at») T'.id).s.attests = _
+        rw [forget_attests]
+        exact hAt
+    · have hti : (taskIndex (Leaves B' T'.id T'.«at»).s.tasks ({ T' with «at» := T'.«at» + 1 } : Task).id).1 = i := by
+        show (taskIndex B'.s.tasks T'.id).1 = i
+        rw [← hTd, SettleFrame.taskIndex_nodup hN' hlen']
+      obtain ⟨-, -, hEa, hE⟩ := enters (B := Leaves B' T'.id T'.«at») (i := i) (T' := { T' with «at» := T'.«at» + 1 })
+        (by show (B'.s.tasks.getD i default).id = T'.id; rw [hTd]) hti hlen' false c "" n
+      obtain ⟨X, hX, -, -, -, -, -, -, -, x8⟩ := entry_task hE
+      rw [Leaves_tasks] at hX
+      refine ⟨?_, ?_⟩
+      · rw [emit_tasks, hX]
+        exact (map_mview_set (by rw [x8, hTd]; rfl)).trans hMv
+      · exact hEa.trans hAt
+  · have hm := moveOn_held (c := c) (n := n) (w := w) hh
+    rw [hm]
+    split
+    · exact ⟨hMv, hAt⟩
+    · exact ⟨hMv, hAt⟩
+
+/-- A rejoin keeps every task's view and whether the plan attests. -/
+theorem rejoin_mview (x : Stepping) (n : Nat) :
+    (rejoinAttester x n).s.tasks.map mview = x.s.tasks.map mview ∧ (rejoinAttester x n).s.attests = x.s.attests := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨rfl, rfl⟩
+  · refine ⟨?_, ?_⟩
+    · rw [emit_tasks, clearRejoinedRound_eq]
+      show (putTask (mootOwed x _ _).s.tasks n _).map mview = _
+      rw [mootOwed_eq, putTask]
+      exact map_mview_set rfl
+    · simp only [emit, clearRejoinedRound_eq, mootOwed_eq]
+
+theorem finishAttested_mview (st : Stepping) :
+    (finishAttested st).s.tasks.map mview = st.s.tasks.map mview ∧ (finishAttested st).s.attests = st.s.attests := by
+  refine ⟨map_mview_doneEvery (finishAttested_tasks st), ?_⟩
+  obtain ⟨t1, o1, r1, L1, e1⟩ := finishRounds_held (st.s.tasks.length + 1) st
+  show (finishRounds (st.s.tasks.length + 1) st).s.attests = st.s.attests
+  rw [e1]
+
+theorem mem_eq_getD {l : List Task} (hN : (l.map (·.id)).Nodup) {k : Nat} (hk : k < l.length) {u : Task}
+    (hu : u ∈ l) (hid : u.id = (l.getD k default).id) : u = l.getD k default := by
+  obtain ⟨m, hm, rfl⟩ := List.getElem_of_mem hu
+  have hgm : l.getD m default = l[m] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm]
+    rfl
+  have h1 := SettleFrame.taskIndex_nodup hN hm
+  have h2 := SettleFrame.taskIndex_nodup hN hk
+  rw [hgm, hid, h2] at h1
+  obtain ⟨hkm, -⟩ := Prod.mk.inj h1
+  subst hkm
+  exact hgm.symm
+
+theorem doneOrSame_fields {T U : Task} (h : SettleFrame.DoneOrSame T U) :
+    U.id = T.id ∧ U.«at» = T.«at» ∧ U.line = T.line ∧ U.pass = T.pass ∧ implements U = implements T := by
+  rcases h with rfl | ⟨-, rfl⟩ <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem doneOrSame_of_state {T U : Task} (h : SettleFrame.DoneOrSame T U) (hs : U.state ≠ TaskDone) : U = T := by
+  rcases h with h | ⟨-, rfl⟩
+  · exact h
+  · exact absurd rfl hs
+
+/-- The run a move on of `w` ends keeps `w`'s task, place and return, and a named result. -/
+theorem moveWorked_fields (w : StepRecord) :
+    (moveWorked w).task = w.task ∧ (moveWorked w).place = w.place ∧ (moveWorked w).returnedTo = w.returnedTo ∧
+      (w.result = ResultFailed → (moveWorked w).result = ResultFailed) := by
+  unfold moveWorked
+  split
+  · rename_i h
+    refine ⟨rfl, rfl, rfl, fun hf => ?_⟩
+    rw [hf] at h
+    exact absurd h (by decide)
+  · exact ⟨rfl, rfl, rfl, id⟩
+
+theorem finishAttested_rows_runs (st : Stepping) :
+    (finishAttested st).s.rows = st.s.rows ∧ (finishAttested st).s.runs = st.s.runs := by
+  obtain ⟨t1, o1, r1, L1, e1⟩ := finishRounds_held (st.s.tasks.length + 1) st
+  show (finishRounds (st.s.tasks.length + 1) st).s.rows = st.s.rows ∧
+    (finishRounds (st.s.tasks.length + 1) st).s.runs = st.s.runs
+  rw [e1]
+  exact ⟨rfl, rfl⟩
+
+/-- What the settle keeps before each pass over the tasks `l` still to read: whether the plan attests, every task's
+view (`mview`), and each task of `l` as the finish left it or made done. -/
+def Views (st : Stepping) (l : List Task) (x : Stepping) : Prop :=
+  x.s.attests = st.s.attests ∧ x.s.tasks.map mview = st.s.tasks.map mview ∧
+    ∀ u ∈ l, ∀ m, m < x.s.tasks.length → (x.s.tasks.getD m default).id = u.id →
+      SettleFrame.DoneOrSame u (x.s.tasks.getD m default)
+
+theorem doneOrSame_running {T U : Task} (h : SettleFrame.DoneOrSame T U) (hr : T.state = TaskRunning) : U = T := by
+  rcases h with h | ⟨hp, -⟩
+  · exact h
+  · rw [hr] at hp
+    exact absurd hp (by decide)
+
+theorem views_init (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Views st (finishAttested st).s.tasks (finishAttested st) := by
+  have hids0 : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
+    (SettleFrame.whole_finishAttested st).1.2.2.1
+  have hNL : ((finishAttested st).s.tasks.map (·.id)).Nodup := by rw [hids0]; exact hN
+  refine ⟨(finishAttested_mview st).2, (finishAttested_mview st).1, fun u hu m hm hid => ?_⟩
+  rw [← mem_eq_getD hNL hm hu hid.symm]
+  exact SettleFrame.DoneOrSame.refl u
+
+/-- A pass of the settle over the task `t` of index `j` keeps `Views` for the tasks after it: the task it moves on is
+as the finish left it, so it waits for its attestation, and its pass records nothing (`moveOn_mview`). -/
+theorem views_step {st x y : Stepping} {t : Task} {l : List Task} {j : Nat}
+    (hNl : ((t :: l).map (·.id)).Nodup) (hNx : (x.s.tasks.map (·.id)).Nodup)
+    (hjl : j < x.s.tasks.length) (hjid : (x.s.tasks.getD j default).id = t.id) (hV : Views st (t :: l) x)
+    (hcase : y = x ∨ y = rejoinAttester x j ∨
+      (∃ c n w, y = moveOn x j c n w ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation)) :
+    Views st l y ∧ SettleFrame.Frame j x y := by
+  obtain ⟨ha, hv, hu⟩ := hV
+  have hFv : SettleFrame.Frame j x y ∧ y.s.tasks.map mview = x.s.tasks.map mview ∧ y.s.attests = x.s.attests := by
+    rcases hcase with rfl | rfl | ⟨c, n, w, rfl, hr, hwt⟩
+    · exact ⟨SettleFrame.Frame.refl _ _, rfl, rfl⟩
+    · exact ⟨(SettleFrame.rejoin_frame x j).1, rejoin_mview x j⟩
+    · have hxj : x.s.tasks.getD j default = t := doneOrSame_running (hu t List.mem_cons_self j hjl hjid) hr
+      have hw : (x.s.tasks.getD j default).wait = WaitAttestation := by rw [hxj]; exact hwt
+      exact ⟨(SettleFrame.moveOn_frame x j c n w hjl hNx).1, moveOn_mview x j c n w hjl hNx hw⟩
+  obtain ⟨hF, hmv, hat⟩ := hFv
+  refine ⟨⟨hat.trans ha, hmv.trans hv, fun u hul m hm hid => ?_⟩, hF⟩
+  have hids := hF.1.2.2.1
+  have hmx : m < x.s.tasks.length := by rw [← SettleFrame.length_of_ids hids]; exact hm
+  have hidx : (x.s.tasks.getD m default).id = u.id := by rw [← SettleFrame.getD_id hids m]; exact hid
+  have hmj : m ≠ j := by
+    intro hmj
+    rw [hmj] at hidx
+    have htl : t.id ∉ l.map (·.id) := (List.nodup_cons.mp (by rw [← List.map_cons]; exact hNl)).1
+    exact htl (by rw [← hjid, hidx]; exact List.mem_map_of_mem hul)
+  exact SettleFrame.DoneOrSame.trans (hu u (List.mem_cons_of_mem _ hul) m hmx hidx) (hF.2 m hmj)
+
+/-- The predicate of L3: a run end of task `id` at place `p` is failed and returns nowhere. -/
+def EndQ (id : String) (p : Int64) (f : Effect) : Prop :=
+  f.kind = EffectEndStep → f.step.task = id → f.step.place = p → f.step.result = ResultFailed ∧ f.step.returnedTo = 0
+
+instance (id : String) (p : Int64) : InnerSub (EndQ id p) := ⟨fun _ h hk => absurd hk h.2.2⟩
+
+/-- L3: the settle of the attestations ends the run of the task at `k` at a place `p` no earlier than its own only
+failed and returned nowhere, where a wait for its attestation at `p` is held by a failure recorded as defects of work
+on main (`hmark`): the settle's only run ends are its own moves on of the tasks it visits, each the run of that task's
+step at its place (`settleBody_cases`); the task at `k` moves on only from its place, waiting for its attestation, and
+what the visits of the other tasks write leaves its row and run there (`keyFix_rejoin`, `keyFix_moveOn`), and every
+task's id, needs, line and standing on main and whether the plan attests (`Views`: a visit moves on only a task that
+waits for its attestation, whose pass records nothing, `passRecorded_waiting`), so the mark reads the same failed
+tasks, each still on main, at its visit and its run ends failed. -/
+theorem endSteps_settleAttestations (st : Stepping) (k : Nat) (p : Int64) (hN : C5Frames.DistinctTasks st.s)
+    (hk : k < st.s.tasks.length) (hp : p ≤ (st.s.tasks.getD k default).«at»)
+    (hmark : (st.s.tasks.getD k default).«at» = p → (st.s.tasks.getD k default).wait = WaitAttestation →
+      mergedFailure st.s (st.s.tasks.getD k default)
+        (rowAt st.s.rows (st.s.tasks.getD k default).id p (stepRole (st.s.tasks.getD k default))) = true) :
+    ∃ l, (settleAttestations st).effects = st.effects ++ l ∧ ∀ f ∈ l, f.kind = EffectEndStep →
+      f.step.task = (st.s.tasks.getD k default).id → f.step.place = p →
+      f.step.result = ResultFailed ∧ f.step.returnedTo = 0 := by
+  have _ := hp
+  generalize hT : st.s.tasks.getD k default = T at hmark ⊢
+  show Adds (EndQ T.id p) st (settleAttestations st)
+  rw [settleAttestations_eq']
+  split
+  · exact Adds.refl _ st
+  · have hN' : (st.s.tasks.map (·.id)).Nodup := hN
+    have hW := SettleFrame.whole_finishAttested st
+    have hids0 : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+    have hkL : k < (finishAttested st).s.tasks.length := by rw [SettleFrame.length_of_ids hids0]; exact hk
+    have hNL : ((finishAttested st).s.tasks.map (·.id)).Nodup := by rw [hids0]; exact hN'
+    have hTf : SettleFrame.DoneOrSame T ((finishAttested st).s.tasks.getD k default) := by rw [← hT]; exact hW.2 k
+    have hTfid := (doneOrSame_fields hTf).1
+    obtain ⟨hr0, hu0⟩ := finishAttested_rows_runs st
+    refine forIn_suffix (SettleAttest.settleBody (finishAttested st).s)
+      (fun l x => (l.map (·.id)).Nodup ∧ (∀ u ∈ l, u ∈ (finishAttested st).s.tasks) ∧
+        x.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ Adds (EndQ T.id p) st x ∧
+        (T.id ∈ l.map (·.id) → KeyFix st x T.id p (stepRole T)) ∧ Views st l x)
+      (Adds (EndQ T.id p) st) (fun _ _ h => h.2.2.2.1) ?_ _ _
+      ⟨hNL, fun _ hu => hu, hids0, Adds.finishAttested (Adds.refl _ st),
+        fun _ => ⟨by rw [hr0], by rw [hu0], by rw [hu0]⟩, views_init st hN'⟩
+    intro t l x ⟨hNl, hmem, hids, hadd, hkey, hV⟩
+    obtain ⟨y, hy, hcase⟩ := settleBody_cases (finishAttested st).s t x
+    refine ⟨y, Or.inl hy, ?_⟩
+    have htl : t.id ∉ l.map (·.id) := (List.nodup_cons.mp (by rw [← List.map_cons]; exact hNl)).1
+    have hNl' : (l.map (·.id)).Nodup := (List.nodup_cons.mp (by rw [← List.map_cons]; exact hNl)).2
+    have hmem' : ∀ u ∈ l, u ∈ (finishAttested st).s.tasks := fun u hu => hmem u (List.mem_cons_of_mem _ hu)
+    have htL : t ∈ (finishAttested st).s.tasks := hmem t List.mem_cons_self
+    have hNx : (x.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN'
+    have htx : t.id ∈ x.s.tasks.map (·.id) := by rw [hids, ← hids0]; exact List.mem_map_of_mem htL
+    have hfound := taskIndex_mem htx
+    have hjl : (taskIndex x.s.tasks t.id).1 < x.s.tasks.length := SettleFrame.taskIndex_bound hfound
+    have hjid : (x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default).id = t.id :=
+      SettleFrame.taskIndex_found hfound
+    have hTin : T.id ∈ l.map (·.id) → T.id ∈ (t :: l).map (·.id) := fun h => by
+      rw [List.map_cons]
+      exact List.mem_cons_of_mem _ h
+    generalize (taskIndex x.s.tasks t.id).1 = j at hjl hjid hcase
+    have hcase' : y = x ∨ y = rejoinAttester x j ∨
+        (∃ c n w, y = moveOn x j c n w ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation) := by
+      rcases hcase with h | ⟨h, -⟩ | ⟨c, n, w, h, hr, hw, -⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr ⟨c, n, w, h, hr, hw⟩)
+    obtain ⟨hV', -⟩ := views_step hNl hNx hjl hjid hV hcase'
+    have hTf_of : t.id = T.id → t = (finishAttested st).s.tasks.getD k default := fun htT =>
+      mem_eq_getD hNL hkL htL (by rw [htT, hTfid])
+    rcases hcase with rfl | ⟨rfl, -, -⟩ | ⟨c, n, w, rfl, hrun, hwait, -, wt, wp, wr, wf⟩
+    · exact ⟨hNl', hmem', hids, hadd, fun h => hkey (hTin h), hV'⟩
+    · have hF := (SettleFrame.rejoin_frame x j).1
+      refine ⟨hNl', hmem', hF.1.2.2.1.trans hids, Adds.rejoinAttester hadd, fun h => ?_, hV'⟩
+      have hne : t.id ≠ T.id := fun he => htl (by rw [he]; exact h)
+      exact (hkey (hTin h)).trans (keyFix_rejoin x j (by rw [hjid]; exact hne))
+    · have hF := (SettleFrame.moveOn_frame x j c n w hjl hNx).1
+      refine ⟨hNl', hmem', hF.1.2.2.1.trans hids, ?_, fun h => ?_, hV'⟩
+      · refine hadd.trans (Adds.mono (fun f hf => ?_) (moveOn_adds x j c n w))
+        rcases hf with hi | ⟨-, hs⟩
+        · exact InnerSub.sub f hi
+        · intro _ htask hplace
+          obtain ⟨m1, m2, m3, m4⟩ := moveWorked_fields w
+          rw [hs, m1, wt] at htask
+          rw [hs, m2, wp] at hplace
+          rw [hs]
+          have htf := hTf_of htask
+          have hTt : t = T := htf.trans (doneOrSame_of_state hTf (by rw [← htf, hrun]; decide))
+          have hkf := hkey (by rw [List.map_cons, htask]; exact List.mem_cons_self)
+          rw [hTt] at wf hplace hwait
+          have hm : mergedFailure x.s T (rowAt x.s.rows T.id T.«at» (stepRole T)) = true := by
+            rw [hplace, mergedFailure_keyFix hkf hV.1 hV.2.1]
+            exact hmark hplace hwait
+          exact ⟨m4 (wf hm), by rw [m3, wr]⟩
+      · have hne : t.id ≠ T.id := fun he => htl (by rw [he]; exact h)
+        exact (hkey (hTin h)).trans (keyFix_moveOn x j c n w hNx (by rw [hjid]; exact hne))
+
+/-! ### L4 -/
+
+/-- What the settle may leave of the task `T`: `T` itself, `T` gone on as after a pass, or `T` rejoined for a join no
+longer current against the tasks `L` (`MergedNeverBack.rejoinedTask`). -/
+def Good (L : List Task) (T M : Task) : Prop :=
+  M = T ∨ MergedNeverBack.GoesOnAsPass T M ∨
+    (implements T = false ∧ joinedCurrent L T = false ∧ M = MergedNeverBack.rejoinedTask T)
+
+theorem stepsPassed_done (M : Task) : stepsPassed { M with state := TaskDone, wait := "" } = true := by
+  simp [stepsPassed, TaskPassed, TaskVerifying, TaskDone]
+
+theorem good_of_doneOrSame {L : List Task} {T M : Task} (h : SettleFrame.DoneOrSame T M) : Good L T M := by
+  rcases h with rfl | ⟨-, rfl⟩
+  · exact Or.inl rfl
+  · exact Or.inr (Or.inl ⟨rfl, Int64.le_refl _, Or.inr (Or.inr (stepsPassed_done T))⟩)
+
+theorem good_done {L : List Task} {T M M' : Task} (hg : Good L T M) (h : SettleFrame.DoneOrSame M M') :
+    Good L T M' := by
+  rcases h with rfl | ⟨hp, rfl⟩
+  · exact hg
+  · rcases hg with rfl | ⟨h1, h2, -⟩ | ⟨-, -, rfl⟩
+    · exact good_of_doneOrSame (Or.inr ⟨hp, rfl⟩)
+    · exact Or.inr (Or.inl ⟨h1, h2, Or.inr (Or.inr (stepsPassed_done M))⟩)
+    · exact absurd hp (by simp [MergedNeverBack.rejoinedTask, TaskRunning, TaskPassed])
+
+theorem rejoinedTask_done (T : Task) :
+    MergedNeverBack.rejoinedTask { T with state := TaskDone, wait := "" } = MergedNeverBack.rejoinedTask T := rfl
+
+/-- A rejoin of the task at `n` leaves it, or makes it the rejoined task (`MergedNeverBack.rejoinedTask`). -/
+theorem rejoin_task (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) :
+    (rejoinAttester x n).s.tasks.getD n default = x.s.tasks.getD n default ∨
+    (rejoinAttester x n).s.tasks.getD n default = MergedNeverBack.rejoinedTask (x.s.tasks.getD n default) := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · right
+    rw [emit_tasks, clearRejoinedRound_eq]
+    show (putTask (mootOwed x _ _).s.tasks n _).getD n default = _
+    rw [mootOwed_eq]
+    exact getD_set_self_proof hn
+
+/-- L4: what the settle of the attestations does to the task at `k`, where a wait of it for its attestation is held by
+a failure recorded as defects of work on main (`hmark`): nothing; a move on, or a finish, as after a pass; or the
+rejoin of a task that implements nothing, for a join no longer current. The failure's own rejoin
+(`mayRejoinAttester`) is excluded by the mark, which the visits of the other tasks leave: they keep its row and run
+(`keyFix_rejoin`, `keyFix_moveOn`) and every task's id, needs, line and standing on main (`Views`). -/
+theorem task_settleAttestations (st : Stepping) (k : Nat) (hN : C5Frames.DistinctTasks st.s)
+    (hk : k < st.s.tasks.length) (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62)
+    (hmark : (st.s.tasks.getD k default).wait = WaitAttestation →
+      mergedFailure st.s (st.s.tasks.getD k default) (rowAt st.s.rows (st.s.tasks.getD k default).id
+        (st.s.tasks.getD k default).«at» (stepRole (st.s.tasks.getD k default))) = true) :
+    (settleAttestations st).s.tasks.getD k default = st.s.tasks.getD k default ∨
+    MergedNeverBack.GoesOnAsPass (st.s.tasks.getD k default) ((settleAttestations st).s.tasks.getD k default) ∨
+    (implements (st.s.tasks.getD k default) = false ∧
+      joinedCurrent (finishAttested st).s.tasks (st.s.tasks.getD k default) = false ∧
+      (settleAttestations st).s.tasks.getD k default = MergedNeverBack.rejoinedTask (st.s.tasks.getD k default)) := by
+  have hlenT : (st.s.tasks.getD k default).line.length < 2 ^ 62 := hlen _ (getD_mem hk)
+  have hN' : (st.s.tasks.map (·.id)).Nodup := hN
+  have hW := SettleFrame.whole_finishAttested st
+  have hTf : SettleFrame.DoneOrSame (st.s.tasks.getD k default) ((finishAttested st).s.tasks.getD k default) :=
+    hW.2 k
+  generalize hT : st.s.tasks.getD k default = T at hmark hlenT hTf ⊢
+  show Good (finishAttested st).s.tasks T ((settleAttestations st).s.tasks.getD k default)
+  rw [settleAttestations_eq']
+  split
+  · rw [hT]
+    exact Or.inl rfl
+  · have hids0 : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
+    have hkL : k < (finishAttested st).s.tasks.length := by rw [SettleFrame.length_of_ids hids0]; exact hk
+    have hNL : ((finishAttested st).s.tasks.map (·.id)).Nodup := by rw [hids0]; exact hN'
+    have hTfid := (doneOrSame_fields hTf).1
+    obtain ⟨hr0, hu0⟩ := finishAttested_rows_runs st
+    refine forIn_suffix (SettleAttest.settleBody (finishAttested st).s)
+      (fun l x => (l.map (·.id)).Nodup ∧ (∀ u ∈ l, u ∈ (finishAttested st).s.tasks) ∧
+        x.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+        (T.id ∈ l.map (·.id) →
+          SettleFrame.DoneOrSame T (x.s.tasks.getD k default) ∧ KeyFix st x T.id T.«at» (stepRole T)) ∧
+        (T.id ∉ l.map (·.id) → Good (finishAttested st).s.tasks T (x.s.tasks.getD k default)) ∧ Views st l x)
+      (fun x => Good (finishAttested st).s.tasks T (x.s.tasks.getD k default))
+      (fun l x h => by
+        by_cases hin : T.id ∈ l.map (·.id)
+        · exact good_of_doneOrSame (h.2.2.2.1 hin).1
+        · exact h.2.2.2.2.1 hin) ?_ _ _
+      ⟨hNL, fun _ hu => hu, hids0, fun _ => ⟨hTf, ⟨by rw [hr0], by rw [hu0], by rw [hu0]⟩⟩,
+        fun _ => good_of_doneOrSame hTf, views_init st hN'⟩
+    intro t l x ⟨hNl, hmem, hids, hbefore, hafter, hV⟩
+    obtain ⟨y, hy, hcase⟩ := settleBody_cases (finishAttested st).s t x
+    refine ⟨y, Or.inl hy, ?_⟩
+    have htl : t.id ∉ l.map (·.id) := (List.nodup_cons.mp (by rw [← List.map_cons]; exact hNl)).1
+    have hNl' : (l.map (·.id)).Nodup := (List.nodup_cons.mp (by rw [← List.map_cons]; exact hNl)).2
+    have hmem' : ∀ u ∈ l, u ∈ (finishAttested st).s.tasks := fun u hu => hmem u (List.mem_cons_of_mem _ hu)
+    have htL : t ∈ (finishAttested st).s.tasks := hmem t List.mem_cons_self
+    have hNx : (x.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN'
+    have htx : t.id ∈ x.s.tasks.map (·.id) := by rw [hids, ← hids0]; exact List.mem_map_of_mem htL
+    have hfound := taskIndex_mem htx
+    have hjl : (taskIndex x.s.tasks t.id).1 < x.s.tasks.length := SettleFrame.taskIndex_bound hfound
+    have hjid : (x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default).id = t.id :=
+      SettleFrame.taskIndex_found hfound
+    have hkx : k < x.s.tasks.length := by rw [SettleFrame.length_of_ids hids]; exact hk
+    have hxk : (x.s.tasks.getD k default).id = T.id := by rw [SettleFrame.getD_id hids k, hT]
+    have hTin : T.id ∈ l.map (·.id) → T.id ∈ (t :: l).map (·.id) := fun h => by
+      rw [List.map_cons]
+      exact List.mem_cons_of_mem _ h
+    have hcase' : y = x ∨ y = rejoinAttester x (taskIndex x.s.tasks t.id).1 ∨
+        (∃ c n w, y = moveOn x (taskIndex x.s.tasks t.id).1 c n w ∧ t.state = TaskRunning ∧
+          t.wait = WaitAttestation) := by
+      rcases hcase with h | ⟨h, -⟩ | ⟨c, n, w, h, hr, hw, -⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr ⟨c, n, w, h, hr, hw⟩)
+    obtain ⟨hV', -⟩ := views_step hNl hNx hjl hjid hV hcase'
+    -- The pass as a frame of index `j`, and, of another task, what it keeps of `T`'s key.
+    obtain ⟨hFy, hKy⟩ : SettleFrame.Frame (taskIndex x.s.tasks t.id).1 x y ∧
+        ((x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default).id ≠ T.id → KeyFix x y T.id T.«at» (stepRole T)) := by
+      rcases hcase with rfl | ⟨rfl, -, -⟩ | ⟨c, n, w, rfl, -⟩
+      · exact ⟨SettleFrame.Frame.refl _ _, fun _ => KeyFix.refl _ _ _ _⟩
+      · exact ⟨(SettleFrame.rejoin_frame x _).1, fun hne => keyFix_rejoin x _ hne⟩
+      · exact ⟨(SettleFrame.moveOn_frame x _ c n w hjl hNx).1, fun hne => keyFix_moveOn x _ c n w hNx hne⟩
+    by_cases htT : t.id = T.id
+    · -- The visit of `T`.
+      have hjk : (taskIndex x.s.tasks t.id).1 = k := by
+        rw [htT, ← hxk, SettleFrame.taskIndex_nodup hNx hkx]
+      rw [hjk] at hcase hFy
+      have htf : t = (finishAttested st).s.tasks.getD k default := mem_eq_getD hNL hkL htL (by rw [htT, hTfid])
+      have hTl : T.id ∉ l.map (·.id) := by rw [← htT]; exact htl
+      obtain ⟨hdx, hkf⟩ := hbefore (by rw [List.map_cons, htT]; exact List.mem_cons_self)
+      refine ⟨hNl', hmem', hFy.1.2.2.1.trans hids, fun h => absurd h hTl, fun _ => ?_, hV'⟩
+      rcases hcase with rfl | ⟨rfl, hi, hc⟩ | ⟨c, n, w, rfl, hrun, hwait, hok, -⟩
+      · exact good_of_doneOrSame hdx
+      · -- A rejoin: of a task that implements nothing, idle or waiting, for a join no longer current.
+        have hst : t.state ≠ TaskDone := by
+          rcases hc with ⟨-, h | ⟨h, -⟩⟩ | ⟨h, -⟩ <;> rw [h] <;> decide
+        have htT' : t = T := htf.trans (doneOrSame_of_state hTf (by rw [← htf]; exact hst))
+        have hjc : joinedCurrent (finishAttested st).s.tasks T = false := by
+          rw [← htT']
+          rcases hc with ⟨h, -⟩ | ⟨-, hw, h | h⟩
+          · exact h
+          · exact h
+          · exfalso
+            rw [htT'] at h hw
+            have hm := hmark hw
+            rw [← mergedFailure_keyFix hkf hV.1 hV.2.1] at hm
+            rw [hm] at h
+            exact Bool.noConfusion h
+        have hiT : implements T = false := by rw [← htT']; exact hi
+        rcases rejoin_task x k hkx with h | h
+        · rw [h]
+          exact good_of_doneOrSame hdx
+        · rw [h]
+          rcases hdx with hdx | ⟨-, hdx⟩ <;> rw [hdx]
+          · exact Or.inr (Or.inr ⟨hiT, hjc, rfl⟩)
+          · exact Or.inr (Or.inr ⟨hiT, hjc, rejoinedTask_done T⟩)
+      · -- A move on: of `T` itself, waiting for its attestation at a step of its line.
+        have htT' : t = T := htf.trans (doneOrSame_of_state hTf (by rw [← htf, hrun]; decide))
+        have hxT : x.s.tasks.getD k default = T :=
+          doneOrSame_of_state hdx (by
+            rcases hdx with hdx | ⟨hp, -⟩
+            · rw [hdx, ← htT', hrun]; decide
+            · exfalso; rw [← htT', hrun] at hp; exact absurd hp (by decide))
+        have hstep : (stepAt (x.s.tasks.getD k default) (x.s.tasks.getD k default).«at»).2 = true := by
+          rw [hxT, ← htT']
+          exact hok
+        have hg := (task_moveOn x k c n w hNx hkx hstep (by rw [hxT]; exact hlenT)).1
+        rw [hxT] at hg
+        exact Or.inr (Or.inl hg)
+    · -- The visit of another task.
+      have hjk : (taskIndex x.s.tasks t.id).1 ≠ k := by
+        intro he
+        rw [he, hxk] at hjid
+        exact htT hjid.symm
+      have hdk := hFy.2 k (Ne.symm hjk)
+      have hK := hKy (by rw [hjid]; exact htT)
+      refine ⟨hNl', hmem', hFy.1.2.2.1.trans hids, fun h => ?_, fun h => ?_, hV'⟩
+      · obtain ⟨hdx, hkf⟩ := hbefore (hTin h)
+        exact ⟨SettleFrame.DoneOrSame.trans hdx hdk, hkf.trans hK⟩
+      · have hn : T.id ∉ (t :: l).map (·.id) := by
+          rw [List.map_cons]
+          intro hm
+          rcases List.mem_cons.mp hm with he | he
+          · exact htT he.symm
+          · exact h he
+        exact good_done (hafter hn) hdk
+
 /-! ## The witnesses L2's hypotheses exclude -/
 
 namespace Counter
@@ -1322,5 +2378,15 @@ info: 'Workflow.MergedFailureFrames.Counter.rowAt_settleAttestations_needs_disti
  Quot.sound]
 -/
 #guard_msgs in #print axioms Counter.rowAt_settleAttestations_needs_distinctTasks
+/-- info: 'Workflow.MergedFailureFrames.task_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms task_moveOn
+/--
+info: 'Workflow.MergedFailureFrames.endSteps_settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms endSteps_settleAttestations
+/--
+info: 'Workflow.MergedFailureFrames.task_settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms task_settleAttestations
 
 end Workflow.MergedFailureFrames

@@ -12,7 +12,9 @@ import Cores.Workflow.EntryZeroRuns
 Each theorem kernel-checks one trace of the copy's `step`. Controls of the guarantee's clauses: `newer_evidence_kept`
 (newer evidence is kept, as `putAttestation` keeps it), `stale_join_control` and `moved_join_control` (a rejoin reads
 the join as the move on left it, as after a pass), `moved_marker_control`,
-`old_later_row_keeps_marker` and `mixed_next_failure_recovers` (the defect marker's life), `missing_source_run_taken` and
+`old_later_row_keeps_marker`, `mixed_next_failure_recovers`, `left_main_rejoins` (a mark holds only while each other
+task it names is on main) and `own_leaves_main_control` (an own-work failure keeps its mark when its move on clears the
+task's own ancestry fact, as a pass would) (the defect marker's life), `missing_source_run_taken` and
 `started_run_ends_no_run_marker` (the no-run case), `held_failure_has_no_end` (a task already held at its gate emits no
 second end), `gate_opened_failure_ends_failed` (the settle that opens that gate ends the held run failed).
 `stale_join_clears_report` is the planted rejoin's fault. Witnesses of excluded premises:
@@ -293,24 +295,88 @@ theorem started_run_ends_no_run_marker :
   decide +kernel
 
 /-- `t` of `Witnesses.UnreadReturn.attesterNoRun` (passed, implementing nothing, no run at its place, unreadable), its
-step's row holding a no-run mark of a failure of work on main. -/
+step's row holding a no-run mark of a failure of work on main: the input `a` it names on main by its ancestry fact, so
+the mark holds (`mergedFailure`). -/
 def markedNoRunRow : Row :=
   let t := Workflow.Witnesses.UnreadReturn.tTask
   { (default : Row) with
     task := t.id, place := t.«at», role := stepRole t, completed := 50, verdict := VerdictFail, record := "rec",
     mainFailureRecorded := true, mainFailureNoRun := true, mainFailureEntry := 0, mainFailureAttempt := t.joinAttempt }
-def markedNoRunState : State := { Workflow.Witnesses.UnreadReturn.attesterNoRun with rows := [markedNoRunRow] }
+/-- `attesterNoRun` with `a` on main by its ancestry fact, and no mark. -/
+def aOnMainState : State :=
+  let s := Workflow.Witnesses.UnreadReturn.attesterNoRun
+  { s with tasks := s.tasks.map fun u => if u.id == "a" then { u with passedHeadOnMain := true } else u }
+def markedNoRunState : State := { aOnMainState with rows := [markedNoRunRow] }
 def markedNoRunOut : State × List Effect := step markedNoRunState (NewSettle 100)
 
 /-- The settle's last pass rejoins a task it cannot read though its step's row holds a no-run mark: the mark holds no
 rejoin there, so the task asks its join, its count of returns raised as without the mark, and the rejoin's new attempt
 retires the mark. -/
 theorem unread_no_run_mark_rejoins :
+    onMain (taskOf markedNoRunState.tasks "a").1 = true ∧
     mergedFailure markedNoRunState (markedNoRunState.tasks.getD 1 default) markedNoRunRow = true ∧
     rejoinsUnread markedNoRunState (markedNoRunState.tasks.getD 1 default) = true ∧
-    markedNoRunOut.1.tasks.getD 1 default = Workflow.Witnesses.UnreadReturn.attesterNoRunOut.1.tasks.getD 1 default ∧
+    markedNoRunOut.1.tasks.getD 1 default = (step aOnMainState (NewSettle 100)).1.tasks.getD 1 default ∧
+    (markedNoRunOut.1.tasks.getD 1 default).pass = (markedNoRunState.tasks.getD 1 default).pass + 1 ∧
     markedNoRunOut.2.map (·.kind) = [EffectJoin] ∧
     mayRejoinAttester markedNoRunOut.1 (markedNoRunOut.1.tasks.getD 1 default) = true := by
+  decide +kernel
+
+/-- `t` of `integration aPull` waiting for its attestation at its tester's place, its join current, its row a failure
+naming `a`, marked as recorded for its run and join attempt. -/
+def markedWaitRow : Row :=
+  { (default : Row) with
+    task := "t", place := 1, role := Tester, claim := "LEG-7/tester", commit := "t1", completed := 50,
+    verdict := VerdictFail, failedTasks := ["a"], record := "rec-t",
+    mainFailureRecorded := true, mainFailureEntry := 1, mainFailureAttempt := 1 }
+def markedWaitState (aPull : String) : State :=
+  let s := integration aPull
+  { s with
+    tasks := [s.tasks.getD 0 default, s.tasks.getD 1 default, s.tasks.getD 2 default,
+      { s.tasks.getD 3 default with
+        wait := WaitAttestation, joinedInputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] }],
+    rows := [markedWaitRow] }
+def markedWaitOnOut : State × List Effect := step (markedWaitState PullRequestMerged) (NewSettle 100)
+def markedWaitOffOut : State × List Effect := step (markedWaitState "") (NewSettle 100)
+
+/-- The mark holds only while every task its failure holds is on main (`mergedFailure`, OnMainRead's red trace): with
+`a` on main by its own pull request the mark holds the settle's rejoin and `t` moves on; with `a` off main (its merge
+no longer read on main) the same marked failure is one of work not on main, and the settle rejoins `t`. -/
+theorem left_main_rejoins :
+    onMain (taskOf (markedWaitState PullRequestMerged).tasks "a").1 = true ∧
+    onMain (taskOf (markedWaitState "").tasks "a").1 = false ∧
+    mayRejoinAttester (markedWaitState PullRequestMerged) ((markedWaitState PullRequestMerged).tasks.getD 3 default) =
+      false ∧
+    (taskOf markedWaitOnOut.1.tasks "t").1.pass = 0 ∧ (taskOf markedWaitOnOut.1.tasks "t").1.wait ≠ WaitJoin ∧
+    mayRejoinAttester (markedWaitState "") ((markedWaitState "").tasks.getD 3 default) = true ∧
+    (taskOf markedWaitOffOut.1.tasks "t").1.pass = 1 ∧ (taskOf markedWaitOffOut.1.tasks "t").1.wait = WaitJoin := by
+  decide +kernel
+
+/-- `t`: a tester that attests nothing, then its merge, on main only by the ancestry fact of its passed head `t0`, its
+join current; its tester fails it at `t1`. -/
+def ownLeavesState : State :=
+  let s := integration PullRequestMerged
+  { s with tasks := [s.tasks.getD 0 default, s.tasks.getD 1 default, s.tasks.getD 2 default,
+    { s.tasks.getD 3 default with
+      line := [staleStep, { (default : LineStep) with phase := Merging, role := Merger, claim := "LEG-7/merger" }],
+      passedHead := "t0", passedHeadOnMain := true,
+      joinedInputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] }] }
+def ownLeavesOut : State × List Effect := step ownLeavesState (NewReport 200 staleFailure)
+def ownLeavesPassOut : State × List Effect := step ownLeavesState (NewReport 200 stalePass)
+
+/-- An own-work failure keeps its mark when the move on clears the task's own ancestry fact (`mergedFailure` reads no
+fact of `t` itself): the failure's move, as a pass's, writes `t`'s passed head `t1`, so `t` is no longer on main, and
+the gate holds it; the settle in the same step leaves `t` held as it leaves the pass, not rejoined for its own failure. -/
+theorem own_leaves_main_control :
+    Taken ownLeavesState staleFailure ∧ Current ownLeavesState staleFailure ∧
+    Case.late ownLeavesState staleFailure = false ∧
+    MergedNeverBack.reportedFailureNames ownLeavesState staleFailure = ["t"] ∧
+    onMain (taskOf ownLeavesState.tasks "t").1 = true ∧
+    (taskOf ownLeavesOut.1.tasks "t").1.passedHeadOnMain = false ∧
+    (taskOf ownLeavesOut.1.tasks "t").1 = (taskOf ownLeavesPassOut.1.tasks "t").1 ∧
+    (taskOf ownLeavesOut.1.tasks "t").1.pass = (Case.task ownLeavesState staleFailure).pass ∧
+    (taskOf ownLeavesOut.1.tasks "t").1.wait = WaitAttestation ∧
+    (rowAt ownLeavesOut.1.rows "t" 1 Tester).mainFailureRecorded = true := by
   decide +kernel
 
 def gateMerge : LineStep := { (default : LineStep) with phase := Merging, role := Merger }
@@ -434,6 +500,16 @@ info: 'Workflow.Witnesses.MergedFailureEvidence.moved_marker_control' depends on
 
 /-- info: 'Workflow.Witnesses.MergedFailureEvidence.moved_join_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moved_join_control
+
+/-- info: 'Workflow.Witnesses.MergedFailureEvidence.left_main_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms left_main_rejoins
+
+/--
+info: 'Workflow.Witnesses.MergedFailureEvidence.own_leaves_main_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms own_leaves_main_control
 
 /--
 info: 'Workflow.Witnesses.MergedFailureEvidence.stale_join_clears_report' depends on axioms: [propext,

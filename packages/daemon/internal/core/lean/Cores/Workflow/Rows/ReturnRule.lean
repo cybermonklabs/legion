@@ -4,7 +4,8 @@ import Cores.Workflow.Rows.InputsOf
 # R7's return, whole: every failed step of a task that implements returns as R7 says
 
 `ReturnRule` states the return of a failed step of a task that implements, a fix or not. Where its work is
-already on main, it records the task's defect and goes on as after a pass; otherwise:
+already on main, it records the task's defect, marks its row as a failure all on main is marked (`ownMarked`), and goes
+on as after a pass; otherwise:
 
 - the work goes where R7 says (`ReturnsTo`): to the step the report names; else to the first step of the type
   implementation before the failed one; else to the failed step itself, which runs again; its count of returns rises
@@ -55,7 +56,7 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
     (onMain T = true ∧ out = goesOnFailed
-      (recordDefect st T T.id worked.role c.head c.summary worked.record "" false) ti c ended worked) ∨
+      (ownMarked st T c worked) ti c ended worked) ∨
     (onMain T = false ∧ ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
     (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
     EndsFailed out.effects T'.«at» ∧
@@ -267,7 +268,7 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
       exact ⟨(hsteps _ (mem_of_getD_implements himp) himp).1, hre, hme⟩
     · rw [h3 hr hex]; exact hw
 
-attribute [local irreducible] returnWork goesOnFailed recordDefect
+attribute [local irreducible] returnWork goesOnFailed recordDefect ownMarked
 
 theorem return_rule : ReturnRule returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt

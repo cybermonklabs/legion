@@ -403,8 +403,9 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
 is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
 own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. A task
-whose work is already on main never returns (R7): where its failure returns none of its inputs, the defect of its own
-work is recorded and it goes on as after a pass. -/
+whose work is already on main never returns (R7): where its failure returns none of its inputs, the failure holds no
+task: the defect of its own work is recorded and its row marked, as a failure that names only work on main is
+(`recordMergedDefects`), so no settle rejoins it for that failure, and it goes on as after a pass. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -416,8 +417,14 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   if onMain t then
-    return goesOnFailed (recordDefect st t t.id worked.role carried.head carried.summary worked.record "" false) ti
-      carried ended worked
+    let row := rowAt st.s.rows t.id t.«at» worked.role
+    let (entry, ran) := entryRun st.s.runs t.id t.«at» worked.role
+    st := recordDefect st t t.id worked.role carried.head carried.summary worked.record row.reportKey true
+    let row := { row with
+      mainFailureRecorded := true, mainFailureNoRun := !ran, mainFailureEntry := entry.entry,
+      mainFailureAttempt := t.joinAttempt }
+    st := { st with s.rows := putRow st.s.rows row }
+    return goesOnFailed st ti carried ended worked
   let target := returnPlace t returnTo
   if target == 0 then
     return st

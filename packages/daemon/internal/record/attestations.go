@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -274,13 +275,22 @@ func (s *Postgres) SetPassedHeadOnBase(ctx context.Context, tx pgx.Tx, issue str
 	return tag.RowsAffected() != 0, nil
 }
 
-func (s *Postgres) IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]string, error) {
+// IssuesWithUnreadBaseHeads is each issue of project in repos with a passed head its base is not
+// known to hold, where branch may be that base (StoredPlan.BaseOf): the issue's default branch, the
+// branch of a need of that task, or the task's own join branch. It is a superset of the issues whose
+// base is branch, so a push reads the plan only of an issue its branch may be the base of.
+func (s *Postgres) IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string, branch string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct i.key from issues i
 		join plan_tasks t on t.issue = i.key and t.generation = i.generation
 		where i.project = $1 and lower(i.repo) = any($2)
-		and t.passed_head <> '' and t.passed_head_on_base <> t.passed_head order by i.key`, project, repos)
+		and t.passed_head <> '' and t.passed_head_on_base <> t.passed_head
+		and (i.default_branch = $3
+			or coalesce(nullif(t.branch, ''), $4::text || i.key) || $5::text = $3
+			or exists (select 1 from plan_tasks n where n.issue = i.key and n.generation = i.generation and n.task = any(t.needs)
+				and coalesce(nullif(n.branch, ''), $4::text || i.key) = $3))
+		order by i.key`, project, repos, branch, claim.IssueBranch(""), claim.JoinBranchSuffix)
 	if err != nil {
-		return nil, fmt.Errorf("read issues with unread base ancestry: %w", err)
+		return nil, fmt.Errorf("read issues with unread base ancestry on %s: %w", branch, err)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
@@ -292,6 +302,9 @@ func (s *Postgres) ClearTaskBaseAncestry(ctx context.Context, tx pgx.Tx, issue s
 		return fmt.Errorf("clear base ancestry of task %s of %s: %w", task, issue, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() > 0 {
+		noteIssueWrite(ctx, issue)
+	}
 	return nil
 }
 
@@ -301,6 +314,9 @@ func (s *Postgres) ClearIssueBaseAncestry(ctx context.Context, tx pgx.Tx, issue 
 		return fmt.Errorf("clear base ancestry of %s: %w", issue, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() > 0 {
+		noteIssueWrite(ctx, issue)
+	}
 	return nil
 }
 

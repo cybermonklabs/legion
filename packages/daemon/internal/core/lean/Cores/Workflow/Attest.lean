@@ -448,14 +448,19 @@ def namedFailed (s : State) (t : Task) (row : Row) : List String :=
     let report := attestationReport t.id inputs row.failedTasks fails
     if report.2.1 != "" then [] else report.1
 
-/-- The current run's failure was recorded as defects: the marker belongs to this row's latest run and this join
-attempt. Later ancestry facts alone cannot turn an older failure into a recorded one. A failure recorded with no run of
-its step (`mainFailureNoRun`, a held claim's completion) stands only while the step still has no run: a run started
-there is no longer that failure's run. -/
+/-- Go's `mergedFailure`: a recorded failure of work on main of this step's current run and join attempt that still
+holds no task: the marker belongs to this row's latest run and this join attempt, and every task other than `t` that it
+names (`namedFailed`) is still on main. Later ancestry facts alone cannot turn an older failure into a recorded one,
+and an input that leaves main again (its base's ancestry cleared) makes the failure one of work not on main, which the
+settle judges as any other. A failure of `t`'s own work keeps its mark: `t`'s move on, as after a pass, writes its
+passed head, which can clear `t`'s own ancestry fact in the same step, and that must not send back a task the pass
+would let go on. A failure recorded with no run of its step (`mainFailureNoRun`, a held claim's completion) stands only
+while the step still has no run: a run started there is no longer that failure's run. -/
 def mergedFailure (s : State) (t : Task) (row : Row) : Bool :=
   let (entry, ok) := entryRun s.runs t.id row.place row.role
   row.mainFailureRecorded && row.mainFailureNoRun == !ok && row.mainFailureEntry == entry.entry &&
-    row.mainFailureAttempt == t.joinAttempt
+    row.mainFailureAttempt == t.joinAttempt &&
+    !(namedFailed s t row).any (fun id => id != t.id && !onMain (taskOf s.tasks id).1)
 
 /-- Go's `stepRole`: the role of the step `t` stands at, "" where `t` stands at no step. -/
 def stepRole (t : Task) : String :=

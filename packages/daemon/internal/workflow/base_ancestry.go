@@ -40,7 +40,7 @@ func (e *Engine) queueBaseAncestryOnPush(ctx context.Context, tx pgx.Tx, fact in
 	if partner, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
 		repos = append(repos, strings.ToLower(partner.String()))
 	}
-	keys, err := e.store.IssuesWithUnreadBaseHeads(ctx, tx, e.cfg.Project, repos)
+	keys, err := e.store.IssuesWithUnreadBaseHeads(ctx, tx, e.cfg.Project, repos, fact.Branch)
 	if err != nil {
 		return err
 	}

@@ -942,13 +942,13 @@ theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (ret
     exact isStepPlace_step (firstImpl_step t t.line 1 q hf)
 
 /-- `returnWork` that returns no input, at no place to return to: the stepping as it was where the task's work is not on
-main; where it is, the task's defect recorded and the task gone on as after a pass (R7, `Rows.returnWork_onMain`). -/
+main; where it is, the task's defect recorded, its row marked and the task gone on as after a pass (R7,
+`Rows.returnWork_onMain`). -/
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
     (onMain (st.s.tasks.getD ti default) = false → returnWork st ti rt c reason n w = st) ∧
     (onMain (st.s.tasks.getD ti default) = true → returnWork st ti rt c reason n w =
-      goesOnFailed (recordDefect st (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).id w.role c.head
-        c.summary w.record "" false) ti c n w) := by
+      goesOnFailed (Rows.ownMarked st (st.s.tasks.getD ti default) c w) ti c n w) := by
   refine ⟨fun hm => ?_, Rows.returnWork_onMain st ti rt c reason n w h⟩
   unfold returnWork
   rw [h]
@@ -974,7 +974,7 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
       · rw [returnWork_back he hm h0]
         exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
     · rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
-      exact (grows_recordDefect _ _ _ _ _ _ _ _ _).trans (grows_moveOn _ _ _ _ _)
+      exact ((grows_recordDefect _ _ _ _ _ _ _ _ _).trans (grows_of_eq rfl rfl)).trans (grows_moveOn _ _ _ _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
@@ -1002,9 +1002,10 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     cases hm : onMain (st.s.tasks.getD ti default)
     case true =>
       rw [Rows.returnWork_onMain st ti returnTo carried reason ended worked he hm]
-      unfold goesOnFailed recordDefect
+      unfold goesOnFailed Rows.ownMarked recordDefect
+      dsimp only
       split
-      exact moveOn_keeps (emit_keeps h _) hi (Or.inl hT) hPQ _ _ _
+      exact moveOn_keeps (rows_keeps (emit_keeps h _) _) hi (Or.inl hT) hPQ _ _ _
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
     rw [returnWork_back he hm h0]
     dsimp only

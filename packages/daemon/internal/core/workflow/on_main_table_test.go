@@ -7,7 +7,7 @@ import (
 )
 
 // "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
-// open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
+// open, whose last passed head the loader found on its base (PassedHeadOnMain), stands
 // as every rule of merged work reads it. Each case runs with the fact and again without it, the
 // control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
 // Types.lean's passedHeadOnMain).

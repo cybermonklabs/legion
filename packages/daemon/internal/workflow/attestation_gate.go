@@ -11,14 +11,15 @@ import (
 
 // TaskAttested is taskAttested itself, the one attestation-validity predicate merge readiness uses:
 // task of stored's run is attested where each attester that reads it, and each input such an
-// attester reads beside it, holds a passing certificate of every attesting step at that input's
-// passed head (attesterCovered). finishAttested moves a passed task to done only on it, and
+// attester reads beside it, holds a certificate that covers every attesting step at that input's
+// passed head (attesterCovered): a pass, or a fail of another input whose work is on main (onMain
+// names those; nil names none). finishAttested moves a passed task to done only on it, and
 // mergeAttested, the gate of the move of a run's task that merges into merging, asks it of that
 // task after asking every other task to be done. It is exported for tasks.sh's live proof, which
 // asks the production predicate of a's commit directly (joined-merge-gated) and of one certificate
 // in a fixture of its own (joined-post-fix-unattested).
-func TaskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
-	return taskAttested(stored, task, evidence)
+func TaskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
+	return taskAttested(stored, task, evidence, onMain)
 }
 
 // MergeAttested is mergeAttested itself, the merge-readiness gate of the move of key's task task,

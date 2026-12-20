@@ -1237,7 +1237,7 @@ type Store interface {
 	SetPassedHeadOnBase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) (bool, error)
 	ClearTaskBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	ClearIssueBaseAncestry(ctx context.Context, tx pgx.Tx, issue string) error
-	IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]string, error)
+	IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string, branch string) ([]string, error)
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
 	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
 	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)

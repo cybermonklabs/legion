@@ -1,5 +1,8 @@
 -- A base ancestry answer belongs to the passed head it was read for.
 --
+-- A roll forward after the way back needs no cleanup of processed events: each base ancestry
+-- fact's key names its outbox row, whose id is never reused, so no later read can match an old key.
+--
 -- Stop the daemons before rolling back. The earlier release does not consume these reads.
 --
 -- begin;
@@ -9,4 +12,3 @@
 -- delete from schema_version where version = 20261219223239;
 -- commit;
 alter table plan_tasks add column passed_head_on_base text not null default '';
-delete from processed_events where source = 'outbox' and event_id like 'base-ancestry:%';

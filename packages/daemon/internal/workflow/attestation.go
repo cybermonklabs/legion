@@ -25,15 +25,19 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 	return record.Attestation{}, false
 }
 
-// attesterCovered checks all inputs of all the task's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A.
-func attesterCovered(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
-	for _, step := range stored.Steps[task] {
-		for _, id := range stored.AttestedInputs(task, step.Position) {
+// attesterCovered checks all inputs of all the attester's attesting steps. In particular, B is not
+// final while a later re-read of the same joined work can still return it alongside A. An input
+// other than task, the task the cover is read for, whose work is already on main (onMain names
+// those) is covered by a fail too, since such a fail sends no task back (R7; the workflow core's
+// attesterCovered). A fail never lets on the task it fails.
+func attesterCovered(stored *record.StoredPlan, attester, task string, evidence []record.Attestation, onMain map[string]bool) bool {
+	for _, step := range stored.Steps[attester] {
+		for _, id := range stored.AttestedInputs(attester, step.Position) {
 			input, _ := stored.TaskOf(id)
-			a, ok := evidenceOf(evidence, id, task, step.Position)
-			if !ok || input.PassedHead == "" || id != task && !input.State.StepsPassed() ||
-				a.SourceHead != input.PassedHead || a.Verdict != "pass" || a.ReadHead == "" {
+			a, ok := evidenceOf(evidence, id, attester, step.Position)
+			covers := a.Verdict == "pass" || a.Verdict == "fail" && id != task && onMain[id]
+			if !ok || input.PassedHead == "" || id != attester && !input.State.StepsPassed() ||
+				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
 				return false
 			}
 		}
@@ -41,10 +45,10 @@ func attesterCovered(stored *record.StoredPlan, task string, evidence []record.A
 	return true
 }
 
-// A co-read input remains returnable until every attester of that read's inputs has passed.
-// Otherwise B could become done while another attester returns A, after which C must re-read
-// A and B and can still discover a failure in B.
-func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
+// A co-read input remains returnable until every attester of that read's inputs has covered it
+// (attesterCovered). Otherwise B could become done while another attester returns A, after which C
+// must re-read A and B and can still discover a failure in B.
+func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
 	required := map[string]bool{task: true}
 	for grew := true; grew; {
 		grew = false
@@ -59,7 +63,7 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
 				continue
 			}
-			if !attesterCovered(stored, attester.Task, evidence) {
+			if !attesterCovered(stored, attester.Task, task, evidence, onMain) {
 				return false
 			}
 			for _, id := range inputs {
@@ -70,6 +74,19 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 		}
 	}
 	return true
+}
+
+// onMainTasks is each task of stored whose work is already on main (onMain), for the cover's reads.
+func (e *Engine) onMainTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (map[string]bool, error) {
+	on := make(map[string]bool, len(stored.Tasks))
+	for _, task := range stored.Tasks {
+		merged, err := e.onMain(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		on[task.Task] = merged
+	}
+	return on, nil
 }
 
 func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
@@ -108,6 +125,10 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		changed := false
+		onMain, err := e.onMainTasks(ctx, tx, issue, stored)
+		if err != nil {
+			return err
+		}
 		if err := e.tellAttestedHeads(ctx, tx, issue, stored, evidence); err != nil {
 			return err
 		}
@@ -118,7 +139,8 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 				}
 			}
 			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
-				!taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
+				!taskAttested(stored, task.Task, evidence, onMain) ||
+				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) ||
 				!containsAttestationHeads(stored, task, evidence) {
 				continue
 			}
@@ -378,7 +400,7 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	}
 	s.plan = stored
 	task, _ := stored.TaskOf(s.walk.Task)
-	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
+	merged, err := e.onMain(ctx, tx, s.issue, stored, task)
 	if err != nil {
 		return false, err
 	}
@@ -399,8 +421,12 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if merged {
 		return true, nil
 	}
-	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-		!containsAttestationHeads(stored, task, evidence) {
+	onMain, err := e.onMainTasks(ctx, tx, s.issue, stored)
+	if err != nil {
+		return false, err
+	}
+	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence, onMain) ||
+		!attesterCovered(stored, task.Task, task.Task, evidence, onMain) || !containsAttestationHeads(stored, task, evidence) {
 		return false, nil
 	}
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
@@ -414,8 +440,19 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return err == nil && record.IssueMerged(pr), err
 }
 
+// onMain is whether task's work is already on main by either way R7 names: its own pull request
+// merged (ownPullRequestMerged), or the base of its branch holds its passed head, the ancestry the
+// read of the base answers (PlanTask.PassedHeadOnBase, kept only while that head still stands). It
+// is the workflow core's onMain (core/workflow's onMain) over the record's fields.
+func (e *Engine) onMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	if task.PassedHead != "" && task.PassedHeadOnBase == task.PassedHead {
+		return true, nil
+	}
+	return e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+}
+
 // inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
-// passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
+// passed and its work is already on main, so it stands as merged, as the workflow core's gate reads
 // it (core/workflow's inputDone).
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
 	if need.State == record.TaskDone {
@@ -424,7 +461,7 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if !need.State.StepsPassed() {
 		return false, nil
 	}
-	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
+	return e.onMain(ctx, tx, issue, stored, need)
 }
 
 // inputsDone is whether each task that task needs holds it no more (inputDone).
@@ -441,13 +478,13 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return true, nil
 }
 
-// returnable is the tasks of failed that a failure can send back: each whose own pull request has
-// not merged (ownPullRequestMerged). Merged work stands, so no path of a failure returns it.
+// returnable is the tasks of failed that a failure can send back: each whose work is not already on
+// main (onMain). Work on main stands, so no path of a failure returns it (R7).
 func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) ([]string, error) {
 	var back []string
 	for _, id := range failed {
 		task, _ := stored.TaskOf(id)
-		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		merged, err := e.onMain(ctx, tx, issue, stored, task)
 		if err != nil {
 			return nil, err
 		}

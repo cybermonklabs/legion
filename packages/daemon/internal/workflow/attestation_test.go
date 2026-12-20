@@ -235,22 +235,22 @@ func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 			evidence = append(evidence, record.Attestation{Task: id, Attester: "c", Position: position, SourceHead: id, ReadHead: "joined-c", Verdict: "pass"})
 		}
 	}
-	if taskAttested(stored, "b", evidence) {
+	if taskAttested(stored, "b", evidence, nil) {
 		t.Fatal("B became final while D could still return A and require C to re-read both inputs")
 	}
 	evidence = append(evidence, record.Attestation{Task: "a", Attester: "d", Position: 1, SourceHead: "a", ReadHead: "joined-d", Verdict: "pass"})
-	if !taskAttested(stored, "a", evidence) || !taskAttested(stored, "b", evidence) {
+	if !taskAttested(stored, "a", evidence, nil) || !taskAttested(stored, "b", evidence, nil) {
 		t.Fatal("complete per-step coverage did not satisfy attestation")
 	}
 	for missing := range evidence {
 		without := append([]record.Attestation{}, evidence[:missing]...)
 		without = append(without, evidence[missing+1:]...)
-		if taskAttested(stored, "b", without) {
+		if taskAttested(stored, "b", without, nil) {
 			t.Fatalf("omitting required evidence %+v still released B", evidence[missing])
 		}
 	}
 	stored.Tasks[0].PassedHead = "fixed-a"
-	if taskAttested(stored, "a", evidence) || taskAttested(stored, "b", evidence) {
+	if taskAttested(stored, "a", evidence, nil) || taskAttested(stored, "b", evidence, nil) {
 		t.Fatal("an old-head pass attested a later implementation commit")
 	}
 }
