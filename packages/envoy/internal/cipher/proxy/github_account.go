@@ -365,10 +365,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 			if refusal != nil {
 				return githubAccount{}, refusal
 			}
-			return s.holdToStoredToken(ctx, r, graphql, nil, picked, routed, owners)
+			return s.holdToStoredToken(ctx, r, graphql, picked, routed, owners)
 		}
 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
-			return s.holdToStoredToken(ctx, r, graphql, nil, only, routed, owners)
+			return s.holdToStoredToken(ctx, r, graphql, only, routed, owners)
 		}
 	}
 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
@@ -427,7 +427,7 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
-	return s.holdToStoredToken(ctx, r, graphql, names, picked, routed, owners)
+	return s.holdToStoredToken(ctx, r, graphql, picked, routed, owners)
 }
 
 // notServed is GITHUB_REPOSITORY_NOT_SERVED for name, naming the grant's routed secrets.
