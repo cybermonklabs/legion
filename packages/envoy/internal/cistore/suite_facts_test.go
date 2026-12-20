@@ -107,13 +107,13 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 // neither the settlement nor its generation, which Checks alone decides.
 func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
-	st.SettledEmitted, st.SettledHash = true, st.Hash()
+	st.SettledEmitted = true
 	generation := st.Generation
 	if !applySuiteEvent(st, suiteEvent("100", 1, "2026-12-10T23:00:35Z")) {
 		t.Fatal("the fold of a suite the record lacks changed nothing")
 	}
-	if !st.SettledEmitted || st.SettledHash == "" || st.Generation != generation {
-		t.Fatalf("the record is settled %t at %q, generation %d, want it settled at generation %d", st.SettledEmitted, st.SettledHash, st.Generation, generation)
+	if !st.SettledEmitted || st.Generation != generation {
+		t.Fatalf("the record is settled %t, generation %d, want it settled at generation %d", st.SettledEmitted, st.Generation, generation)
 	}
 }
 
