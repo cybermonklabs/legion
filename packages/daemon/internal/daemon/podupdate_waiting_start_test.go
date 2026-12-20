@@ -707,7 +707,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 				t.Fatalf("critic has process %+v and awaits %+v since %s; want pod %s since %s",
 					review.Locator, review.AwaitsPod, review.AwaitsPodSince, podUpdatePod, reviewSince)
 			}
-			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, claimSlot(review), critic, "", podPlanRoles{}); lack.Any() {
+			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, review.Slot(), critic, "", podPlanRoles{}); lack.Any() {
 				t.Fatalf("pod lacks %+v, want the critic's role and slot supported", lack)
 			}
 			waiting, err := rig.s.startsWaitingForPod(rig.ctx)
@@ -812,7 +812,7 @@ func TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline(t *testing.T) {
 	if got := waitBegan(rig.s.runtime, podUpdateIssue, podUpdatePod, group, nil, plans, holds); !got.Equal(heldAt) {
 		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)
 	}
-	want := []podWaiter{{role: critic.Role, slot: claimSlot(critic), reviewCommits: true, held: true}}
+	want := []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}}
 	if waiters := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, plans, holds); !slices.Equal(waiters, want) {
 		t.Errorf("the waits named = %+v, want %+v", waiters, want)
 	}
@@ -840,7 +840,7 @@ func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) 
 	rig.sweepsSettled(1)
 	rig.wantNoRound("a decline read after the first hold began")
 	told := rig.wantPodWaitToldOnce("a decline read after the first hold began", critic.Role)
-	lead := podWaitLead(podUpdateIssue, podUpdatePod, []podWaiter{{role: critic.Role, slot: claimSlot(critic), reviewCommits: true, held: true}})
+	lead := podWaitLead(podUpdateIssue, podUpdatePod, []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}})
 	if !strings.HasPrefix(told, lead) || strings.Contains(told, "cannot start") {
 		t.Errorf("the notice reads %q, want it to open with %q and to say nothing cannot start", told, lead)
 	}
