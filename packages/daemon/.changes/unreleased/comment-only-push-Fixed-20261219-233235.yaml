@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Every role pushes a change that edits only comments or prose without local builds, tests, type checks or lint, and a plan names no local test run for such a change. A base merge counts by its remerge diff, so a merger or implementer whose conflicts were only comments pushes the merge for CI to test.
+time: 2026-12-19T23:32:35Z
+custom:
+    Issue: comment-only-push

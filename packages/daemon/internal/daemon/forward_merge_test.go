@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type forwardMergeDispatch struct {
@@ -94,8 +95,8 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		client := &forwardMergeDispatch{
 			err: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/acme/widgets/forward-merge"},
 		}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("execute on older Dispatch 404 = %v, want nil so remote not-read does not retry endlessly", err)
@@ -119,8 +120,8 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		}
 		row := seedPending(t, pool, records, pending)
 		client := &forwardMergeDispatch{}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("execute with empty From = %v, want nil", err)
@@ -148,8 +149,8 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 			ForwardMergeOnly: true, ConflictMerges: []string{},
 		}
 		client := &forwardMergeDispatch{answer: cleanAnswer}
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("first execute = %v", err)

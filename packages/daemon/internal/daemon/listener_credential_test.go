@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -173,7 +172,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		listener := newCredentialListener(t)
 		cfg := listenerBrokerConfig(listener.URL)
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -201,7 +200,7 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		cfg := listenerBrokerConfig(listener.URL)
 		cfg.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
 		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+		credentials, err := settleCredentials(t.Context(), cfg, "envoy-bearer", "", getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
 		if err != nil {
 			t.Fatalf("settleCredentials: %v", err)
 		}
@@ -268,7 +267,7 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}))
 			t.Cleanup(listener.Close)
 			cfg := listenerBrokerConfig(listener.URL)
-			credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("settleCredentials: %v", err)
 			}
@@ -307,7 +306,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	listener := newCredentialListener(t)
 	cfg := listenerBrokerConfig(listener.URL)
 	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -340,7 +339,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(env), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(env), quietLogger())
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
@@ -416,7 +415,7 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			}
 			// The runtime is built from the same configuration: it hands no launch the bearer, and
 			// holds a launch into a kept pod that carries no exchange identity to that pod's round.
-			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup, quietLogger())
+			opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, "example", lookup, quietLogger())
 			if err != nil {
 				t.Fatalf("sandboxOptions: %v", err)
 			}
@@ -515,7 +514,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 			_, _ = io.WriteString(w, given.body)
 		}))
 		t.Cleanup(listener.Close)
-		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+		_, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 		mu.Lock()
 		defer mu.Unlock()
 		return listener.URL, asked, err
