@@ -88,6 +88,9 @@ type crashRig struct {
 	// releaseGates holds shared fixture gates each listener cleanup releases before joining
 	// that listener's own admitted handovers.
 	releaseGates []func()
+	// roleLane is the listener's own role-lane client (bus.ConnectRoleLane), which a row drains to
+	// leave the shared queue group to another listener's lane.
+	roleLane *bus.Client
 }
 
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
@@ -247,6 +250,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("open the role lane: %v", err)
 	}
 	t.Cleanup(roleLane.Close)
+	rig.roleLane = roleLane
 	rig.lane = testnats.Connect(t, sessionsURL)
 	t.Cleanup(rig.lane.Close)
 	rig.cleanupHandovers(*cfg)

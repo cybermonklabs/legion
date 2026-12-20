@@ -176,6 +176,65 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 		stand := rig.relayed(holder, answerDone)
 		crashRequireOneEach(t, "the holder of two keyless envelopes and one keyed message sent twice", relayedEventIDs(rig.throughHandover(stand, holder, role)), append(events, item.EventID))
 	})
+	t.Run("role lane envelopes sharing a dedupe key stay two", func(t *testing.T) {
+		rig := newCrashRig(t)
+		const holder, role, message = "ses_shared_lane_key", "shared-lane-key", "a role-lane envelope under a shared key"
+		rig.gone(holder)
+		rig.claim(rig.away, holder, role)
+		subject := contracts.LegacyAgentSubject(holder)
+		onLane := func(key, text string) contracts.Envelope {
+			t.Helper()
+			item := newEnvelope("agent", contracts.RoleTopicPrefix+role, text)
+			item.DedupeKey = key
+			data, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.lane.Publish(item.Topic, data); err != nil {
+				t.Fatalf("publish %s on the role lane: %v", item.EventID, err)
+			}
+			if err := rig.lane.Flush(); err != nil {
+				t.Fatalf("flush the role publish: %v", err)
+			}
+			return item
+		}
+		const shared = "a-free-form-lane-key"
+		first := onLane(shared, message)
+		if contracts.DedupeKeyNamesTheUpstreamEvent(first) {
+			t.Fatalf("UNKNOWN: the key %q names its upstream event, so the lane names its forward by the key", shared)
+		}
+		stored := rig.awaitStored(subject, first.EventID, "the first envelope's forward")
+		original, err := readStoredAt(testwait.Context(t), rig.cfg().client, subject, stored.seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The relay then delivers the first through recovery, whose stored receipts are the
+		// second's to share if the two were named by their key.
+		indexFixture(t, rig.cfg().client, rig.cfg().takeoverFaults, original, nil)
+		// One listener drops a second envelope of a key it forwarded to the same holder while its
+		// caches remember it (beforeForward). Another listener's lane, whose caches never saw the key,
+		// takes the lane's messages once the rig's lane has left the shared queue group at its stop.
+		roleLane{client: rig.roleLane, forwards: rig.cfg().roleForwards}.drain(rig.cfg().logger, stopLaneDrain)
+		other := rig.anotherListener()
+		lane, _, err := bus.ConnectRoleLane([]string{rig.url}, other.machineID, coreNATSDeliveryHandler(other), heldClient(t)...)
+		if err != nil {
+			t.Fatalf("open the other listener's role lane: %v", err)
+		}
+		t.Cleanup(lane.Close)
+		second := onLane(shared, message)
+		// The lane forwards a holder's messages in arrival order, so the barrier's store follows
+		// the stream's answer to the second envelope's forward.
+		barrier := onLane("a-barrier-lane-key", "the barrier behind the second envelope")
+		rig.awaitStored(subject, barrier.EventID, "the barrier's forward")
+		stand := rig.relayed(holder, answerDone)
+		crashRequireOneEach(t, "two role-lane envelopes sharing a free-form dedupe key", relayedEventIDs(framesOf(rig.throughHandover(stand, holder, role), message)), []string{first.EventID, second.EventID})
+		for _, item := range []contracts.Envelope{first, second} {
+			own := bus.ForwardMsgID(item.EventID, subject)
+			if n := countStoredMatching(t, rig.harness.client, subject, func(m bus.StoredMessage) bool { return m.MsgID == own }); n != 1 {
+				t.Fatalf("%s holds %d messages under the envelope %s's own event-id name %q, want one", subject, n, item.EventID, own)
+			}
+		}
+	})
 	t.Run("recovery hold bound", func(t *testing.T) {
 		for _, after := range []time.Duration{0, time.Nanosecond} {
 			name := "at-bound"
