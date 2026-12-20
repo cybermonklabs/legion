@@ -37,22 +37,20 @@ func (s *stalledScrape) Write(p []byte) (int, error) {
 }
 
 // stallScrape waits for the first refusal to create the decision counter's series, then waits
-// for a scrape to reach its write of that series, and answers the gate holding that write.
-// Cleanup releases the write before the service closes, so Close can wait for requests even if
-// one is stuck recording a decision.
-func stallScrape(t *testing.T, server *testnats.Server, url string, registry *metrics.Registry) *writeGate {
+// for a scrape to reach its write of that series. Cleanup releases the write before the
+// service closes, so Close can wait for requests even if one is stuck recording a decision.
+func stallScrape(t *testing.T, server *testnats.Server, url string, registry *metrics.Registry) {
 	t.Helper()
+	requireRefusedAtOnce(t, server, url, "first", noCredentialReason)
 	const decisionSeries = "broker_nats_callout_decisions_total"
-	stalled := &stalledScrape{writeGate: newWriteGate(), name: decisionSeries, header: http.Header{}}
-	t.Cleanup(stalled.release)
-	requireRefusedAtOnce(t, server, url, stalled.writeGate, "first", noCredentialReason)
 	testwait.Until(t, "the first refusal recorded in the decision counter", func() (string, bool) {
 		text := scrape(t, registry)
 		return text, strings.Contains(text, decisionSeries+"{")
 	})
+	stalled := &stalledScrape{writeGate: newWriteGate(), name: decisionSeries, header: http.Header{}}
+	t.Cleanup(stalled.release)
 	go registry.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
-	return stalled.writeGate
 }
 
 // A scrape client that stops reading must not hold a decision slot. A metrics lock held across
@@ -65,11 +63,11 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 	live := newSession(t, "ses_live", 15*time.Minute)
 	registry := metrics.New()
 	service := startTuned(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide, replicaSlots(1))
-	stall := stallScrape(t, server, url, registry)
+	stallScrape(t, server, url, registry)
 
-	requireRefusedAtOnce(t, server, url, stall, "second", noCredentialReason)
-	requireLiveAdmittedAtOnce(t, url, live, stall, "a refusal recording behind the stopped scrape")
-	requireHoldsNothing(t, service, stall)
+	requireRefusedAtOnce(t, server, url, "second", noCredentialReason)
+	requireLiveAdmittedAtOnce(t, url, live, "a refusal recording behind the stopped scrape")
+	requireHoldsNothing(t, service)
 }
 
 // At the deployed slot count, a stalled scrape must not prevent requests from finishing.
@@ -82,11 +80,11 @@ func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
 	live := newSession(t, "ses_live", 15*time.Minute)
 	registry := metrics.New()
 	service := startService(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide)
-	stall := stallScrape(t, server, url, registry)
+	stallScrape(t, server, url, registry)
 
 	for i := range concurrentDecisions + 6 {
-		requireRefusedAtOnce(t, server, url, stall, fmt.Sprintf("#%d", i+1), noCredentialReason)
+		requireRefusedAtOnce(t, server, url, fmt.Sprintf("#%d", i+1), noCredentialReason)
 	}
-	requireLiveAdmittedAtOnce(t, url, live, stall, "refusals recording behind the stopped scrape")
-	requireHoldsNothing(t, service, stall)
+	requireLiveAdmittedAtOnce(t, url, live, "refusals recording behind the stopped scrape")
+	requireHoldsNothing(t, service)
 }

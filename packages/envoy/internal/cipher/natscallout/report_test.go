@@ -67,7 +67,7 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 
 	const moreRefusals = 50
 	for i := range moreRefusals {
-		requireRefusedAtOnce(t, server, url, log.writeGate, fmt.Sprintf("#%d after the log stalled", i+1), noCredentialReason)
+		requireRefusedAtOnce(t, server, url, fmt.Sprintf("#%d after the log stalled", i+1), noCredentialReason)
 	}
 	refusals := service.answer.refusals
 	testwait.Until(t, "all fifty refusals in the tally while the log is stalled", func() (int64, bool) {
