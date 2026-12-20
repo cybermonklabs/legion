@@ -366,7 +366,7 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 			line := marked("send", dispatchUUID, "script queued,started,gate:go,echo,assistant,completed,result:self:1")
 			send.writeLine(line)
 			first.waitFor("Claude Code to read the Send", func() bool { return first.writes(dispatchUUID) == 1 })
-			first.waitFor("the rewrite to drop the settled delivery", func() bool {
+			within(t, first, "the rewrite to drop the settled delivery", func() bool {
 				return first.journalHolds(JournalHandover, settledUUID) == nil && first.journalHolds(JournalHandover, dispatchUUID) != nil
 			})
 			first.end()
