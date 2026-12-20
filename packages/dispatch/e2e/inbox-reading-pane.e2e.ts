@@ -1080,7 +1080,7 @@ test("an option key's pick whose decision block draws after a live update took a
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  // The question waits in the reader's Snoozed band, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {

@@ -277,7 +277,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "true"
     );
     // The shared label parameter remains readable by the Board strip. The chip is read in the
-    // Board's bar: its Filters panel, open by itself while a narrowing is on, lists it again (R8).
+    // Board's bar: its Filter panel, open by itself while a narrowing is on, lists it again (R8).
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
       controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })

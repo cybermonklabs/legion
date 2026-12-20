@@ -265,7 +265,7 @@ async function groupRowsBy(user: UserEvent, option: string) {
   await user.click(screen.getByRole("radio", { name: option }));
 }
 
-/** The List's control bar itself: a chip is drawn there and, while the Filters panel is open,
+/** The List's control bar itself: a chip is drawn there and, while the Filter panel is open,
  *  again at the panel's top, which is portalled outside the bar. */
 function listBar(): HTMLElement {
   return controlBar("the List");
@@ -709,9 +709,9 @@ test("the List's bar offers Clear filters only while something it sets back diff
 
 // Each control takes its size from the page, comfortable or compact, as a value the page passes.
 // The project List is compact, as its row's controls and its bar's steps are, so the chips of its
-// Filters panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
+// Filter panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
 // rather than the comfortable size or room of their own.
-test("the Filters panel's chips and the bar's Move to epic draw the List's compact size", async () => {
+test("the Filter panel's chips and the bar's Move to epic draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));

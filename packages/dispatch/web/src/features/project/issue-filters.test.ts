@@ -146,6 +146,22 @@ test("matches applies needs-you, unread and search but never status", () => {
   }
 });
 
+// The Board's search box says "Search by key or title" (`IssueBoard.tsx`), so a word found only
+// in another field - a label, the assignee - narrows the Board to nothing.
+test("the Board's search matches an issue's key and title alone", () => {
+  const hook = renderFilters("/projects/CORE?q=ship");
+  try {
+    const { matches } = hook.result.current;
+    const quiet = issue({ key: "CORE-2", title: "Quiet work" });
+    expect(matches({ ...quiet, title: "Ship the work" }, 0)).toBe(true);
+    expect(matches({ ...quiet, key: "SHIP-1" }, 0)).toBe(true);
+    expect(matches({ ...quiet, labels: ["ship"] }, 0)).toBe(false);
+    expect(matches({ ...quiet, assignee: "ship" }, 0)).toBe(false);
+  } finally {
+    hook.unmount();
+  }
+});
+
 // An agent looking for work asks for the issues nobody is working. A claim held by a running
 // session hides the issue; a claim whose session the registry no longer lists does not, because
 // that is exactly the claim the server hands to the next agent that asks for it.

@@ -236,7 +236,7 @@ the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that 
 and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
 beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
 
-### Later and snooze
+### Snooze
 
 You can put off an ask instead of answering it now. Every ask has a **Snooze** control with four
 choices, at the head of the right column, or on the ask's own row where there is no second

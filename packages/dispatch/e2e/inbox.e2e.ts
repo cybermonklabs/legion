@@ -831,7 +831,7 @@ test("the Inbox sets its question's issue priority in place", async ({ browser }
 // whole rule at the UI: the band, and the two counts that would otherwise keep nagging - the
 // Blocked on you control and the shell's one Inbox count - including after an agent replies,
 // which hands the turn back and is exactly what could pull a deferred ask onto the list.
-test("a snoozed row leaves Later, the Blocked on you control and the Inbox count alone until un-snoozed", async ({
+test("a snoozed row stays in Snoozed and leaves the Blocked on you control and the Inbox count alone until un-snoozed", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -2061,7 +2061,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
       .toMatchObject({ kind: "declined" });
     await backToList(page);
     await expect(inboxRow(page, declined.id)).toHaveCount(0);
-    // The snoozed row is in Later, a band folded at rest, so its heading is what shows.
+    // The snoozed row is in Snoozed, a band folded at rest, so its heading is what shows.
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Snoozed (1)" })).toBeVisible();
     await assertPageFits(page);

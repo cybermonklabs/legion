@@ -911,7 +911,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
     // Removing the chip on the Board shows every card again. The chip is the bar's own: its
-    // Filters panel, which the Board opens by itself while a narrowing is on, lists it again at
+    // Filter panel, which the Board opens by itself while a narrowing is on, lists it again at
     // its top (R8).
     await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
     await expect(board.getByRole("article")).toHaveCount(3);

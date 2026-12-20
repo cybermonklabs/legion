@@ -217,7 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
+test("inbox: a snooze from alice's other tab moves the row to Snoozed in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
