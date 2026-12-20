@@ -122,14 +122,18 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
-    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
-    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys.
+    # Ubuntu 24.04's tmux with the libevent, libutempter and libtinfo it links (bazel/deb, the tmux
+    # package): its wrapper's directory first on PATH, so `tmux` answers with the pinned build,
+    # whose host libraries the repository's host-runtime.json keys.
     "tmux": struct(path = ["@tmux//:tmux"]),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # SeaweedFS 3.97's weed, the release archive MODULE.bazel pins for each CPU type
+    # (//bazel/seaweedfs:weed, the binary the Go tests' file store runs): on PATH, for a script that
+    # starts its own `weed server` and drives it with `weed shell`.
+    "weed": struct(path = ["//bazel/seaweedfs:weed"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

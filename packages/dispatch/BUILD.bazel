@@ -926,7 +926,9 @@ _REAL_BROWSER_DATA = [
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
 # import closure with what the closure's modules open by path (its :e2e_<id>_closure directory), its
-# stub specs' recordings and its stack's built app and programs.
+# stub specs' recordings and its stack's built app and programs. A real-stack group starts its own
+# file store with the declared weed (bazel/tools/defs.bzl's weed tool, SeaweedFS 3.97), first on
+# PATH, so no weed of the browser image or the host answers.
 [
     with_tools_test(
         name = "e2e_%s_shard_%d" % (
@@ -984,6 +986,7 @@ _REAL_BROWSER_DATA = [
             "bun",
             "bun_checkout",
             "postgresql",
+            "weed",
         ] if group["mode"] == "real" else [
             "bun",
             "bun_checkout",

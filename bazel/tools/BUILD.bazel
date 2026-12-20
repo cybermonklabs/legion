@@ -269,6 +269,7 @@ linux_tool(
         "squawk": ["squawk"],
         "tmux": [],
         "uv": ["uv"],
+        "weed": [],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
         "omp",

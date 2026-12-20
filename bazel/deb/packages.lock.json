@@ -1,5 +1,5 @@
 {
-  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent, libutempter and libtinfo it links (Ubuntu's libtinfo carries the NCURSES6_TINFO_6.4.current symbol version tmux asks for, which another distribution's need not); iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -71,6 +71,15 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_amd64.deb"
           ],
           "sha256": "46c0dfbfeca19ba0773398d654b7e7225b178f26b414f0e2f8250519551bfb32"
+        },
+        {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2.2",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb"
+          ],
+          "sha256": "b67a6df2bdab61d273eabebd208bb6a3fb12618a390a067e1ee305a409ff03d9"
         }
       ],
       "arm64": [
@@ -100,6 +109,15 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_arm64.deb"
           ],
           "sha256": "ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186"
+        },
+        {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2.2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb"
+          ],
+          "sha256": "00570dce13bd89b31e4f433001fb0a55436e57a76370afbae6c5ac491b3dd3e9"
         }
       ]
     },
