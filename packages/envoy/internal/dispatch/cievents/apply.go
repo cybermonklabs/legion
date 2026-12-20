@@ -124,7 +124,8 @@ func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handle
 // Result is what applying one message did: the kind it was applied or parked under, what the
 // intake does with it after the commit, the reason it was parked or refused ("" where it was not)
 // with the error that parked, refused or handed it back, whether it was a replay message
-// (contracts.RepairReplay), and what each handler that applied it changed.
+// (contracts.RepairReplay), the repair or backfill answer it carried (nil for a delivery), and what
+// each handler that applied it changed.
 type Result struct {
 	Kind    string
 	Outcome Outcome
@@ -132,6 +133,7 @@ type Result struct {
 	Refused string
 	Err     error
 	Replay  bool
+	Repair  *contracts.CIRepair
 	Applied []Applied
 }
 
@@ -253,7 +255,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)
 	}
-	result := Result{Kind: msg.Kind, Replay: msg.Replayed}
+	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
 	handlers := registry.Handlers(msg.Kind)
 	duplicate, err := alreadyApplied(ctx, tx, msg.ID, handlers)
 	if err != nil {
@@ -410,7 +412,7 @@ func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason str
 		return fmt.Errorf("cievents: park the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, reason, err)
 	}
 	if msg.Repair != nil && msg.Repair.IsRead() {
-		if err := RecordParkedRead(ctx, savepoint, msg.Repair, msg.PublishedAt); err != nil {
+		if err := RecordParkedRead(ctx, savepoint, msg); err != nil {
 			return fmt.Errorf("cievents: record the parked repair answer's read: %w", err)
 		}
 	}

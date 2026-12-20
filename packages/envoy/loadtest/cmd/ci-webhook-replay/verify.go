@@ -16,10 +16,10 @@ import (
 
 // ciKinds are the events whose copies dispatch-ci reads, each with the effect Dispatch's build
 // claims for one in applied_deliveries (internal/dispatch/cievents: runs.go, suites.go,
-// workflow_runs.go, statuses.go, jobs_ack.go). The build has a handler for each, so none is parked.
+// workflow_runs.go, statuses.go, jobs.go). The build has a handler for each, so none is parked.
 var ciKinds = map[string]string{
 	"check_run":    "ci_check_run",
-	"workflow_job": "ci_job_ack",
+	"workflow_job": "ci_workflow_job",
 	"workflow_run": "ci_workflow_run",
 	"check_suite":  "ci_check_suite",
 	"status":       "ci_status",

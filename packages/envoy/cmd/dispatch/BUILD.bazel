@@ -157,6 +157,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
@@ -164,6 +165,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
@@ -185,6 +187,7 @@ go_library(
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issuerecords",
+        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -385,6 +388,7 @@ go_test(
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
+    embedsrcs = ["ci-backfill-job.yaml"],
     # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
     # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
@@ -422,6 +426,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",

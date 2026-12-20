@@ -38,7 +38,7 @@ func goodRun() verifyCase {
 		},
 		facts: map[string]dbFacts{
 			"run-1": {Effects: map[string]int{"ci_check_run": 1}},
-			"job-1": {Effects: map[string]int{"ci_job_ack": 1}},
+			"job-1": {Effects: map[string]int{"ci_workflow_job": 1}},
 			"wfr-1": {Effects: map[string]int{"ci_workflow_run": 1}},
 			"st-1":  {Effects: map[string]int{"ci_status": 1}},
 		},
@@ -76,7 +76,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"an answer that is not 2xx", "job-1", func(c *verifyCase) { c.sent[1].Status = 503 }},
 		{"a request with no answer", "job-1", func(c *verifyCase) { c.sent[1].Status, c.sent[1].Error = 0, "connection refused" }},
 		{"no claim", "run-1", func(c *verifyCase) { delete(c.facts, "run-1") }},
-		{"a claim of another effect", "run-1", func(c *verifyCase) { c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_job_ack": 1}} }},
+		{"a claim of another effect", "run-1", func(c *verifyCase) { c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_workflow_job": 1}} }},
 		{"a second effect", "job-1", func(c *verifyCase) { c.facts["job-1"].Effects["ci_check_run"] = 1 }},
 		{"applied and parked", "run-1", func(c *verifyCase) {
 			c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_check_run": 1}, Parked: []parkedRow{{Kind: "check_run", Reason: "poison", Seq: 10}}}

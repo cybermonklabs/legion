@@ -28,6 +28,7 @@ var databaseURLReaders = []string{
 	"issue-records",
 	"merge-window-tail",
 	"ci-purge",
+	"ci-backfill",
 }
 
 // databaseURLNonReaders are the subcommands that do not read DATABASE_URL.

@@ -106,12 +106,10 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	}
 	if in.attempt <= 0 {
 		// A bodyless answer of the run's latest attempt names no attempt: its read lands on the
-		// newest the record holds.
-		if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 0) from ci_workflow_runs where run_id = $1`, in.run).Scan(&in.attempt); err != nil {
+		// newest the record holds, or on the run's attempt-0 stub where it holds none.
+		if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 0) from ci_workflow_runs where run_id = $1 and not stub`,
+			in.run).Scan(&in.attempt); err != nil {
 			return Applied{}, fmt.Errorf("cievents: read the newest attempt of workflow run %d: %w", in.run, err)
-		}
-		if in.attempt == 0 {
-			return unchanged, nil
 		}
 	}
 	for range 2 {
@@ -126,9 +124,6 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 			}
 		}
 		next := in.onto(held, found)
-		if next == nil {
-			return unchanged, nil
-		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
 		if found && attemptRowsEqual(*next, held) {
 			return applied, nil
@@ -140,9 +135,11 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		if tag.RowsAffected() != 1 {
 			continue
 		}
-		if !found {
+		if !found && !next.Stub {
+			// Keeping the newest attempts also deletes the run's attempt-0 stub, the read of a run whose
+			// attempt was unknown (need 8), which this stored attempt answers.
 			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and run_attempt < (
-				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1
+				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
 					order by run_attempt desc limit $2) newest)`, in.run, maxAttempts); err != nil {
 				return Applied{}, fmt.Errorf("cievents: keep the newest %d attempts of workflow run %d: %w", maxAttempts, in.run, err)
 			}
@@ -158,7 +155,7 @@ func attemptKept(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (bool
 	var held int
 	var oldest *int32
 	if err := tx.QueryRow(ctx, `select count(*), min(run_attempt) from (select run_attempt from ci_workflow_runs
-		where run_id = $1 order by run_attempt desc limit $2) newest`, run, maxAttempts).Scan(&held, &oldest); err != nil {
+		where run_id = $1 and not stub order by run_attempt desc limit $2) newest`, run, maxAttempts).Scan(&held, &oldest); err != nil {
 		return false, fmt.Errorf("cievents: count the attempts of workflow run %d: %w", run, err)
 	}
 	return held < maxAttempts || oldest == nil || attempt > *oldest, nil
@@ -178,24 +175,36 @@ type attemptState struct {
 	UpdatedAt       time.Time
 }
 
-// attemptRow is a ci_workflow_runs row.
+// attemptRow is a ci_workflow_runs row. A stub (Stub) holds no state of its attempt, only the read
+// facts of a repair answer about an attempt the record lacked (attempt 0 where the read named none):
+// its state's columns are null in the table and empty here. Gone is GitHub's 404 or 410 to the
+// attempt's own read.
 type attemptRow struct {
 	RunID         int64
 	Attempt       int32
 	Repo, HeadSHA string
 	attemptState
 	rowFacts
+	Stub, Gone bool
 }
 
-// attemptColumns are ci_workflow_runs's columns in attemptRow's order (scan, values).
+// attemptColumns are ci_workflow_runs's columns in attemptRow's order (values).
 const attemptColumns = `run_id, run_attempt, repo, head_sha, check_suite_id, path, event, head_branch, on_default_branch,
 	status, conclusion, run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery`
+	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone`
+
+// attemptSelect reads attemptColumns into attemptRow's order (scanTargets), a stub's null state as
+// empty.
+const attemptSelect = `run_id, run_attempt, repo, head_sha, coalesce(check_suite_id, 0), coalesce(path, ''),
+	coalesce(event, ''), head_branch, on_default_branch, coalesce(status, ''), conclusion, run_started_at,
+	coalesce(updated_at, 'epoch'), first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
+	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone`
 
 // upsertAttempt writes a row whole; its last argument says whether the apply read the row for
 // update (upsertRun says why).
 const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+		$24, $25)
 	on conflict (run_id, run_attempt) do update set repo = excluded.repo, head_sha = excluded.head_sha,
 		check_suite_id = excluded.check_suite_id, path = excluded.path, event = excluded.event,
 		head_branch = excluded.head_branch, on_default_branch = excluded.on_default_branch, status = excluded.status,
@@ -203,26 +212,36 @@ const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 		first_stored_at = excluded.first_stored_at, first_delivery_at = excluded.first_delivery_at,
 		last_delivery_at = excluded.last_delivery_at, last_message_at = excluded.last_message_at,
 		read_at = excluded.read_at, read_status = excluded.read_status, read_phase = excluded.read_phase,
-		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $24::boolean`
+		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
+		stub = excluded.stub, gone = excluded.gone
+	where $26::boolean`
 
 func (r *attemptRow) scanTargets() []any {
 	return []any{&r.RunID, &r.Attempt, &r.Repo, &r.HeadSHA, &r.CheckSuiteID, &r.Path, &r.Event, &r.HeadBranch,
 		&r.OnDefaultBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.UpdatedAt, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.StreamSeq, &r.StreamEpoch, &r.Delivery}
+		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone}
 }
 
+// values are the row's columns in attemptColumns' order; a stub's state columns are null.
 func (r *attemptRow) values() []any {
-	return []any{r.RunID, r.Attempt, r.Repo, r.HeadSHA, r.CheckSuiteID, r.Path, r.Event, r.HeadBranch,
+	values := []any{r.RunID, r.Attempt, r.Repo, r.HeadSHA, r.CheckSuiteID, r.Path, r.Event, r.HeadBranch,
 		r.OnDefaultBranch, r.Status, r.Conclusion, r.RunStartedAt, r.UpdatedAt, r.FirstStoredAt, r.FirstDeliveryAt,
-		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq, r.StreamEpoch, r.Delivery}
+		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq, r.StreamEpoch, r.Delivery,
+		r.Stub, r.Gone}
+	if r.Stub {
+		// check_suite_id, path, event, status and updated_at.
+		for _, i := range []int{4, 5, 6, 9, 12} {
+			values[i] = nil
+		}
+	}
+	return values
 }
 
 // lockAttempt reads the attempt's row for update, and whether the record holds one.
 func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (attemptRow, bool, error) {
 	var r attemptRow
-	err := tx.QueryRow(ctx, `select `+attemptColumns+` from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update`,
+	err := tx.QueryRow(ctx, `select `+attemptSelect+` from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update`,
 		run, attempt).Scan(r.scanTargets()...)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -248,7 +267,8 @@ func (r *attemptRow) served() attemptServed {
 
 // attemptRowsEqual reports whether two rows hold the same values, times compared as instants.
 func attemptRowsEqual(a, b attemptRow) bool {
-	return a.served() == b.served() && a.Repo == b.Repo && a.HeadSHA == b.HeadSHA && factsEqual(a.rowFacts, b.rowFacts)
+	return a.served() == b.served() && a.Repo == b.Repo && a.HeadSHA == b.HeadSHA && factsEqual(a.rowFacts, b.rowFacts) &&
+		a.Stub == b.Stub && a.Gone == b.Gone
 }
 
 // incomingAttempt is one workflow_run message as the handler applies it.
@@ -347,23 +367,28 @@ func (in incomingAttempt) withRun(run, repository object, want int64) (incomingA
 	return in, nil
 }
 
-// onto is the row the message leaves of held (found false: no row); nil where the message has
-// nothing to store on an attempt the record lacks (a read answer with no body).
+// onto is the row the message leaves of held (found false: no row). A read answer with no body about
+// an attempt the record lacks leaves a stub of its read facts; a delivery or an answer with a body
+// replaces a stub whole.
 func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
-	if !found && in.fields == nil {
-		return nil
-	}
 	next := held
 	if !found {
 		next = attemptRow{RunID: in.run, Attempt: in.attempt, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
+		if in.fields == nil {
+			next.Stub = true
+			in.observe(&next.rowFacts, true)
+		}
 	}
 	if next.HeadSHA == "" {
 		next.HeadSHA = in.sha
 	}
-	in.note(&next.rowFacts)
+	if gone, keep := in.note(&next.rowFacts); !keep {
+		next.Gone = gone
+	}
 	if in.fields == nil {
 		return &next
 	}
+	next.Stub = false
 	state := in.merge(held.attemptState)
 	if next.RunStartedAt == nil {
 		next.RunStartedAt = state.RunStartedAt

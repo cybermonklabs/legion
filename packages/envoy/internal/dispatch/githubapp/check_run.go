@@ -226,3 +226,60 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	}
 	return runs, nil
 }
+
+// The raw CI readers below each read one CI object of owner/repo with an installation token, for
+// Dispatch's CI repair, which publishes GitHub's answer as GitHub gave it. Each answers GitHub's
+// body and status, any status included, and an error only where GitHub gave no answer: a transport
+// failure, a rate limit the client holds, or a body past the reader's limit, which is a
+// *ResponseTooLargeError.
+
+// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
+func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// CheckSuiteJSON reads one check suite (`GET /repos/{owner}/{repo}/check-suites/{id}`).
+func (c *Client) CheckSuiteJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-suites/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// WorkflowRunJSON reads one workflow run at its newest attempt
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`).
+func (c *Client) WorkflowRunJSON(ctx context.Context, token, owner, repo string, runID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), responseLimit)
+}
+
+// WorkflowRunAttemptJSON reads one attempt of a workflow run
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}`).
+func (c *Client) WorkflowRunAttemptJSON(ctx context.Context, token, owner, repo string, runID int64, attempt int) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt), responseLimit)
+}
+
+// SuiteCheckRunsPageJSON reads page page of a check suite's runs of its newest attempt, 100 to a
+// page (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest&per_page=100&page=N`).
+// filter=latest lists only the runs of the suite's newest attempt, which is what the repair counts.
+// Its limit is PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB.
+func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo string, suite int64, page int) ([]byte, int, error) {
+	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) +
+		"/check-runs?filter=latest&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(page)
+	return c.rawCIRead(ctx, token, path, PollResponseLimit)
+}
+
+// CommitStatusesPageJSON reads page page of a commit's status list, newest first, 100 to a page,
+// each status with its creator (`GET /repos/{owner}/{repo}/commits/{sha}/statuses?per_page=100&page=N`).
+// The list holds every status of every context, so the repair pages it for one context's newest
+// status of each creator.
+func (c *Client) CommitStatusesPageJSON(ctx context.Context, token, owner, repo, sha string, page int) ([]byte, int, error) {
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=" + strconv.Itoa(objectsPerPage) +
+		"&page=" + strconv.Itoa(page)
+	return c.rawCIRead(ctx, token, path, PollResponseLimit)
+}
+
+// rawCIRead is one GET of path within limit bytes, its body and status as GitHub answered them.
+func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
+	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return body, status, nil
+}

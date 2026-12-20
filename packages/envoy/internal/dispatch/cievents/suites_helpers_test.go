@@ -40,6 +40,7 @@ var testHandlers = map[string]Handler{
 	contracts.GithubCheckRun:    CheckRunHandler(),
 	contracts.GithubCheckSuite:  CheckSuiteHandler(),
 	contracts.GithubWorkflowRun: WorkflowRunHandler(),
+	contracts.GithubWorkflowJob: WorkflowJobHandler(),
 	contracts.GithubStatusKind:  StatusHandler(),
 }
 

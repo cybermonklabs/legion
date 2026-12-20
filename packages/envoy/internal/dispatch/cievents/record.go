@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -41,6 +42,9 @@ const (
 	// GapSuiteShort: a suite whose current completion counts more runs of its newest attempt than
 	// the record holds (ShortOf).
 	GapSuiteShort = "suite_short"
+	// GapRepairGaveUp: the repair read an object it owed and gave up 24 hours after the event that
+	// made it owed (ci_repair_needs' gave_up_at), the object still owed.
+	GapRepairGaveUp = "repair_gave_up"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
 	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
 	// newer status of it may have been lost in the gap (INFRA-6722's ruling 3).
@@ -220,21 +224,21 @@ func ShortOf(s Suite, h Head) bool {
 // spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
 // a renamed repository's rows stay one head. The id is read in the first index's order, so the
 // first row of the spelling that names one answers it.
-const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
+const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
 	union all
-	select ` + runColumns + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
+	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
 		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0
 		order by lower(repo), head_sha limit 1)
 	order by check_run_id`
 
 // headSuites reads the suites of a head: each its runs name ($3), through the key, and each stored
 // under repo's spelling at the commit (ci_check_suites_head).
-const headSuites = `select ` + suiteColumns + ` from ci_check_suites
+const headSuites = `select ` + suiteSelect + ` from ci_check_suites
 	where check_suite_id = any($3) or (lower(repo) = lower($1) and head_sha = $2) order by check_suite_id`
 
 // suiteAttempts reads the workflow-run attempts whose own check_suite_id is one of $1
 // (ci_workflow_runs_suite).
-const suiteAttempts = `select ` + attemptColumns + ` from ci_workflow_runs where check_suite_id = any($1)
+const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where check_suite_id = any($1) and not stub
 	order by check_suite_id, run_attempt, run_id`
 
 // runPlacements reads the attempt each of the runs $1 is placed in: its ci_workflow_jobs row's
@@ -258,10 +262,13 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - a suite stored from a marker with no read since, or gone;
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
 //   - at an open pull request's current head or a merge-group head, a status context last stored
-//     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap).
+//     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
+//   - an object whose repair gave up (GapRepairGaveUp, readGaveUp).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
-// status context's gap touches that context.
+// status context's gap touches that context. A stub row is no object of the head: a stub suite reads
+// as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
+// workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
@@ -273,6 +280,12 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	var runIDs, named []int64
 	for i := range held {
 		r := &held[i]
+		if r.Stub {
+			if r.Gone {
+				gone = append(gone, *r)
+			}
+			continue
+		}
 		head.Known = true
 		newest.see(r.StreamEpoch, r.StreamSeq)
 		runIDs = append(runIDs, r.ID)
@@ -302,6 +315,14 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		}
 	}
 	for _, r := range gone {
+		if r.Stub {
+			gap, err := stubGoneGap(ctx, q, r.ID)
+			if err != nil {
+				return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
+			}
+			head.Missing = append(head.Missing, gap)
+			continue
+		}
 		head.Missing = append(head.Missing, head.goneGaps(r)...)
 	}
 	slices.Sort(named)
@@ -312,8 +333,39 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readStatuses(ctx, q, repo, sha, &newest); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
 	}
+	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+	}
 	head.Generation = uint64(newest.seq)
 	return head, nil
+}
+
+// readGaveUp adds a GapRepairGaveUp gap for each object of the head whose repair gave up: a status
+// context touches its own name; a run its own name where the head holds it named, else its suite's
+// names; any other object its suite's names, or every name where it names no suite.
+func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
+	rows, err := q.Query(ctx, `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
+		where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
+		order by kind, object_id, object_name`, repo, sha)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, name string
+		var id, suite int64
+		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
+			return err
+		}
+		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp}
+		if kind == contracts.GithubCheckRun {
+			if i := slices.IndexFunc(held, func(r runRow) bool { return r.ID == id && !r.Stub && r.Name != "" }); i >= 0 {
+				gap.SuiteID, gap.Name = held[i].CheckSuiteID, held[i].Name
+			}
+		}
+		h.Missing = append(h.Missing, gap)
+	}
+	return rows.Err()
 }
 
 // readSuites reads the suites of the head, their attempts and its runs' placements, and adds the
@@ -345,6 +397,13 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 	var marks []Gap
 	for i := range suites {
 		r := &suites[i]
+		if r.Stub {
+			// A stub suite reads as a suite the record lacks; a gone one touches its names.
+			if r.Gone {
+				marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone})
+			}
+			continue
+		}
 		h.Known = true
 		stored[r.ID] = true
 		newest.see(r.StreamEpoch, r.StreamSeq)
@@ -520,36 +579,65 @@ func (h Head) goneGaps(r runRow) []Gap {
 	return gaps
 }
 
-// RecordParkedRead records a repair answer the intake parked as a read of the object it names, so it
-// counts as a read for the repair's wait (plan D6, D7): the object's read_at (the answer's read
-// time, or publishedAt where it names none), read_status 0 and read_phase, where the record holds
-// the object: a check run or a check suite by its id, a workflow run's attempt by the run's id and
-// the answer's attempt (the newest attempt held where the answer names none), a status context by
-// its repository, commit and context. A newer read already recorded stays. It writes nothing for a
-// replay, which reads nothing, for a kind with no table in this build, or for an object the record
-// does not hold (a stub row records such a read from W2-E4 on).
-func RecordParkedRead(ctx context.Context, tx pgx.Tx, r *contracts.CIRepair, publishedAt time.Time) error {
+// stubGoneGap is the gap of a gone stub of run id: its suite is the one the workflow run of its
+// workflow job (job id = check-run id) names, so the gap touches that suite's names and every name
+// the head does not hold; with no such job it touches every name.
+func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
+	var suite int64
+	err := q.QueryRow(ctx, `select w.check_suite_id from ci_workflow_jobs j
+		join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
+		where j.job_id = $1`, id).Scan(&suite)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Gap{}, fmt.Errorf("read the suite of gone check run %d: %w", id, err)
+	}
+	return Gap{SuiteID: suite, Reason: GapGone}, nil
+}
+
+// RecordParkedRead records a repair answer the intake parked, msg, as a read of the object it
+// names, so it counts as a read for the repair's wait (plan D6, D7): the object's read_at (the
+// answer's read time, or the message's publish time where it names none), read_status 0 and
+// read_phase, on its row, or on a stub where the record lacks it, whose position and claim are the
+// message's: a check run or a check suite by its id, a workflow run's attempt by the run's id and
+// the answer's attempt (the newest attempt held where the answer names none, attempt 0's stub where
+// it holds none), and a status context, by its repository, commit and context, where the record
+// holds it. A newer read already recorded stays. It writes nothing for a replay, which reads
+// nothing, or for a kind with no table in this build.
+func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
+	r := msg.Repair
 	if r == nil || !r.IsRead() || (r.ObjectID <= 0 && r.Kind != contracts.GithubStatusKind) {
 		return nil
 	}
 	readAt := r.ReadAt
 	if readAt.IsZero() {
-		readAt = publishedAt
+		readAt = msg.PublishedAt
 	}
+	// $1 object id, $2 repo, $3 head, $4 publish time, $5 read time, $6 phase, $7 and $8 the message's
+	// position, $9 its claim, and for a workflow run $10 the attempt.
+	args := []any{r.ObjectID, clean(r.Repo), clean(r.HeadSHA), msg.PublishedAt, readAt, nullText(clean(r.Phase)),
+		int64(msg.StreamSeq), msg.StreamEpoch, clean(msg.ID)}
 	var statement string
-	args := []any{r.ObjectID, readAt, nullText(clean(r.Phase))}
 	switch r.Kind {
 	case contracts.GithubCheckRun:
-		statement = `update ci_check_runs set read_at = $2, read_status = 0, read_phase = $3
-			where check_run_id = $1 and (read_at is null or read_at <= $2)`
+		statement = `insert into ci_check_runs (check_run_id, repo, head_sha, stub, first_stored_at, last_message_at,
+				read_at, read_status, read_phase, stream_seq, stream_epoch, delivery)
+			values ($1, $2, $3, true, $4, $4, $5, 0, $6, $7, $8, $9)
+			on conflict (check_run_id) do update set read_at = excluded.read_at, read_status = 0, read_phase = excluded.read_phase
+			where ci_check_runs.read_at is null or ci_check_runs.read_at <= excluded.read_at`
 	case contracts.GithubCheckSuite:
-		statement = `update ci_check_suites set read_at = $2, read_status = 0, read_phase = $3
-			where check_suite_id = $1 and (read_at is null or read_at <= $2)`
+		statement = `insert into ci_check_suites (check_suite_id, repo, head_sha, stub, first_stored_at, last_message_at,
+				read_at, read_status, read_phase, stream_seq, stream_epoch, delivery)
+			values ($1, $2, $3, true, $4, $4, $5, 0, $6, $7, $8, $9)
+			on conflict (check_suite_id) do update set read_at = excluded.read_at, read_status = 0, read_phase = excluded.read_phase
+			where ci_check_suites.read_at is null or ci_check_suites.read_at <= excluded.read_at`
 	case contracts.GithubWorkflowRun:
-		statement = `update ci_workflow_runs set read_at = $2, read_status = 0, read_phase = $3
-			where run_id = $1 and run_attempt = coalesce(nullif($4::integer, 0),
-				(select max(run_attempt) from ci_workflow_runs where run_id = $1))
-			and (read_at is null or read_at <= $2)`
+		statement = `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, stub, first_stored_at, last_message_at,
+				read_at, read_status, read_phase, stream_seq, stream_epoch, delivery)
+			values ($1, coalesce(nullif($10::integer, 0),
+				(select max(run_attempt) from ci_workflow_runs where run_id = $1 and not stub), 0),
+				$2, $3, true, $4, $4, $5, 0, $6, $7, $8, $9)
+			on conflict (run_id, run_attempt) do update set read_at = excluded.read_at, read_status = 0,
+				read_phase = excluded.read_phase
+			where ci_workflow_runs.read_at is null or ci_workflow_runs.read_at <= excluded.read_at`
 		args = append(args, r.Attempt)
 	case contracts.GithubStatusKind:
 		statement = `update ci_commit_statuses set read_at = $1, read_status = 0, read_phase = $2

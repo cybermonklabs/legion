@@ -331,8 +331,9 @@ func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordParkedRead(ctx, tx, &contracts.CIRepair{Repair: true, Kind: contracts.GithubStatusKind, Repo: testRepo,
-		ObjectName: "ci/x", HeadSHA: sha, Reason: contracts.RepairOverdue, ReadAt: stamp(60), Phase: contracts.RepairPhaseObject}, stamp(61)); err != nil {
+	answer := &contracts.CIRepair{Repair: true, Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairOverdue, ReadAt: stamp(60), Phase: contracts.RepairPhaseObject}
+	if err := RecordParkedRead(ctx, tx, Message{Repair: answer, PublishedAt: stamp(61)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

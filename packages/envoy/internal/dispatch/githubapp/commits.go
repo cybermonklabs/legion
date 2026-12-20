@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -364,17 +365,7 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 			}
 			err := json.Unmarshal(body, &answer)
 			return answer.Statuses, err
-		}, func(status *github.RepoStatus) string {
-			switch {
-			case status.GetID() <= 0:
-				return "id"
-			case status.GetContext() == "":
-				return "context"
-			case status.GetState() == "":
-				return "state"
-			}
-			return ""
-		})
+		}, missingStatusMember)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +406,68 @@ func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha s
 		return nil, err
 	}
 	return runs, nil
+}
+
+// errStatusListCapped ends CommitStatusList's walk at its page cap, which it answers as a list
+// that is not complete rather than as an error.
+var errStatusListCapped = errors.New("githubapp: the status list reached its page cap")
+
+// CommitStatusList reads the commit's status list, GET /repos/{owner}/{repo}/commits/{sha}/statuses,
+// newest first, each status with its creator (nil where GitHub names none), following GitHub's
+// next-page links: where want names contexts, until every one of them has been seen; where it
+// names none, to the end; at most maxPages pages either way. Unlike CommitStatuses, whose
+// combined status carries no creator, this list names who set each status. before, where it is not
+// nil, runs before each page's request. complete is whether the read reached the list's end or saw
+// every wanted context. A page GitHub refuses, or one that does not decode, ends the read with its
+// error, beside the statuses the pages before it held.
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, complete bool, err error) {
+	if c == nil {
+		return nil, false, ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/statuses"
+	repoFull := owner + "/" + repo
+	unseen := maps.Clone(want)
+	err = c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: errStatusListCapped}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			before()
+		}
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "statuses", decodeStatusList, missingStatusMember)
+		if err != nil {
+			return nil, false, err
+		}
+		statuses = append(statuses, page...)
+		for i := range page {
+			delete(unseen, page[i].GetContext())
+		}
+		return response, len(want) > 0 && len(unseen) == 0, nil
+	})
+	if errors.Is(err, errStatusListCapped) {
+		return statuses, false, nil
+	}
+	if err != nil {
+		return statuses, false, err
+	}
+	return statuses, true, nil
+}
+
+// decodeStatusList decodes one page of a commit's status list, a JSON array of statuses.
+func decodeStatusList(body []byte) ([]github.RepoStatus, error) {
+	var statuses []github.RepoStatus
+	err := json.Unmarshal(body, &statuses)
+	return statuses, err
+}
+
+// missingStatusMember names the first member a status needs that it lacks, "" where it has all.
+func missingStatusMember(status *github.RepoStatus) string {
+	switch {
+	case status.GetID() <= 0:
+		return "id"
+	case status.GetContext() == "":
+		return "context"
+	case status.GetState() == "":
+		return "state"
+	}
+	return ""
 }
 
 func appendPage[Item any](items *[]Item) func([]Item) {

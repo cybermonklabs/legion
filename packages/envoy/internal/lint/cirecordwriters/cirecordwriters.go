@@ -51,6 +51,7 @@ var Writers = map[string][]string{
 	"cmd/dispatch/ci_purge.go":                           {"ci_event_gaps"},
 	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
 	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
+	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
 	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
 	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
 	"internal/dispatch/cievents/statuses.go":             {"ci_commit_status_by_creator", "ci_commit_statuses"},
