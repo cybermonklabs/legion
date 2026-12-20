@@ -67,6 +67,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
   | merger entry _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | plain f _ _ ih => exact keeps_emit f ih
   | rows rows _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
+  | told told _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | lateReview ti entry c row _ ih => exact (fixed_tellLateReview _ ti entry c row).keeps ih
   | pullRequest T commit pr _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | ite _ _ iha ihb => split <;> assumption
