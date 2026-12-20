@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMMIT_ID } from "./commit-id";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
@@ -483,8 +484,9 @@ export const CHECK_CI_CASES_NOT_ENDED = [
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
- *  that pull request is open, since its tester may have tested it); `pull_requests` names the open
- *  pull requests at the head, or that were at it.
+ *  that pull request is open, since its tester may have tested it); `head` is its full commit id
+ *  as GitHub names it, in either object format Legion works (`COMMIT_ID`), and `pull_requests`
+ *  names the open pull requests at the head, or that were at it.
  *  `checks` is the head's whole set of checks. In the set form `check`, `check_version` and
  *  `state` are null: it tells a head's set of checks where no check's own event tells it (a head
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no
@@ -505,7 +507,7 @@ export const CheckStateChangedEventPayloadSchema = z
     issue: z.string(),
     check_artifact_id: z.string().nullable(),
     repo: z.string(),
-    head: z.string(),
+    head: z.string().regex(COMMIT_ID),
     pull_requests: z.array(z.number().int()),
     checks: z.array(z.string()),
     check: z.string().nullable(),
