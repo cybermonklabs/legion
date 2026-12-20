@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,27 @@ func requireOutboxPublishes(t *testing.T, met *metrics.Registry, copies *issueCo
 			t.Errorf("unexpected logical publication on %s; scrape:\n%s", other, rr.Body.String())
 		}
 	}
+}
+
+// awaitOutboxRecords waits until met counts at least a record for each stored project-keyed copy,
+// at least one: the outbox sends an event's destinations together, so a copy's acknowledgement can
+// still be on its way when the test cuts the connection, and the cut would lose it beside the one
+// it means to.
+func awaitOutboxRecords(t *testing.T, met *metrics.Registry, copies *issueCopies) {
+	t.Helper()
+	const cell = `envoy_logical_publish_records_total{producer="dispatch_outbox"} `
+	testwait.Until(t, "the outbox counted the record of each stored project-keyed copy", func() (string, bool) {
+		want, _ := copies.count(t)
+		rr := httptest.NewRecorder()
+		met.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		var got int
+		for line := range strings.Lines(rr.Body.String()) {
+			if value, ok := strings.CutPrefix(line, cell); ok {
+				got, _ = strconv.Atoi(strings.TrimSpace(value))
+			}
+		}
+		return fmt.Sprintf("%d records counted, %d copies stored", got, want), want > 0 && got >= want
+	})
 }
 
 func logicalEvent(t *testing.T, rig *roleRig, route *string) model.Event {

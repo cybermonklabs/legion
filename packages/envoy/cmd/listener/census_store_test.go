@@ -113,10 +113,12 @@ func TestTheCensusStoreOpensOnceTheListenerGivesConsumerDeliveryAndItsKeeperRais
 }
 
 // A listener connecting as a user that holds a host's grant (natsgrant.Host) - every call of the
-// listener's grant but those Host lacks, the session consumers' and the census bucket's among them -
-// is refused its census store's probe of the session consumers' grant, so the store asks the server
-// for nothing of its own: no census bucket exists, no log line names one, and its keeper was handed
-// no census bucket to read.
+// listener's grant but those Host lacks, the session consumers', the census bucket's and the
+// notification stream's create and update among them - connects as a host's listener does
+// (connectListenerBus): to the stream another user made, owning none. It is refused its census
+// store's probe of the session consumers' grant, so the store asks the server for nothing of its
+// own: no census bucket exists, no log line names one, and its keeper was handed no census bucket
+// to read.
 func TestAHostGrantedListenerMakesNoCensusCall(t *testing.T) {
 	t.Parallel()
 	const machineID = "test-machine"
@@ -138,9 +140,10 @@ authorization {
   ]
 }
 `, strings.Join(denied, ", ")), []string{"-js"}, false)
+	listenertest.Provision(t, asUser(t, uri, "admin"), nil)
 	url := asUser(t, uri, "host")
 	busLogs := &cmdtest.LockedBuffer{}
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithLogger(slog.New(slog.NewJSONHandler(busLogs, nil))))...)
+	client, err := bus.Connect([]string{url}, heldClient(t, bus.WithLogger(slog.New(slog.NewJSONHandler(busLogs, nil))))...)
 	if err != nil {
 		t.Fatalf("connect the listener as the host's user: %v", err)
 	}

@@ -934,11 +934,13 @@ func censusRefusals(server *testnats.Server) []string {
 }
 
 // A listener whose NATS user holds a host's grant (natsgrant.Host), which carries none of the
-// session consumers' calls, serves no line of any census series, not a TYPE line either, once its
-// probe of that grant was refused and it holds its binding, and it neither makes nor pulls the
-// census durable: the stream holds no census durable, and the server refused it no call of the
-// census, since it sent none. One whose user holds the listener's grant (natsgrant.Listener)
-// serves every one of the series, makes the durable, and counts and acknowledges a stored message.
+// session consumers' calls, runs as a host's listener (ENVOY_LISTENER_ROLE=host), since that grant
+// holds no create or update of the stream either. It serves no line of any census series, not a
+// TYPE line either, once its probe of that grant was refused and it holds its binding, and it
+// neither makes nor pulls the census durable: the stream holds no census durable, and the server
+// refused it no call of the census, since it sent none. One whose user holds the listener's grant
+// (natsgrant.Listener) serves every one of the series, makes the durable, and counts and
+// acknowledges a stored message.
 func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Parallel()
 	const machineID = "census-grant"
@@ -953,7 +955,20 @@ func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Run("a host's grant", func(t *testing.T) {
 		t.Parallel()
 		server, uri := startGrantedServer(t, natsgrant.Host(machineID))
-		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken, Unprovisioned: true})
+		// A host's grant creates neither the notification stream nor a bucket's stream: the shared
+		// listener's user makes them, here the admin, as the stream's owner and with the spent-proof
+		// bucket every listener opens at its start.
+		owner, err := bus.ConnectOwningStream([]string{asUser(t, uri, "admin")}, bus.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("make the notification stream as the user that owns it: %v", err)
+		}
+		_, spentErr := ensureSpentProofBucket(testwait.Context(t), owner.Conn, owner.JS(), 1)
+		owner.Close()
+		if spentErr != nil {
+			t.Fatalf("make the spent-proof bucket as the stream's owner: %v", spentErr)
+		}
+		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken, Unprovisioned: true,
+			Env: []string{bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost}})
 		t.Cleanup(func() {
 			if t.Failed() {
 				t.Logf("listener %s:\n%s", machineID, listener.Output.String())

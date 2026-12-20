@@ -158,6 +158,7 @@ func TestOutboxPartialEventUnresolvedAtEndHoldIsNotRecoveredByLaterHold(t *testi
 	}
 	turn(func() {
 		awaitOutboxReply(t, relay)
+		awaitOutboxRecords(t, met, copies)
 		relay.Drop()
 		if err := client.Connection().ForceReconnect(); err != nil {
 			t.Fatal(err)
