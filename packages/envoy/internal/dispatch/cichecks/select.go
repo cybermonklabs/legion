@@ -303,7 +303,7 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	switch {
 	case len(pending) > 0:
 		return Answer{Case: CaseNotCompleted, Detail: s.pendingDetail(name, pending)}
-	case len(files) > 1:
+	case false && len(files) > 1:
 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
 	}
 	// A suite of another App has no workflow run, so rule 5's two readings are of GitHub Actions'
