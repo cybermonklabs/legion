@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -129,11 +130,11 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 // A step that runs again itself and finds its agent busy keeps the start its apply composed, with
 // the report that apply's step applied, and starts it whole once the agent is free, reading no row
 // (the runner's owedStart skips its report read for an owe the core made from its wait for an agent,
-// Owe.FromAgentWait). Tasks y `checker:k implementer` and x `checker:k` share agent k, and y's
-// checker runs on k while x waits for it. y's checker fails at step 1, with no implementation step
-// before it, so y runs that step again; the failure frees k, x has waited longer and takes it, and
-// y's start waits for k. x's checker passes, k is free, and y's checker starts again, told its own
-// failure.
+// Owe.FromAgentWait). Tasks y `tester:k` and x `tester:k` share agent k, each with its own pull
+// request, and y's tester runs on k while x waits for it. y's tester fails at its one step, with no
+// implementation step before it, so y runs that step again; the failure frees k, x has waited
+// longer and takes it, and y's start waits for k. x's tester passes, k is free, and y's tester
+// starts again, told its own failure.
 //
 // The fault it catches: a start after the wait for an agent that is composed again from the
 // record, which finds the row the entry cleared and a report the freeing apply did not apply, so
@@ -145,44 +146,56 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "y", steps: []string{"checker:k", "implementer"}, state: record.TaskWaiting},
-		keyedTask{id: "x", steps: []string{"checker:k"}, state: record.TaskWaiting},
+		keyedTask{id: "y", steps: []string{"tester:k"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and role = 'checker'", root.Key); err != nil {
-		t.Fatalf("store the type of checker: %v", err)
-	}
+	seedTaskPRs(t, pool, root.Key, "y", "x")
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
 
-	ran := roleEntryOf(t, pool, engine, root.Key, "checker")
-	fail := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: ran.Claim, Summary: "checks fail",
-		Commit: stepHead, Verdict: "fail", Entry: ran.Entry.Entry}
-	result, err := selfReturnApply(t, pool, engine, "y-checker-fail", fail)
+	fail := testerReportOf(t, pool, root, "y", "fail", "tests fail on y")
+	result, err := selfReturnApply(t, pool, engine, "y-tester-fail", fail)
 	if err != nil {
-		t.Fatalf("y's checker's failure of step 1 was not applied: %v", err)
+		t.Fatalf("y's tester's failure was not applied: %v", err)
 	}
-	mustTake(t, "y's checker's failure", result)
+	mustTake(t, "y's tester's failure", result)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
-	if starts := startsOfTaskStep(t, pool, root.Key, "checker", "y"); len(starts) != 1 {
-		t.Fatalf("y's checker starts after its failure = %+v, want its first alone: the start again waits for k", starts)
+	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleTester, "y"); len(starts) != 1 {
+		t.Fatalf("y's tester starts after its failure = %+v, want its first alone: the start again waits for k", starts)
 	}
 
-	ran = roleEntryOf(t, pool, engine, root.Key, "checker")
-	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: ran.Claim, Summary: "checks pass",
-		Commit: stepHead, Verdict: "pass", Entry: ran.Entry.Entry}
-	if result, err = selfReturnApply(t, pool, engine, "x-checker-pass", pass); err != nil {
-		t.Fatalf("x's checker's pass, which frees k for y's kept start, was not applied: %v", err)
+	pass := testerReportOf(t, pool, root, "x", "pass", "tests pass on x")
+	if result, err = selfReturnApply(t, pool, engine, "x-tester-pass", pass); err != nil {
+		t.Fatalf("x's tester's pass, which frees k for y's kept start, was not applied: %v", err)
 	}
-	mustTake(t, "x's checker's pass", result)
+	mustTake(t, "x's tester's pass", result)
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
-	starts := startsOfTaskStep(t, pool, root.Key, "checker", "y")
-	if len(starts) != 2 || !strings.Contains(starts[1].Task, "Step 1 (checker) reported: fail.") {
-		t.Fatalf("y's checker starts once k is free = %+v, want a second, told its own failure of step 1", starts)
+	starts := startsOfTaskStep(t, pool, root.Key, claim.RoleTester, "y")
+	if len(starts) != 2 || !strings.Contains(starts[1].Task, "tests fail on y") || !strings.Contains(starts[1].Task, "head-y") {
+		t.Fatalf("y's tester starts once k is free = %+v, want a second, told its own failure (tests fail on y, at head-y)", starts)
 	}
+}
+
+// testerReportOf is the tester's completion of task's run on root, with verdict and summary, at
+// the head of task's own pull request (seedTaskPRs): the claim and entry of the run the tester
+// works or worked last on task (record.Store.LastRunOfRole).
+func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, verdict, summary string) intake.HandoffComplete {
+	t.Helper()
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var found bool
+		var err error
+		if run, found, err = record.NewStore().LastRunOfRole(t.Context(), tx, root.Key, root.Generation, task, claim.RoleTester); err == nil && !found {
+			t.Fatalf("the tester ran nothing on task %s of %s", task, root.Key)
+		}
+		return err
+	})
+	return intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: run.Claim, Task: task,
+		Summary: summary, Commit: "head-" + task, Verdict: verdict, Entry: run.Entry.Entry, HandoffRecord: "test-" + task, HandoffVersion: 1}
 }
 
 // selfReturnApply applies fact under id as the completion route applies a completion (the workflow
