@@ -150,12 +150,17 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `CC` and `CXX` to that script, `LEGION_ZIG` to the binary and `CGO_ENABLED=1`, so cgo compiles and links with Zig's headers and glibc stubs, and neither a host C compiler nor a build without cgo stands in.
   A target whose go command builds packages with cgo names it beside `go`, as `//packages/daemon/internal/fault:fault_test` does for its boundary inventory.
 
+- `curl`, `flock`, `git`, `openssl` and `ssh_keygen` declare Alpine 3.22's programs of those names (`bazel/tools/alpine_tools.bzl`, the packages and their SHA-256 in `bazel/tools/alpine-tools.lock.json`), each with the musl loader and every library it loads, for the target's CPU.
+  Each wrapper runs its program through that loader with the packages' own libraries, configuration, certificate bundle and, for git, templates and exec path, so no host library or system git configuration is read.
+
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
   Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
+  A test whose go commands compile much of the standard library and of other modules names a `go_build_cache` (`bazel/go/build_cache.bzl`) and links its GOCACHE and module cache into its own, as `//.github/scripts:dispatch_boundary` does; it then runs its go commands with `-trimpath` and `CC` named `zig-cc.sh` on `PATH`, as the cache's action did.
+  `go_notices` is `go` with `@go_module_proxy_notices//:proxy`, which also holds the modules of `tools/pinned/go-licenses`.
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.

@@ -58,9 +58,23 @@ case ${CC:-} in "$runfiles"/*) ;; *) fail "CC is '${CC:-}', not the declared zig
 gocache=$(go env GOCACHE)
 cp -as "$runfiles/${LEGION_GO_BUILD_CACHE:?the target names its warm build cache in LEGION_GO_BUILD_CACHE}/." "$gocache/" ||
   fail "cannot link the warm build cache into $gocache"
+# go refuses to embed a file that is a link, so in the module cache each module's directory is the
+# link, into the declared tree itself (its real path, read from one of its files, since the runfiles
+# may link each file): the files under it are the tree's own regular files.
+modsrc=$runfiles/${LEGION_GO_MODULE_CACHE:?the target names its warm module cache in LEGION_GO_MODULE_CACHE}
+probe=$(find -L "$modsrc/cache/download" -type f -name '*.mod' -print -quit) || true
+[ -n "$probe" ] || fail "the warm module cache at $modsrc holds no module"
+real=$(readlink -f "$probe")
+modroot=${real%"${probe#"$modsrc"}"}
+[ -d "$modroot/cache/download" ] || fail "cannot find the warm module cache's own tree from $real"
 modcache=$(go env GOMODCACHE)
-cp -as "$runfiles/${LEGION_GO_MODULE_CACHE:?the target names its warm module cache in LEGION_GO_MODULE_CACHE}/." "$modcache/" ||
-  fail "cannot link the warm module cache into $modcache"
+mkdir -p "$modcache"
+cp -as "$modroot/cache" "$modcache/" || fail "cannot link the warm module cache's downloads into $modcache"
+while IFS= read -r -d '' dir; do
+  rel=${dir#"$modroot"/}
+  mkdir -p "$modcache/$(dirname "$rel")"
+  ln -s "$dir" "$modcache/$rel"
+done < <(find "$modroot" -mindepth 1 -path "$modroot/cache" -prune -o -type d -name '*@*' -prune -print0)
 mkdir -p "$TEST_TMPDIR/cc"
 ln -s "$CC" "$TEST_TMPDIR/cc/zig-cc.sh"
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath" PATH="$TEST_TMPDIR/cc:$PATH" CC=zig-cc.sh CXX=zig-cc.sh

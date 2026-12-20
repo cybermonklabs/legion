@@ -46,9 +46,10 @@ mapfile -t packages < "$listing"
 # -e: a package this machine's build leaves out (a constraint for another system) is listed with
 # its error rather than failing the rest, and the test compiles nothing of it either.
 "$go" list -e -export -compiled -deps -f '{{if .Error}}{{.ImportPath}}: {{.Error}}{{end}}' std "${packages[@]}" >"$work/errors"
-# The caches' own bookkeeping, which the test's go writes to its own copy, and the module zips.
+# The caches' own bookkeeping, which the test's go writes to its own copy, and the module zips and
+# download locks, which go reads for no module it finds extracted.
 rm -f "$out/README" "$out/trim.txt" "$out/testexpire.txt"
-find "$modout/cache/download" -name '*.zip' -delete
+find "$modout/cache/download" \\( -name '*.zip' -o -name '*.lock' \\) -delete
 rm -rf "$modout/cache/vcs" "$modout/cache/download/sumdb"
 """
 
