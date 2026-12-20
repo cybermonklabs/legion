@@ -90,6 +90,13 @@ type supervisor struct {
 	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
 	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
 	all atomic.Pointer[[]*supervise.Machine]
+	// adoptingMu guards adopting, alone: takeAdoption and releaseAdoption take nothing else under
+	// it, so it orders with no other lock.
+	adoptingMu sync.Mutex
+	// adopting is, by issue, the claim whose send runs the shim's jj over a working copy of the
+	// issue's clone now (supervise's Deps.TakeAdoption): one at a time per issue. Absent where none
+	// does.
+	adopting map[string]claim.Token
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.
@@ -158,6 +165,44 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 		}
 	}
 	return "", false
+}
+
+// takeAdoption takes the issue's one running adoption for adoption.Claim, or names the other
+// claim of the issue whose send holds it (supervise's Deps.TakeAdoption). Every working copy of an
+// issue is a workspace of one clone, and jj takes one lock of that clone (its
+// git_import_export.lock) before every snapshot of a colocated workspace and holds it through the
+// walk of the whole tree. So two adoptions of an issue at once wait on each other inside one
+// adoption budget: three planners' adoptions sent at one sweep timed out together on a large
+// tree. One at a time, each adoption has its budget to itself. The check and the take are one step
+// under adoptingMu, so two claims deciding at the same moment cannot both read the issue free.
+// Claims of different issues never hold each other.
+func (s *supervisor) takeAdoption(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	s.adoptingMu.Lock()
+	defer s.adoptingMu.Unlock()
+	if holder, held := s.adopting[adoption.Issue]; held && holder != adoption.Claim {
+		return holder, false
+	}
+	if s.adopting == nil {
+		s.adopting = map[string]claim.Token{}
+	}
+	s.adopting[adoption.Issue] = adoption.Claim
+	return adoption.Claim, true
+}
+
+// releaseAdoption gives back the adoption takeAdoption took for adoption.Claim (supervise's
+// Deps.ReleaseAdoption) and wakes the issue's other claims (wakeIssue), so a send it held goes
+// now rather than at the next sweep. A release by a claim that does not hold the issue's adoption
+// changes nothing and wakes no one.
+func (s *supervisor) releaseAdoption(adoption supervise.AdoptionCopy) {
+	s.adoptingMu.Lock()
+	released := s.adopting[adoption.Issue] == adoption.Claim
+	if released {
+		delete(s.adopting, adoption.Issue)
+	}
+	s.adoptingMu.Unlock()
+	if released {
+		s.wakeIssue(adoption.Claim)
+	}
 }
 
 // claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting

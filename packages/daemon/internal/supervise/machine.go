@@ -1650,6 +1650,19 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// TakeAdoption takes the issue's one running adoption for adoption.Claim and answers true, or
+	// names the other claim of the issue whose send holds it and answers false. A send that adopts
+	// a working copy or starts one at the issue's branch takes it before it starts (startSend) and
+	// gives it back once that work is done, before its prompt (ReleaseAdoption): the shim's jj
+	// commands of every working copy of an issue wait on one lock of the issue's clone, so two such
+	// sends at once each spend their budget waiting on the other's. A send it refuses is not
+	// started and is charged nothing: the task stays pending for the release's wake, the next sweep
+	// or the next hello. The daemon answers it under one lock (its takeAdoption). nil takes every
+	// adoption.
+	TakeAdoption func(adoption AdoptionCopy) (claim.Token, bool)
+	// ReleaseAdoption gives back the adoption TakeAdoption took for adoption.Claim and wakes the
+	// issue's other claims (IssueTurnEnded), so a send it refused goes now. nil releases nothing.
+	ReleaseAdoption func(adoption AdoptionCopy)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
 	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
 	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
