@@ -104,9 +104,9 @@ func r4RankCutoverRead(ctx context.Context, q r4FactReader, unpublished string) 
 	return strings.Join(pending, "; "), nil
 }
 
-// r4ListenerCopiesScan bounds how many stream messages above a listener durable's ack floor one
-// reading names: the listener's durable holds at most consumerMaxAckPending (256) unacknowledged.
-const r4ListenerCopiesScan = 256
+// r4ListenerCopiesChunk is how many stream sequences one bounded read examines; reading continues
+// through the head observed for the reading, so a pending copy can be any distance past the floor.
+const r4ListenerCopiesChunk = 256
 
 // r4AgentCopy is a message on a session's agent subject whose wake the stream does not hold: its
 // stream sequence and store time, its subject, the wake's message id (empty where the copy carries
@@ -146,33 +146,36 @@ func r4ListenerCopiesPending(ctx context.Context, js natsgo.JetStreamContext, du
 	var copies []r4AgentCopy
 	stored := map[string]bool{}
 	floor, head := info.AckFloor.Stream, stream.State.LastSeq
-	for seq := floor + 1; seq <= head && seq <= floor+r4ListenerCopiesScan; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return "", nil, fmt.Errorf("read stream message %d: %w", seq, err)
-		}
-		if msg.Subject == bus.LegionWakeTopic {
-			stored[msg.Header.Get(natsgo.MsgIdHdr)] = true
-			continue
-		}
-		rest, agent := strings.CutPrefix(msg.Subject, contracts.AgentTopicPrefix)
-		if !agent {
-			continue
-		}
-		session := rest[strings.LastIndex(rest, ".")+1:]
-		held := r4AgentCopy{seq: seq, at: msg.Time, subject: msg.Subject, shown: "a wake of session " + session + " under a dedupe key the copy does not carry"}
-		var item contracts.Envelope
-		if json.Unmarshal(msg.Data, &item) == nil && item.DedupeKey != "" {
-			held.key = "legion.wake.agent." + session + "." + item.DedupeKey
-			held.shown = held.key
-			if strings.ContainsRune(item.DedupeKey, '\r') {
-				held.shown = fmt.Sprintf("a wake of session %s under a %d-byte dedupe key that holds a CR", session, len(item.DedupeKey))
+	for start := floor + 1; start <= head; start += r4ListenerCopiesChunk {
+		end := min(head, start+r4ListenerCopiesChunk-1)
+		for seq := start; seq <= end; seq++ {
+			msg, err := js.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+			if errors.Is(err, natsgo.ErrMsgNotFound) {
+				continue
 			}
+			if err != nil {
+				return "", nil, fmt.Errorf("read stream message %d: %w", seq, err)
+			}
+			if msg.Subject == bus.LegionWakeTopic {
+				stored[msg.Header.Get(natsgo.MsgIdHdr)] = true
+				continue
+			}
+			rest, agent := strings.CutPrefix(msg.Subject, contracts.AgentTopicPrefix)
+			if !agent {
+				continue
+			}
+			session := rest[strings.LastIndex(rest, ".")+1:]
+			held := r4AgentCopy{seq: seq, at: msg.Time, subject: msg.Subject, shown: "a wake of session " + session + " under a dedupe key the copy does not carry"}
+			var item contracts.Envelope
+			if json.Unmarshal(msg.Data, &item) == nil && item.DedupeKey != "" {
+				held.key = "legion.wake.agent." + session + "." + item.DedupeKey
+				held.shown = held.key
+				if strings.ContainsRune(item.DedupeKey, '\r') {
+					held.shown = fmt.Sprintf("a wake of session %s under a %d-byte dedupe key that holds a CR", session, len(item.DedupeKey))
+				}
+			}
+			copies = append(copies, held)
 		}
-		copies = append(copies, held)
 	}
 	copies = slices.DeleteFunc(copies, func(c r4AgentCopy) bool { return c.key != "" && stored[c.key] })
 	reading := fmt.Sprintf("the listener's durable %s holds %d messages undelivered and %d unacknowledged (ack floor at stream sequence %d of %d)",
@@ -210,72 +213,43 @@ func r4StoredWakes(ctx context.Context, js natsgo.JetStreamContext, from uint64,
 	return stored, nil
 }
 
-// r4TextTreeFillLease and r4TextTreeFillPeriod are the display tree fill's lease and the period
-// one of its passes serves at W, B and H (texttreefill's fillLease and fillPeriod), whose served
-// periods duty.Exclusive records in duty_passes under the lease's name and under
-// <lease>/<period_ns> (passKey), once each pass, fill and retention, has run.
-const (
-	r4TextTreeFillLease  = "text-tree-fill"
-	r4TextTreeFillPeriod = time.Hour
-)
-
-// r4TextTreeFillPassKey is the fill's own row of duty_passes (duty's passKey).
-var r4TextTreeFillPassKey = fmt.Sprintf("%s/%d", r4TextTreeFillLease, r4TextTreeFillPeriod.Nanoseconds())
-
-// r4PeriodBoundary is the start of the period of length period that at falls in, counted from the
-// Unix epoch, as duty.Exclusive records a served period (duty's periodBoundary).
-func r4PeriodBoundary(at time.Time, period time.Duration) time.Time {
-	ns := at.UnixNano()
-	return time.Unix(0, ns-ns%period.Nanoseconds())
-}
+// r4TextTreeFillLease is the display tree fill's duty lease at W, B and H (texttreefill's
+// fillLease). duty.Exclusive keeps it for a whole pass, and refuses a tick while another session
+// holds it.
+const r4TextTreeFillLease = "text-tree-fill"
 
 // r4LeaseNamespace is the first key of every duty lease's advisory lock (duty's leaseNamespace),
 // which a pass holds while it runs (takeLease: pg_try_advisory_lock(namespace, hashtext(name))).
 const r4LeaseNamespace = 0x4C4F4F50
 
-// r4TextTreeFillPending is what the display tree fill still owes, on the database q reads, of the
-// pass that the process of the build stamped commit, started at or after started, runs or skips at
-// its start (texttreefill.Run ticks at start). duty.Exclusive records a pass's period in
-// duty_passes once the whole pass, fill and retention, has run, and a tick whose period a pass of
-// any process has served skips. The tick is due at or after started, so its period is no earlier
-// than started's: the pass at start is over once a period from started's on is served and no pass
-// holds the fill's lease, and the next pass is a whole period away. A tick that finds its period
-// served fills nothing, so a build's version with no finished fill owes nothing then. Until it is
-// over the reading names what is missing and where the fill stands (r4TextTreeFillState).
-func r4TextTreeFillPending(ctx context.Context, q r4FactReader, commit string, started time.Time) (string, error) {
-	var pending []string
-	served := r4PeriodBoundary(started, r4TextTreeFillPeriod)
-	var last *time.Time
-	if err := q.QueryRow(ctx, `select max(boundary) from duty_passes where lease in ($1, $2) and period_ns = $3`,
-		r4TextTreeFillLease, r4TextTreeFillPassKey, r4TextTreeFillPeriod.Nanoseconds()).Scan(&last); err != nil {
-		return "", fmt.Errorf("read the display tree fill's served periods: %w", err)
-	}
-	if last == nil || last.Before(served) {
-		was := "none"
-		if last != nil {
-			was = last.UTC().Format(time.RFC3339)
-		}
-		pending = append(pending, fmt.Sprintf("the display tree fill's pass at start has served no period from %s on (last served: %s)", served.UTC().Format(time.RFC3339), was))
-	}
+// r4TryHoldTextTreeFill takes the same session lease a fill pass takes.
+func r4TryHoldTextTreeFill(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var took bool
+	err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, int32(r4LeaseNamespace), r4TextTreeFillLease).Scan(&took)
+	return took, err
+}
+
+// r4TextTreeFillPending is empty when backend pid holds the fill's lease. While it holds it, every
+// startup tick and every pass is refused by duty.Exclusive, so no fill writes in the measured read;
+// a read that does not hold it names who does and where the fill stands.
+func r4TextTreeFillPending(ctx context.Context, q r4FactReader, commit string, pid uint32) (string, error) {
 	var held bool
-	if err := q.QueryRow(ctx, `select exists (
-		select from pg_locks where locktype = 'advisory' and granted and objsubid = 2
+	var holders []int32
+	if err := q.QueryRow(ctx, `select coalesce(bool_or(pid = $3), false), coalesce(array_agg(pid order by pid), '{}')
+		from pg_locks where locktype = 'advisory' and granted and objsubid = 2
 			and database = (select oid from pg_database where datname = current_database())
-			and classid::bigint = $1 and objid = (hashtext($2)::bigint & 4294967295)::oid)`,
-		r4LeaseNamespace, r4TextTreeFillLease).Scan(&held); err != nil {
-		return "", fmt.Errorf("read whether a pass holds the display tree fill's lease: %w", err)
+			and classid::bigint = $1 and objid = (hashtext($2)::bigint & 4294967295)::oid`,
+		int32(r4LeaseNamespace), r4TextTreeFillLease, int32(pid)).Scan(&held, &holders); err != nil {
+		return "", fmt.Errorf("read the display tree fill lease's holder: %w", err)
 	}
 	if held {
-		pending = append(pending, "a display tree fill pass holds its lease")
-	}
-	if len(pending) == 0 {
 		return "", nil
 	}
 	state, err := r4TextTreeFillState(ctx, q, commit)
 	if err != nil {
 		return "", err
 	}
-	return strings.Join(append(pending, state), "; "), nil
+	return fmt.Sprintf("the measured read does not hold the display tree fill lease (holders: %v); %s", holders, state), nil
 }
 
 // r4TextTreeFillState names the display tree version the build stamped commit reads, as
@@ -334,6 +308,28 @@ func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 	return strings.Join(fills, ", "), nil
 }
 
+// r4ListenerDurableFor is the durable the listener command names from its environment: fixed
+// names use bus.ListenerDurable of ENVOY_MACHINE_ID.
+func r4ListenerDurableFor(env []string) (string, error) {
+	var machine, names string
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ENVOY_MACHINE_ID":
+			machine = value
+		case "ENVOY_CONSUMER_NAMES":
+			names = value
+		}
+	}
+	if machine == "" || names != "fixed" {
+		return "", fmt.Errorf("the listener's environment names no fixed durable (ENVOY_MACHINE_ID=%q ENVOY_CONSUMER_NAMES=%q)", machine, names)
+	}
+	return bus.ListenerDurable(machine), nil
+}
+
 // TestR4RankCutoverPendingNamesWhatTheCutoverOwes holds the delivery rank cutover's settle
 // (r4PreparedAwaitRankCutover) to naming what it waits for: a project seeded with no
 // project_rank_orders row before the cutover's default, and an unpublished project.updated of the
@@ -376,11 +372,6 @@ func TestR4RankCutoverPendingNamesWhatTheCutoverOwes(t *testing.T) {
 	}
 }
 
-// TestR4ListenerCopiesPendingNamesTheOwedWake holds the agent-wake settle of an R4 window
-// (r4OwedWakesPending) to naming the wake a copy owes: a copy on a session's agent subject that
-// the listener's durable has not acknowledged, and whose wake no listener stores, is named by the
-// wake's key; once the stream holds that wake the copy is no longer named and the wake's store
-// time reads back (r4StoredWakes); and the reading is empty once the durable has acknowledged it.
 func TestR4ListenerCopiesPendingNamesTheOwedWake(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -394,113 +385,144 @@ func TestR4ListenerCopiesPendingNamesTheOwedWake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	const session, durable = "0195d1a0-3242-7000-8000-00000000c0de", "listener-r4-owed-wake"
+	const session = "0195d1a0-3242-7000-8000-00000000c0de"
+	durable, err := r4ListenerDurableFor([]string{"ENVOY_MACHINE_ID=fixture-listener", "ENVOY_CONSUMER_NAMES=fixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	subject := contracts.LegacyAgentSubject(session)
 	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable: %v", err)
 	}
-	copied, err := json.Marshal(contracts.Envelope{EventID: "dispatch-3", Source: "dispatch", Topic: subject, DedupeKey: "dispatch-3"})
-	if err != nil {
-		t.Fatal(err)
+	keys := []string{
+		"legion.wake.agent." + session + ".dispatch-3",
+		"legion.wake.agent." + session + ".dispatch-4",
 	}
-	if _, err := js.Publish(subject, copied, natsgo.MsgId("dispatch-3")); err != nil {
-		t.Fatalf("store the copy: %v", err)
+	for i, dedupe := range []string{"dispatch-3", "dispatch-4"} {
+		if i > 0 {
+			for range 300 {
+				if _, err := js.Publish("notifications.dispatch.unrelated", []byte(`{}`)); err != nil {
+					t.Fatalf("store an unrelated message: %v", err)
+				}
+			}
+		}
+		copied, err := json.Marshal(contracts.Envelope{EventID: dedupe, Source: "dispatch", Topic: subject, DedupeKey: dedupe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.Publish(subject, copied, natsgo.MsgId(dedupe)); err != nil {
+			t.Fatalf("store the copy: %v", err)
+		}
 	}
 	pending, copies, err := r4ListenerCopiesPending(t.Context(), js, durable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "legion.wake.agent." + session + ".dispatch-3"
-	for _, want := range []string{"holds 1 messages undelivered", "owes " + key} {
+	for _, want := range []string{"holds 2 messages undelivered", "owes " + keys[0], "owes " + keys[1]} {
 		if !strings.Contains(pending, want) {
 			t.Errorf("the reading %q does not name %q", pending, want)
 		}
 	}
-	if len(copies) != 1 || copies[0].key != key {
-		t.Fatalf("the reading answers copies %+v, want the one copy owing %s", copies, key)
+	if len(copies) != 2 || copies[0].key != keys[0] || copies[1].key != keys[1] || copies[1].seq-copies[0].seq <= 256 {
+		t.Fatalf("the reading answers copies %+v, want both owed keys across more than 256 stream sequences", copies)
 	}
-	if _, err := js.Publish(bus.LegionWakeTopic, []byte(`{"kind":"agent_message"}`), natsgo.MsgId(key)); err != nil {
-		t.Fatalf("store the wake: %v", err)
+	wantKeys := map[string]bool{}
+	for _, key := range keys {
+		wantKeys[key] = true
+		if _, err := js.Publish(bus.LegionWakeTopic, []byte(`{"kind":"agent_message"}`), natsgo.MsgId(key)); err != nil {
+			t.Fatalf("store the wake: %v", err)
+		}
 	}
 	pending, copies, err = r4ListenerCopiesPending(t.Context(), js, durable)
-	if err != nil || strings.Contains(pending, "owes") || len(copies) != 0 || !strings.Contains(pending, "holds 1 messages undelivered") {
-		t.Errorf("with the wake stored the reading is %q with copies %+v (%v), want the undelivered copy owing no wake", pending, copies, err)
+	if err != nil || strings.Contains(pending, "owes") || len(copies) != 0 || !strings.Contains(pending, "holds 2 messages undelivered") {
+		t.Errorf("with the wakes stored the reading is %q with copies %+v (%v), want the undelivered copies owing no wake", pending, copies, err)
 	}
-	stored, err := r4StoredWakes(t.Context(), js, 1, map[string]bool{key: true})
-	if err != nil || stored[key].IsZero() {
-		t.Errorf("the stored wakes read %v (%v), want %s's store time", stored, err, key)
+	stored, err := r4StoredWakes(t.Context(), js, 1, wantKeys)
+	if err != nil || stored[keys[0]].IsZero() || stored[keys[1]].IsZero() {
+		t.Errorf("the stored wakes read %v (%v), want both store times", stored, err)
 	}
 	sub, err := js.PullSubscribe(subject, durable, natsgo.Bind(bus.Stream, durable))
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
-	msgs, err := sub.Fetch(1, natsgo.MaxWait(10*time.Second))
-	if err != nil || len(msgs) != 1 {
-		t.Fatalf("take the copy: %d messages, %v", len(msgs), err)
+	msgs, err := sub.Fetch(2, natsgo.MaxWait(10*time.Second))
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("take the copies: %d messages, %v", len(msgs), err)
 	}
-	if err := msgs[0].AckSync(); err != nil {
-		t.Fatalf("acknowledge the copy: %v", err)
+	for _, msg := range msgs {
+		if err := msg.AckSync(); err != nil {
+			t.Fatalf("acknowledge the copy: %v", err)
+		}
 	}
 	if pending, copies, err := r4ListenerCopiesPending(t.Context(), js, durable); err != nil || pending != "" || len(copies) != 0 {
-		t.Errorf("the durable that acknowledged its copy reads %q with copies %+v (%v), want nothing pending", pending, copies, err)
+		t.Errorf("the durable that acknowledged its copies reads %q with copies %+v (%v), want nothing pending", pending, copies, err)
 	}
 }
 
-// TestR4TextTreeFillPendingNamesTheFill holds the display tree fill's settle
-// (r4AwaitTextTreeFill) to naming what it waits for: with the build's recorded version 10 holding
-// no fill and an older version's fill finished, the last served period an hour before the one the
-// process started in, and a pass holding the fill's lease, the reading names each, with the
-// version and the fills; once the period the process started in is served and the lease is free,
-// it is empty, version 10 unfilled, since a tick that finds its period served fills nothing.
 func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	const commit = "r4-text-tree-fill-control"
-	started := time.Now()
-	served := r4PeriodBoundary(started, r4TextTreeFillPeriod)
 	for _, seed := range []struct {
 		sql  string
 		args []any
 	}{
 		{`insert into text_tree_builds (build_commit, version) values ($1, 10)`, []any{commit}},
 		{`insert into text_tree_rebuild (version, through, done) values (9, now(), true)`, nil},
-		{`insert into duty_passes (lease, boundary, period_ns) values ($1, $2, $3)`,
-			[]any{r4TextTreeFillPassKey, served.Add(-r4TextTreeFillPeriod), r4TextTreeFillPeriod.Nanoseconds()}},
+		{`insert into duty_passes (lease, boundary, period_ns) values ('text-tree-fill/3600000000000', '2026-12-19T23:00:00Z', 3600000000000)`, nil},
 	} {
 		if _, err := database.Pool.Exec(ctx, seed.sql, seed.args...); err != nil {
-			t.Fatalf("seed a fill whose pass at start has not run: %v", err)
+			t.Fatalf("seed an older fill and an old-hour pass: %v", err)
 		}
 	}
-	lease, err := database.Pool.Acquire(ctx)
+	producer, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lease.Release()
-	var took bool
-	if err := lease.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, r4LeaseNamespace, r4TextTreeFillLease).Scan(&took); err != nil || !took {
-		t.Fatalf("hold the fill's lease: took=%t %v", took, err)
-	}
-	pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, started)
+	defer producer.Close(ctx)
+	reader, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"has served no period from " + served.UTC().Format(time.RFC3339) + " on (last served: " + served.Add(-r4TextTreeFillPeriod).UTC().Format(time.RFC3339) + ")",
-		"a display tree fill pass holds its lease",
-		"the build reads display tree version 10; text_tree_rebuild: 9 done",
-	} {
+	defer reader.Close(ctx)
+	if took, err := r4TryHoldTextTreeFill(ctx, producer); err != nil || !took {
+		t.Fatalf("hold the producer's fill lease: took=%t %v", took, err)
+	}
+	if took, err := r4TryHoldTextTreeFill(ctx, reader); err != nil || took {
+		t.Fatalf("the read must wait for the active fill: took=%t %v", took, err)
+	}
+	pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, reader.PgConn().PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"the measured read does not hold the display tree fill lease", "the build reads display tree version 10; text_tree_rebuild: 9 done"} {
 		if !strings.Contains(pending, want) {
 			t.Errorf("the reading %q does not name %q", pending, want)
 		}
 	}
-	if _, err := lease.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, r4LeaseNamespace, r4TextTreeFillLease); err != nil {
+	if err := producer.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update duty_passes set boundary = $2 where lease = $1`, r4TextTreeFillPassKey, served); err != nil {
-		t.Fatalf("record the pass of the period the process started in: %v", err)
+	if took, err := r4TryHoldTextTreeFill(ctx, reader); err != nil || !took {
+		t.Fatalf("take the lease after the producer drains: took=%t %v", took, err)
 	}
-	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, started); err != nil || pending != "" {
-		t.Errorf("the served period with its lease free reads %q (%v), want nothing pending", pending, err)
+	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, reader.PgConn().PID()); err != nil || pending != "" {
+		t.Errorf("the retained fill lease reads %q (%v), want nothing pending", pending, err)
+	}
+	contender, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close(ctx)
+	if took, err := r4TryHoldTextTreeFill(ctx, contender); err != nil || took {
+		t.Fatalf("a later startup tick must not enter the measured read: took=%t %v", took, err)
+	}
+	pid := reader.PgConn().PID()
+	if err := reader.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := r4TextTreeFillPending(ctx, database.Pool, commit, pid); err != nil || !strings.Contains(pending, "the measured read does not hold") {
+		t.Errorf("the opening check with a lost fill lease reads %q (%v), want a named refusal", pending, err)
 	}
 }
