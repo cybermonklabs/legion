@@ -1991,6 +1991,7 @@ go_test(
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
+        "upload_too_large_test.go",
         "upload_version_bench_test.go",
         "user_agent_pin_test.go",
         "v1_ask_bytes_test.go",
