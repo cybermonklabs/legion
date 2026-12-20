@@ -756,6 +756,8 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
 	r.run("live-at-both-reads-verdict", r.liveAtBothReadsVerdict)
 	r.run("c-real-verdict", r.cRealVerdict)
+	r.run("control-lower-one", r.controlLowerOne)
+	r.run("control-wrong-settings", r.controlWrongSettings)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	// A skip ends the test inside newStepModelsLive, so a run that skipped never reaches this line.
@@ -1921,7 +1923,7 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	return lines, scanner.Err()
 }
 
-// ---- checks 6 and 7: the comparator ----------------------------------------------------------------
+// ---- checks 6 to 9: the comparator and its two controls --------------------------------------------
 
 // stepModelsCompared is one run of the comparator: what it printed and its exit code.
 type stepModelsCompared struct {
@@ -2014,12 +2016,67 @@ func (r *stepModelsLive) cRealVerdict() {
 	}
 }
 
+// controlLowerOne is check 8: the same command with --lower-one exits 1, with both verdicts FAIL.
+func (r *stepModelsLive) controlLowerOne() {
+	compared := r.compare(r.evidenceFileAt("agents.json"), "--lower-one")
+	r.writeEvidence("compare-lower-one.txt", []byte(compared.out))
+	lines := stepModelsOutputLines(compared.out)
+	r.note("with --lower-one the comparator exited %d, printing %q and %q", compared.code,
+		stepModelsLineWith(lines, "c-real: "), stepModelsLineWith(lines, "live-at-both-reads: "))
+	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") {
+		r.fails("the negative control", "with --lower-one the comparator exited %d, want 1 with both verdicts FAIL:\n%s", compared.code, compared.out)
+	}
+}
+
+// controlWrongSettings is check 9: the same command, over a copy of agents.json whose A's
+// implementer names another setModel, exits 1. One of its FAIL lines names both models. The other
+// model shares no text with the recorded one, so a line that names only one cannot pass.
+func (r *stepModelsLive) controlWrongSettings() {
+	body, err := os.ReadFile(r.evidenceFileAt("agents.json"))
+	if err != nil {
+		r.fails("the agents file", "read the run's agents file: %v", err)
+	}
+	var agents map[string]stepModelsAgent
+	if err := json.Unmarshal(body, &agents); err != nil {
+		r.fails("the agents file", "decode the run's agents file: %v", err)
+	}
+	implementer := string(r.issueNamed("A").implementer)
+	settings := agents[implementer]
+	recorded, wrong := settings.SetModel, "another-provider/another-model"
+	if strings.Contains(recorded, wrong) || strings.Contains(wrong, recorded) {
+		r.fails("the other model", "the recorded model %s and the other model %s share their text", recorded, wrong)
+	}
+	settings.SetModel = wrong
+	agents[implementer] = settings
+	r.writeEvidenceJSON("agents-wrong-settings.json", agents)
+	compared := r.compare(r.evidenceFileAt("agents-wrong-settings.json"))
+	r.writeEvidence("compare-wrong-settings.txt", []byte(compared.out))
+	r.note("with %s's setModel %s in a copy of agents.json the comparator exited %d", implementer, wrong, compared.code)
+	namesBoth := slices.ContainsFunc(stepModelsOutputLines(compared.out), func(line string) bool {
+		return strings.HasPrefix(line, "FAIL: ") && strings.Contains(line, recorded) && strings.Contains(line, wrong)
+	})
+	if compared.code != 1 || !namesBoth {
+		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with a FAIL line naming %s and %s:\n%s",
+			implementer, wrong, compared.code, recorded, wrong, compared.out)
+	}
+}
+
 // stepModelsOutputLines is each line a command printed, without its line end.
 func stepModelsOutputLines(out string) []string {
 	return strings.Split(strings.TrimRight(out, "\n"), "\n")
 }
 
-// ---- checks 8 and 9: the captures of a real Claude Code session ----------------------------------
+// stepModelsLineWith is the last of lines that starts with prefix, "" for none.
+func stepModelsLineWith(lines []string, prefix string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], prefix) {
+			return lines[i]
+		}
+	}
+	return ""
+}
+
+// ---- checks 10 and 11: the captures of a real Claude Code session --------------------------------
 
 // stepModelsCapture is one capture attempt that ran. It holds its name, whether its stream wrote
 // its `result` line, and its stream and the copy of its projects directory in the evidence. It also
@@ -2151,7 +2208,7 @@ func stepModelsLastLines(text string, n int) []string {
 	return lines[max(0, len(lines)-n):]
 }
 
-// claudeCapture is check 8. The capture that supplies the shapes is capture-differ where it wrote
+// claudeCapture is check 10. The capture that supplies the shapes is capture-differ where it wrote
 // its `result` line, and else capture-same. That capture holds a `system` `init` line, and an
 // assistant line whose `parent_tool_use_id` is a string, which is a subagent's. The capture also
 // holds one response id on two or more assistant lines. The check names which attempt that was.
@@ -2215,7 +2272,7 @@ func (r *stepModelsLive) claudeCapture() {
 	}
 }
 
-// setModelHeld is check 9, from capture-differ alone. Its stand-in's list must show that every
+// setModelHeld is check 11, from capture-differ alone. Its stand-in's list must show that every
 // response of the conversation served claude-served-model. So the set model never answered. It then
 // prints each JSON path of each of its transcripts whose value is claude-model, or
 // `set-model-held: none`. It also prints the model the stream's init line names. Where

@@ -1422,13 +1422,9 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 // request's directory under the helper's environment with the request's additions over it. A
 // field the daemon leaves out of a request therefore fails the row that needs it.
 type theHelpersWork struct {
-	t *testing.T
-	// refusal is what the gate op answers in place of running the gate, where a row sets one,
-	// and logs is what it says it logged before that.
-	refusal string
-	logs    []string
-	mu      sync.Mutex
-	ops     []string
+	t   *testing.T
+	mu  sync.Mutex
+	ops []string
 	// gateEnv is the environment the gate op's request carried, and dirs and envs the working
 	// directory and the environment additions of each run op, in the order the daemon made them.
 	gateEnv map[string]string
@@ -1465,15 +1461,12 @@ func (h *theHelpersWork) gate(ctx context.Context, raw []byte, answer func(line 
 	h.mu.Lock()
 	h.gateEnv = asked.Env
 	h.mu.Unlock()
-	done := paneuser.ActLine{Kind: paneuser.LineDone, Error: h.refusal}
-	logged := h.logs
-	if h.refusal == "" {
-		var said bytes.Buffer
-		if err := VerifyBootGate(ctx, asked, slog.New(slog.NewTextHandler(&said, nil))); err != nil {
-			done.Error = err.Error()
-		}
-		logged = strings.Split(strings.TrimSpace(said.String()), "\n")
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	var said bytes.Buffer
+	if err := VerifyBootGate(ctx, asked, slog.New(slog.NewTextHandler(&said, nil))); err != nil {
+		done.Error = err.Error()
 	}
+	logged := strings.Split(strings.TrimSpace(said.String()), "\n")
 	for _, line := range logged {
 		if line == "" {
 			continue

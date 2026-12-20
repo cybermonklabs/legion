@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// The 300-step seeds found faults in the kept-decision model. Seeds 41, 427 and 713 run
-// separately in TestEachKeptFaultSeedReachesTheStateOfItsFault, which also checks their markers.
-var keptLongRegressionSeeds = []int64{11, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 432, 459, 475, 479}
+// The 300-step seeds found faults in the kept-decision model. Seeds 427 and 713 run separately
+// in TestEachKeptFaultSeedReachesTheStateOfItsFault, which also checks their markers.
+var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 432, 459, 475, 479}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in
 // this work — a decision told twice, one told to an architect owed nothing, one left kept at
@@ -31,6 +31,9 @@ func TestKeptDecisionsRegressionSeeds(t *testing.T) {
 		t.Run(fmt.Sprintf("seed-%d-at-300-steps", seed), func(t *testing.T) {
 			t.Parallel()
 			run := newKeptRun(t, seed, 300)
+			if seek := keptFaultSeek(seed); seek != nil {
+				seek(run)
+			}
 			run.drive()
 			run.quiesce()
 			run.held()
@@ -67,6 +70,17 @@ var keptFaultSeeds = []keptFaultSeed{
 	{seed: 713, fault: keptFaultSpentRehold,
 		seek:   func(r *keptRun) { r.seekSpentRehold = true },
 		marker: func(r *keptRun) int64 { return r.faults.spentRehold.Load() }},
+}
+
+// keptFaultSeek is the seek the regression seed runs under, nil for a seed kept for no fault
+// state of keptFaultSeeds: each seek is set for its own seed alone, in both tests that run it.
+func keptFaultSeek(seed int64) func(*keptRun) {
+	for _, fault := range keptFaultSeeds {
+		if fault.seed == seed {
+			return fault.seek
+		}
+	}
+	return nil
 }
 
 // Each seed is kept for a named fault; it runs at 300 steps and must reach that state.

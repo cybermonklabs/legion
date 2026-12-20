@@ -878,6 +878,22 @@ func loadModeRates(mode string) loadRates {
 	return loadRates{1, 0.5, 2}
 }
 
+func TestTheLoadRigReadsItsRatesFromItsMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode string
+		want loadRates
+	}{
+		{"c-keeps-up", loadRates{1, 0.5, 2}},
+		{"c-hot-tree", loadRates{1, 0.5, 2}},
+		{"c-keeps-up-9x", loadRates{2, 4.5, 1.5}},
+	} {
+		if got := loadModeRates(tc.mode); got != tc.want {
+			t.Errorf("%s rates = %+v, want %+v", tc.mode, got, tc.want)
+		}
+	}
+}
+
 // loadPushPayload is the payload Envoy's listener publishes for a push of one commit to branch of
 // repo (intake/testdata/github/push.json's fields).
 func loadPushPayload(repo, branch, head string) map[string]string {
