@@ -146,6 +146,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
   A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
 
+- `cc` declares the C compiler of a go command's cgo: the pinned Zig of `MODULE.bazel`'s `zig_linux_amd64` and `zig_linux_arm64` archives, held to the sha256 ziglang.org publishes, with its whole `lib/`, and `bazel/tools/zig-cc.sh`, which runs `zig cc` for the machine's CPU and glibc 2.28.
+  The wrapper sets `CC` and `CXX` to that script, `LEGION_ZIG` to the binary and `CGO_ENABLED=1`, so cgo compiles and links with Zig's headers and glibc stubs, and neither a host C compiler nor a build without cgo stands in.
+  A target whose go command builds packages with cgo names it beside `go`, as `//packages/daemon/internal/fault:fault_test` does for its boundary inventory.
+
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
