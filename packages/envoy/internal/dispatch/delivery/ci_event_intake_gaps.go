@@ -35,7 +35,6 @@ type ciStreamReading struct {
 	consumerCreated     int64
 	now                 time.Time
 	maxAge              time.Duration
-	fetchWait           time.Duration
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool

@@ -14,7 +14,7 @@ func TestCIGapWatchUsesStoredOldestBeforeAdvancing(t *testing.T) {
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10,
 		lastAppliedPublishedAt: now.Add(-time.Hour), consumerCreated: 7, behindSince: now.Add(-2 * time.Hour)}
 	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
-		maxAge: time.Hour, fetchWait: time.Second, oldest: now.Add(-time.Minute), oldestFound: true}
+		maxAge: time.Hour, oldest: now.Add(-time.Minute), oldestFound: true}
 	got := findCIGaps(stored, reading, now)
 	if len(got.gaps) != 1 || !got.gaps[0].from.Equal(stored.behindSince) || !got.gaps[0].to.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("gaps = %+v, want one from stored oldest to the expiry boundary", got.gaps)
@@ -49,7 +49,7 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	reading := ciStreamReading{epoch: 1, lastSeq: 10, consumerCreated: 7, now: now,
-		maxAge: time.Hour, fetchWait: 5 * time.Second, oldest: now.Add(-time.Hour + 2*time.Second), oldestFound: true}
+		maxAge: time.Hour, oldest: now.Add(-time.Hour + 2*time.Second), oldestFound: true}
 	young := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
 		lastAppliedPublishedAt: now.Add(-time.Hour), behindSince: now.Add(-time.Hour + 2*time.Second)}
 	if got := findCIGaps(young, reading, now); len(got.gaps) != 0 {
