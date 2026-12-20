@@ -5,9 +5,14 @@
 # which its submitter runs. It is INFRA-7548's issue-list-run.sh made for this run.
 #
 # Modes (the first argument):
-#   cost              c-continuation-cost on the seed. stack.sh setup with LOADTEST_DISPATCH_COMMIT
-#                     at the head, LOADTEST_PG_BINDIR at the image's PostgreSQL 18, and
-#                     LOADTEST_PG_LOCALE=en_US.UTF-8 (libc), start, and
+#   cost              c-continuation-cost on the seed, its scratch (the stack's root, its data
+#                     directory and WAL among it) on an emptyDir of the node's local SSD (render).
+#                     stack.sh setup with LOADTEST_DISPATCH_COMMIT at the head,
+#                     LOADTEST_PG_BINDIR at the image's PostgreSQL 18, and
+#                     LOADTEST_PG_LOCALE=en_US.UTF-8 (libc), start; the data directory's device,
+#                     the machine's CPU and pg_test_fsync on that device to disk.txt and
+#                     pg_test_fsync.txt, a device other than the local SSD array ending the run
+#                     with 4 (disk_reading); and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
 #                     projects scaled, with no other seed beside it). Then issues_rank_list_order is
@@ -46,8 +51,10 @@
 #                     timed phase or a dirty group; and its judge over Dispatch's access log. All of
 #                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
-#                     each write. Then the run's updates of issues on dispatch and how many of them
-#                     were heap-only, to issues-updates.tsv (issues_updates). With
+#                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
+#                     runs, go to wal-io.tsv (wal_watch_start). Then the run's updates of issues
+#                     on dispatch and how many of them were heap-only, to issues-updates.tsv
+#                     (issues_updates). With
 #                     CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch (the SQL hooks,
 #                     below), before the verdict.
 #   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
@@ -145,7 +152,8 @@
 #                            Secret, its database's URL, which this script never prints
 #   CONTINUATION_CPUS        the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   CONTINUATION_CPU_REQUESTED, CONTINUATION_MEMORY_BYTES  the CPU request and the memory limit, recorded
-#   CONTINUATION_WORK        default /scratch, the build scratch claim
+#   CONTINUATION_WORK        default /scratch: the build scratch claim, or for cost and
+#                            negative-control an emptyDir of the node's local SSD (render)
 #   CONTINUATION_TEST_TIMEOUT  each test run's timeout, default 2h
 #   CONTINUATION_NODE        the node the pod runs on (the downward API's spec.nodeName), which
 #                            run.txt and cost/summary.json name
@@ -204,15 +212,22 @@ usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' 
 
 # ---- render: the submitter's side ---------------------------------------------------------------
 
-# render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with. A number no run of its kind has measured is [placeholder], with the figures it was
+# render_mode MODE: the mode's compute class, disk, deadline and size, which render fills the
+# manifest with. A number no run of its kind has measured is [placeholder], with the figures it was
 # estimated from; a measured number is [measured], with the run it was read from
 # (references/sizing.md).
 render_mode() {
   case $1 in
     cost | negative-control)
-      # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
-      # its whole run (references/sizing.md, "Which class").
+      # class: build-nosandbox, the on-demand class without gVisor whose machines with local SSD
+      # come first: the run cannot resume, and one rerun from scratch would cost its whole run
+      # (references/sizing.md, "Which class").
+      # disk: local-ssd, a disk no slower than production's SSD persistent disk. A first page
+      # extends issue_continuation_keys and flushes the WAL inside its key statement, so a slow
+      # flush is a slow first page: [measured] on a node's boot disk the slow first pages waited on
+      # IO:DataFileExtend and the WAL flush while a checkpoint wrote, and on a local SSD emptyDir
+      # (pg_test_fsync's one 8 kB fdatasync 25 us) no first page did (runs levers-8/run8f and
+      # levers-9/run9r). disk_reading refuses a data directory on any other device.
       # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
       # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
       # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
@@ -233,13 +248,13 @@ render_mode() {
       # memory: [placeholder] 32 GiB: Postgres's 1 GB of shared buffers, the seed's one
       # transaction of 178,440 issues and their events, the page cache of the corpus and of the
       # continuation tables, and the Go builds.
-      class=default deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     copy)
       # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
       # deadline: [placeholder] as cost without the seed, with the head's migrations on the copy and
       # its largest list of up to about 178,000 issues read by the same phases: 4 h.
-      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=default disk=claim deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     tests)
       # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
@@ -252,7 +267,7 @@ render_mode() {
       # memory: [placeholder] check-stream's 16 GiB: the internal/dispatch/api test binary's compile
       # (killed near the issue pod's 8 GiB limit without -N -l; about 2.5 GiB with them),
       # the tests' servers and Postgres with gVisor's page cache.
-      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
+      class=spot disk=claim deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
       ;;
     *) return 1 ;;
   esac
@@ -264,14 +279,22 @@ render_mode() {
 # the same expression gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the
 # manager's CPU-burst policy keeps the request its row sets equal to its limit, and deletes its
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); tests keeps gVisor. For copy it sets the namespace dispatch-scratch and
-# adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by name and key. The
-# container's own script names its variables without braces, so the render leaves it alone; a
-# ${NAME} left in the printed Job is refused. The SQL hooks (CONTINUATION_SQL_BEFORE,
-# CONTINUATION_SQL_AFTER) reach the container's env as given, empty where unset; render refuses a
-# hook that is not a gs:// URI of one object, and either hook for tests and copy.
+# (references/timing.md); tests keeps gVisor. For a mode whose row sets disk=local-ssd (cost and
+# negative-control) it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
+# build-scratch claim and asks 550Gi of ephemeral storage, as INFRA-7548's issue-list-run.sh does
+# for its timed modes: build-nosandbox takes a machine without local SSD when its local-SSD shapes
+# cannot be had, and such a machine's boot disk holds at most 500 GiB, while a 32-vCPU local-SSD
+# shape holds about 737 GB, on which the kubelet keeps emptyDirs (disk_reading checks it). GKE
+# refuses a node selector on the local-SSD label, the machine type or the family beside a
+# ComputeClass, so the request is what picks the machine. For copy it sets the namespace
+# dispatch-scratch and adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by
+# name and key. The container's own script names its variables without braces, so the render
+# leaves it alone; a ${NAME} left in the printed Job is refused. The SQL hooks
+# (CONTINUATION_SQL_BEFORE, CONTINUATION_SQL_AFTER) reach the container's env as given, empty where
+# unset; render refuses a hook that is not a gs:// URI of one object, and either hook for tests and
+# copy.
 render() {
-  local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller="" sql_before="" sql_after="" hook
+  local mode=${1:-} class disk deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller="" sql_before="" sql_after="" hook
   render_mode "$mode" || {
     printf 'continuation-run: render: the mode %q is none of cost, negative-control, tests and copy\n' "$mode" >&2
     return 2
@@ -322,7 +345,7 @@ render() {
   }
   # shellcheck disable=SC2016 # the ${NAME} words are yq's, which its envsubst fills
   rendered=$(
-    OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title CONTINUATION_MODE=$mode CONTINUATION_CLASS=$class \
+    OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title CONTINUATION_MODE=$mode CONTINUATION_CLASS=$class CONTINUATION_DISK=$disk \
       CONTINUATION_DEADLINE=$deadline CONTINUATION_CPU_REQUEST=$cpu_request CONTINUATION_CPU_LIMIT=$cpu_limit \
       CONTINUATION_MEMORY=$memory CONTINUATION_ISSUES=$issues CONTINUATION_API_TESTS=$api CONTINUATION_CMD_TESTS=$cmd \
       CONTINUATION_SQL_BEFORE=$sql_before CONTINUATION_SQL_AFTER=$sql_after \
@@ -333,6 +356,10 @@ render() {
         with(select(strenv(CONTINUATION_MODE) != "tests");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
           del(.spec.template.spec.runtimeClassName)) |
+        with(select(strenv(CONTINUATION_DISK) == "local-ssd");
+          (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
+          (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
+           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi") |
         with(select(strenv(CONTINUATION_MODE) == "copy");
           .metadata.namespace = "dispatch-scratch" |
           .spec.template.spec.containers[0].env += [{"name": "CONTINUATION_DATABASE_URL",
@@ -365,9 +392,60 @@ stop_syncer() {
   syncer=""
 }
 
+# wal_watch_start PORT, wal_watch_stop: through continuation-cost, pg_stat_io's WAL rows every 15 s
+# into wal-io.tsv (stack.sh turns track_wal_io_timing on), so the WAL's writes and fsyncs, each
+# with its time, sit beside the run's latencies.
+wal_sampler=""
+wal_watch_start() {
+  local sql="select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'), backend_type, context,
+  coalesce(writes, 0), coalesce(write_time, 0), coalesce(fsyncs, 0), coalesce(fsync_time, 0)
+  from pg_stat_io where object = 'wal'"
+  printf 'at\tbackend_type\tcontext\twrites\twrite_ms\tfsyncs\tfsync_ms\n' >"$out/wal-io.tsv"
+  (
+    trap - EXIT ERR
+    while :; do
+      "$pg_bin/psql" -X -q -A -t -F $'\t' -d "postgres://postgres@127.0.0.1:$1/postgres?sslmode=disable" -c "$sql" >>"$out/wal-io.tsv" 2>/dev/null || true
+      sleep 15
+    done
+  ) &
+  wal_sampler=$!
+}
+wal_watch_stop() {
+  [ -n "$wal_sampler" ] || return 0
+  kill "$wal_sampler" 2>/dev/null || true
+  wait "$wal_sampler" 2>/dev/null || true
+  wal_sampler=""
+}
+
+# disk_reading: the stack's data directory before the seed, into disk.txt and pg_test_fsync.txt
+# (in the bucket): the directory, the device and filesystem under it, the machine's CPU, and
+# pg_test_fsync there. render puts cost's and negative-control's scratch on an emptyDir of the
+# node's local SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine
+# without local SSD, whose emptyDir is its boot disk, so a data directory on any device but an md
+# array fails here rather than time first pages on a disk slower than production's SSD persistent
+# disk.
+disk_reading() {
+  local pgdata=$LOADTEST_ROOT/pg/data dev
+  dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
+  {
+    printf 'data directory: %s\n' "$pgdata"
+    findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
+    df -h "$pgdata" || true
+    printf 'cpu: %s, %s vCPUs on the node\n' "$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)" "$(grep -c '^processor' /proc/cpuinfo)"
+  } >"$out/disk.txt" 2>&1
+  "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
+    note "pg_test_fsync failed (pg_test_fsync.txt)"
+  rm -f -- "$pgdata/../pg_test_fsync.out"
+  upload "$out/disk.txt" "$out/pg_test_fsync.txt"
+  note "the data directory's disk: $(sed -n 2p "$out/disk.txt"); pg_test_fsync, one 8 kB write: $(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
+  [[ $dev == /dev/md* ]] ||
+    fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
+}
+
 # stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
 stop_started() {
   stop_syncer
+  wal_watch_stop
   stop_own_dispatch
   stop_test_pg
 }
@@ -708,6 +786,7 @@ run_cost() {
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
   pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   check_stack_collation "$pg_port" template1
+  disk_reading
   LOADTEST_ISSUE_LIST_ISSUES=$issues logged seed "$lt/stack.sh" seed --corpus issue-list-scale ||
     fail "stack.sh seed --corpus issue-list-scale failed (seed.log)"
   grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-list-scale did not say the seed was done (seed.log)"
@@ -745,10 +824,12 @@ run_cost() {
   jq -er '."person-0"' "$LOADTEST_ROOT/tokens.json" >"$tokenfile" 2>/dev/null || fail "the people's tokens hold none of person-0 ($LOADTEST_ROOT/tokens.json)"
   jq -er '."person-2"' "$LOADTEST_ROOT/tokens.json" >"$limitedfile" 2>/dev/null || fail "the people's tokens hold none of person-2 ($LOADTEST_ROOT/tokens.json)"
   cgroup_reading >"$out/cgroup-start.txt"
+  wal_watch_start "$pg_port"
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues" \
     -limited-token-file "$limitedfile" -limited-caller person-2
+  wal_watch_stop
   cgroup_reading >"$out/cgroup-end.txt"
-  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
   issues_updates "$pg_port"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
@@ -830,8 +911,8 @@ work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
 syncer="" own_dispatch="" built_verdict="" cost_rc=0 lt="" stack_json=""
 
-# Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
-# Postgres and gcloud's configuration, so nothing fills the node's disk or the container's own.
+# Everything the run writes is on the scratch volume: Go's caches, the stack's root, the trees, the
+# Job's Postgres and gcloud's configuration, so nothing fills the container's own layer.
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud GOTOOLCHAIN=local
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$work/out"
 out=$work/out

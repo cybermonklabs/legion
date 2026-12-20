@@ -4975,7 +4975,9 @@ script's header describes in full:
 
 - `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head, the
   image's PostgreSQL 18 and `LOADTEST_PG_LOCALE=en_US.UTF-8` with the libc provider,
-  `start`, and `seed --corpus issue-list-scale` at
+  `start`; the data directory's device, the machine's CPU and `pg_test_fsync` on that device
+  (`disk.txt`, `pg_test_fsync.txt`), a device other than the node's local SSD array ending the
+  run with 4 (`disk_reading`); and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
   `issues_rank_list_order` built again on the seeded template by its migration's own `create index
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
@@ -5213,10 +5215,15 @@ harness could not run it; the manifest's `podFailurePolicy` ends the Job on 3 an
 reclaimed pod runs again from the start. Each result goes to
 `$CONTINUATION_BUCKET/$CONTINUATION_RUN/` as it is made, `cost/` within a minute of each write, and
 every log as `logs.tgz` at the end. The manifest is agent-infra's `build-warm` template, as
-INFRA-7548's; `cost`, `negative-control` and `copy` are timed (the on-demand class, a CPU request
-equal to its limit of 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, a
-5-hour deadline for `cost` and `negative-control` and a 4-hour one for `copy`), and `tests` runs on
-Spot under gVisor; each number's source is in
+INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equal to its limit of
+16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, a 5-hour deadline for
+`cost` and `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot under gVisor.
+`cost` and `negative-control` run on `build-nosandbox` with their scratch on a 200Gi emptyDir of
+the node's local SSD, a disk no slower than production's SSD persistent disk, since a first page
+extends `issue_continuation_keys` and flushes the WAL inside its key statement; through
+`loadgen continuation-cost` they read `pg_stat_io`'s WAL rows every 15 s into `wal-io.tsv`
+(`stack.sh` turns `track_wal_io_timing` on). `copy` runs on the on-demand class. Each number's
+source is in
 `render_mode`. Fill the placeholders (the image and the bucket are the deployment's, named at render
 and never in the repository, which is public), dry-run each Job on the MultiKueue manager, create
 it there, then read its outputs:
