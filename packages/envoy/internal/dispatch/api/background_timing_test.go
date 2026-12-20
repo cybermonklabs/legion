@@ -72,6 +72,7 @@ func (l *lineCarriers) carriedStatements() []string {
 // A request context must be detected and a detached context must not: the timing test below uses
 // this tracer to decide whether delivery work still carries the request's access-log timing.
 func TestLineCarriersDistinguishesRequestTimingFromDetachedWork(t *testing.T) {
+	t.Parallel()
 	var carriers lineCarriers
 	handler := accesslog.Handler("/control", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		carriers.TraceQueryStart(r.Context(), nil, pgx.TraceQueryStartData{SQL: "select before_line"})
