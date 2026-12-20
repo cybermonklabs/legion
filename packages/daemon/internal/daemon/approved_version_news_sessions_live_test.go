@@ -26,9 +26,9 @@
 // the script's lib starts is not. Dispatch is the real server built from the checkout, on that
 // broker and a database of its own, with header identity and the person `smoke`, as part one runs
 // it. Each run boots the whole daemon through run, the function `legion start` calls, on a
-// database, a state directory and a Dispatch project of its own, with `review_round_cap` at the
-// loader's own default (testConfig), so the state a pane's `legion` tool reads is one the daemon
-// API contract describes.
+// database, a state directory and a Dispatch project of its own, with the loader's own defaults
+// (testConfig), so the state a pane's `legion` tool reads is one the daemon API contract
+// describes.
 //
 // What is stood in for lies outside what a session decides. GitHub is versionNewsGitHub, the
 // repositories as the package's repositoriesGitHub answers them and the pull request of each member

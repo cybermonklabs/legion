@@ -191,7 +191,7 @@ func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pr-blocked on LEGION-208", map[string]string{"kind": "pr-blocked"}, "legion-outbox:7")
+	_, err := New(server.URL, "").Publish(context.Background(), "notifications.legion.LEGION.LEGION-208", "pull-request-missing on LEGION-208", map[string]string{"kind": "pull-request-missing"}, "legion-outbox:7")
 	if err == nil || !strings.Contains(err.Error(), "nats: no response from stream") {
 		t.Fatalf("publish error = %v, want the listener's error body", err)
 	}

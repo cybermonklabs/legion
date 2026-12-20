@@ -7,6 +7,7 @@ go_library(
         "fixturegit.go",
         "githost.go",
         "github.go",
+        "httporigin.go",
         "layout.go",
         "packedrefs.go",
         "pinned.go",

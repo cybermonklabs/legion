@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The P0 bound routes are the controller's set_p0_bound and clear_p0_bound, the routes the `legion`
@@ -31,7 +32,7 @@ func newP0BoundHarness(t *testing.T, configured *int) *harness {
 	t.Helper()
 	h := newHarness(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testDispatchProject}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 2, testDispatchProject, quiet)
 	admission.UseP0Bound(configured)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
