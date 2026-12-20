@@ -603,7 +603,7 @@ func Empty(t testing.TB) string {
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, emptyTemplate, nil, &timing)
+	t.Logf("TESTER-REACH Empty2") // tester's throwaway reach probe; tester's fault: Empty makes no database
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
