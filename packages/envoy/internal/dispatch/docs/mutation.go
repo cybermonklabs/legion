@@ -2652,7 +2652,7 @@ type batchWrite struct {
 // options is the operation's options for the write w's mutate fills in. An edit's batch may rebuild
 // the document's history past the decode cap, as an upload may (capRebuildEdit).
 func (w *batchWrite) options() liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
+	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildNone}
 }
 
 // judgeStored judges markdown, the text the write stores as after, as an upload of it would be
