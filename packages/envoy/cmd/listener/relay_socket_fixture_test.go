@@ -134,7 +134,8 @@ type relaySocketRigConfig struct {
 	// default.
 	upgradeWait time.Duration
 	// brokerHTTP, when set, is the client the broker-token verifier asks the broker on
-	// (withBrokerHTTP), the verifier's own, bounded at its introspection timeout, otherwise.
+	// (withBrokerHTTP); otherwise the verifier's own, which the rig's WaitArm bounds at the test's
+	// give-up.
 	brokerHTTP *http.Client
 }
 
@@ -279,6 +280,8 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Address:   listenerSourceAddress,
 		Now:       clock.now,
 		HTTP:      config.brokerHTTP,
+		// The socket's tests read what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -1037,9 +1040,11 @@ func (rec *controlWrites) write(conn *websocket.Conn, kind int, data []byte, dea
 
 // flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
 // connection's buffers hold when n is in the tens, and returns once the server holds them, a flush
-// bounded only by the test's give-up (testnats.Context). Each names an event of relaySocketProject
-// as its stored subject, so each is eligible for forwarding (edgeFrameVerdict). Queue and budget
-// limits can still drop frames.
+// bounded only by the test's give-up (testnats.Context, which gives a deadline nats.go's flush
+// accepts under -timeout 0 too), not nats.go's 10 s (Conn.Flush), which a loaded server can
+// outlast while it takes one flood of 10 MiB beside the others. Each names an event of
+// relaySocketProject as its stored subject, so each is eligible for forwarding (edgeFrameVerdict).
+// Queue and budget limits can still drop frames.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	if err := publishFlood(t, url, session, n).FlushWithContext(testnats.Context(t)); err != nil {

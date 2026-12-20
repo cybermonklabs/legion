@@ -183,8 +183,9 @@ func parseProxy(p *Proxy) (*Proxy, error) {
 // parents. A commit beside a Base commit its other parent already holds brings no Base commit in:
 // it counts only where it records that other parent's tree, so it hides no edit.
 // ForwardMergeOnly also requires each such merge's tree to be the tree a clean re-merge writes.
-// ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
-// worker built before BaseMergesOnly was added still serves clean-merge proofs.
+// ForwardMergeOnly implies BaseMergesOnly. A reader that carries an owner's acceptance across
+// merges of the base can use either while a worker built before BaseMergesOnly was added still
+// serves clean-merge answers.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
 // least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
 // more than two parents.
