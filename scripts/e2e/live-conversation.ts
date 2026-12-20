@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { HistoryProbeResponse } from "./lib/live-conversation-browser";
+import type { ConversationPage, HistoryProbeResponse } from "./lib/live-conversation-browser";
 import type { Report } from "./lib/live-conversation-check";
 import { OLD_HOST_FRAME_SHAPE } from "./lib/live-conversation-codex";
 import {
@@ -126,7 +126,7 @@ the terminal; --sender-origin's head run pastes its blocks into a Claude Code te
 interactive Oh My Pi (SESSION_DELIVERY_OMP). Those terminals run on the served model:
 ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and SESSION_DELIVERY_MODEL, as the stack's
 sessions do. A turn any session's model refused for its window fails the run.
-Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
+Exit 0: head passed, a Codex reference recorded, or the head's view matched main's view. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
   }
@@ -308,7 +308,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, sessionWindows },
+    { dispatchLogRefusals, historyProbeExcused, mainViewFailures, sessionWindows },
     { reportLines },
     { claudeQuestionScenario },
   ] = await Promise.all([
@@ -411,7 +411,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   let rig: Rig | undefined;
   let webDigest: string | undefined;
   let cases: Report[] = [];
-  let mainRecorded: Report[] = [];
+  let mainPage: ConversationPage | undefined;
   let browserErrors: string[] = [];
   let historyProbeErrors: string[] = [];
   let historyProbeResponses: HistoryProbeResponse[] = [];
@@ -507,7 +507,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         if (view.beside !== undefined) {
           view.beside.olderDispatch = true;
           view.beside.recordsReference = true;
-          mainRecorded = view.beside.recorded;
+          mainPage = view.beside;
         }
         // The driver's Claude Code terminal, as `historyPageScenario` starts it, for the cases a
         // person types or answers there.
@@ -683,6 +683,9 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         failures.push(`Dispatch's log refused or failed: ${dispatchRefusals[0]}`);
       }
     }
+    if (mainPage !== undefined && rig.mainDispatchLog !== undefined) {
+      failures.push(...mainViewFailures(mainPage, await readFile(rig.mainDispatchLog, "utf8")));
+    }
     webDigest = new Bun.CryptoHasher("sha256")
       .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
       .digest("hex");
@@ -826,16 +829,17 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       join(evidence, "main-view.json"),
       `${JSON.stringify(
         {
-          label: "baseline",
-          olderDispatch: true,
           plugins: rig?.plugins,
+          dispatchSha256: rig?.mainDispatchSha256,
           web: mainWeb,
+          webSha256: rig?.mainWebSha256,
           url: rig?.mainUrl,
-          cases: mainRecorded,
+          cases: mainPage?.recorded ?? [],
         },
         null,
         2
-      )}\n`
+      )}\n`,
+      { mode: 0o600 }
     );
   }
   for (const item of cases) {

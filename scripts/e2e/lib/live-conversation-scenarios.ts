@@ -2354,7 +2354,7 @@ export async function scenarios(
     claudeSource
   );
   // The task reminder case keeps the queued operation, whose failure invalidates it and which keys
-  // main's drawing of it in a reference report, though its row need not be the queued turn's: its
+  // main's drawing of it in main's view's report, though its row need not be the queued turn's: its
   // report records which row its select took, and from where.
   const reminderKind = "model-facing attachment (task reminder)";
   let reminder: TaskReminderTaken | undefined;

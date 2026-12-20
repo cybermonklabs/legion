@@ -2022,6 +2022,7 @@ write_manifest() {
     --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
     --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
     --arg mainUrl "$main_dispatch_url" --arg mainDispatchLog "$work/logs/main-dispatch.log" \
+    --arg mainDispatchSha256 "$prebuilt_main_dispatch_sha256" --arg mainWebSha256 "$prebuilt_main_web_sha256" \
     --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
     '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
       ccRuntime: $ccRuntime,
@@ -2030,7 +2031,8 @@ write_manifest() {
       pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
       cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
       + (if $codex == null then {} else {codex: $codex} end)
-      + (if $mainUrl == "" then {} else {mainUrl: $mainUrl, mainDispatchLog: $mainDispatchLog} end)' \
+      + (if $mainUrl == "" then {} else {mainUrl: $mainUrl, mainDispatchLog: $mainDispatchLog,
+          mainDispatchSha256: $mainDispatchSha256, mainWebSha256: $mainWebSha256} end)' \
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }

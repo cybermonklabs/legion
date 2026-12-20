@@ -37,6 +37,8 @@ import {
   type HistoryProbeRecord,
   journalOrderInversions,
   literalTagsExposed,
+  MAIN_HELD,
+  mainViewFailures,
   misplacedAmongRows,
   noteWatchedRows,
   pageRecord,
@@ -2070,7 +2072,7 @@ test("main's drawing, read from the reports main's view recorded, takes each cas
   );
 });
 
-test("A post-mode case's journal keeps as many display-only mode records as main's own run kept, where a reference records them", () => {
+test("A post-mode case's journal keeps as many display-only mode records as main's view kept, where it records them", () => {
   const drawn = { count: 0, index: -1, source: false, transport: false, wireKeys: [], rows: [] };
   const recorded = { beforeReload: drawn, afterReload: drawn, displayRecords: 3 };
   expect(displayRecordsWanted(true, undefined)).toBe(0);
@@ -2082,7 +2084,7 @@ test("A post-mode case's journal keeps as many display-only mode records as main
   expect(displayRecordsWanted(true, "main's view recorded no such case")).toBe(0);
 });
 
-test("live-conversation.ts refuses --main-web without --baseline --plugins-from --web-dist and main's envoy-dispatch, or beside --older-dispatch, before its stack starts", () => {
+test("live-conversation.ts refuses --main-web without --baseline --plugins-from --web-dist and main's envoy-dispatch, or beside --older-dispatch, a focused step, a native profile or a Codex step, before its stack starts", () => {
   const directory = temporary();
   const revision = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798";
   const mainWeb = join(directory, "web-main");
@@ -2104,12 +2106,17 @@ test("live-conversation.ts refuses --main-web without --baseline --plugins-from 
   const refusal =
     "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's";
   const regular = ["--baseline", "--plugins-from", revision, "--main-web", mainWeb];
+  const both = [...regular, "--web-dist", headWeb];
   const dispatch = join(directory, "envoy-dispatch-main");
   for (const [flags, mainDispatch] of [
     [regular, dispatch],
-    [[...regular, "--web-dist", headWeb], undefined],
-    [[...regular, "--web-dist", headWeb, "--older-dispatch"], dispatch],
+    [both, undefined],
+    [[...both, "--older-dispatch"], dispatch],
     [["--plugins-from", revision, "--main-web", mainWeb, "--web-dist", headWeb], dispatch],
+    [["--baseline", "--main-web", mainWeb, "--web-dist", headWeb], dispatch],
+    [[...both, "--copied-rows"], dispatch],
+    [[...both, "--native-attachments", "normal"], dispatch],
+    [[...both, "--codex-history"], dispatch],
   ] as const) {
     const refused = run([...flags], mainDispatch);
     expect(refused.exitCode).toBe(2);
@@ -3107,7 +3114,7 @@ test("Against main's drawing, a pair of page rows whose words no rule compares, 
   ]);
 }, 30_000);
 
-test("Beside main's view, each phase records main's drawing of the same sessions first and judges the head's view against it, so every row pairs by order and an unpaired row fails", async () => {
+test("Beside main's view, each observation reads main's page, then the head's, judged against it, before either page reloads, so every row pairs by order and an unpaired row fails", async () => {
   const file = join(temporary(), "claude.jsonl");
   writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
   const date = "Claude Code date context";
@@ -3115,12 +3122,37 @@ test("Beside main's view, each phase records main's drawing of the same sessions
   const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
   const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20.")];
   const phase = "Claude Code native inputs";
-  const judged = async (head: Row[]) => {
+  const later = eventDrawn("e:x2", "Legion", "a row the session wrote after main's read");
+  // Where `mainDrawsLater`, main's page draws `later` once the head's page has been read, until
+  // main's page reloads.
+  const judged = async (head: Row[], mainDrawsLater = false) => {
     const view = drawnTwice(head, sent, sent);
     const main = drawnTwice(drawn, sent, sent);
     main.olderDispatch = true;
     main.recordsReference = true;
     view.beside = main;
+    const reads: string[] = [];
+    let headRead = false;
+    let mainReloaded = false;
+    for (const [name, page] of [
+      ["main", main],
+      ["head", view],
+    ] as const) {
+      const { rows, reload } = page;
+      page.rows = async (...args: Parameters<ConversationPage["rows"]>) => {
+        if (reads.at(-1) !== `${name} reads`) reads.push(`${name} reads`);
+        if (page === view) headRead = true;
+        const shown = await rows.apply(page, args);
+        return page === main && mainDrawsLater && headRead && !mainReloaded
+          ? [...shown, later]
+          : shown;
+      };
+      page.reload = async () => {
+        reads.push(`${name} reloads`);
+        if (page === main) mainReloaded = true;
+        await reload.apply(page);
+      };
+    }
     const reports = await checkPhase({
       baseline: true,
       cases: [dated],
@@ -3130,22 +3162,32 @@ test("Beside main's view, each phase records main's drawing of the same sessions
       scope: (taken) => taken,
       view,
     });
-    return { reports: reports.map(({ kind, failures }) => [kind, failures]), main };
+    return { reports: reports.map(({ kind, failures }) => [kind, failures]), main, reads };
   };
-  const [same, extra] = await Promise.all([
+  const [same, extra, held] = await Promise.all([
     judged(drawn),
     judged([...drawn, eventDrawn("e:x1", "Legion", "a row main's view never drew")]),
+    judged(drawn, true),
   ]);
   expect(same.reports).toEqual([
     [dated.kind, []],
     [PAGE_ROWS, []],
   ]);
-  // main's view keeps what it recorded, the drawing the head's view was judged against, with
-  // the settle report of its own pass, which the baseline's expectation of the date row fails.
-  expect(same.main.recorded.map(({ kind }) => kind)).toEqual([
-    dated.kind,
-    "settled conversation",
-    PAGE_ROWS,
+  // After each of the head's reads, main's still-open page is read again.
+  expect(same.reads).toEqual([
+    "main reads",
+    "head reads",
+    "main reads",
+    "main reloads",
+    "head reloads",
+    "main reads",
+    "head reads",
+    "main reads",
+  ]);
+  // main's view keeps what it recorded, the drawing the head's view was judged against.
+  expect(same.main.recorded.map(({ kind, failures }) => [kind, failures])).toEqual([
+    [dated.kind, expect.any(Array)],
+    [PAGE_ROWS, []],
   ]);
   const extraRow =
     "row 2 of the page, e:x1 \"Legion: a row main's view never drew\", is drawn where main's web draws none";
@@ -3153,9 +3195,96 @@ test("Beside main's view, each phase records main's drawing of the same sessions
     PAGE_ROWS,
     [`live: ${extraRow}`, `reload replay: ${extraRow}`],
   ]);
+  // A row main's page draws after its read and before it is read again is no head failure.
+  expect(held.reports).toEqual([
+    [dated.kind, []],
+    [PAGE_ROWS, []],
+    [
+      MAIN_HELD,
+      [
+        "live: main's view drew otherwise after it was recorded, so the two views were not read as one",
+      ],
+    ],
+  ]);
 }, 90_000);
 
-test("Against main's drawing, a case's own check that main's view fails too, on the same records, is judged by main's drawing and printed beside the head's failure, and a head that fails it otherwise still fails", async () => {
+test("Beside main's view, main's observation settles only once its page drew the same rows for 900 ms, whatever the baseline expects, so a row its page draws from its third read is in its drawing", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const shown: Check = {
+    ...claudeEvent("model-facing attachment (date)", date, 1),
+    baseline: "shown",
+  };
+  const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
+  const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20.")];
+  const late = eventDrawn("e:x3", "Legion", "a row main's page draws from its third read");
+  const view = drawnTwice([...drawn, late], sent, sent);
+  const main = drawnTwice(drawn, sent, sent);
+  main.olderDispatch = true;
+  main.recordsReference = true;
+  view.beside = main;
+  const { rows } = main;
+  let reads = 0;
+  main.rows = async (...args: Parameters<ConversationPage["rows"]>) => {
+    reads++;
+    const shownRows = await rows.apply(main, args);
+    return reads >= 3 ? [...shownRows, late] : shownRows;
+  };
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [shown],
+    journal: new Journal(file),
+    mode: "frame",
+    phase: "Claude Code native inputs",
+    scope: (taken) => taken,
+    view,
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([
+    [shown.kind, []],
+    [PAGE_ROWS, []],
+  ]);
+}, 90_000);
+
+test("main's view cannot stand as the drawing the head's is judged against where its page logged an error, its Dispatch refused what was asked of it, or its own reports say it saw nothing to draw", () => {
+  const report = (kind: string, failures: string[]): Report => ({
+    baseline: "missing",
+    failures,
+    kind,
+    operation: "inspect rendered thread",
+    phase: "Claude Code native inputs",
+  });
+  const recorded = [
+    report("model-facing attachment (date)", [
+      "live: the baseline was expected to omit this native event",
+      "reload replay: no matching frame",
+    ]),
+    report("settled conversation", ["the live observation did not settle"]),
+    report("bridge RPC prompt", ["live: no observation"]),
+    report("typed prompt", ["live: no native journal witness"]),
+  ];
+  const request = (route: string, status: number) =>
+    `level=INFO msg="dispatch: request" method=GET route=${route} status=${status}`;
+  const refused = request("/api/v1/agents/{session_id}/stream/history", 500);
+  const log = [request("/api/v1/agents/{session_id}/stream", 101), refused].join("\n");
+  expect(mainViewFailures({ errors: ["socket error: closed"], recorded }, log)).toEqual([
+    "main's view: socket error: closed",
+    `main's Dispatch's log refused or failed: ${refused}`,
+    "main's view: Claude Code native inputs / model-facing attachment (date): reload replay: no matching frame",
+    "main's view: Claude Code native inputs / settled conversation: the live observation did not settle",
+    "main's view: Claude Code native inputs / bridge RPC prompt: live: no observation",
+    "main's view: Claude Code native inputs / typed prompt: live: no native journal witness",
+  ]);
+  // A failure of the baseline's expectation of what main drew is no reason.
+  const drawnTwiceOver = report("hidden Envoy card", [
+    "live: 2 matching rendered rows, expected one",
+  ]);
+  expect(
+    mainViewFailures({ errors: [], recorded: [drawnTwiceOver] }, log.split("\n")[0] ?? "")
+  ).toEqual([]);
+});
+
+test("Against main's drawing, a case's own check that main's row fails too holds the head's row to failing only the conditions main's fails, and both lists are printed", async () => {
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(
     file,
@@ -3189,12 +3318,12 @@ test("Against main's drawing, a case's own check that main's view fails too, on 
     });
     return reports[0];
   };
-  const [same, otherwise] = await Promise.all([
+  const [same, otherwise, unmarked] = await Promise.all([
     judged(said),
     judged("CONVERSATION-OWN-CHECK in words of the head's own"),
+    judged("words of the head's own with no marker"),
   ]);
-  const own = "wrong frame shape, source or rendered content";
-  const both = (when: string) => `${when}: main "${own}" | head "${own}"`;
+  const both = (when: string) => `${when}: main fails person text | head fails person text`;
   expect(same?.failures).toEqual([]);
   expect(same?.mainFailsToo).toEqual([both("live"), both("reload replay")]);
   expect(same && reportLines(same, "")).toContain(`  main fails this check too: ${both("live")}`);
@@ -3203,6 +3332,18 @@ test("Against main's drawing, a case's own check that main's view fails too, on 
     "reload replay: drawn in other words than main's web draws",
   ]);
   expect(otherwise?.mainFailsToo).toEqual([both("live"), both("reload replay")]);
+  const marker =
+    "the case's own check fails on marker, which main's row passes (main's fails on person text)";
+  expect(unmarked?.failures).toEqual([
+    `live: ${marker}`,
+    "live: drawn in other words than main's web draws",
+    `reload replay: ${marker}`,
+    "reload replay: drawn in other words than main's web draws",
+  ]);
+  expect(unmarked?.mainFailsToo).toEqual([
+    "live: main fails person text | head fails marker, person text",
+    "reload replay: main fails person text | head fails marker, person text",
+  ]);
 }, 90_000);
 
 test("Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not", async () => {
@@ -3261,15 +3402,15 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
   ]);
 }, 90_000);
 
-// A hand-built fixture based on main's recorded reference of the case Oh My Pi native inputs /
-// hidden Envoy card. From the report main's reference run recorded, in the older format: the
-// case's recorded fields and the first row's word digests. Built by hand from that run's trace:
-// each observation's rows, with each row's place, frame time and drawn words, the second row's
-// digests, and both pages, cut to their first 11 rows, made with `pageRecord` from the snapshot's
-// rows and the frames of the two notices. `head` is old plugins' drawing of the case on this
-// branch's web, from the same kind of run: the journal rows of the two notices, their live and
-// replayed frames and the snapshot's rows. Both sides leave out the bodies of the rows no case
-// takes, and read the page after each reload as the live one.
+// `reference` is a hand-built record of main's view of the case Oh My Pi native inputs / hidden
+// Envoy card, as `main-view.json` holds a case. The case's recorded fields and the first row's word
+// digests are main's own drawing of it, by main's plugins on main's Dispatch and web. Built by hand
+// from that run's trace: each observation's rows, with each row's place, frame time and drawn
+// words, the second row's digests, and both pages, cut to their first 11 rows, made with
+// `pageRecord` from the snapshot's rows and the frames of the two notices. `head` is old plugins'
+// drawing of the case on this branch's web, from the same kind of run: the journal rows of the two
+// notices, their live and replayed frames and the snapshot's rows. Both sides leave out the bodies
+// of the rows no case takes, and read the page after each reload as the live one.
 const oldClients = JSON.parse(
   readFileSync(join(import.meta.dir, "testdata", "old-clients", "hidden-envoy-card.json"), "utf8")
 ) as {
@@ -3277,7 +3418,7 @@ const oldClients = JSON.parse(
   head: { journal: Fields[]; frames: { live: Fields[]; replay: Fields[] }; rows: Row[] };
 };
 
-test("Against a hand-built fixture of main's recorded reference, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
+test("Against a hand-built record of main's view, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
   const { reference, head } = oldClients;
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(file, `${head.journal.map((row) => JSON.stringify(row)).join("\n")}\n`);
@@ -3491,9 +3632,9 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
   // whose frames hold the same words in both runs, and each case's own check both views fail.
   const line = (when: string) =>
     `Words not compared: ${phase} / compaction, ${when}, row 1 of 1: main e:b1 "${heading}: ${mainWords}" | head e:b1 "${heading}: ${headWords}"`;
-  const own = "wrong frame shape, source or rendered content";
+  // Both views draw each event row, which the baseline's case expects as the person's, as an event.
   const both = (when: string) =>
-    `  main fails this check too: ${when}: main "${own}" | head "${own}"`;
+    `  main fails this check too: ${when}: main fails style | head fails style`;
   expect(reports.flatMap((item) => reportLines(item, ""))).toEqual([
     `shown ${phase} / compaction`,
     both("live"),

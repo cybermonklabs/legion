@@ -48,7 +48,8 @@ function compactionRow({ source }: Pick<DrawnRow, "source">): boolean {
  * compare across the runs only where both frames hold the same words; where they differ, a row
  * must hold its own frame's words exactly where `main`'s row held its own, except a model's
  * (`modelWords`). A compaction's summary, which `main`'s row names by its heading, is not
- * compared at all. Where `main`'s row passed the case's own check, the head's must too. A case
+ * compared at all. Where `main`'s row passed the case's own check, the head's must too; where it
+ * failed it, the head's may fail only the conditions `main`'s failed (`misses`). A case
  * `main` drew no row of must have none, and no frame where `main`'s stack carried none. A row
  * that is not the person's and that the head's web draws as an event row on purpose (`restyled`)
  * keeps its count, place and frame order and is judged by that event check alone.
@@ -81,6 +82,13 @@ export function referenceProblems(
   if (observed.count === 0) return failures;
   if (restyled ? !observed.source : recorded.source && !observed.source) {
     failures.push("wrong frame shape, source or rendered content");
+  } else if (!restyled && !recorded.source && !observed.source) {
+    const extra = (observed.misses ?? []).filter((miss) => !recorded.misses?.includes(miss));
+    if (extra.length > 0) {
+      failures.push(
+        `the case's own check fails on ${extra.join(", ")}, which main's row passes (main's fails on ${(recorded.misses ?? []).join(", ")})`
+      );
+    }
   }
   const reordered = frameOrderChanges(observed.rows, recorded.rows);
   for (const [at, mine] of observed.rows.entries()) {
@@ -279,7 +287,7 @@ export function reloadChanges(before: Result, after: Result, recorded: Reference
  * or holds it without each row taken for the case.
  */
 function recordedResult(value: unknown): Result | undefined {
-  const { count, index, source, transport, wireKeys, rows } = fields(value);
+  const { count, index, source, misses, transport, wireKeys, rows } = fields(value);
   if (
     typeof count !== "number" ||
     typeof index !== "number" ||
@@ -292,7 +300,15 @@ function recordedResult(value: unknown): Result | undefined {
   }
   const drawn = rows.flatMap(recordedRow);
   if (drawn.length !== count || rows.length !== count) return undefined;
-  return { count, index, source, transport, wireKeys: wireKeys.map(text), rows: drawn };
+  return {
+    count,
+    index,
+    source,
+    ...(Array.isArray(misses) && misses.length > 0 && { misses: misses.map(text) }),
+    transport,
+    wireKeys: wireKeys.map(text),
+    rows: drawn,
+  };
 }
 
 /** A row's word digests (`DrawnRow`'s `words`) as a report holds them, or undefined where it
@@ -587,9 +603,9 @@ function recordedPages(value: unknown): RecordedPage | undefined {
 }
 
 /**
- * How many display-only mode records a post-mode case's journal must keep: as many as `main`'s own
- * run of the same plugins kept, where a reference records that (`record`), else none for a
- * baseline's older plugins and three for the head's.
+ * How many display-only mode records a post-mode case's journal must keep: as many as `main`'s view
+ * of the same sessions kept, where it records that (`record`), else none for a baseline's older
+ * plugins and three for the head's.
  */
 export function displayRecordsWanted(
   baseline: boolean,

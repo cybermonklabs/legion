@@ -6,6 +6,7 @@
           "count": 2,
           "index": 4,
           "source": false,
+          "misses": ["style"],
           "wireKeys": ["e:omp:87e8228a", "e:omp:e38b3ac9"],
           "transport": true,
           "domId": "e:omp:87e8228a",
@@ -55,6 +56,7 @@
           "count": 2,
           "index": 4,
           "source": false,
+          "misses": ["style"],
           "wireKeys": ["e:omp:87e8228a", "e:omp:e38b3ac9"],
           "transport": true,
           "domId": "e:omp:87e8228a",
@@ -371,10 +373,7 @@
           }
         }
       }
-    ],
-    "label": "baseline",
-    "olderDispatch": true,
-    "plugins": "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798 (git archive into <stack>/plugins-tree-62547fb3c5fe)"
+    ]
   },
   "head": {
     "journal": [

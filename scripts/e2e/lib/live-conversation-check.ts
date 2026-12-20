@@ -32,7 +32,7 @@ import {
   type DrawnRow,
   displayRecordsWanted,
   frameCompactions,
-  MainReference,
+  type MainReference,
   mainCompactions,
   PAGE_ROWS,
   type PageRecord,
@@ -833,153 +833,210 @@ export function assess(
       parts.every((part, index) => part.type === "text" && part.text === wanted[index])
     );
   };
-  let source = false;
-  if (
+  // The case's own check of its drawn row, condition by condition: `source` holds where none
+  // fails, and `misses` names each that does, so a head judged against `main`'s drawing can be held
+  // to failing no condition `main`'s row passed.
+  let conditions: [string, boolean][] = [];
+  const gate =
     dom &&
     !dom.pending &&
     wire &&
     isRenderableFrame(wire) &&
     wire.kind === "message" &&
     wire.message.streaming !== true &&
-    dom.testId === (styledEvent ? eventRow : check.testId)
-  ) {
-    if (tool) {
-      // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
-      // renders that call's name, command and result. A plugin of this checkout sends the call as
-      // the case's kind, with the title the session's record gives it, and this checkout's card
-      // names the call and heads it with that kind's words and then that title. A baseline runs
-      // an older release's plugins, which send no kind and no title, so the card heads the call
-      // with its tool's name. `main`'s older card names no call and names its tool, and passes
-      // only on a run whose web may be that old: an older Dispatch's, or a baseline's, which is
-      // `main`'s unless the run names another.
-      const card = dom.tools[slot];
-      const args = text(call?.argsText);
-      const title = normalize(tool.title);
-      const sent =
-        baseline ||
-        (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
-      const named =
-        card?.callId === null
-          ? (olderWeb || baseline) && card.name === tool.name
-          : card?.callId === tool.id &&
-            (baseline
-              ? card.name === tool.name
-              : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
-      const view = fields(call?.view);
-      const formWords = (form: readonly FormQuestion[]) =>
-        JSON.stringify(form.map(({ question, choices }) => [question, ...choices].map(normalize)));
-      const asked = [fields(view.question), ...blocks(view.more)].map((question) => ({
-        question: text(question.question),
-        choices: Array.isArray(question.choices) ? question.choices.map(text) : [],
-      }));
-      source =
-        ids.has(dom.id) &&
-        dom.model !== "" &&
-        dom.model === message.model &&
-        callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
-        call?.toolName === tool.name &&
-        (tool.command === undefined || readObject(args).command === tool.command) &&
-        // An older web draws no question card, only the call's generic box, so there the form is
-        // judged in the frame the head's plugin sent.
-        (tool.form === undefined ||
+    dom.testId === (styledEvent ? eventRow : check.testId);
+  if (!gate) {
+    conditions = [
+      ["drawn row", dom !== undefined],
+      ["settled row", dom !== undefined && !dom.pending],
+      ["frame", wire !== undefined && isRenderableFrame(wire) && wire.kind === "message"],
+      [
+        "finished frame",
+        wire !== undefined &&
+          isRenderableFrame(wire) &&
+          wire.kind === "message" &&
+          wire.message.streaming !== true,
+      ],
+      ["style", dom !== undefined && dom.testId === (styledEvent ? eventRow : check.testId)],
+    ];
+  } else if (tool) {
+    // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
+    // renders that call's name, command and result. A plugin of this checkout sends the call as
+    // the case's kind, with the title the session's record gives it, and this checkout's card
+    // names the call and heads it with that kind's words and then that title. A baseline runs
+    // an older release's plugins, which send no kind and no title, so the card heads the call
+    // with its tool's name. `main`'s older card names no call and names its tool, and passes
+    // only on a run whose web may be that old: an older Dispatch's, or a baseline's, which is
+    // `main`'s unless the run names another.
+    const card = dom.tools[slot];
+    const args = text(call?.argsText);
+    const title = normalize(tool.title);
+    const sent =
+      baseline ||
+      (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
+    const named =
+      card?.callId === null
+        ? (olderWeb || baseline) && card.name === tool.name
+        : card?.callId === tool.id &&
+          (baseline
+            ? card.name === tool.name
+            : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
+    const view = fields(call?.view);
+    const formWords = (form: readonly FormQuestion[]) =>
+      JSON.stringify(form.map(({ question, choices }) => [question, ...choices].map(normalize)));
+    const asked = [fields(view.question), ...blocks(view.more)].map((question) => ({
+      question: text(question.question),
+      choices: Array.isArray(question.choices) ? question.choices.map(text) : [],
+    }));
+    conditions = [
+      ["row id", ids.has(dom.id)],
+      ["model", dom.model !== "" && dom.model === message.model],
+      ["one call part", callParts.filter((part) => part.toolCallId === tool.id).length === 1],
+      ["tool name", call?.toolName === tool.name],
+      ["command", tool.command === undefined || readObject(args).command === tool.command],
+      // An older web draws no question card, only the call's generic box, so there the form is
+      // judged in the frame the head's plugin sent.
+      [
+        "question form",
+        tool.form === undefined ||
           baseline ||
           (view.kind === "question" &&
             formWords(asked) === formWords(tool.form) &&
-            (olderWeb || (card !== undefined && formWords(card.form) === formWords(tool.form))))) &&
-        card !== undefined &&
-        sent &&
-        named &&
-        normalize(card.args) === normalize(args) &&
-        (tool.kind === "call" ||
+            (olderWeb || (card !== undefined && formWords(card.form) === formWords(tool.form)))),
+      ],
+      ["card", card !== undefined],
+      ["kind and title", sent],
+      ["card name", named],
+      ["card args", card !== undefined && normalize(card.args) === normalize(args)],
+      [
+        "result",
+        tool.kind === "call" ||
           (isRenderableFrame(resultFrame) &&
             normalize(tool.output) !== "" &&
             normalize(text(result.output)) === normalize(tool.output) &&
-            normalize(card.output) === normalize(tool.output)));
-    } else if (styledEvent) {
-      source =
-        isEventFrame() &&
-        ids.has(dom.id) &&
-        dom.event.source === label &&
-        dom.event.body === displayBody &&
-        (check.foldInitially !== true || openedFromFolded) &&
-        (check.foldLong !== true ||
+            card !== undefined &&
+            normalize(card.output) === normalize(tool.output)),
+      ],
+    ];
+  } else if (styledEvent) {
+    conditions = [
+      ["event frame", isEventFrame()],
+      ["row id", ids.has(dom.id)],
+      ["source heading", dom.event.source === label],
+      ["body", dom.event.body === displayBody],
+      ["opened from folded", check.foldInitially !== true || openedFromFolded],
+      [
+        "long body",
+        check.foldLong !== true ||
           (displayBody !== null &&
             displayBody.length > 16000 &&
             displayBody.endsWith(piLongTail) &&
-            openedFromFolded));
-    } else if (legacyEvent) {
-      // That web renders the row's words as markdown, so they are not the frame's raw words: the
-      // exact frame holds every word, and the row, drawn under the frame's own id, starts with
-      // the frame's source heading.
-      source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
-    } else if (baselinePersonId && row) {
-      // The person's row of the case's words: a text part for each line of the body, as main's
-      // publisher sends a person's text and the `[image]` a picture becomes.
-      const said = body?.join("\n");
-      source =
-        message.role === "user" &&
-        message.dispatchMessageId === undefined &&
-        message.id === baselinePersonId(row) &&
-        dom.id === message.id &&
-        parts.length > 0 &&
-        parts.every((part) => part.type === "text") &&
-        said !== undefined &&
-        wireText.join("\n") === said &&
-        domText.join(" ") === normalize(check.personText ?? said);
-    } else if (expected === "wrong source") {
-      const actualFirst = parts[0]?.type === "text" ? first : undefined;
-      source =
-        message.role === "user" &&
-        ids.has(dom.id) &&
-        text(message.id).startsWith("u") &&
-        text(actualFirst).startsWith(LEGACY_TASK) &&
-        actualFirst === fields(row?.message).content &&
-        domText[0] === normalize(text(actualFirst));
-    } else if (dispatch) {
-      // The session's row of the Send carries the stored body as its one text part, or, where the
-      // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
-      // its image block became. The row draws a picture's line as the picture, with no words, and
-      // that `[image]` as words only where the web does not draw the picture in its place.
-      const said = body ?? [dispatch.body];
-      source =
-        message.role === "user" &&
-        message.dispatchMessageId === dispatch.id &&
-        (nativeId === undefined || message.id === nativeId) &&
+            openedFromFolded),
+      ],
+    ];
+  } else if (legacyEvent) {
+    // That web renders the row's words as markdown, so they are not the frame's raw words: the
+    // exact frame holds every word, and the row, drawn under the frame's own id, starts with
+    // the frame's source heading.
+    conditions = [
+      ["event frame", isEventFrame()],
+      ["row id", dom.id === nativeId],
+      ["heading first", firstLine(dom) === label],
+    ];
+  } else if (baselinePersonId && row) {
+    // The person's row of the case's words: a text part for each line of the body, as main's
+    // publisher sends a person's text and the `[image]` a picture becomes.
+    const said = body?.join("\n");
+    conditions = [
+      ["role", message.role === "user"],
+      ["no Dispatch message", message.dispatchMessageId === undefined],
+      ["message id", message.id === baselinePersonId(row)],
+      ["row id", dom.id === message.id],
+      ["text parts", parts.length > 0 && parts.every((part) => part.type === "text")],
+      ["frame words", said !== undefined && wireText.join("\n") === said],
+      [
+        "drawn words",
+        said !== undefined && domText.join(" ") === normalize(check.personText ?? said),
+      ],
+    ];
+  } else if (expected === "wrong source") {
+    const actualFirst = parts[0]?.type === "text" ? first : undefined;
+    conditions = [
+      ["role", message.role === "user"],
+      ["row id", ids.has(dom.id)],
+      ["message id", text(message.id).startsWith("u")],
+      ["legacy task", text(actualFirst).startsWith(LEGACY_TASK)],
+      ["frame words", actualFirst === fields(row?.message).content],
+      ["drawn words", domText[0] === normalize(text(actualFirst))],
+    ];
+  } else if (dispatch) {
+    // The session's row of the Send carries the stored body as its one text part, or, where the
+    // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
+    // its image block became. The row draws a picture's line as the picture, with no words, and
+    // that `[image]` as words only where the web does not draw the picture in its place.
+    const said = body ?? [dispatch.body];
+    conditions = [
+      ["role", message.role === "user"],
+      ["Dispatch message", message.dispatchMessageId === dispatch.id],
+      ["message id", nativeId === undefined || message.id === nativeId],
+      [
+        "frame words",
         parts.length === said.length &&
-        parts.every((part, at) => part.type === "text" && part.text === said[at]) &&
-        dispatchKey(dom) === `dispatch:${dispatch.id}` &&
+          parts.every((part, at) => part.type === "text" && part.text === said[at]),
+      ],
+      ["dispatch key", dispatchKey(dom) === `dispatch:${dispatch.id}`],
+      [
+        "drawn words",
         normalize(domText.join(" ")) ===
           normalize(
             said
               .filter(drawnPart)
               .map((words) => words.replace(pictureSyntax(), ""))
               .join(" ")
-          );
-    } else {
-      source =
-        ids.has(dom.id) &&
-        (nativeId === undefined ||
+          ),
+      ],
+    ];
+  } else {
+    conditions = [
+      ["row id", ids.has(dom.id)],
+      [
+        "message id",
+        nativeId === undefined ||
           message.id === nativeId ||
-          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`))) &&
-        message.role === check.role &&
+          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)),
+      ],
+      ["role", message.role === check.role],
+      [
+        "marker",
         marker !== undefined &&
-        wireText.some((part) => part.includes(marker)) &&
-        domText.some((part) => part.includes(normalize(marker))) &&
-        (check.exactPart === undefined ||
+          wireText.some((part) => part.includes(marker)) &&
+          domText.some((part) => part.includes(normalize(marker))),
+      ],
+      [
+        "exact part",
+        check.exactPart === undefined ||
           (wireText.includes(check.exactPart) &&
-            domText.includes(normalize(check.exactPart)) === drawnPart(check.exactPart))) &&
-        (check.personText === undefined ||
+            domText.includes(normalize(check.exactPart)) === drawnPart(check.exactPart)),
+      ],
+      [
+        "person text",
+        check.personText === undefined ||
           (parts.length === 1 &&
             first === check.personText &&
-            domText.join(" ") === normalize(check.personText))) &&
-        (check.role !== "assistant" ||
-          (dom.model !== "" &&
-            dom.model === message.model &&
-            (check.reasoning !== true ||
-              (dom.reasoning.some((part) => part.trim() !== "") &&
-                parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
-    }
+            domText.join(" ") === normalize(check.personText)),
+      ],
+      ["model", check.role !== "assistant" || (dom.model !== "" && dom.model === message.model)],
+      [
+        "reasoning",
+        check.role !== "assistant" ||
+          check.reasoning !== true ||
+          (dom.reasoning.some((part) => part.trim() !== "") &&
+            parts.some((part) => part.type === "reasoning" && text(part.text) !== "")),
+      ],
+    ];
   }
+  const misses = conditions.flatMap(([name, held]) => (held ? [] : [name]));
+  const source = gate === true && misses.length === 0;
   const pictureDrawn =
     check.picture === true && picturesDrawn && dom !== undefined
       ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
@@ -1028,6 +1085,7 @@ export function assess(
     count: matchesDom.length,
     index,
     source,
+    ...(misses.length > 0 && { misses }),
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
     rows: drawnRows,
@@ -1047,6 +1105,8 @@ export type Result = {
   count: number;
   index: number;
   source: boolean;
+  /** The conditions of the case's own check its row fails, where it fails it (`source`). */
+  misses?: string[];
   wireKeys: string[];
   transport: boolean;
   domId?: string;
@@ -1136,8 +1196,8 @@ export type Report = {
   /** Against `main`'s drawing, each pair of rows whose words the run does not compare, for a
    *  person to judge (`unjudgedWords`). */
   wordsNotCompared?: UnjudgedWords[];
-  /** Against `main`'s drawing, each observation where the case's own check fails on `main`'s view
-   *  as on the head's, the same records read both ways: `main`'s failure beside the head's. */
+  /** Against `main`'s drawing, each observation where the case's own check fails on `main`'s row
+   *  and on the head's: the conditions each fails (`Result`'s `misses`). */
   mainFailsToo?: string[];
   /** For the report each phase adds of its page (`PAGE_ROWS`), every row it drew, live and after
    *  the reload. */
@@ -1319,6 +1379,34 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
       ({ status }) => status === 409 || (status >= 200 && status < 300)
     )
   );
+}
+
+/**
+ * Why `main`'s view of the same sessions (`view`) cannot stand as the drawing the head's view is
+ * judged against: each console error of its page, each line of its Dispatch's log (`log`) that
+ * refuses or fails what was asked of it (`dispatchLogRefusals`), and each failure of its own
+ * reports that says it saw nothing to draw, rather than that `main` breaks the baseline's
+ * expectation of what it drew.
+ */
+export function mainViewFailures(
+  view: Pick<ConversationPage, "errors" | "recorded">,
+  log: string
+): string[] {
+  const unseen = [
+    "no matching frame",
+    "no native journal witness",
+    ": no observation",
+    "observation did not settle",
+  ];
+  return [
+    ...view.errors.map((error) => `main's view: ${error}`),
+    ...dispatchLogRefusals(log).map((line) => `main's Dispatch's log refused or failed: ${line}`),
+    ...view.recorded.flatMap(({ phase, kind, failures }) =>
+      failures
+        .filter((failure) => unseen.some((words) => failure.includes(words)))
+        .map((failure) => `main's view: ${phase} / ${kind}: ${failure}`)
+    ),
+  ];
 }
 
 /**
@@ -1831,23 +1919,105 @@ export function earlierTurnsCases(
 }
 
 /** What `checkPhase` takes of a phase. */
-type PhaseOptions = Parameters<typeof judgePhase>[0];
+type PhaseOptions = Parameters<typeof preparePhase>[0];
+
+/** The drawing a phase is judged against: each case's record (`take`) and the page's. */
+type Drawing = Pick<MainReference, "take" | "takePage">;
+
+/** The report a phase beside `main`'s view adds where `main`'s view drew otherwise once the
+ *  head's had been read: a timing failure of the two reads, not a fault of the head's view. */
+export const MAIN_HELD = "main's view held still";
 
 /**
- * Judges a phase (`judgePhase`). Beside `main`'s view of the same sessions (`view.beside`), it
- * records that view's drawing of the phase first, keeps those reports on that view (`recorded`),
- * and judges the head's view against them, so both views read one set of sessions and every row
- * pairs by order.
+ * Judges a phase (`preparePhase`). Beside `main`'s view of the same sessions (`view.beside`), both
+ * views read each observation in turn: `main`'s live page, then the head's, judged against it;
+ * both reloads; then `main`'s replay, then the head's. After each of the head's reads, `main`'s
+ * still-open page is read again, and a page that changed meanwhile fails the phase as a timing
+ * failure (`MAIN_HELD`). `main`'s reports are kept on its view (`recorded`).
  */
 export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   const main = options.view.beside;
   if (main === undefined) return judgePhase(options);
-  const drawn = await judgePhase({ ...options, view: main, reference: undefined });
-  main.recorded.push(...drawn);
-  return judgePhase({ ...options, reference: new MainReference("main's view", drawn) });
+  const mainRun = await preparePhase({ ...options, view: main, reference: undefined });
+  const { drawing } = mainRun;
+  const byCase = new Map<Pick<Check, "kind" | "operation">, ReferenceCase | string>(
+    options.cases.map((check, index) => [
+      check,
+      drawing.cases[index] ?? "main's view recorded no such case",
+    ])
+  );
+  const headRun = await preparePhase({
+    ...options,
+    reference: {
+      take: (_phase, check) => byCase.get(check) ?? "main's view recorded no such case",
+      takePage: () => drawing.page,
+    },
+  });
+  const through = options.pages === undefined ? "" : " and its pages";
+  const held: string[] = [];
+  const stillDrawn = async (when: string, transport: "frame" | "replay", page: PageRecord) => {
+    const again = await mainRun.pageNow(transport);
+    if (JSON.stringify(again) !== JSON.stringify(page)) {
+      held.push(
+        `${when}: main's view drew otherwise after it was recorded, so the two views were not read as one`
+      );
+    }
+  };
+  await mainRun.live();
+  await headRun.live();
+  await stillDrawn(
+    `${options.mode === "frame" ? "live" : "opening replay"}${through}`,
+    options.mode,
+    drawing.page.beforeReload
+  );
+  await mainRun.reload();
+  await headRun.reload();
+  const mainReplay = await mainRun.replay();
+  const headReplay = await headRun.replay();
+  const replayed = drawing.page.afterReload;
+  if (mainReplay !== undefined && headReplay !== undefined && replayed !== undefined) {
+    await stillDrawn(`reload replay${through}`, "replay", replayed);
+  }
+  main.recorded.push(...mainRun.report());
+  const reports = headRun.report();
+  if (held.length > 0) {
+    reports.push({
+      baseline: "shown",
+      failures: held,
+      kind: MAIN_HELD,
+      operation: "inspect rendered thread",
+      phase: options.phase,
+    });
+  }
+  return reports;
 }
 
-async function judgePhase({
+/** A phase judged by one view (`preparePhase`), its observations in order. */
+async function judgePhase(options: PhaseOptions): Promise<Report[]> {
+  const run = await preparePhase(options);
+  await run.live();
+  await run.reload();
+  await run.replay();
+  return run.report();
+}
+
+/**
+ * One view's phase, once its native witnesses are taken: its live observation (`live`), the
+ * reload (`reload`), the replay's observation (`replay`) and the reports (`report`), which
+ * `checkPhase` runs in turn, and the page as it draws now (`pageNow`). `drawing` is this view's
+ * drawing of each case and of the page, filled in by each observation, which the head's view of
+ * the same sessions is judged against when this is `main`'s view.
+ */
+type PhaseRun = {
+  drawing: { cases: (ReferenceCase | string)[]; page: RecordedPage };
+  live: () => Promise<Observation>;
+  reload: () => Promise<void>;
+  replay: () => Promise<Observation | undefined>;
+  pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
+  report: () => Report[];
+};
+
+async function preparePhase({
   view,
   journal,
   scope,
@@ -1893,14 +2063,14 @@ async function judgePhase({
    * `main`'s own drawing of the same sessions (`MainReference`): each case is judged against what
    * `main`'s view drew of it (`referenceProblems`), not against its baseline expectation.
    */
-  reference?: MainReference;
+  reference?: Drawing;
   /**
    * The session replaces its conversation while the view is live (a branch move), and the live
    * document draws the new conversation from the replay it then asks for: the live observation
    * reads that replay's frames beside the live ones.
    */
   liveReplay?: boolean;
-}): Promise<Report[]> {
+}): Promise<PhaseRun> {
   const expected = cases.map((check): Baseline => {
     if (!baseline && check.baseline !== "withheld") return "shown";
     // Against `main`'s own drawing, a Send stands at the head's take order, its journal place,
@@ -1984,9 +2154,32 @@ async function judgePhase({
     return typeof check.id === "string" ? check.id : row && check.id?.(row);
   });
   // A compaction's row is its own case's alone in both runs: `main`'s record names it in a run
-  // judged against that record, and its own frame in the run that records `main`'s drawing.
-  const referencedCompactions =
+  // judged against that record, read when each observation is, since `main`'s view fills that
+  // record in as it reads it, and its own frame in the run that records `main`'s drawing.
+  const referencedCompactions = () =>
     reference === undefined ? undefined : mainCompactions(nativeIds, recorded);
+  const emptyResult = (): Result => ({
+    count: 0,
+    index: -1,
+    source: false,
+    transport: false,
+    wireKeys: [],
+    rows: [],
+  });
+  const drawing: PhaseRun["drawing"] = {
+    cases: cases.map((_check, index): ReferenceCase | string => {
+      const { row, hook } = selected[index] ?? {};
+      if (!row && !hook) return "main's view recorded no drawing of this case";
+      return {
+        beforeReload: emptyResult(),
+        afterReload: emptyResult(),
+        ...(hook?.kind === "post-mode context hook" && {
+          displayRecords: hook.displayRecordIds.length,
+        }),
+      };
+    }),
+    page: { beforeReload: { rows: [], sends: [] } },
+  };
   const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
     found !== undefined &&
     (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
@@ -2092,7 +2285,10 @@ async function judgePhase({
     wanted: readonly Baseline[] = expected,
     when?: "beforeReload" | "afterReload"
   ): Promise<Observation> => {
-    const observesAbsence = wanted.includes("missing") || wanted.includes("withheld");
+    // `main`'s view records the page whatever the baseline expects of it, once it has stood still
+    // for the quiet window.
+    const observesAbsence =
+      view.recordsReference || wanted.includes("missing") || wanted.includes("withheld");
     let results: Result[] = [];
     let drawn: Row[] = [];
     let exposed = false;
@@ -2130,7 +2326,7 @@ async function judgePhase({
             });
           }
           const compactions =
-            referencedCompactions ??
+            referencedCompactions() ??
             (view.recordsReference ? frameCompactions(nativeIds, view.frames) : new Set<string>());
           results = cases.map((check, index) =>
             assess(
@@ -2204,12 +2400,13 @@ async function judgePhase({
           });
           const wantedPage = when === undefined ? undefined : recordedPage?.[when];
           if (
-            results.some(
+            !view.recordsReference &&
+            (results.some(
               (result, index) =>
                 (selected[index]?.row || selected[index]?.hook) &&
                 judge(when, result, index, wanted).length > 0
             ) ||
-            (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0)
+              (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0))
           ) {
             settledAt = undefined;
             return undefined;
@@ -2236,19 +2433,21 @@ async function judgePhase({
     } catch (error) {
       if (!(error instanceof WaitTimeout)) throw error;
       const wantedPage = when === undefined ? undefined : recordedPage?.[when];
-      holding = [
-        ...cases.flatMap((check, index) => {
-          const result = results[index];
-          return result !== undefined &&
-            (selected[index]?.row || selected[index]?.hook) &&
-            judge(when, result, index, wanted).length > 0
-            ? [check.kind]
-            : [];
-        }),
-        ...(wantedPage !== undefined && pageProblems(page, wantedPage).length > 0
-          ? [PAGE_ROWS]
-          : []),
-      ];
+      holding = view.recordsReference
+        ? []
+        : [
+            ...cases.flatMap((check, index) => {
+              const result = results[index];
+              return result !== undefined &&
+                (selected[index]?.row || selected[index]?.hook) &&
+                judge(when, result, index, wanted).length > 0
+                ? [check.kind]
+                : [];
+            }),
+            ...(wantedPage !== undefined && pageProblems(page, wantedPage).length > 0
+              ? [PAGE_ROWS]
+              : []),
+          ];
     }
     return {
       exposed,
@@ -2303,399 +2502,472 @@ async function judgePhase({
     return { ...earlier, opening, replay: opened };
   };
 
-  const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
-  const live = await inspect(mode, expected, "beforeReload");
-  let replay: Observation | undefined;
-  let replayEarlier: EarlierTurns | undefined;
-  try {
-    await view.reload();
-    if (pages !== undefined) replayEarlier = await observeEarlier("replay", pages);
-    replay = await inspect("replay", expected, "afterReload");
-  } catch (error) {
-    view.signal.throwIfAborted();
-    if (!(error instanceof WaitTimeout)) throw error;
-  }
-  view.clearCapture();
-  // Each observation with presses, and the cases its settled thread drew below the first row the
-  // opening replay drew (`drawnBelowReplay`). A stored Send that replay had no row of is no bound.
-  const paged = (
-    [
-      ["opening replay", liveEarlier, live],
-      ["reload replay", replayEarlier, replay],
-    ] as const
-  ).flatMap(([when, earlier, settledView]) => {
-    if (earlier === undefined) return [];
-    const below = drawnBelowReplay(
-      earlier.opening.replayed,
-      settledView?.ids ?? [],
-      settledView?.results.map(({ index }) => index) ?? []
-    );
-    return [{ when, earlier, below }];
-  });
+  let liveObservation: Observation | undefined;
+  let liveEarlierTurns: EarlierTurns | undefined;
+  let replayObservation: Observation | undefined;
+  let replayEarlierTurns: EarlierTurns | undefined;
+  let reloaded = false;
+  return {
+    drawing,
+    live: async () => {
+      liveEarlierTurns = pages === undefined ? undefined : await observeEarlier(mode, pages);
+      const live = await inspect(mode, expected, "beforeReload");
+      liveObservation = live;
+      for (const [index, result] of live.results.entries()) {
+        const record = drawing.cases[index];
+        if (typeof record === "object") record.beforeReload = result;
+      }
+      drawing.page.beforeReload = live.page;
+      return live;
+    },
+    reload: async () => {
+      try {
+        await view.reload();
+        reloaded = true;
+      } catch (error) {
+        view.signal.throwIfAborted();
+        if (!(error instanceof WaitTimeout)) throw error;
+      }
+    },
+    replay: async () => {
+      if (!reloaded) return undefined;
+      try {
+        if (pages !== undefined) replayEarlierTurns = await observeEarlier("replay", pages);
+        const replay = await inspect("replay", expected, "afterReload");
+        replayObservation = replay;
+        for (const [index, result] of replay.results.entries()) {
+          const record = drawing.cases[index];
+          if (typeof record === "object") record.afterReload = result;
+        }
+        drawing.page.afterReload = replay.page;
+      } catch (error) {
+        view.signal.throwIfAborted();
+        if (!(error instanceof WaitTimeout)) throw error;
+      }
+      return replayObservation;
+    },
+    pageNow: (transport) =>
+      waitFor(
+        "the page's rows, read again",
+        async (budget) =>
+          pageRecord(
+            await view.rows(budget, expandTools, eventIds),
+            currentFrames(view.frames, transport, liveReplay).messages
+          ),
+        12000,
+        view.signal
+      ),
+    report: () => {
+      const live = liveObservation;
+      if (live === undefined) throw new Error(`${phase}: the live observation was never made`);
+      const liveEarlier = liveEarlierTurns;
+      const replay = replayObservation;
+      const replayEarlier = replayEarlierTurns;
+      view.clearCapture();
+      // Each observation with presses, and the cases its settled thread drew below the first row the
+      // opening replay drew (`drawnBelowReplay`). A stored Send that replay had no row of is no bound.
+      const paged = (
+        [
+          ["opening replay", liveEarlier, live],
+          ["reload replay", replayEarlier, replay],
+        ] as const
+      ).flatMap(([when, earlier, settledView]) => {
+        if (earlier === undefined) return [];
+        const below = drawnBelowReplay(
+          earlier.opening.replayed,
+          settledView?.ids ?? [],
+          settledView?.results.map(({ index }) => index) ?? []
+        );
+        return [{ when, earlier, below }];
+      });
 
-  const reports = cases.map((check, index): Report => {
-    const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
-    const before = live.results[index];
-    const after = replay?.results[index];
-    const wants = expected[index] ?? "shown";
-    const failures: string[] = [];
-    const unjudged: UnjudgedWords[] = [];
-    const mainFailsToo: string[] = [];
-    const record = recorded[index];
-    if (typeof record === "string") failures.push(record);
-    if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
-    if (attachment) failures.push(...attachment.failures);
-    if (check.hook && !hook) {
-      failures.push(
-        isPiModeKind(check.kind)
-          ? "no independent Pi mode message_end witness"
-          : "no native provider-input hook witness"
-      );
-    }
-    if (hook?.kind === "post-mode context hook") {
-      if (
-        hook.requests.some(
-          (item) =>
-            item.modeInputs !== 0 || item.displayMetadataInputs !== 0 || item.bodyMatches.length > 0
-        )
-      ) {
-        failures.push("a post-mode provider request carried prior mode context");
-      }
-      const ids = hook.displayRecordIds;
-      if (
-        ids.length !== displayRecordsWanted(baseline, record) ||
-        ids.includes("") ||
-        new Set(ids).size !== ids.length ||
-        hook.modelJournalEntries !== 0
-      ) {
-        failures.push("the journal did not keep exactly the expected display-only mode records");
-      }
-    }
-    if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
-    if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
-    const held = check.heldTurn;
-    if (held) {
-      const [first, second] = held.steering;
-      if (
-        held.firstCallId === "" ||
-        !held.streaming ||
-        held.steering.length !== 2 ||
-        first !== held.steer ||
-        second !== check.dispatch?.body
-      ) {
-        failures.push("the Send was not queued behind the steer while the turn ran");
-      }
-      const { firstResult, steer, secondCall, send, reply } = held.lines;
-      const order = [firstResult, steer, secondCall, send, reply];
-      if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
-        failures.push("the held turn's journal lines are missing or out of order");
-      }
-    }
-    const watch = check.dispatch?.watch;
-    const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
-    // Checked: drawn once the reader had settled into its window's place, and that place read
-    // again after the second frame's layout, in the same window.
-    const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
-    // The pinned baseline's viewer predates the pending Send row, so only the head is held to it,
-    // and not on a web that keeps its own place for a Send (`sendPlacement`).
-    if (watch && !baseline && sendPlacement) {
-      failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
-    }
-    if (check.tool && !tool) failures.push("no exact native tool call ID");
-    if (row || hook) {
-      const later = pages === undefined ? "" : " and its pages";
-      for (const [when, key, observed] of [
-        [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before],
-        [`reload replay${later}`, "afterReload", after],
-      ] as const) {
-        if (!observed) failures.push(`${when}: no observation`);
-        else {
-          for (const problem of judge(key, observed, index, expected)) {
-            failures.push(`${when}: ${problem}`);
+      const reports = cases.map((check, index): Report => {
+        const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
+        const before = live.results[index];
+        const after = replay?.results[index];
+        const wants = expected[index] ?? "shown";
+        const failures: string[] = [];
+        const unjudged: UnjudgedWords[] = [];
+        const mainFailsToo: string[] = [];
+        const record = recorded[index];
+        if (typeof record === "string") failures.push(record);
+        if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
+        if (attachment) failures.push(...attachment.failures);
+        if (check.hook && !hook) {
+          failures.push(
+            isPiModeKind(check.kind)
+              ? "no independent Pi mode message_end witness"
+              : "no native provider-input hook witness"
+          );
+        }
+        if (hook?.kind === "post-mode context hook") {
+          if (
+            hook.requests.some(
+              (item) =>
+                item.modeInputs !== 0 ||
+                item.displayMetadataInputs !== 0 ||
+                item.bodyMatches.length > 0
+            )
+          ) {
+            failures.push("a post-mode provider request carried prior mode context");
           }
-          if (typeof record === "object") {
-            const restyled = drawnAsEvent(check, baseline, olderWeb);
-            const modelWords = modelWordsOf(check);
-            unjudged.push(...unjudgedWords(when, observed, record[key], { restyled, modelWords }));
-            // A case's own check that `main`'s view fails too is judged by `main`'s drawing alone.
-            const mine = problems(observed, "shown").filter((problem) => problem === ownCheck);
-            const theirs = problems(record[key], "shown").filter((problem) => problem === ownCheck);
-            if (!restyled && mine.length > 0 && theirs.length > 0) {
-              mainFailsToo.push(`${when}: main "${theirs.join("; ")}" | head "${mine.join("; ")}"`);
+          const ids = hook.displayRecordIds;
+          if (
+            ids.length !== displayRecordsWanted(baseline, record) ||
+            ids.includes("") ||
+            new Set(ids).size !== ids.length ||
+            hook.modelJournalEntries !== 0
+          ) {
+            failures.push(
+              "the journal did not keep exactly the expected display-only mode records"
+            );
+          }
+        }
+        if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
+        if (check.kind === "Dispatch Send" && !check.dispatch)
+          failures.push("no stored Dispatch Send");
+        const held = check.heldTurn;
+        if (held) {
+          const [first, second] = held.steering;
+          if (
+            held.firstCallId === "" ||
+            !held.streaming ||
+            held.steering.length !== 2 ||
+            first !== held.steer ||
+            second !== check.dispatch?.body
+          ) {
+            failures.push("the Send was not queued behind the steer while the turn ran");
+          }
+          const { firstResult, steer, secondCall, send, reply } = held.lines;
+          const order = [firstResult, steer, secondCall, send, reply];
+          if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
+            failures.push("the held turn's journal lines are missing or out of order");
+          }
+        }
+        const watch = check.dispatch?.watch;
+        const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
+        // Checked: drawn once the reader had settled into its window's place, and that place read
+        // again after the second frame's layout, in the same window.
+        const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
+        // The pinned baseline's viewer predates the pending Send row, so only the head is held to it,
+        // and not on a web that keeps its own place for a Send (`sendPlacement`).
+        if (watch && !baseline && sendPlacement) {
+          failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
+        }
+        if (check.tool && !tool) failures.push("no exact native tool call ID");
+        if (row || hook) {
+          const later = pages === undefined ? "" : " and its pages";
+          for (const [when, key, observed] of [
+            [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before],
+            [`reload replay${later}`, "afterReload", after],
+          ] as const) {
+            if (!observed) failures.push(`${when}: no observation`);
+            else {
+              for (const problem of judge(key, observed, index, expected)) {
+                failures.push(`${when}: ${problem}`);
+              }
+              if (typeof record === "object") {
+                const restyled = drawnAsEvent(check, baseline, olderWeb);
+                const modelWords = modelWordsOf(check);
+                unjudged.push(
+                  ...unjudgedWords(when, observed, record[key], { restyled, modelWords })
+                );
+                // A case's own check that `main`'s row fails too holds the head's row to failing only
+                // the conditions `main`'s fails (`referenceProblems`); both lists are printed.
+                const main = record[key];
+                if (
+                  !restyled &&
+                  observed.count > 0 &&
+                  main.count > 0 &&
+                  !observed.source &&
+                  !main.source
+                ) {
+                  mainFailsToo.push(
+                    `${when}: main fails ${(main.misses ?? []).join(", ")} | head fails ${(observed.misses ?? []).join(", ")}`
+                  );
+                }
+              }
             }
           }
+          for (const { when, earlier, below } of paged) {
+            const opening = earlier.opening.results[index];
+            if (opening && (opening.count > 0 || opening.transport)) {
+              failures.push(`${when}: drawn or sent before Load earlier turns`);
+            }
+            if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
+          }
+          if (placedByMain(index)) {
+            if (before && after && typeof record === "object") {
+              failures.push(...reloadChanges(before, after, record));
+            }
+          } else if (
+            before &&
+            after &&
+            (before.dispatchKey !== after.dispatchKey ||
+              before.domDigest !== after.domDigest ||
+              JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
+          ) {
+            failures.push("reload changed a settled wire identity or rendered row");
+          }
+          // A live Send keeps its local key, so its place, not its key, shows it settled where the
+          // replay draws it. A baseline that draws it out of order live and then at its journal place
+          // moves it on the reload as part of the defect it witnesses.
+          if (
+            sendPlacement &&
+            check.kind === "Dispatch Send" &&
+            wants !== "wrong order" &&
+            before &&
+            after &&
+            before.index !== after.index
+          ) {
+            failures.push("reload moved the Dispatch Send to another place");
+          }
         }
-      }
-      for (const { when, earlier, below } of paged) {
-        const opening = earlier.opening.results[index];
-        if (opening && (opening.count > 0 || opening.transport)) {
-          failures.push(`${when}: drawn or sent before Load earlier turns`);
-        }
-        if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
-      }
-      if (placedByMain(index)) {
-        if (before && after && typeof record === "object") {
-          failures.push(...reloadChanges(before, after, record));
-        }
-      } else if (
-        before &&
-        after &&
-        (before.dispatchKey !== after.dispatchKey ||
-          before.domDigest !== after.domDigest ||
-          JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
-      ) {
-        failures.push("reload changed a settled wire identity or rendered row");
-      }
-      // A live Send keeps its local key, so its place, not its key, shows it settled where the
-      // replay draws it. A baseline that draws it out of order live and then at its journal place
-      // moves it on the reload as part of the defect it witnesses.
-      if (
-        sendPlacement &&
-        check.kind === "Dispatch Send" &&
-        wants !== "wrong order" &&
-        before &&
-        after &&
-        before.index !== after.index
-      ) {
-        failures.push("reload moved the Dispatch Send to another place");
-      }
-    }
-    return {
-      afterReload: after,
-      baseline: check.baseline,
-      beforeReload: before,
-      failures,
-      kind: check.kind,
-      nativeOrder: check.nativeOrder,
-      nativeAttachment: check.attachment && {
-        kind: check.attachment.kind,
-        exactUuidObserved: false,
-        beforeReloadMode: mode,
-        ...attachment?.receipt,
-      },
-      operation: check.operation,
-      ...(wants === "wrong order" && { orderInversions: { beforeReload: [], afterReload: [] } }),
-      ...(pages !== undefined && {
-        openingReplay: {
-          beforeReload: liveEarlier?.opening.results[index],
-          afterReload: replayEarlier?.opening.results[index],
-        },
-      }),
-      phase,
-      queue: check.queue,
-      heldTurn: check.heldTurn,
-      sendWatch: watch && {
-        ...watch,
-        rowsAboveSend: aboveSend.length,
-        rowsAboveSendWhileScrolled: whileScrolled.length,
-      },
-      source: check.source,
-      toolCallId: tool?.id,
-      hook: row ? hook : undefined,
-      witness: row ? nativeWitness(row) : hook,
-      bodyWitness: bodyRow && nativeWitness(bodyRow),
-      ...(unjudged.length > 0 && { wordsNotCompared: unjudged }),
-      ...(mainFailsToo.length > 0 && { mainFailsToo }),
-    };
-  });
-  const withIds = selected.map((chosen, index) => {
-    const id = cases[index]?.id;
-    return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
-  });
-  for (const [label, key, observed] of [
-    ["before reload", "beforeReload", live.results],
-    ["after reload", "afterReload", replay?.results ?? []],
-  ] as const) {
-    // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here. A
-    // case `main` drew stands where `main`'s rows stand (`placedByMain`), so here it stands at its
-    // own row alone, against which a Send keeps its journal place.
-    const orderable = observed.map((result, index) => {
-      if (placedByMain(index)) {
-        return { ...result, index: result.rows.find(({ native }) => native)?.index ?? -1 };
-      }
-      return sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 };
-    });
-    for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
-      if (placedByMain(previous.index) && placedByMain(current.index)) continue;
-      const report = reports[current.index];
-      const against = cases[previous.index]?.kind;
-      // The baseline's known ordering defect is this case's witness; the head still fails it.
-      if (report?.orderInversions) {
-        report.orderInversions[key].push({
-          against,
-          againstLine: previous.line,
-          againstShown: previous.shown,
-          line: current.line,
-          shown: current.shown,
-        });
-      } else {
-        report?.failures.push(`${label}: transcript order reversed against ${against}`);
-      }
-    }
-    // Mode metadata can be appended before its host predecessor has been written.
-    const nativeOrder = cases
-      .flatMap(({ nativeOrder }, index) => {
-        const shown = observed[index]?.index ?? -1;
-        return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
-      })
-      .sort((a, b) => a.nativeOrder - b.nativeOrder);
-    for (const [index, current] of nativeOrder.entries()) {
-      const previous = nativeOrder[index - 1];
-      if (previous && previous.shown >= current.shown) {
-        reports[current.index]?.failures.push(
-          `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
-        );
-      }
-    }
-  }
-  for (const report of reports) {
-    const inversions = report.orderInversions;
-    if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
-      report.failures.push(
-        "the baseline was expected to draw this row out of journal order, live or after the reload"
-      );
-    }
-  }
-  // Each Send at its native place among every drawn row whose native row the journal holds, the
-  // rows of no case among them (`journalLine`), where the web places it as the head does.
-  if (lineOf !== undefined && sendPlacement) {
-    for (const [label, observation] of [
-      ["before reload", live],
-      ["after reload", replay],
-    ] as const) {
-      if (observation === undefined) continue;
-      const sends = cases.flatMap((check, index): Placed[] => {
-        const row = selected[index]?.row;
-        const shown = observation.results[index]?.index ?? -1;
-        return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+        return {
+          afterReload: after,
+          baseline: check.baseline,
+          beforeReload: before,
+          failures,
+          kind: check.kind,
+          nativeOrder: check.nativeOrder,
+          nativeAttachment: check.attachment && {
+            kind: check.attachment.kind,
+            exactUuidObserved: false,
+            beforeReloadMode: mode,
+            ...attachment?.receipt,
+          },
+          operation: check.operation,
+          ...(wants === "wrong order" && {
+            orderInversions: { beforeReload: [], afterReload: [] },
+          }),
+          ...(pages !== undefined && {
+            openingReplay: {
+              beforeReload: liveEarlier?.opening.results[index],
+              afterReload: replayEarlier?.opening.results[index],
+            },
+          }),
+          phase,
+          queue: check.queue,
+          heldTurn: check.heldTurn,
+          sendWatch: watch && {
+            ...watch,
+            rowsAboveSend: aboveSend.length,
+            rowsAboveSendWhileScrolled: whileScrolled.length,
+          },
+          source: check.source,
+          toolCallId: tool?.id,
+          hook: row ? hook : undefined,
+          witness: row ? nativeWitness(row) : hook,
+          bodyWitness: bodyRow && nativeWitness(bodyRow),
+          ...(unjudged.length > 0 && { wordsNotCompared: unjudged }),
+          ...(mainFailsToo.length > 0 && { mainFailsToo }),
+        };
       });
-      const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
-      for (const { index, against } of misplaced) {
-        reports[index]?.failures.push(
-          against === undefined
-            ? `${label}: the Send's row is not drawn from its native journal row`
-            : `${label}: drawn out of transcript order against ${against}`
-        );
+      const withIds = selected.map((chosen, index) => {
+        const id = cases[index]?.id;
+        return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
+      });
+      for (const [label, key, observed] of [
+        ["before reload", "beforeReload", live.results],
+        ["after reload", "afterReload", replay?.results ?? []],
+      ] as const) {
+        // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here. A
+        // case `main` drew stands where `main`'s rows stand (`placedByMain`), so here it stands at its
+        // own row alone, against which a Send keeps its journal place.
+        const orderable = observed.map((result, index) => {
+          if (placedByMain(index)) {
+            return { ...result, index: result.rows.find(({ native }) => native)?.index ?? -1 };
+          }
+          return sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 };
+        });
+        for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
+          if (placedByMain(previous.index) && placedByMain(current.index)) continue;
+          const report = reports[current.index];
+          const against = cases[previous.index]?.kind;
+          // The baseline's known ordering defect is this case's witness; the head still fails it.
+          if (report?.orderInversions) {
+            report.orderInversions[key].push({
+              against,
+              againstLine: previous.line,
+              againstShown: previous.shown,
+              line: current.line,
+              shown: current.shown,
+            });
+          } else {
+            report?.failures.push(`${label}: transcript order reversed against ${against}`);
+          }
+        }
+        // Mode metadata can be appended before its host predecessor has been written.
+        const nativeOrder = cases
+          .flatMap(({ nativeOrder }, index) => {
+            const shown = observed[index]?.index ?? -1;
+            return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
+          })
+          .sort((a, b) => a.nativeOrder - b.nativeOrder);
+        for (const [index, current] of nativeOrder.entries()) {
+          const previous = nativeOrder[index - 1];
+          if (previous && previous.shown >= current.shown) {
+            reports[current.index]?.failures.push(
+              `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
+            );
+          }
+        }
       }
-    }
-  }
-  if (!live.settled || !replay?.settled) {
-    reports.push({
-      baseline: "shown",
-      failures: [
-        ...(!live.settled ? [unsettled("live", live)] : []),
-        ...(!replay?.settled ? [unsettled("reload", replay)] : []),
-      ],
-      kind: "settled conversation",
-      operation: "inspect rendered thread",
-      phase,
-    });
-  }
-  if (pages !== undefined) {
-    const failures: string[] = [];
-    const earlierTurns: NonNullable<Report["earlierTurns"]> = {
-      beforeReload: undefined,
-      afterReload: undefined,
-    };
-    for (const [key, when, earlier] of [
-      ["beforeReload", "opening replay", liveEarlier],
-      ["afterReload", "reload replay", replayEarlier],
-    ] as const) {
-      if (!earlier) {
-        failures.push(`${when}: no observation`);
-        continue;
+      for (const report of reports) {
+        const inversions = report.orderInversions;
+        if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
+          report.failures.push(
+            "the baseline was expected to draw this row out of journal order, live or after the reload"
+          );
+        }
       }
-      const { opening, presses, start, replay: opened } = earlier;
-      earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
-      failures.push(...earlierTurnsProblems(when, earlier, historyOffered));
-    }
-    reports.push({
-      baseline: historyOffered ? "shown" : "missing",
-      earlierTurns,
-      failures,
-      kind: "earlier turns",
-      operation: "Load earlier turns",
-      phase,
-    });
-  }
-  const exposed =
-    live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
-  if (exposed || globalPrivateValues !== undefined) {
-    reports.push({
-      baseline: "shown",
-      failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
-      ...(globalPrivateValues !== undefined && {
-        privacy: {
-          guardedValues: globalGuards.length,
-          beforeReloadFrames: live.capturedFrames,
-          afterReloadFrames: replay?.capturedFrames ?? 0,
-          wholeDom: true as const,
-          allFrameKinds: true as const,
-        },
-      }),
-      kind: "guarded content",
-      operation: "inspect rendered thread",
-      phase,
-    });
-  }
-  if (keepsPage) {
-    const throughPages = pages === undefined ? "" : " and its pages";
-    const liveName = `${mode === "frame" ? "live" : "opening replay"}${throughPages}`;
-    const reloadName = `reload replay${throughPages}`;
-    const reloaded = replay !== undefined ? recordedPage?.afterReload : undefined;
-    const pageFailures =
-      reference === undefined
-        ? []
-        : recordedPage === undefined
-          ? ["main's view recorded no rows of this phase's page"]
-          : [
-              ...pageProblems(live.page, recordedPage.beforeReload).map(
-                (problem) => `${liveName}: ${problem}`
-              ),
-              ...(replay !== undefined && reloaded !== undefined
-                ? pageProblems(replay.page, reloaded).map((problem) => `${reloadName}: ${problem}`)
-                : []),
-            ];
-    const pageUnjudged =
-      recordedPage === undefined
-        ? []
-        : [
-            ...pageUnjudgedWords(liveName, live.page, recordedPage.beforeReload),
-            ...(replay !== undefined && reloaded !== undefined
-              ? pageUnjudgedWords(reloadName, replay.page, reloaded)
-              : []),
-          ];
-    reports.push({
-      baseline: "shown",
-      failures: pageFailures,
-      kind: PAGE_ROWS,
-      operation: "inspect rendered thread",
-      page: { beforeReload: live.page, ...(replay !== undefined && { afterReload: replay.page }) },
-      ...(pageUnjudged.length > 0 && { wordsNotCompared: pageUnjudged }),
-      phase,
-    });
-  }
-  for (const [index, report] of reports.entries()) {
-    if (report.failures.length === 0) {
-      // A report this phase appended after its cases is judged by its own expectation, and a case
-      // judged against `main`'s own drawing passes as what `main` drew of it.
-      let wants = expected[index] ?? report.baseline;
-      const record = recorded[index];
-      if (typeof record === "object") {
-        const drawn = record.beforeReload.count > 0 || record.afterReload.count > 0;
-        wants = drawn ? "shown" : report.baseline === "withheld" ? "withheld" : "missing";
+      // Each Send at its native place among every drawn row whose native row the journal holds, the
+      // rows of no case among them (`journalLine`), where the web places it as the head does.
+      if (lineOf !== undefined && sendPlacement) {
+        for (const [label, observation] of [
+          ["before reload", live],
+          ["after reload", replay],
+        ] as const) {
+          if (observation === undefined) continue;
+          const sends = cases.flatMap((check, index): Placed[] => {
+            const row = selected[index]?.row;
+            const shown = observation.results[index]?.index ?? -1;
+            return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+          });
+          const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
+          for (const { index, against } of misplaced) {
+            reports[index]?.failures.push(
+              against === undefined
+                ? `${label}: the Send's row is not drawn from its native journal row`
+                : `${label}: drawn out of transcript order against ${against}`
+            );
+          }
+        }
       }
-      report.verdict =
-        wants === "missing"
-          ? "omission witnessed"
-          : wants === "wrong source"
-            ? "misattribution witnessed"
-            : wants === "withheld"
-              ? "withheld"
-              : wants === "wrong order"
-                ? "ordering defect witnessed"
-                : "shown";
-    }
-  }
-  return reports;
+      if (!live.settled || !replay?.settled) {
+        reports.push({
+          baseline: "shown",
+          failures: [
+            ...(!live.settled ? [unsettled("live", live)] : []),
+            ...(!replay?.settled ? [unsettled("reload", replay)] : []),
+          ],
+          kind: "settled conversation",
+          operation: "inspect rendered thread",
+          phase,
+        });
+      }
+      if (pages !== undefined) {
+        const failures: string[] = [];
+        const earlierTurns: NonNullable<Report["earlierTurns"]> = {
+          beforeReload: undefined,
+          afterReload: undefined,
+        };
+        for (const [key, when, earlier] of [
+          ["beforeReload", "opening replay", liveEarlier],
+          ["afterReload", "reload replay", replayEarlier],
+        ] as const) {
+          if (!earlier) {
+            failures.push(`${when}: no observation`);
+            continue;
+          }
+          const { opening, presses, start, replay: opened } = earlier;
+          earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
+          failures.push(...earlierTurnsProblems(when, earlier, historyOffered));
+        }
+        reports.push({
+          baseline: historyOffered ? "shown" : "missing",
+          earlierTurns,
+          failures,
+          kind: "earlier turns",
+          operation: "Load earlier turns",
+          phase,
+        });
+      }
+      const exposed =
+        live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
+      if (exposed || globalPrivateValues !== undefined) {
+        reports.push({
+          baseline: "shown",
+          failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
+          ...(globalPrivateValues !== undefined && {
+            privacy: {
+              guardedValues: globalGuards.length,
+              beforeReloadFrames: live.capturedFrames,
+              afterReloadFrames: replay?.capturedFrames ?? 0,
+              wholeDom: true as const,
+              allFrameKinds: true as const,
+            },
+          }),
+          kind: "guarded content",
+          operation: "inspect rendered thread",
+          phase,
+        });
+      }
+      if (keepsPage) {
+        const throughPages = pages === undefined ? "" : " and its pages";
+        const liveName = `${mode === "frame" ? "live" : "opening replay"}${throughPages}`;
+        const reloadName = `reload replay${throughPages}`;
+        const reloaded = replay !== undefined ? recordedPage?.afterReload : undefined;
+        const pageFailures =
+          reference === undefined
+            ? []
+            : recordedPage === undefined
+              ? ["main's view recorded no rows of this phase's page"]
+              : [
+                  ...pageProblems(live.page, recordedPage.beforeReload).map(
+                    (problem) => `${liveName}: ${problem}`
+                  ),
+                  ...(replay !== undefined && reloaded !== undefined
+                    ? pageProblems(replay.page, reloaded).map(
+                        (problem) => `${reloadName}: ${problem}`
+                      )
+                    : []),
+                ];
+        const pageUnjudged =
+          recordedPage === undefined
+            ? []
+            : [
+                ...pageUnjudgedWords(liveName, live.page, recordedPage.beforeReload),
+                ...(replay !== undefined && reloaded !== undefined
+                  ? pageUnjudgedWords(reloadName, replay.page, reloaded)
+                  : []),
+              ];
+        reports.push({
+          baseline: "shown",
+          failures: pageFailures,
+          kind: PAGE_ROWS,
+          operation: "inspect rendered thread",
+          page: {
+            beforeReload: live.page,
+            ...(replay !== undefined && { afterReload: replay.page }),
+          },
+          ...(pageUnjudged.length > 0 && { wordsNotCompared: pageUnjudged }),
+          phase,
+        });
+      }
+      for (const [index, report] of reports.entries()) {
+        if (report.failures.length === 0) {
+          // A report this phase appended after its cases is judged by its own expectation, and a case
+          // judged against `main`'s own drawing passes as what `main` drew of it.
+          let wants = expected[index] ?? report.baseline;
+          const record = recorded[index];
+          if (typeof record === "object") {
+            const drawn = record.beforeReload.count > 0 || record.afterReload.count > 0;
+            wants = drawn ? "shown" : report.baseline === "withheld" ? "withheld" : "missing";
+          }
+          report.verdict =
+            wants === "missing"
+              ? "omission witnessed"
+              : wants === "wrong source"
+                ? "misattribution witnessed"
+                : wants === "withheld"
+                  ? "withheld"
+                  : wants === "wrong order"
+                    ? "ordering defect witnessed"
+                    : "shown";
+        }
+      }
+      return reports;
+    },
+  };
 }
