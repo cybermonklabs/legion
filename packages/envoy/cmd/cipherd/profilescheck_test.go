@@ -80,6 +80,7 @@ profile "GITHUB_ADMIN_PAT": added
 profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
+profile "GITHUB_ADMIN_PAT": serves none
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
 profile "GITHUB_ADMIN_PAT": proxy none
 profile "GITHUB_ADMIN_PAT": allow none
@@ -90,6 +91,7 @@ profile "OPENAI": added
 profile "OPENAI": source OPENAI
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
+profile "OPENAI": serves none
 profile "OPENAI": maxGrant the source's
 profile "OPENAI": proxy openai
 profile "OPENAI": allow none
@@ -1084,6 +1086,7 @@ profile "LEGACY": removed
 profile "LEGACY": source LEGACY
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
+profile "LEGACY": serves none
 profile "LEGACY": maxGrant the source's
 profile "LEGACY": proxy none
 profile "LEGACY": allow none
