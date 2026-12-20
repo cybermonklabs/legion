@@ -68,8 +68,10 @@ type session struct {
 
 	model     *modelRun
 	modelDone chan modelResult
-	// retried is the step called again after no route could hold its request.
-	retried core.CallModel
+	// retried is the step called again after no route could hold its request; stopping is set
+	// while the driver owes a cancel_applied the core has not read yet.
+	retried  core.CallModel
+	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
 }
@@ -421,13 +423,27 @@ func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliatio
 	}
 }
 
-// apply is the one call of Step: it moves the state and answers the effects.
+// apply is the one call of Step: it moves the state and answers the effects. A stop the core
+// decides (a cost limit, a failed compaction) takes effect in the core only when it reads the
+// cancel_applied record, so from the moment the driver owes that record it holds the turn's model
+// calls and stops one already running; the record itself releases the hold.
 func (s *session) apply(e core.Event) []core.Effect {
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
 	}
 	var effects []core.Effect
 	s.state, effects = core.Step(s.state, e)
+	if _, ok := e.(core.CancelApplied); ok {
+		s.stopping = false
+	}
+	for _, eff := range effects {
+		if _, ok := eff.(core.ApplyCancel); ok {
+			s.stopping = true
+			if s.model != nil {
+				s.model.stop()
+			}
+		}
+	}
 	return effects
 }
 

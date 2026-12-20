@@ -50,7 +50,8 @@ func (s *session) callModel(e core.CallModel) error {
 		return err
 	}
 	if !s.stillCalling(e) {
-		// The compaction failed and stopped the turn.
+		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
+		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
@@ -114,7 +115,8 @@ func (s *session) callModel(e core.CallModel) error {
 // cancel read in the same catch-up, or a failed compaction, may have stopped its turn.
 func (s *session) stillCalling(e core.CallModel) bool {
 	st := s.state
-	return !st.Lost && st.Phase == core.Running && st.Cancel == core.CancelNone && st.Calling && st.Turn == e.Turn && st.Step == e.Step
+	return !st.Lost && !s.stopping && st.Phase == core.Running && st.Cancel == core.CancelNone &&
+		st.Calling && st.Turn == e.Turn && st.Step == e.Step
 }
 
 // modelFinished takes a model call's end: a call no route answered ends its turn at its last
