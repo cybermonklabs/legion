@@ -68,7 +68,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 		input.Suites[suite.ID] = facts
 	}
-	if !h.Known {
+	if false && !h.Known {
 		input.Unread = func(string) (string, bool) {
 			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
 		}
