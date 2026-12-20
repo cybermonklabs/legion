@@ -112,6 +112,7 @@ go_library(
         "contract_20261219051005_run-superseded.go",
         "contract_20261220042206_verifying-wait.go",
         "contract_20261220050634_held-root-close.go",
+        "contract_20261220224631_merged-work-verifies.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

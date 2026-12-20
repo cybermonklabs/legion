@@ -72,14 +72,17 @@ import (
 // re-admission waits on the task for its first step, and admitted has no status to queue.
 //
 // While a task of the root verifies (CoreEvents.TaskVerifies: the root's own state is verifying,
-// and the task its verifying stands over reads verifying), the todo releases no stopped task. A
-// restart (startAtFirstStep) would start the task at the generation whose work merged, and a task
-// put back into its wait at no act (waitForFirstStep) moves the root's own state out of verifying,
-// after which a later start does the same. The stop stands, the observation is kept (putScope),
-// and the status the record keeps goes back over the todo with why (stoppedWhileVerifying), as the
-// todo on a root held for its children is answered. The other caller of startAtFirstStep, the end
-// of a stop a version makes (afterVersion), returns before it while a task verifies, so every start
-// of a task passes the one guard that startReady holds too.
+// and the task its verifying stands over reads verifying), the todo releases no stopped task. The
+// owner's stop of a task then is refused (stopWhileVerifyingRefusal), so such a hold stands only on
+// rows a release before took that stop on. A restart (startAtFirstStep) would start the task at the
+// generation whose work merged, and a task put back into its wait at no act (waitForFirstStep) moves
+// the root's own state out of verifying, after which a later start does the same. The stop stands,
+// the observation is kept (putScope), and the status the record keeps goes back over the todo with
+// why (stoppedWhileVerifying), as the todo on a root held for its children is answered. The hold
+// does not end when the verifying would: the close's read and the judge of a next change move no
+// root held so (closeChecksRead and startChangeIfDue read the phase verifying). The other caller of
+// startAtFirstStep, the end of a stop a version makes (afterVersion), returns before it while a task
+// verifies, so every start of a task passes the one guard that startReady holds too.
 //
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
