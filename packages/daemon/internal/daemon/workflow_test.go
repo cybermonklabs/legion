@@ -142,15 +142,9 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 // App with no login before anything else opens. A boot that took it would end at the key proof instead.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
-	for name, tokens := range map[string]loginTokens{
-		"no review login": {appauth.Implement: "legion-implementer[bot]"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := openWorkflowOnLogins(t, config.GitHubApps{}, tokens)
-			if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
-				t.Fatalf("openWorkflow = %v, want the two-Apps refusal", err)
-			}
-		})
+	err := openWorkflowOnLogins(t, config.GitHubApps{}, loginTokens{appauth.Implement: "legion-implementer[bot]"})
+	if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
+		t.Fatalf("openWorkflow with no review login = %v, want the two-Apps refusal", err)
 	}
 }
 

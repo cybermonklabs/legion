@@ -1,8 +1,8 @@
+//go:build e2e
+
 // How the live-proof rig reads a notice the daemon published back out of the message the Envoy
 // listener stored for the role's holder (RIG.md; rigNotice and noticeIn, which the tagged rig's
-// roleNotices calls). The file carries no build tag, so the reading compiles in the ordinary
-// `go test ./internal/daemon/`, and the tagged rig reads the same type: an untagged file cannot
-// name a type a tagged one declares.
+// roleNotices calls).
 package daemon
 
 import (

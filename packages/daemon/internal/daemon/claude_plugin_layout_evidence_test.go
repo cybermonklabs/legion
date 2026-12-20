@@ -1,3 +1,5 @@
+//go:build e2e
+
 package daemon
 
 import (
@@ -109,7 +111,7 @@ type layoutEvidenceVerdict struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// The reader consumes the same directory shape from an artifact or embedded real excerpts.
+// The reader consumes the directory shape of a capture artifact.
 // It reads every file to EOF before judging a good prefix, including stream and close errors.
 func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunchCapture) layoutEvidenceVerdict {
 	v := layoutEvidenceVerdict{Name: name}
@@ -407,9 +409,8 @@ func layoutEvidenceTimed(line string) (time.Time, string, error) {
 }
 
 // The bridge's line names the path it started: the generation's `claude` link to the binary the
-// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself, as the
-// captures under testdata/claude-plugin-layout name it; either starts this generation's wrapped
-// binary.
+// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself; either starts
+// this generation's wrapped binary.
 func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, first *layoutLaunchCapture, role claim.Role) (layoutEvidenceTurnSpan, error) {
 	var turn layoutEvidenceTurnSpan
 	var start time.Time

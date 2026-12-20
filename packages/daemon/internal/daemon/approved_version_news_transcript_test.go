@@ -1,3 +1,5 @@
+//go:build e2e
+
 // The reads part two of dispatch://INFRA-175's c-live (approved_version_news_sessions_live_test.go,
 // built with -tags e2e) makes of a session's transcript and of the comments on an issue, the word
 // each of its runs ends with, and the steps it makes and the picks of them: which steps and arms a

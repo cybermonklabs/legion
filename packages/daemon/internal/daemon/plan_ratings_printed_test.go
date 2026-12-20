@@ -1,3 +1,5 @@
+//go:build e2e
+
 // The parse of what `dispatch plans --project <PROJECT>` prints, and the check of the read
 // script's PASS line, which the live proof's driver (plan_ratings_live_test.go) judges the real
 // command's output with.
@@ -14,12 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 )
-
-// ownerStepsDefault is the default steps of a project that names none as the run's plan record
-// names them on Dispatch, one word for each serial step (plan.Words, record.PlanRecordTask).
-// It is typed here rather than read from the production list, so a change of that list fails the
-// tests that read them.
-var ownerStepsDefault = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 // readScriptPassed is whether out, the output of plan-ratings-read.sh for line's issue, holds its
 // PASS line naming the issue's plan and ratings as `dispatch plans` printed them, which is how the

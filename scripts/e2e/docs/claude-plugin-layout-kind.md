@@ -25,7 +25,7 @@ Neither image's plugins or other image files are replaced.
 
 ## Configuration
 
-`writeLayoutCaptureConfig` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's; the live driver writes both through this untagged writer.
+`writeLayoutCaptureConfig` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's; the live driver writes both through this writer.
 The YAML encoder uses two-space indentation and writes the opaque setup script as an explicitly double-quoted string to preserve every byte, including its initial newline.
 Two-space indentation alone does not preserve that newline in yaml.v3's literal form.
 
@@ -157,7 +157,7 @@ It calls shared kind teardown without that helper's credential-bearing failure d
 
 ## Shared reader
 
-`readLayoutEvidence` lives in the untagged `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
+`readLayoutEvidence` lives in `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
 The live driver reads its artifact directory through it.
 It starts no cluster or daemon and imports no Kubernetes or supervision implementation.
 Every input is read through its 32 MiB bound to EOF, including any late read or close error, before a good prefix can count.

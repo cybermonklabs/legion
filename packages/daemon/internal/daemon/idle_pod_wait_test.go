@@ -147,44 +147,26 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 	ctx := context.Background()
 	const pod = "pod-1"
 	const slot = "implementer-2, the slot of the claim's agent"
-	for _, tc := range []struct {
-		name string
-		// lacks is what the rig's runtime reads the pod as lacking.
-		lacks   map[claim.Role]string
-		second  bool
-		checker bool
-		want    []string
-	}{
-		{name: "the pod lacks a slot and a role", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, second: true, checker: true,
-			want: []string{"implementer, checker of LEGION-208 cannot start.",
-				"was made without " + slot + ", and before the deployment defined checker, and no role runs in it."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newIdleRig(t)
-			rig.w.records = rig.issues
-			rig.suspendedByOperator(t)
-			rig.rt.mu.Lock()
-			rig.rt.lacks = tc.lacks
-			rig.rt.mu.Unlock()
-			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
-			if tc.second {
-				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
-			}
-			if tc.checker {
-				rig.startWaitsForPod(t, "checker")
-			}
+	rig := newIdleRig(t)
+	rig.w.records = rig.issues
+	rig.suspendedByOperator(t)
+	rig.rt.mu.Lock()
+	rig.rt.lacks = map[claim.Role]string{"implementer-2": pod, checkerRole: pod}
+	rig.rt.mu.Unlock()
+	rig.rt.ScriptIssuePod(rig.issue.Key, pod)
+	rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
+	rig.startWaitsForPod(t, "checker")
 
-			rig.w.releaseUnownedPods(ctx)
-			notices := podWaitHeldNotices(t, rig)
-			if len(notices) != 1 {
-				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(notices[0], want) {
-					t.Errorf("the notice's reason %q does not say %q", notices[0], want)
-				}
-			}
-		})
+	rig.w.releaseUnownedPods(ctx)
+	notices := podWaitHeldNotices(t, rig)
+	if len(notices) != 1 {
+		t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
+	}
+	for _, want := range []string{"implementer, checker of LEGION-208 cannot start.",
+		"was made without " + slot + ", and before the deployment defined checker, and no role runs in it."} {
+		if !strings.Contains(notices[0], want) {
+			t.Errorf("the notice's reason %q does not say %q", notices[0], want)
+		}
 	}
 }
 

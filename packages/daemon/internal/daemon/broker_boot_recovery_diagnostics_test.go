@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -77,9 +76,6 @@ func (a bootDiagnosticIntegrity) complete() bool {
 		a.KeptLines > 0 && a.LostLines == 0 && a.LostBytes == 0 && a.LateLines == 0 && a.Unencodable == 0 && a.WriteErrors == 0 &&
 		a.Unwritten == 0 && a.FlushedLines == a.KeptLines && a.FlushedBytes == a.KeptBytes
 }
-
-// Only the proxy's own Rewrite installs this holder; no incoming header supplies its value.
-type bootDiagnosticRequestIDKey struct{}
 
 // bootDiagnosticCallKey carries locally generated metadata for every outgoing call. Unlike the
 // proxy's mutable request-ID holder, these values stay with a dial after its request has returned.
@@ -261,54 +257,6 @@ func (d *bootDiagnostics) finish(producersQuiesced bool) bootDiagnosticIntegrity
 	return d.integrity
 }
 
-// waitConnections runs after caller roots stop and cancelOrphanDials closes dial admission and
-// cancels abandoned transport work. Counts own each admitted callback through its final capture
-// and each connection through Close. Only closed admission makes zero counts prove quiescence;
-// closing the origin guard alone cannot stop a direct sidecar dial.
-func (d *bootDiagnostics) waitConnections(ctx context.Context) bool {
-	for {
-		d.mu.Lock()
-		if d.activeDials == 0 && d.openConns == 0 {
-			d.mu.Unlock()
-			return true
-		}
-		if d.connectionChanged == nil {
-			d.connectionChanged = make(chan struct{})
-		}
-		changed := d.connectionChanged
-		d.mu.Unlock()
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			d.drainFailed()
-			return false
-		}
-	}
-}
-
-func (d *bootDiagnostics) registerTransport(transport *http.Transport) {
-	d.mu.Lock()
-	d.transports = append(d.transports, transport)
-	canceling := d.canceling
-	d.mu.Unlock()
-	if canceling {
-		transport.CloseIdleConnections()
-	}
-}
-
-// cancelOrphanDials closes callback admission under the counting mutex before ending transport
-// dials whose request has already stopped waiting. Transport retains the dial's context after
-// RoundTrip returns, including while TLS is still in progress.
-func (d *bootDiagnostics) cancelOrphanDials() {
-	d.mu.Lock()
-	d.canceling = true
-	transports := slices.Clone(d.transports)
-	d.mu.Unlock()
-	for _, transport := range transports {
-		transport.CloseIdleConnections()
-	}
-}
-
 // admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
 // callback calls endDial once, after its final capture.
 func (d *bootDiagnostics) admitDial() bool {
@@ -333,35 +281,6 @@ func (d *bootDiagnostics) connectionChangedLocked() {
 		close(d.connectionChanged)
 		d.connectionChanged = nil
 	}
-}
-
-func (d *bootDiagnostics) bypassed() {
-	d.mu.Lock()
-	d.integrity.Bypassed++
-	d.mu.Unlock()
-}
-
-// drainFailed counts a cleanup join that did not finish, or a component that closed with an
-// error. It never touches the sink, and the account stays incomplete.
-func (d *bootDiagnostics) drainFailed() {
-	d.mu.Lock()
-	d.integrity.DrainErrors++
-	d.mu.Unlock()
-}
-
-// finalAccount is the account taken after the sink is closed, so it holds a close failure, any
-// capture lost after finish and the dials and connections still active now. The account finish
-// returns is taken before that close and is not the final one.
-func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if closeError != nil {
-		d.integrity.WriteErrors++
-	}
-	account := d.integrity
-	account.ActiveDials = d.activeDials
-	account.OpenConns = d.openConns
-	return account
 }
 
 func bootDiagnosticLabel(value string, allowed ...string) string {
@@ -431,83 +350,6 @@ func (c *bootDiagnosticConn) Close() error {
 		c.diagnostics.mu.Unlock()
 	})
 	return c.err
-}
-
-// Hooks can outlive RoundTrip. They keep only atomic state, never a request or its payload.
-type bootCallTrace struct {
-	connected, handshaken, written, firstByte atomic.Bool
-	localTCPPort                              atomic.Int64
-}
-
-func (c *bootCallTrace) withContext(ctx context.Context) context.Context {
-	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		ConnectDone: func(_, _ string, err error) {
-			if err == nil {
-				c.connected.Store(true)
-			}
-		},
-		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
-			if err == nil {
-				c.handshaken.Store(true)
-			}
-		},
-		WroteRequest: func(info httptrace.WroteRequestInfo) {
-			if info.Err == nil {
-				c.written.Store(true)
-			}
-		},
-		GotFirstResponseByte: func() { c.firstByte.Store(true) },
-		GotConn: func(info httptrace.GotConnInfo) {
-			c.localTCPPort.Store(int64(bootTCPPort(info.Conn.LocalAddr())))
-		},
-	})
-}
-
-func (c *bootCallTrace) stage() string {
-	switch {
-	case c.firstByte.Load():
-		return ""
-	case c.written.Load():
-		return "response"
-	case c.handshaken.Load():
-		return "request"
-	case c.connected.Load():
-		return "tls"
-	default:
-		return "connect"
-	}
-}
-
-func (c *bootCallTrace) usedLocalTCPPort() int { return int(c.localTCPPort.Load()) }
-
-// bootDiagnosticContext is the state of a request's own context once its call failed.
-func bootDiagnosticContext(ctx context.Context) string {
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "deadline"
-	case errors.Is(ctx.Err(), context.Canceled):
-		return "canceled"
-	default:
-		return "active"
-	}
-}
-
-func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) string {
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return caller
-	}
-	facts := bootDescribeError(err)
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		facts.peerTLSAlert || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return "sidecar"
-	}
-	for _, operation := range facts.NetOps {
-		if (operation.Operation == "read" || operation.Operation == "write") &&
-			(operation.Network == "tcp" || operation.Network == "tcp4" || operation.Network == "tcp6") {
-			return "sidecar"
-		}
-	}
-	return "unknown"
 }
 
 func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
@@ -634,29 +476,22 @@ func bootTCPDialSide(err error) string {
 	}
 }
 
+// An arm label the recorder does not know is written as "unknown", so a label that carries a
+// credential is never recorded.
 func TestBootDiagnosticsPreservesArmLabels(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		arm, want string
-	}{
-		{arm: "credential-sentinel", want: "unknown"},
-	} {
-		t.Run(row.arm, func(t *testing.T) {
-			t.Parallel()
-			var output bytes.Buffer
-			d := newBootDiagnostics(&output, row.arm, "all")
-			d.record(bootDiagnostic{Component: "transport", Operation: "dial-connected", Side: "unknown", Direction: "caller-to-sidecar"}, nil)
-			if account := d.finish(true); !account.complete() || account.KeptLines != 1 {
-				t.Fatalf("incomplete diagnostics: %+v", account)
-			}
-			var event bootDiagnostic
-			if err := json.Unmarshal(output.Bytes(), &event); err != nil {
-				t.Fatal(err)
-			}
-			if event.Arm != row.want {
-				t.Errorf("record arm = %q, want %q", event.Arm, row.want)
-			}
-		})
+	var output bytes.Buffer
+	d := newBootDiagnostics(&output, "credential-sentinel", "all")
+	d.record(bootDiagnostic{Component: "transport", Operation: "dial-connected", Side: "unknown", Direction: "caller-to-sidecar"}, nil)
+	if account := d.finish(true); !account.complete() || account.KeptLines != 1 {
+		t.Fatalf("incomplete diagnostics: %+v", account)
+	}
+	var event bootDiagnostic
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Arm != "unknown" {
+		t.Errorf("record arm = %q, want %q", event.Arm, "unknown")
 	}
 }
 

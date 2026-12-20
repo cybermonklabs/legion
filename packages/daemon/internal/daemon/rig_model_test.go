@@ -1,14 +1,16 @@
+//go:build e2e
+
 // The model a run of the live-proof rig takes its panes' turns from (RIG.md): the scripted model
 // stand-in of the run's own, or the model gateway the run names. scripts/e2e/lib/live-rig.sh
 // decides which from what its caller gives it (a key or none) and the proof's own MODEL argument,
 // and names its choice to the driver in rigModelEnv; the driver holds that choice against the
 // model the proof asks for (rigOptions.model, rig_live_test.go), so a run never passes on a model
-// it did not mean. The file carries no build tag, so the tagged rig and the ordinary
-// `go test ./internal/daemon/` read the same type.
+// it did not mean.
 package daemon
 
 import (
 	"fmt"
+	"os"
 )
 
 // rigModelEnv names the model lib/live-rig.sh chose for the run: rigModelStandin or
@@ -31,11 +33,12 @@ const (
 	rigModelEither rigModel = "either"
 )
 
-// rigModelFor is the model a run takes, from model, the one the proof asks for, and named, the
-// one the script chose (rigModelEnv). It refuses a named model that is no model a run takes (an
-// unset one among them), a choice the proof does not take (the gateway for a stand-in proof, the
-// stand-in for a gateway proof), and a proof that asks for none of the three.
-func rigModelFor(model rigModel, named string) (rigModel, error) {
+// rigModelFor is the model a run takes, from model, the one the proof asks for, and the one the
+// script chose (rigModelEnv). It refuses a chosen model that is no model a run takes (an unset one
+// among them), a choice the proof does not take (the gateway for a stand-in proof, the stand-in for
+// a gateway proof), and a proof that asks for none of the three.
+func rigModelFor(model rigModel) (rigModel, error) {
+	named := os.Getenv(rigModelEnv)
 	chosen := rigModel(named)
 	if chosen != rigModelStandin && chosen != rigModelGateway {
 		return "", fmt.Errorf("%s is %q, which names no model a run takes: scripts/e2e/lib/live-rig.sh names %s or %s there",

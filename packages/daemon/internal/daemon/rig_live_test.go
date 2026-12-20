@@ -363,7 +363,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 // base URL or no key.
 func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 	t.Helper()
-	choice, err := rigModelFor(r.opts.model, os.Getenv(rigModelEnv))
+	choice, err := rigModelFor(r.opts.model)
 	if err != nil {
 		t.Fatalf("the panes' model: %v; %s, through scripts/e2e/lib/live-rig.sh, names it", err, r.opts.script)
 	}

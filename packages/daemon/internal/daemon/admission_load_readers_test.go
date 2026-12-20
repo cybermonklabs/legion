@@ -1,3 +1,5 @@
+//go:build e2e
+
 package daemon
 
 // The readers of the admission-pass load rig (admission_load_live_test.go, which
@@ -14,12 +16,9 @@ import (
 	"io"
 	"maps"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -30,12 +29,6 @@ import (
 
 // The messages of the log lines the rig reads, as the daemon writes them.
 const (
-	// loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
-	// (admit's logPass).
-	loadPassMsg = "admission: pass"
-	// loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
-	// (wakeForOwedPasses).
-	loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
 	// loadCompletionMsg is the completion route's line for each answer (api's handoffComplete).
 	loadCompletionMsg = "api: handoff completion answered"
 	// loadBehindMsg is intake's line for a durable consumer behind its stream (intake's lagWatch).
@@ -862,38 +855,6 @@ func (g *loadLog) read(r io.Reader) error {
 	return scanner.Err()
 }
 
-// loadRates is one mode's stated rates a second: Dispatch issue events, GitHub messages and
-// listener wakes.
-type loadRates struct {
-	dispatch, github, wake float64
-}
-
-// loadModeRates is mode's stated rates: c-keeps-up-9x's 2/s, 4.5/s and 1.5/s, and every other
-// mode's c-keeps-up rates, 1/s, 0.5/s and 2/s. A measured GitHub mix replaces the GitHub rate of
-// c-keeps-up-9x and c-hot-tree (loadInputsOf).
-func loadModeRates(mode string) loadRates {
-	if mode == "c-keeps-up-9x" {
-		return loadRates{2, 4.5, 1.5}
-	}
-	return loadRates{1, 0.5, 2}
-}
-
-func TestTheLoadRigReadsItsRatesFromItsMode(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		mode string
-		want loadRates
-	}{
-		{"c-keeps-up", loadRates{1, 0.5, 2}},
-		{"c-hot-tree", loadRates{1, 0.5, 2}},
-		{"c-keeps-up-9x", loadRates{2, 4.5, 1.5}},
-	} {
-		if got := loadModeRates(tc.mode); got != tc.want {
-			t.Errorf("%s rates = %+v, want %+v", tc.mode, got, tc.want)
-		}
-	}
-}
-
 // loadPushPayload is the payload Envoy's listener publishes for a push of one commit to branch of
 // repo (intake/testdata/github/push.json's fields).
 func loadPushPayload(repo, branch, head string) map[string]string {
@@ -1351,16 +1312,6 @@ func readLoadMix(raw []byte) (loadMix, error) {
 		return mix, fmt.Errorf("the event mix's %d class shares sum to %v at a rate of %v a second, want a sum of 1 and a rate", len(mix.Classes), total, mix.Rate)
 	}
 	return mix, nil
-}
-
-// loadFixture is one file of testdata/admission-load.
-func loadFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "admission-load", name))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
-	return raw
 }
 
 // noticeOf is a publish to project's controller role topic as kind and issue, where its payload

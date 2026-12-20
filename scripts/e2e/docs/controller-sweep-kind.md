@@ -29,5 +29,5 @@ boot's factory reads the shared public leak check, which the controller's launch
 and no record names a repository, so its gh files name no owner.
 The claim the supervisor would store is written to the store by the driver, as the supervisor writes it before a launch begins.
 The store, the runtime's sweep and launch, Agent Sandbox's controller, its foreground deletion of the volume claim, and gVisor are the real ones.
-`controller_sweep_kind_test.go`, untagged, holds what loads the proof's `legion.yaml` and builds its runtime through boot's factory; only the live run checks them and what the cluster holds, as `burstable-kind.sh`'s section says.
+`controller_sweep_kind_test.go` holds what loads the proof's `legion.yaml` and builds its runtime through boot's factory; only the live run checks them and what the cluster holds, as `burstable-kind.sh`'s section says.
 `CONTROLLER_SWEEP_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, on a failure, what the cluster held.

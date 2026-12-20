@@ -318,12 +318,7 @@ const stallBackstopNotice = "worker-stalled"
 // Those three derived clauses are the whole of what this notice says about the stalled process,
 // about the stalled turn and about the charge. A row of stallBackstopEnds words none of them.
 func stallBackstopRecord(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration) string {
-	return stallRecordInWords(c, stop, silent, stallBackstopEnd(stop.End))
-}
-
-// stallRecordInWords is that notice written from the words it is handed rather than from the
-// ones its end carries.
-func stallRecordInWords(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration, words stallEndWords) string {
+	words := stallBackstopEnd(stop.End)
 	call := "the daemon saw no call of this turn"
 	if stop.Step.CallID != "" {
 		call = fmt.Sprintf("the last call the daemon saw was %s (%s), which started at %s and has not ended",

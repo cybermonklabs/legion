@@ -2904,4 +2904,5 @@ KEPT_PROPERTY = [
 STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
+    "TestTheStandInGivesEachResponseItsOwnID",
 ]

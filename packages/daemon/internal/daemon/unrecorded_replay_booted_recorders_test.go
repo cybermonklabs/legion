@@ -134,7 +134,7 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"start read", "boot links"} {
-		t.Run(fmt.Sprintf("%s first/1", first), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s first", first), func(t *testing.T) {
 			t.Parallel()
 			raceBootRecorders(t, first)
 		})
