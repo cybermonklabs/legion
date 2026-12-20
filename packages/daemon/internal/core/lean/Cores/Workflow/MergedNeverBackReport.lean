@@ -435,9 +435,8 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
     (KeepsMerged.endOverRuns hk))))
 
-theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
-    onMain T = true → stepsPassed T = false := by
-  intro hm; simpa [hm] using h
+theorem low_of_passed_false {T : Task} (h : stepsPassed T = false) : onMain T = true → stepsPassed T = false :=
+  fun _ => h
 
 /-- The guard of a hold's end as a refusal (`pullRequestEvent`, LEGION 2026-12-18 20:12Z): the task is not on main. -/
 theorem onMain_false_of_guard {T : Task} {b : Bool} (h : ¬ (onMain T || b) = true) : onMain T = false := by
@@ -446,21 +445,19 @@ theorem onMain_false_of_guard {T : Task} {b : Bool} (h : ¬ (onMain T || b) = tr
   · rw [hm] at h; exact absurd rfl h
 
 /-- What a move of the task an own pull request's event names reads: it stands in the list at its implementation step,
-so at a step of its line, and the reference does not hold it on main and passed. -/
+so at a step of its line, and its steps have not passed, so the reference does not hold it on main and passed. -/
 theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
-    (h1 : ¬(!(taskIndex s.tasks id).snd || standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing) =
-      true)
-    (h2 : ¬(onMain (s.tasks.getD (taskIndex s.tasks id).fst default) &&
-        stepsPassed (s.tasks.getD (taskIndex s.tasks id).fst default)) = true) :
+    (h1 : ¬(!(taskIndex s.tasks id).snd || standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing ||
+      stepsPassed (s.tasks.getD (taskIndex s.tasks id).fst default)) = true) :
     (taskIndex s.tasks id).1 < s.tasks.length ∧ Low s (taskIndex s.tasks id).1 ∧
       (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
         (s.tasks.getD (taskIndex s.tasks id).1 default).«at»).2 = true ∧
       (s.tasks.getD (taskIndex s.tasks id).1 default).line.length < 2 ^ 62 := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false, Decidable.not_not]
-    at h1
-  obtain ⟨hf, hs⟩ := h1
+  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false, Decidable.not_not,
+    Bool.not_eq_true] at h1
+  obtain ⟨⟨hf, hs⟩, hp⟩ := h1
   have hti := (C5Frames.taskIndex_found hf).1
-  exact ⟨hti, low_of_merged_guard h2,
+  exact ⟨hti, low_of_passed_false hp,
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
@@ -480,10 +477,10 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
   all_goals first
-    | exact (pr_facts hc ‹_› ‹_›).1
-    | exact (pr_facts hc ‹_› ‹_›).2.1
-    | exact (pr_facts hc ‹_› ‹_›).2.2.1
-    | exact (pr_facts hc ‹_› ‹_›).2.2.2
+    | exact (pr_facts hc ‹_›).1
+    | exact (pr_facts hc ‹_›).2.1
+    | exact (pr_facts hc ‹_›).2.2.1
+    | exact (pr_facts hc ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
 /-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on

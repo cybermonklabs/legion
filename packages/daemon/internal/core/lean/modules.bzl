@@ -917,6 +917,7 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackStep",
     ],
     "Cores.Workflow.Faults.MergedStands": [
+        "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.SettleAttest",
