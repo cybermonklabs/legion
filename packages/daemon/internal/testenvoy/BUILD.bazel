@@ -33,9 +33,12 @@ go_test(
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    # Its listener tests build this checkout's listener (testbuild.EnvoyBinary) and run it on
-    # testnats's in-process pool; they start no nats-server process.
+    # Its listener tests run the listener and fixturebuckets binaries Bazel builds (testbuild, the
+    # rlocationpaths above) on testnats's in-process pool; they start no nats-server process and
+    # read no server a job runs, so it runs in the sandbox under block-network and its passes are
+    # cached.
     tags = [
+        "block-network",
         "x86_64",
     ],  # keep
     deps = [

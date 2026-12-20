@@ -7,11 +7,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 # Job test-x86_64: the Stage 1 live proof (`bash scripts/e2e/stage1-skeleton.sh`), run by
 # checkout.sh from the root of the tree of the files declared here made a git repository of one
 # commit (source_tree_git). It builds the daemon's legion there with the declared Go SDK and module
-# proxy (the go tool), checks its vcs stamp against that commit, and boots it with the runner's tmux
-# on the Postgres server the target starts (the postgres service), which LEGION_E2E_PG_DSN names, so
-# it starts no container and reaches no server but its own. jj: scripts/e2e/lib/built-from.sh asks
-# it whether the tree is a jj checkout before it reads git's. x86_64: the job that installs tmux is
-# test-x86_64's.
+# proxy (the go tool), checks its vcs stamp against that commit, and boots it with the declared tmux
+# (the tmux tool) on the Postgres server the target starts (the postgres service), which
+# LEGION_E2E_PG_DSN names, so it starts no container and reaches no server but its own. jj:
+# scripts/e2e/lib/built-from.sh asks it whether the tree is a jj checkout before it reads git's.
 # keep
 with_tools_test(
     name = "stage1_skeleton_test",
@@ -41,6 +40,7 @@ with_tools_test(
         "go",
         "jj",
         "source_tree_git",
+        "tmux",
     ],
 )
 
@@ -100,18 +100,18 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`), in a copy of its
-# declared files (bazel/sh/harness.sh). The tool builds its two Go programs out of
-# scripts/red-at-base and runs go test and bun test over a scratch repository, with GOPROXY=off and
-# GOWORK=off, with the declared Go SDK, whose caches are the test's own under TEST_TMPDIR (the go
-# tool), and the declared Bun (the bun tool). It reads no file it does not declare and no network,
-# so it runs in the sandbox and Bazel can reuse its result.
+# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds
+# its two Go programs out of scripts/red-at-base with the declared go and runs go test and bun test
+# over a scratch repository, with GOPROXY=off and GOWORK=off, under a build cache and a module cache
+# of the test's own, so the test reads and writes none of the job's caches. go and bun are the
+# declared tools (tools), first on PATH, so their bytes are in the test's key.
 tool_harness_test(
     name = "red_at_base_test",
     timeout = "long",
     src = "red-at-base.test.sh",
     data = [
         "red-at-base.sh",
+        "//:.bun-version",
         "//scripts/red-at-base:srcs",
     ],
     tools = [
@@ -211,6 +211,7 @@ bun_script_test(
         allow_empty = True,
     ),
     directory = "",
+    tools = ["node"],
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of
@@ -322,6 +323,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-settings-drops.patch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
@@ -352,6 +354,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
@@ -373,6 +376,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case1-press-place.patch",
+    tools = ["patch"],
 )
 
 ts_control_test(
@@ -390,6 +394,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case3-stored-time.patch",
+    tools = ["patch"],
 )
 
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any

@@ -71,8 +71,12 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds, and
+    # internal/runtime/tmux in the curl-less legion its real-tmux tests run.
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
