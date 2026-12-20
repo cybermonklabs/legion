@@ -1,11 +1,11 @@
-// A row's release keeps the row's own failure first (`./row-release`): a release that fails after
-// it joins it, and never takes its place. The /clear row's forcing controls run outside CI, so
-// these rows hold the rule there.
-import { expect, test } from "bun:test"
+// A row's releases run in its file's first `afterEach`, the last added first, and a release's wait
+// names what it waited for (`./row-release`). The forcing controls of the rows that release a whole
+// server run outside CI, so these rows hold the rule there.
+import { afterEach, describe, expect, test } from "bun:test"
 import {
-  afterReleases,
   processState,
-  releaseInTurn,
+  reportReleaseFailures,
+  rowReleases,
   settledNaming,
   UNCANCELLABLE,
 } from "./row-release"
@@ -13,50 +13,31 @@ import {
 /** Above the kernel's largest process id (2^22), so no process has it. */
 const NO_SUCH_PID = 42_424_242
 
-test("a release that fails after the row's own failure comes after it, and the row's failure is its cause", async () => {
-  const own = new Error("the row's own failure")
-  const late = new Error("the release's failure")
-  const ended = await afterReleases(own, [() => Promise.reject(late)])
-  expect(ended).toBeInstanceOf(AggregateError)
-  if (!(ended instanceof AggregateError)) throw new Error("expected both failures together")
-  expect(ended.errors).toHaveLength(2)
-  expect(ended.errors[0]).toBe(own)
-  expect(ended.errors[1]).toBe(late)
-  expect(ended.cause).toBe(own)
-})
-
-test("after a row that passed, every release runs when one before it fails, and that failure is thrown as it is", async () => {
+describe("a row's releases", () => {
+  const releases = rowReleases()
   const ran: string[] = []
-  const first = new Error("the first release's failure")
-  const thrown = await releaseInTurn([
-    async () => {
-      ran.push("first")
-      throw first
-    },
-    async () => {
-      ran.push("second")
-    },
-  ]).then(
-    () => undefined,
-    (error: unknown) => error,
-  )
-  expect(ran).toEqual(["first", "second"])
-  expect(thrown).toBe(first)
-})
+  // Registered after `rowReleases`, so it runs after the releases have.
+  afterEach(() => {
+    expect(ran).toEqual(["added last", "added first"])
+    expect(releases).toEqual([])
+  })
+  reportReleaseFailures(releases)
 
-test("with every release clean, the row ends with its own failure as it is", async () => {
-  const own = new Error("the row's own failure")
-  expect(await afterReleases(own, [() => Promise.resolve()])).toBe(own)
+  test("run once the row's body has ended, the last added first", () => {
+    releases.push(async () => {
+      ran.push("added first")
+    })
+    releases.push(async () => {
+      ran.push("added last")
+    })
+    expect(ran).toEqual([])
+  })
 })
 
 test("a call that fails on its own is named with its state, and not said to keep running", async () => {
   const own = new Error("the prefix is too long")
-  const thrown = await settledNaming(
-    "the state directory",
-    Promise.reject(own),
-    () => "state read",
-    UNCANCELLABLE,
-  ).then(
+  const naming = { state: () => "state read", abandoned: UNCANCELLABLE }
+  const thrown = await settledNaming("the state directory", Promise.reject(own), naming).then(
     () => undefined,
     (error: unknown) => error,
   )

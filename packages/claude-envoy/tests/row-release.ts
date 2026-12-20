@@ -1,55 +1,82 @@
-// The release of what a row started (its server, hub, mod and scratch), shaped so that a release
-// never hides the row's own failure: each wait in it ends by the row's deadline
-// (`@legion/test-fixtures/wait`), and a release's failure joins the row's error, never replaces it.
+// The release of what a row started (its server, hub, mod and scratch), which runs after the row's
+// body has ended (`rowReleases`), so that a release's failure never takes the place of the row's
+// own.
+import { afterAll, afterEach } from "bun:test"
 import { readFileSync } from "node:fs"
 import { messageFor } from "@legion/envoy-client/errors"
+import { releaseAll } from "@legion/envoy-client/test/envoy-stack"
+import { parseProcStat } from "@legion/test-fixtures/process-end"
 import { settled } from "@legion/test-fixtures/wait"
 
 /** One step of a row's release. */
-export type Release = () => Promise<unknown>
+export type Release = () => Promise<void>
 
 /** What a wait on a `node:fs/promises` call adds once it gives up: the call takes no signal, so it
  *  goes on in the background. */
 export const UNCANCELLABLE = "the call keeps running: node:fs/promises gives it no cancel"
 
-/** Runs each of `releases` in turn, each one even when one before it failed, and answers their
- *  failures. An AggregateError gives its members, so a release made of releases adds no level. */
-async function failuresOf(releases: readonly Release[]): Promise<unknown[]> {
-  const failures: unknown[] = []
-  for (const release of releases) {
+/** What `rowReleases`' hook holds for `reportReleaseFailures`' hooks: the running row's release
+ *  failure, and those of earlier rows whose report a failure of a hook between the two skipped. */
+interface Held {
+  readonly row: unknown[]
+  readonly skipped: unknown[]
+}
+
+const held = new WeakMap<Release[], Held>()
+
+/**
+ * The list each row of the calling file adds its releases to, each as soon as what it releases
+ * exists, and the `afterEach` that runs them through `releaseAll`, the last added first. Call it
+ * at the file's module scope above every other hook of the file: the row-deadline preload marks
+ * the end of a row's body right before the first `afterEach` alone, so only a wait there counts
+ * from the row's end, and a wait in a later one has lost the time the hooks before it took
+ * (`@legion/test-fixtures/row-deadline`). A release's failure is thrown there, unless the file
+ * hands the list to `reportReleaseFailures`.
+ */
+export function rowReleases(): Release[] {
+  const releases: Release[] = []
+  afterEach(async () => {
+    const report = held.get(releases)
+    if (report !== undefined) report.skipped.push(...report.row.splice(0))
     try {
-      await release()
+      await releaseAll(releases, "the row's releases")
     } catch (error) {
-      failures.push(...(error instanceof AggregateError ? error.errors : [error]))
+      if (report === undefined) throw error
+      report.row.push(error)
     }
-  }
-  return failures
+  })
+  return releases
 }
 
 /**
- * The error a row ends with once `releases` have run after its own failure, `error`: `error`
- * itself when every release ran clean, else an AggregateError whose first error and `cause` are
- * `error`, each release's failure after it. Bun prints an aggregate's member errors and not its
- * message (`ownDatabase` in `@legion/test-fixtures/postgres`), so each member names its own step.
+ * For a file whose `rowReleases` hook is followed by other `afterEach` hooks: that hook then holds
+ * a release's failure, and the `afterEach` registered here throws it, as the row's error after the
+ * row's own. Call it below every other `afterEach` of the file: measured on Bun 1.4.4, no later
+ * `afterEach` of a row runs once one throws, so a failure thrown at the releases would skip the
+ * row's other cleanups. The `afterAll` registered here throws each failure whose report a failure
+ * of a hook between the two skipped.
  */
-export async function afterReleases(
-  error: unknown,
-  releases: readonly Release[],
-): Promise<unknown> {
-  const failures = await failuresOf(releases)
-  if (failures.length === 0) return error
-  // A row error that already carries its releases' failures keeps its own first error and cause.
-  const held =
-    error instanceof AggregateError && error.cause === error.errors[0] ? error.errors : [error]
-  const message = "the row failed, and so did its release"
-  return new AggregateError([...held, ...failures], message, { cause: held[0] })
+export function reportReleaseFailures(releases: Release[]): void {
+  const report: Held = { row: [], skipped: [] }
+  held.set(releases, report)
+  afterEach(() => {
+    const failures = report.row.splice(0)
+    if (failures.length > 0) throw failures[0]
+  })
+  afterAll(() => {
+    const lost = [...report.skipped.splice(0), ...report.row.splice(0)]
+    if (lost.length > 0) {
+      throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
+    }
+  })
 }
 
-/** Runs `releases` after a row that passed: one failure is thrown as it is, several together. */
-export async function releaseInTurn(releases: readonly Release[]): Promise<void> {
-  const failures = await failuresOf(releases)
-  if (failures.length === 1) throw failures[0]
-  if (failures.length > 1) throw new AggregateError(failures, `${failures.length} releases failed`)
+/** What `settledNaming` adds to its failures. */
+interface Naming {
+  /** Read at the failure and named after it, such as a server's state. */
+  readonly state?: () => string
+  /** Added where `settled` gave up, for a call that nothing cancels (`UNCANCELLABLE`). */
+  readonly abandoned?: string
 }
 
 /**
@@ -62,8 +89,7 @@ export async function releaseInTurn(releases: readonly Release[]): Promise<void>
 export async function settledNaming<T>(
   what: string,
   promise: Promise<T>,
-  state?: () => string,
-  abandoned?: string,
+  { state, abandoned }: Naming = {},
 ): Promise<T> {
   const tail = (): string => (state === undefined ? "" : `; ${state()}`)
   // A value either way, so that the call's own failure is told apart from settled giving up.
@@ -87,19 +113,13 @@ export async function settledNaming<T>(
  * /proc/<pid>/wchan, each "unreadable" with the reason where this host gives none.
  */
 export function processState(pid: number): string {
-  const state = procFile(pid, "stat", stateOf)
+  const state = procFile(pid, "stat", (text) => parseProcStat(text).state)
   const wchan = procFile(pid, "wchan", (text) => text.trim())
   return `/proc/${pid}/stat state ${state}; /proc/${pid}/wchan ${wchan}`
 }
 
-/** The state field of a /proc/<pid>/stat line: the first after comm, which can hold spaces and
- *  parentheses, so it is read after comm's last ")". */
-function stateOf(stat: string): string | undefined {
-  return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]
-}
-
 /** What `read` makes of /proc/<pid>/<file>, or "unreadable" with the reason. */
-function procFile(pid: number, file: string, read: (text: string) => string | undefined): string {
+function procFile(pid: number, file: string, read: (text: string) => string): string {
   try {
     return read(readFileSync(`/proc/${pid}/${file}`, "utf8")) || "empty"
   } catch (error) {
