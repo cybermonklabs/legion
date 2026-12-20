@@ -4,7 +4,7 @@
 # must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/hold-barrier
 --- a/packages/envoy/natsgrant/role_leases.go
 +++ b/packages/envoy/natsgrant/role_leases.go
-@@ -40,6 +40,9 @@
+@@ -47,6 +47,9 @@
  			continue
  		}
  		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {

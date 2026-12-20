@@ -91,7 +91,8 @@ func heldEntryStream(entry string) string {
 // entry that names no stream (operatorHeldShared), in Operator(held)'s order. Given every stream
 // Operator(held) names, it is Operator(held). An entry that names a stream of another account is
 // never in it, so the barrier stream's create and delete sit only with the account that stores
-// that stream.
+// that stream. It keeps Operator(held)'s denies and takes the held exception of the role-lease
+// rule (operatorGrant).
 func OperatorHeldIn(streams []string) Permissions {
 	held := Operator(OperatorPhaseHeld)
 	shared := operatorHeldShared()
@@ -102,5 +103,5 @@ func OperatorHeldIn(streams []string) Permissions {
 		stream := heldEntryStream(entry)
 		return stream == "" || !slices.Contains(streams, stream)
 	})
-	return WithFlowControlDeny(held)
+	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), held.Publish)
 }

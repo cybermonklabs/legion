@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestNatsHubRefusesAMissingProviderBeforeRegistering(t *testing.T) {
@@ -788,7 +789,9 @@ func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 // or either flow-control form of the context records: a user that publishes > registers with an
 // explicit deny of all four, and without any one of them, or with a deny that covers only part of a
 // form, it is refused as a core.InputError naming users[<i>] and the subject it admits, never its
-// name. A user whose allow overlaps none of them registers.
+// name. A user whose allow overlaps none of them registers, and so does a user that publishes >
+// with the four denies written out and no other, which admits each role-lease key: the hub
+// refuses no user over those keys.
 func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 	t.Parallel()
 	required := core.RequiredDenySubjects()
@@ -801,6 +804,10 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
+	// The four as the spec writes them, beside no role-lease key.
+	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
+	require.Equal(t, natsgrant.RoleLeaseKeys(), core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, natsgrant.RoleLeaseKeys()),
+		"the role-lease row's user admits every role-lease key")
 	rows := []struct {
 		name    string
 		publish nats.RulesArgs
@@ -813,6 +820,7 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[3])}, required[3:4]},
 		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(required[2]), "$JS.FC.KV_envoy_context_records.*")}, required[2:3]},
 		{"allow-overlaps-none", nats.RulesArgs{Allow: []string{"notifications.agent.>", "$JS.FC.KV_envoy_listener.>"}}, nil},
+		{"role-lease-key-renders", nats.RulesArgs{Allow: []string{">"}, Deny: four}, nil},
 	}
 	_, key := testnats.User(t)
 	for _, hub := range []struct {

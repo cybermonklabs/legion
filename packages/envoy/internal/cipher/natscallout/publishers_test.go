@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -340,5 +341,53 @@ func TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth(t *testing.T) {
 			continue
 		}
 		require.Subset(t, grant.PublishDeny, natsgrant.FlowControlDenyForms(), "%s overlaps a flow-control form without both denies", admitted.name)
+	}
+}
+
+// storeOperatorGrants is the grant this service admits each store account's operator user of each
+// declared layout step under a hold, as decideOperator answers it: the held rows of the streams
+// the account holds (natsgrant.OperatorHeldIn), scoped as the operator entry's.
+func storeOperatorGrants(t *testing.T) []admittedGrant {
+	t.Helper()
+	entry := config.NATSService{Kind: config.NATSOperator, MachineID: "example-machine", AllProjects: true}
+	var grants []admittedGrant
+	for step := range stepTags {
+		layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
+		require.NoError(t, err)
+		for _, store := range layout.StoreAccounts() {
+			grant, err := scopeGrant(entry, natsgrant.OperatorHeldIn(store.JetStream.Streams))
+			require.NoError(t, err)
+			grants = append(grants, admittedGrant{fmt.Sprintf("%s at %s (held)", natslayout.OperatorUser(store.Name), step), grant})
+		}
+	}
+	require.NotEmpty(t, grants, "no declared step has a store account")
+	return grants
+}
+
+// No kind this service admits, in any phase, may publish a role-lease key, judged by nats-server's
+// matcher: an allow that overlaps the key, or an empty allow, needs a deny covering the key whole.
+// The operator in the held phase, and each store account's operator user, which is admitted only
+// under a hold, are the one exception, and only for a key one of their allows lies inside, a held
+// row on that key; an allow wider than the key gives no exception.
+func TestEveryAdmittedKindRefusesTheRoleLeaseKeys(t *testing.T) {
+	t.Parallel()
+	operatorHeld := fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld)
+	admitted := everyAdmittedGrant(t)
+	held := map[string]bool{operatorHeld: true}
+	for _, store := range storeOperatorGrants(t) {
+		admitted, held[store.name] = append(admitted, store), true
+	}
+	for _, a := range admitted {
+		grant := a.grant
+		for _, key := range natsgrant.RoleLeaseKeys() {
+			if len(grant.Publish) > 0 && !slices.ContainsFunc(grant.Publish, func(entry string) bool { return server.SubjectsCollide(entry, key) }) {
+				continue
+			}
+			if matchesAny(grant.PublishDeny, key, false) {
+				continue
+			}
+			row := held[a.name] && slices.ContainsFunc(grant.Publish, func(entry string) bool { return server.SubjectMatchesFilter(entry, key) })
+			require.True(t, row, "%s may publish the role-lease key %s: allow %q, deny %q", a.name, key, grant.Publish, grant.PublishDeny)
+		}
 	}
 }

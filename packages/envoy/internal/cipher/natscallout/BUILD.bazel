@@ -10,6 +10,7 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 GO_LIST = [
     "TestEveryAdmittedKindIsDeniedTheBarriers",
     "TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth",
+    "TestEveryAdmittedKindRefusesTheRoleLeaseKeys",
     "TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount",
     "TestEveryPlacedKindIsAKindCipherKnows",
     "TestNoAdmittedKindPublishesACatchupSession",

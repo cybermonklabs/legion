@@ -4,12 +4,12 @@
 # must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/one-group
 --- a/packages/envoy/natsgrant/role_leases.go
 +++ b/packages/envoy/natsgrant/role_leases.go
-@@ -39,7 +39,7 @@
- 		if slices.ContainsFunc(kept, overlaps) || slices.Contains(p.PublishDeny, key) {
- 			continue
- 		}
--		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {
-+		if len(p.Publish) == 0 || slices.Contains(p.Publish, key) {
- 			missing = append(missing, key)
- 		}
- 	}
+@@ -38,7 +38,7 @@
+ func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
+ 	var missing []string
+ 	for _, key := range RoleLeaseKeys() {
+-		overlaps := func(entry string) bool { return SubjectsOverlap(entry, key) }
++		overlaps := func(entry string) bool { return entry == key }
+ 		inside := func(entry string) bool {
+ 			meet, _ := SubjectsMeet(entry, key)
+ 			return meet == entry

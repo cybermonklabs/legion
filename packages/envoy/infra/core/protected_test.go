@@ -28,10 +28,13 @@ func without(subject string) []string {
 // subjects its rules admit, in RequiredDenySubjects' order.
 func TestAdmittedRequiredDenySubjects(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, requiredDenies, core.RequiredDenySubjects())
-	fresh := core.RequiredDenySubjects()
-	fresh[0] = "changed"
-	require.Equal(t, requiredDenies, core.RequiredDenySubjects(), "RequiredDenySubjects hands out the list it keeps")
+	t.Run("subjects", func(t *testing.T) {
+		t.Parallel()
+		require.Equal(t, requiredDenies, core.RequiredDenySubjects())
+		fresh := core.RequiredDenySubjects()
+		fresh[0] = "changed"
+		require.Equal(t, requiredDenies, core.RequiredDenySubjects(), "RequiredDenySubjects hands out the list it keeps")
+	})
 	for _, row := range []struct {
 		name    string
 		publish *core.Rules

@@ -1510,8 +1510,9 @@ func Operator(phase OperatorPhase) Permissions {
 
 // operatorGrant is the operator's grant in phase, whose publish list is publish, under both deny
 // rules (built), except that under a hold the role-lease rule leaves out each key an entry of
-// publish overlaps: the held operator writes those keys, and a deny would override its allow. Its
-// released and prepared grants, and a phase outside the three, stay under the rule.
+// publish lies inside: that entry is the held operator's row on the key, which a deny would
+// override. An entry wider than a key still takes its deny under a hold. The released and prepared
+// grants, and a phase outside the three, take no exception.
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
 	if phase == OperatorPhaseHeld {

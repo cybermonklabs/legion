@@ -1,0 +1,14 @@
+# nats-role-lease-deny-by-cover: the role-lease rule denies a key only when an allow covers it whole, so an allow of one group's rebuilt key, which lies inside the dropped-rebuilt keys, gets no deny.
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/one-group
+--- a/packages/envoy/natsgrant/role_leases.go
++++ b/packages/envoy/natsgrant/role_leases.go
+@@ -38,7 +38,7 @@
+ func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
+ 	var missing []string
+ 	for _, key := range RoleLeaseKeys() {
+-		overlaps := func(entry string) bool { return SubjectsOverlap(entry, key) }
++		overlaps := func(entry string) bool { meet, _ := SubjectsMeet(entry, key); return meet == key }
+ 		inside := func(entry string) bool {
+ 			meet, _ := SubjectsMeet(entry, key)
+ 			return meet == entry

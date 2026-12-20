@@ -411,13 +411,17 @@ func subjectCorpus(t *testing.T) []string {
 	}
 	mixes(nil)
 	corpus = append(corpus, ">", "$JS.FC.>", "$JS.FC._.a.KV_envoy_context_records.c.1", "$JS.FC.KV_envoy_context_records.c.>", "$JS.FC.*.*.KV_envoy_context_records.>")
+	corpus = slices.AppendSeq(append(corpus, natsgrant.RoleLeaseKeys()...), maps.Values(roleLeaseAllows))
+	corpus = append(corpus, rolesBarrier, "$KV.envoy_role_leases.hold.barrier.g1", "$KV.envoy_role_leases.dropped")
 	slices.Sort(corpus)
 	return slices.Compact(corpus)
 }
 
 // natsgrant's overlap is nats-server's: SubjectsOverlap equals server.SubjectsCollide for every
 // pair of the corpus, and SubjectsMeet's answer is that relation with a pattern every input
-// contains; the table pins the whole intersection of each shape, in both operand orders.
+// contains, which is the first input itself exactly when it lies inside the second
+// (server.SubjectMatchesFilter); the table pins the whole intersection of each shape, in both
+// operand orders.
 func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 	t.Parallel()
 	corpus := subjectCorpus(t)
@@ -436,6 +440,8 @@ func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 			for _, b := range corpus {
 				meet, ok := natsgrant.SubjectsMeet(a, b)
 				require.Equal(t, natsserver.SubjectsCollide(a, b), ok, "SubjectsMeet(%q, %q)", a, b)
+				require.Equal(t, natsserver.SubjectMatchesFilter(a, b), ok && meet == a,
+					"SubjectsMeet(%q, %q) = %q: it must be %q exactly when %q lies inside %q", a, b, meet, a, a, b)
 				if !ok {
 					require.Empty(t, meet, "SubjectsMeet(%q, %q)", a, b)
 					continue

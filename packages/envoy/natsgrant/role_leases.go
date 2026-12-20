@@ -31,12 +31,19 @@ func WithRoleLeaseKeyDeny(p Permissions) Permissions {
 	return withRoleLeaseKeyDeny(p, nil)
 }
 
-// withRoleLeaseKeyDeny is WithRoleLeaseKeyDeny leaving out each key an entry of kept overlaps.
-func withRoleLeaseKeyDeny(p Permissions, kept []string) Permissions {
+// withRoleLeaseKeyDeny is WithRoleLeaseKeyDeny leaving out each key that an entry of held lies
+// inside, which SubjectsMeet answers with the entry unchanged: the held operator's row on that key,
+// which the key's deny would override. An entry of held that is wider than a key, the lease
+// bucket's, $KV.*.hold.barrier, $KV.> or >, is no row on it and leaves its deny in place.
+func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
 	var missing []string
 	for _, key := range RoleLeaseKeys() {
 		overlaps := func(entry string) bool { return SubjectsOverlap(entry, key) }
-		if slices.ContainsFunc(kept, overlaps) || slices.Contains(p.PublishDeny, key) {
+		inside := func(entry string) bool {
+			meet, _ := SubjectsMeet(entry, key)
+			return meet == entry
+		}
+		if slices.ContainsFunc(held, inside) || slices.Contains(p.PublishDeny, key) {
 			continue
 		}
 		if len(p.Publish) == 0 || slices.ContainsFunc(p.Publish, overlaps) {
