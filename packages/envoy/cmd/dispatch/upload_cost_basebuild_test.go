@@ -1,10 +1,14 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease). It is run
-// as
+// The basebuild tag, and how a test of it is run: store_census_test.go. This file's tests read the
+// base release the Verification document's preamble builds once per head (baseRelease). They are
+// run as
 //
 //	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestAReuploadCostsAtMostTwiceTheBase$' -count=1 -v
+//
+// and the object-valued and colliding-text fixtures separately, as
+//
+//	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestTheAdditional(Anchored)?ReuploadShapesCostAtMostTwiceTheBase$' -count=1 -v
 
 package main
 
@@ -26,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,10 +38,13 @@ import (
 // costShape is a document and a whole-document upload over it whose pairing costs most where the
 // pairing is weakest: many blocks of one content, or of one text and different attributes, or a
 // reversal, whose change is the whole document. quotes are words the live text repeats, which the
-// anchored comments of anchoredUploadTimes quote, one occurrence each.
+// anchored comments of anchoredUploadTimes quote, one occurrence each. Object-valued attributes
+// need a browser update because Markdown cannot express them.
 type costShape struct {
 	name, live, upload string
 	quotes             []string
+	objectParagraphs   int
+	keepParagraphIDs   bool
 }
 
 func costShapes(t *testing.T) []costShape {
@@ -79,6 +87,31 @@ func costShapes(t *testing.T) []costShape {
 			live:   joinParagraphs(tbd),
 			upload: joinParagraphs(firstHalfReversed(tbd, "TBD.")),
 			quotes: []string{"Short-", "TBD"},
+		},
+	}
+}
+
+// additionalCostShapes are 4,000 paragraphs of one text that differ only in an object-valued
+// attribute, and 3,072 paragraphs of texts that hash alike under an unkeyed FNV-1a
+// (crafted.FNVCollidingTexts), so an unkeyed hash alone cannot separate them. Each upload inserts
+// one paragraph before them.
+func additionalCostShapes() []costShape {
+	objects := strings.Repeat("Same paragraph.\n\n", 4_000)
+	texts := crafted.FNVCollidingTexts()
+	paragraphs := make([]string, 0, 12*len(texts))
+	for range 12 {
+		paragraphs = append(paragraphs, texts...)
+	}
+	collisions := joinParagraphs(paragraphs)
+	return []costShape{
+		{
+			// Dropping zz alone renders the same Markdown and takes the upload's no-op branch.
+			name: "object_attributes", live: objects, upload: "Inserted.\n\n" + objects,
+			quotes: []string{"Same paragraph"}, objectParagraphs: 4_000,
+		},
+		{
+			name: "colliding_texts", live: collisions, upload: "Inserted.\n\n" + collisions,
+			quotes: texts, keepParagraphIDs: true,
 		},
 	}
 }
@@ -203,6 +236,172 @@ func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, ar
 	})
 }
 
+func uploadCostText(t *testing.T, p *dispatchProcess, issue, name, shape, text string) (string, time.Duration) {
+	t.Helper()
+	started := time.Now()
+	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
+	took := time.Since(started)
+	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
+		t.Fatalf("upload %s (%s): %s", name, shape, answer)
+	}
+	var stored struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(answer.body, &stored); err != nil || stored.Artifact.ID == "" {
+		t.Fatalf("decode the upload of %s: %v: %s", name, err, answer.body)
+	}
+	return stored.Artifact.ID, took
+}
+
+func costYjsState(t *testing.T, server timedServer, artifactID string) docs.YjsState {
+	t.Helper()
+	body := server.process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/_test/yjs-state", "", http.StatusOK)
+	var state docs.YjsState
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the server's Yjs state of %s: %v", artifactID, err)
+	}
+	return state
+}
+
+func costFragment(t *testing.T, artifactID string, update *[]byte) *crdt.YXmlFragment {
+	t.Helper()
+	if update == nil {
+		t.Fatalf("the server holds no requested Yjs state of %s", artifactID)
+	}
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, *update, nil); err != nil {
+		t.Fatalf("decode the server's Yjs update of %s: %v", artifactID, err)
+	}
+	return doc.GetXmlFragment("prosemirror")
+}
+
+func storedCostFragment(t *testing.T, server timedServer, artifactID string) *crdt.YXmlFragment {
+	t.Helper()
+	state := costYjsState(t, server, artifactID)
+	return costFragment(t, artifactID, state.Stored)
+}
+
+func costObjectMismatch(fragment *crdt.YXmlFragment, count int) string {
+	children := fragment.Children()
+	if len(children) != count {
+		return fmt.Sprintf("the document holds %d top-level children, want %d paragraphs", len(children), count)
+	}
+	for index, child := range children {
+		paragraph, ok := child.(*crdt.YXmlElement)
+		if !ok || paragraph.NodeName != "paragraph" {
+			return fmt.Sprintf("child %d is not a paragraph", index)
+		}
+		object, ok := paragraph.GetAttributeValues()["zz"].(map[string]any)
+		if !ok || len(object) != 1 {
+			return fmt.Sprintf("paragraph %d holds zz=%#v, want {n:%d}", index, paragraph.GetAttributeValues()["zz"], index)
+		}
+		var equal bool
+		switch n := object["n"].(type) {
+		case float32:
+			equal = n == float32(index)
+		case float64:
+			equal = n == float64(index)
+		case int64:
+			equal = n == int64(index)
+		}
+		if !equal {
+			return fmt.Sprintf("paragraph %d holds zz=%#v, want {n:%d}", index, object, index)
+		}
+	}
+	return ""
+}
+
+func seedCostObjects(t *testing.T, server timedServer, artifactID string, count int) {
+	t.Helper()
+	tab := openTab(t, server.process, artifactID, "Same paragraph")
+	defer tab.Close()
+	fragment := tab.Doc.GetXmlFragment("prosemirror")
+	children := fragment.Children()
+	if len(children) != count {
+		t.Fatalf("seed %s: got %d children, want %d paragraphs", artifactID, len(children), count)
+	}
+	for index, child := range children {
+		if paragraph, ok := child.(*crdt.YXmlElement); !ok || paragraph.NodeName != "paragraph" {
+			t.Fatalf("seed %s: child %d is not a paragraph", artifactID, index)
+		}
+	}
+	if _, err := tab.Send(func(txn *crdt.Transaction) {
+		for index, child := range children {
+			child.(*crdt.YXmlElement).SetAttributeValue(txn, "zz", map[string]any{"n": float64(index)})
+		}
+	}); err != nil {
+		t.Fatalf("seed %s's object-valued attributes: %v", artifactID, err)
+	}
+	// The live room holds the update before its append stores it and writes its pending settlement;
+	// a quiesce in that gap leaves the settlement owed with no timer to run it (settledReplay).
+	testwait.UntilPolling(t, 100*time.Millisecond, artifactID+" to store every object-valued attribute", func() (string, bool) {
+		state := costYjsState(t, server, artifactID)
+		if state.Stored == nil {
+			return "no stored history", false
+		}
+		mismatch := costObjectMismatch(costFragment(t, artifactID, state.Stored), count)
+		return mismatch, mismatch == ""
+	})
+}
+
+func requireCostObjects(t *testing.T, server timedServer, side int, artifactID string, count int) {
+	t.Helper()
+	if mismatch := costObjectMismatch(storedCostFragment(t, server, artifactID), count); mismatch != "" {
+		t.Fatalf("binary %d's persisted object fixture on %s: %s", side, artifactID, mismatch)
+	}
+}
+
+func costParagraphIDs(t *testing.T, fragment *crdt.YXmlFragment, markdown string) []string {
+	t.Helper()
+	tree, err := pmdoc.Read(fragment)
+	if err != nil {
+		t.Fatalf("read the server's persisted cost tree: %v", err)
+	}
+	texts := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
+	if len(tree.Children) != len(texts) {
+		t.Fatalf("persisted cost tree holds %d blocks, want %d paragraphs", len(tree.Children), len(texts))
+	}
+	ids := make([]string, len(texts))
+	seen := make(map[string]bool, len(texts))
+	for index, paragraph := range tree.Children {
+		if paragraph.Type != "paragraph" || pmdoc.TextContent(paragraph) != texts[index] {
+			t.Fatalf("persisted block %d is %s holding %q, want a paragraph holding %q", index, paragraph.Type, pmdoc.TextContent(paragraph), texts[index])
+		}
+		ids[index] = paragraph.ID()
+		if ids[index] == "" || seen[ids[index]] {
+			t.Fatalf("persisted paragraph %d holds empty or repeated id %q", index, ids[index])
+		}
+		seen[ids[index]] = true
+	}
+	return ids
+}
+
+func requireCostUpload(t *testing.T, server timedServer, artifactID string, shape costShape, before []string) {
+	t.Helper()
+	if shape.objectParagraphs == 0 && !shape.keepParagraphIDs {
+		return
+	}
+	fragment := storedCostFragment(t, server, artifactID)
+	after := costParagraphIDs(t, fragment, shape.upload)
+	if shape.objectParagraphs > 0 {
+		for index, child := range fragment.Children() {
+			if value, held := child.(*crdt.YXmlElement).GetAttributeValues()["zz"]; held {
+				t.Fatalf("the Markdown upload left zz=%#v on persisted paragraph %d of %s", value, index, artifactID)
+			}
+		}
+	}
+	if before != nil {
+		for index, id := range before {
+			if after[index+1] != id {
+				t.Fatalf("unchanged paragraph %d of %s has id %q after the insertion, want %q", index, artifactID, after[index+1], id)
+			}
+		}
+	}
+}
+
 // uploadTimes writes each shape's live text as a document under each binary, each on a server and
 // a database of its own, then uploads the shape's upload and its live text over it in turn, three
 // times each, and answers, for each binary, the shortest time of an upload of each shape's upload
@@ -222,23 +421,7 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 		name := fmt.Sprintf("timed-%d.md", index)
 		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
 		upload := func(side int, text string) (string, time.Duration) {
-			p := servers[side].process
-			started := time.Now()
-			answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
-				encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
-			took := time.Since(started)
-			if answer.status != http.StatusCreated && answer.status != http.StatusOK {
-				t.Fatalf("upload %s (%s): %s", name, shape.name, answer)
-			}
-			var stored struct {
-				Artifact struct {
-					ID string `json:"id"`
-				} `json:"artifact"`
-			}
-			if err := json.Unmarshal(answer.body, &stored); err != nil || stored.Artifact.ID == "" {
-				t.Fatalf("decode the upload of %s: %v: %s", name, err, answer.body)
-			}
-			return stored.Artifact.ID, took
+			return uploadCostText(t, servers[side].process, issues[side], name, shape.name, text)
 		}
 		for side, server := range servers {
 			issues[side], _ = createCensusIssue(t, server.process, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
@@ -254,11 +437,23 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 		for round := range 3 {
 			for side := range servers {
 				quiet()
+				// Only the timed side is seeded, from a document that holds no zz since its last
+				// upload and restore dropped them, so the seed's wait reads its own update stored.
+				if shape.objectParagraphs > 0 {
+					seedCostObjects(t, servers[side], artifacts[side], shape.objectParagraphs)
+					quiet()
+					requireCostObjects(t, servers[side], side, artifacts[side], shape.objectParagraphs)
+				}
+				var before []string
+				if shape.keepParagraphIDs && side == len(servers)-1 {
+					before = costParagraphIDs(t, storedCostFragment(t, servers[side], artifacts[side]), shape.live)
+				}
 				_, took := upload(side, shape.upload)
 				if round == 0 || took < times[side][index] {
 					times[side][index] = took
 				}
 				quiet()
+				requireCostUpload(t, servers[side], artifacts[side], shape, before)
 				upload(side, shape.live)
 			}
 		}
@@ -294,6 +489,30 @@ func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 		if atHead[index] > 2*atBase[index] {
 			t.Errorf("%s: the upload took %s at this head, more than twice the base release's %s", shape.name, atHead[index], atBase[index])
 		}
+	}
+}
+
+func TestTheAdditionalReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
+	testAdditionalUploadCosts(t, uploadTimes)
+}
+
+func TestTheAdditionalAnchoredReuploadShapesCostAtMostTwiceTheBase(t *testing.T) {
+	testAdditionalUploadCosts(t, anchoredUploadTimes)
+}
+
+func testAdditionalUploadCosts(t *testing.T, measure func(*testing.T, []string, []costShape) [][]time.Duration) {
+	t.Helper()
+	for _, shape := range additionalCostShapes() {
+		t.Run(shape.name, func(t *testing.T) {
+			base := baseRelease(t)
+			head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+			times := measure(t, []string{base, head}, []costShape{shape})
+			atBase, atHead := times[0][0], times[1][0]
+			t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead, atBase)
+			if atHead > 2*atBase {
+				t.Errorf("%s: the upload took %s at this head, more than twice the base release's %s", shape.name, atHead, atBase)
+			}
+		})
 	}
 }
 
@@ -441,38 +660,34 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 		anchors := anchorsOf(t, shape)
 		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
 		for side, server := range servers {
-			p := server.process
-			issues[side], _ = createCensusIssue(t, p, "COST", "An anchored upload timed: "+shape.name, "The issue of a timed document.\n")
-			body := p.call(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
-				encodeJSON(t, map[string]any{"name": name, "content": shape.live}), http.StatusCreated)
-			var stored struct {
-				Artifact struct {
-					ID string `json:"id"`
-				} `json:"artifact"`
-			}
-			if err := json.Unmarshal(body, &stored); err != nil || stored.Artifact.ID == "" {
-				t.Fatalf("decode the upload of %s: %v: %s", name, err, body)
-			}
-			artifacts[side] = stored.Artifact.ID
+			issues[side], _ = createCensusIssue(t, server.process, "COST", "An anchored upload timed: "+shape.name, "The issue of a timed document.\n")
+			artifacts[side], _ = uploadCostText(t, server.process, issues[side], name, shape.name, shape.live)
 			settledAndIndexed(t, ctx, server, artifacts[side])
 			seeding := time.Now()
 			seedAnchors(t, ctx, server, issues[side], artifacts[side], anchors)
 			t.Logf("%s: seeding its %d anchored comments under binary %d took %s", shape.name, len(anchors), side, time.Since(seeding))
 		}
 		for side, server := range servers {
-			settledAndIndexed(t, ctx, server, artifacts[side])
-			requireSeeded(t, ctx, server, side, artifacts[side], anchors)
-		}
-		for side, server := range servers {
+			if shape.objectParagraphs > 0 {
+				seedCostObjects(t, server, artifacts[side], shape.objectParagraphs)
+			}
 			for other, quiet := range servers {
 				settledAndIndexed(t, ctx, quiet, artifacts[other])
 			}
-			started := time.Now()
-			answer := server.process.send(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
-				encodeJSON(t, map[string]any{"name": name, "content": shape.upload}), asUser(dispatchTestLogin))
-			times[side][index] = time.Since(started)
-			if answer.status != http.StatusCreated && answer.status != http.StatusOK {
-				t.Fatalf("upload %s (%s): %s", name, shape.name, answer)
+			var before []string
+			if shape.keepParagraphIDs && side == len(servers)-1 {
+				before = costParagraphIDs(t, storedCostFragment(t, server, artifacts[side]), shape.live)
+			}
+			requireSeeded(t, ctx, server, side, artifacts[side], anchors)
+			if shape.objectParagraphs > 0 {
+				requireCostObjects(t, server, side, artifacts[side], shape.objectParagraphs)
+			}
+			_, times[side][index] = uploadCostText(t, server.process, issues[side], name, shape.name, shape.upload)
+			if shape.objectParagraphs > 0 || shape.keepParagraphIDs {
+				for other, quiet := range servers {
+					settledAndIndexed(t, ctx, quiet, artifacts[other])
+				}
+				requireCostUpload(t, server, artifacts[side], shape, before)
 			}
 		}
 		// Logged as each shape ends, so a run that a later shape cuts short still shows these.

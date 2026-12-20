@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
 // alignCostWall bounds the alignment of the timed shapes: a map or subsequence walk that grows
@@ -315,37 +317,17 @@ func alignCostUpload(t *testing.T, markdown string, live *Node, from func(int) i
 	return next
 }
 
-// fnvCollidingPairs are pairs of strings of 11 letters and digits whose two strings take an
-// unkeyed FNV-1a (64-bit) hash from one state to one state: the first pair from the state a
-// text node's hash reaches before its text under such a hash ("text", 0xff, 0), and each later
-// pair from the state the pair before it leaves.
-var fnvCollidingPairs = [...][2]string{
-	{"iKGYddlOTga", "vEyWy1Dc9hb"},
-	{"x7KIHn9NDhA", "XNWmLMUipk3"},
-	{"xs4Y9PtMOhp", "OMCLGnTIde9"},
-	{"rJPlTxepAca", "g4ueLBDYscr"},
-	{"TkjkzTrTtea", "89MZIDiH2a5"},
-	{"cLI4xnDHPbf", "SunxpQ1Sga9"},
-	{"ORVYxNlrjep", "2P8yEPUKMa7"},
-	{"HRS9EXLmica", "cJwRKM5bdgK"},
-}
-
-// fnvCollidingTexts is count distinct texts of one length that a text node hashes alike under an
-// unkeyed FNV-1a: each takes one string of each pair of fnvCollidingPairs, in order, which is a
-// multicollision (https://www.iacr.org/archive/crypto2004/31520306/multicollisions.pdf).
+// fnvCollidingTexts is the first count of crafted.FNVCollidingTexts, failing t unless they hash
+// alike as a text node's hash does under an unkeyed FNV-1a.
 func fnvCollidingTexts(t *testing.T, count int) []string {
 	t.Helper()
-	if count > 1<<len(fnvCollidingPairs) {
-		t.Fatalf("%d pairs make at most %d texts, not %d", len(fnvCollidingPairs), 1<<len(fnvCollidingPairs), count)
+	texts := crafted.FNVCollidingTexts()
+	if count > len(texts) {
+		t.Fatalf("the fixture holds %d texts, not %d", len(texts), count)
 	}
-	texts := make([]string, count)
+	texts = texts[:count]
 	var want uint64
 	for index := range texts {
-		var text strings.Builder
-		for at, pair := range fnvCollidingPairs {
-			text.WriteString(pair[index>>at&1])
-		}
-		texts[index] = text.String()
 		hash := fnv.New64a()
 		hash.Write([]byte("text\xff\x00" + texts[index]))
 		if index == 0 {

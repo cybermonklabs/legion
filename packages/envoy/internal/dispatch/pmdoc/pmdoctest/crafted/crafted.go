@@ -1,7 +1,8 @@
 // Package crafted writes what a crafted client can send that ygo's own writers or pmdoc.Update
-// refuse to make (NestedLinkUpdate, WriteDeepChain), and the load harness's spec (LoadSpec), for
-// tests in more than one package and for the server's test hooks (docs/testhooks.go). It is test
-// support by place, under pmdoctest. It imports neither package testing, since the server links it
+// refuse to make (NestedLinkUpdate, WriteDeepChain), the load harness's spec (LoadSpec) and texts
+// that collide under an unkeyed hash (FNVCollidingTexts), for tests in more than one package and
+// for the server's test hooks (docs/testhooks.go). It is test support by place, under pmdoctest.
+// It imports neither package testing, since the server links it
 // through those hooks, nor any Dispatch package, so docs, api and pmdoc's own internal tests can
 // all import it.
 package crafted
