@@ -311,7 +311,8 @@ theorem settleAt_verifies (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
         subst hjeq
         rw [← hyAt] at hvj
         exact hvj
-    try dsimp only
+    unfold settleBody
+    dsimp only [Id.run, pure, bind]
     rw [hti]
     try dsimp only
     split
