@@ -31,6 +31,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 
+- `check.state_changed`'s `ci_case` is a closed list, the `CHECK_CI_CASES_*` lists of `src/dispatch-api-issues.ts`, and the daemon's intake terminates an event whose case it does not know, so a daemon release that knows an added case deploys before a Dispatch release that publishes it.
+
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 ## Import rules
