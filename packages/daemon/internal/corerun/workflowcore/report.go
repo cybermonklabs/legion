@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -37,4 +38,22 @@ func inputsOf(heads map[string]string) []workflow.Input {
 	}
 	slices.SortFunc(inputs, func(x, y workflow.Input) int { return cmp.Compare(x.Key, y.Key) })
 	return inputs
+}
+
+// groupTakenOf is each report the join at l's task's place has taken, as the core reads it
+// (workflow.Task.GroupTaken): the core's place of each step the record keeps as taken
+// (record.PlanTask.JoinReported) and the step its report named to return to, at the same index of
+// JoinReturnTargets, 0 where the record keeps none for it (a report a release before took), in place
+// order; nil for none.
+func groupTakenOf(l line) []workflow.TakenReport {
+	var taken []workflow.TakenReport
+	for i, at := range l.task.JoinReported {
+		r := workflow.TakenReport{Place: l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at})}
+		if i < len(l.task.JoinReturnTargets) {
+			r.ReturnTo = int64(l.task.JoinReturnTargets[i])
+		}
+		taken = append(taken, r)
+	}
+	slices.SortFunc(taken, func(x, y workflow.TakenReport) int { return cmp.Compare(x.Place, y.Place) })
+	return taken
 }

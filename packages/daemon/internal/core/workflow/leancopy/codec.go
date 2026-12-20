@@ -506,8 +506,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
-	leancodec.List(w, t.GroupTaken, (*leancodec.Writer).Int64)
-	w.Int64(t.GroupReturnTo)
+	leancodec.List(w, t.GroupTaken, PutTakenReport)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -520,8 +519,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
-		GroupTaken: leancodec.ReadList(r, (*leancodec.Reader).Int64)}
-	t.GroupReturnTo = r.Int64()
+		GroupTaken: leancodec.ReadList(r, GetTakenReport)}
 	return t
 }
 
@@ -545,8 +543,20 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
-		GroupTaken:              leancodec.MarkList(at+26, t.GroupTaken, leancodec.MarkInt64),
-		GroupReturnTo:           leancodec.MarkInt64(at+27, t.GroupReturnTo)}
+		GroupTaken:              leancodec.MarkList(at+26, t.GroupTaken, MarkTakenReport)}
+}
+
+func PutTakenReport(w *leancodec.Writer, r workflow.TakenReport) {
+	w.Int64(r.Place)
+	w.Int64(r.ReturnTo)
+}
+
+func GetTakenReport(r *leancodec.Reader) workflow.TakenReport {
+	return workflow.TakenReport{Place: r.Int64(), ReturnTo: r.Int64()}
+}
+
+func MarkTakenReport(at int64, r workflow.TakenReport) workflow.TakenReport {
+	return workflow.TakenReport{Place: leancodec.MarkInt64(at+1, r.Place), ReturnTo: leancodec.MarkInt64(at+2, r.ReturnTo)}
 }
 
 func PutGroupReport(w *leancodec.Writer, g workflow.GroupReport) {

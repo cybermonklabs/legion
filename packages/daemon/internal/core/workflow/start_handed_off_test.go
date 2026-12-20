@@ -119,7 +119,7 @@ func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 		t.Fatal("a different task's running step did not hold the shared agent")
 	}
 	state.RunningAgents[0] = AgentOccupant{Task: "a", Place: 1, Agent: "shared"}
-	state.Tasks[0].GroupTaken = []int64{1}
+	state.Tasks[0].GroupTaken = []TakenReport{{Place: 1}}
 	if busy(state) {
 		t.Fatal("a sibling whose report the group took still held the shared agent")
 	}

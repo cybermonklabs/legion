@@ -276,11 +276,14 @@ type ReturnCounts struct {
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
-// JoinReported and JoinReturnTo are what the task keeps of the reports of the steps that run
-// together at its place (ReportJoinedStep, RetractJoinedReport, store migration
-// 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
-// nil for none, and the earliest step a failed report of it named as the one the task returns to,
-// 0 for none; a move and a stop of the task clear both.
+// JoinReported, JoinReturnTo and JoinReturnTargets are what the task keeps of the reports of the
+// steps that run together at its place (ReportJoinedStep, SetJoinReports, RetractJoinedReport, store
+// migrations 20261203095600_join_reports and 20261220023658_join_return_targets): the place of each
+// step of that join whose report the join has taken, nil for none; the earliest step a failed
+// report of it named as the one the task returns to, 0 for none; and the step each taken report
+// named, in the order of JoinReported, 0 for one that named none (shorter than JoinReported where a
+// release before kept a report: each report it lacks names none). A move and a stop of the task
+// clear all three.
 type PlanTask struct {
 	// ID is the task's stored identity, populated by store reads, not by plan writers.
 	ID          TaskID
@@ -325,11 +328,12 @@ type PlanTask struct {
 	WaitedStart
 	// PassedHead is the last passed implementation SHA, or the last step's read head for a
 	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
-	PassedHead   string
-	JoinedHead   string
-	JoinedInputs map[string]string
-	JoinReported []int
-	JoinReturnTo int
+	PassedHead        string
+	JoinedHead        string
+	JoinedInputs      map[string]string
+	JoinReported      []int
+	JoinReturnTo      int
+	JoinReturnTargets []int
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1341,7 +1345,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.join_return_targets`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1383,7 +1387,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.JoinReturnTargets}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1584,14 +1588,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, join_return_targets)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, join_return_targets
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
@@ -1766,10 +1770,10 @@ const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports
-// of the join at its place (JoinReported, JoinReturnTo): a move takes the task to a place whose
-// steps report afresh, and a stop ends the join's run, so a move (MoveTask) and a stop (StopTask)
-// each write it beside endsStepWait.
-const endsJoin = `join_reported = '{}', join_return_to = 0`
+// of the join at its place (JoinReported, JoinReturnTo, JoinReturnTargets): a move takes the task to
+// a place whose steps report afresh, and a stop ends the join's run, so a move (MoveTask) and a stop
+// (StopTask) each write it beside endsStepWait.
+const endsJoin = `join_reported = '{}', join_return_to = 0, join_return_targets = '{}'`
 
 // AgentWaiters is each step of the plan of issue at generation whose task is running and whose
 // step waits for its agent (StepWaitAgent), as a running step is read (pods.AgentWaitersColumn,
