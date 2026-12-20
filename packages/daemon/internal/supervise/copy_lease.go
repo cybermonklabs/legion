@@ -238,8 +238,8 @@ func (m *Machine) promptSettled() {
 
 // endLease is the one end of the claim's lease, for cause: the claim holds no copy from here, and
 // the issue's other claims are woken once the decision has published the claim (releasedHold,
-// Deps.HoldReleased). The claim write the decision makes next carries the end to the row. The
-// caller holds mu.
+// Deps.HoldReleased). The next claim write carries the end to the row, and where the decision makes
+// none, handle makes one as the decision ends (leaseEndUnwritten). The caller holds mu.
 func (m *Machine) endLease(cause string) {
 	l := m.claim.CopyLease
 	if !l.Held() {
@@ -249,5 +249,5 @@ func (m *Machine) endLease(cause string) {
 		"incarnation", l.Process.Incarnation, "since", l.Since)
 	m.claim.CopyLease = CopyLease{}
 	m.promptSettled()
-	m.releasedHold = true
+	m.releasedHold, m.leaseEndUnwritten = true, true
 }

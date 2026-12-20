@@ -952,18 +952,15 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 }
 
 // Oh My Pi's agent_start can reach the daemon before the answer to the prompt that caused it
-// (supervise's ackedInTurn). A turn that starts while a phase task's send is in flight may be in
-// any working copy of the issue, so it holds every phase task of the issue
-// (supervise.ClaimView.TurnIn). The prompt's acknowledgement then places that turn in its task's
-// copy (takeAck), which lets go of every other copy, and a held task of another task's copy goes
-// at that acknowledgement, not at the turn's end: the machine tells every decision that lets go of
-// a copy its claim held (supervise.Deps.HoldReleased), and the daemon wakes the issue's other
-// claims (wakeIssue). A held task of the turn's own copy waits for the turn's end. So does one held
-// by a send that the agent acknowledges before its turn starts: the prompt the agent took holds its
-// task's copy until the claim's row records its turn (supervise.ClaimView.TakenCopy), and that turn
-// holds it to its end. The daemon walk this guards is the tasks rig's
+// (supervise's ackedInTurn). A turn that starts while a phase task's send is in flight holds every
+// copy its agent may be in (supervise.CopyLease): the copy the send adopts and the agent's
+// placement, here the issue's own copy, where the process this daemon launched started. A task of a
+// copy the agent was never placed in, task b's, goes while that send is in flight. A held task of
+// the turn's own copy waits for the turn's end. So does one held by a send that the agent
+// acknowledges before its turn starts: the prompt the agent took keeps the claim's lease open until
+// its turn has started and ended. The daemon walk this guards is the tasks rig's
 // (TestThreeTasksOfOneRoleRunAtOneTime), whose panes begin each turn as its prompt arrives.
-func TestATaskOfAnotherCopyGoesAtTheAcknowledgementOfAPromptWhoseTurnStartedFirst(t *testing.T) {
+func TestASendInFlightHoldsOnlyTheCopiesItsAgentMayBeInThroughItsAcknowledgement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -1011,6 +1008,20 @@ func TestATaskOfAnotherCopyGoesAtTheAcknowledgementOfAPromptWhoseTurnStartedFirs
 				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
 				t.Fatalf("deliver the tester's task: %v", err)
 			}
+			if !tc.held {
+				rig.drain(tester, waiting)
+				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+					t.Fatalf("the tester was prompted %+v while task a's send was in flight, want its task of %s once: the implementer's agent was never placed there",
+						prompts, tc.branch)
+				}
+				made := rig.rt.CallsOf("AdoptWorkingCopy")
+				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
+				}
+				close(gated.release)
+				writing.Wait()
+				return
+			}
 			requireHeld("while task a's send was in flight")
 			if got := rig.adoptions(); got != adoptions {
 				t.Fatalf("adoptions = %d while task a's send was in flight, want the %d made before", got, adoptions)
@@ -1021,20 +1032,6 @@ func TestATaskOfAnotherCopyGoesAtTheAcknowledgementOfAPromptWhoseTurnStartedFirs
 			if view := writing.View(); view.SendInFlight || view.AgentCopy != "legion/LEGION-209" {
 				t.Fatalf("the implementer's send in flight = %v in copy %q after its acknowledgement, want no send and the issue's own copy",
 					view.SendInFlight, view.AgentCopy)
-			}
-			if !tc.held {
-				rig.drain(tester, waiting)
-				if prompts := testerConn.Prompts(); len(prompts) != 1 {
-					t.Fatalf("the tester was prompted %+v once the acknowledgement placed task a's turn in the issue's own copy, want its task once", prompts)
-				}
-				if sent := testerConn.Prompts()[0]; sent.Message != "test the task" {
-					t.Fatalf("the tester was sent %+v, want its own task", sent)
-				}
-				made := rig.rt.CallsOf("AdoptWorkingCopy")
-				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
-					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
-				}
-				return
 			}
 			requireHeld("once task a's prompt was acknowledged")
 			if !tc.turnFirst {

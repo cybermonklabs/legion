@@ -2223,6 +2223,14 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	m.promptTaken(p.ID, true)
+	if m.claim.State == StateWorking {
+		// The acknowledgement places a turn begun before it (ackedInTurn): the prompt's turn has
+		// started, and the turn holds from here, or, for an architect, holds no copy.
+		m.promptSettled()
+		if m.claim.Role == claim.RoleArchitect {
+			m.endLeaseIfDone("an architect's turn holds no copy, and the turn of its prompt has started")
+		}
+	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		m.workIn(at)
 	}

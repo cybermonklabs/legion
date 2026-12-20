@@ -2991,6 +2991,11 @@ type Machine struct {
 	// claim with the lease that covers it (releaseCopy): that decision's own, or the next that
 	// publishes where a reread owed kept it from publishing. It is set and cleared under mu.
 	reserved bool
+	// leaseEndUnwritten is whether the decision in flight ended the claim's lease (endLease) and no
+	// claim write has carried that end to the row since (stored): handle writes the claim as the
+	// decision ends where it is set, so a daemon start or a rebuild never reads back a lease that
+	// ended. It is set and cleared under mu.
+	leaseEndUnwritten bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -3517,12 +3522,22 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
 		defer func() { m.bootRelaunchOwed = false }()
 	}
-	// Registered after every other defer of the decision, so it runs first of them.
+	// Registered after every other defer of the decision but the lease's write below, so it runs
+	// right after that write.
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
 			err = errors.Join(err, m.refusal.err)
 		}
 		m.settleRefusal(ctx)
+	}()
+	// A lease the decision ended that no claim write of it carried to the row is written as the
+	// decision ends, before the refusal's settle above, so a daemon start or a rebuild reads no
+	// lease back that ended (endLease). A decision that failed or waits on a read leaves it to the
+	// next decision's write.
+	defer func() {
+		if err == nil && m.leaseEndUnwritten && m.refusal == nil && m.rereadOwed == "" {
+			err = m.persist(ctx)
+		}
 	}()
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
@@ -8658,13 +8673,16 @@ func ClearEnrollment(c *Claim) *Enrollment {
 // the write's answer rather than here: it joins the acts that wait for the claim's record
 // (awaitRecord), so the write that records the claim without it revokes it once it has landed or
 // failed owed, and a refusal of that write drops it, since the claim is then built again over a
-// row that still holds it (recorded).
+// row that still holds it (recorded). The claim's lease goes with it, so a lease this decision
+// ended is carried to the row by this write (leaseEndUnwritten); a write the store refuses builds
+// the machine again over the row, whose lease then stands again, which holds more, never less.
 func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
 	c := StoredClaim(m.claim)
 	c.WorkAdvance = m.workAdvance
+	m.leaseEndUnwritten = false
 	return c
 }
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestAClaimKeepsItsCopyLease(t *testing.T) {
 		t.Fatalf("put the claim with its lease: %v", err)
 	}
 	read := onlyClaim(t, store).CopyLease
-	if !read.Since.Equal(lease.Since) || read.Process != lease.Process || read.Unplaced != lease.Unplaced || !slices.Equal(read.Copies, lease.Copies) {
+	if !read.Since.Equal(lease.Since) || !reflect.DeepEqual(read.Process, lease.Process) || read.Unplaced != lease.Unplaced || !slices.Equal(read.Copies, lease.Copies) {
 		t.Fatalf("lease read back = %+v, want %+v", read, lease)
 	}
 
