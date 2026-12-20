@@ -773,13 +773,15 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	const columnsEnd = "t.capped\n  from totals t cross join q"
+	// The final select is the outer one over the page row (searchPageAndTailReading), which at a
+	// cut answers no list columns, so its columns end at p.capped.
+	const columnsEnd = "p.capped\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
 			strings.Count(sql, columnsEnd), columnsEnd)
 	}
-	statement.SQL = strings.Replace(sql, columnsEnd, "t.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
-		") end\n  from totals t cross join q", 1)
+	statement.SQL = strings.Replace(sql, columnsEnd, "p.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
+		") end\n  from (\n", 1)
 	trailing := &cutTrailingRows{}
 	read := cutSideRead{rows: cutScanResponse(t, database, statement, 0, trailing)}
 	if len(trailing.kept) != 1 {
