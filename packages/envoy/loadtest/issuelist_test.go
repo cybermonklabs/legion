@@ -37,14 +37,17 @@ import (
 )
 
 // issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list (c-limits),
-// and issueListV2TenfoldMixName its mix of every /api/v2 form at ten times the data
-// (c-v2-tenfold); issueListMixNames are both, the mixes that name the issue list's forms.
+// issueListV2TenfoldMixName its mix of every /api/v2 form at ten times the data (c-v2-tenfold),
+// and issueListV2PriorityGateMixName the priority forms of the query-plan gate, which the Job's
+// v2-explain mode reads after the v2 mix and no step runs; issueListMixNames are the three, the
+// mixes that name the issue list's forms.
 const (
-	issueListMixName          = "routes-INFRA-7548.txt"
-	issueListV2TenfoldMixName = "routes-INFRA-7548-v2-tenfold.txt"
+	issueListMixName               = "routes-INFRA-7548.txt"
+	issueListV2TenfoldMixName      = "routes-INFRA-7548-v2-tenfold.txt"
+	issueListV2PriorityGateMixName = "routes-INFRA-7548-v2-priority-gate.txt"
 )
 
-var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName}
+var issueListMixNames = []string{issueListMixName, issueListV2TenfoldMixName, issueListV2PriorityGateMixName}
 
 // issueListShares are production's shares, in percent, of GET /api/v1/issues's requests by the
 // size of their answers in the 24 hours from 2026-12-02T02:00Z (the spec's Problem, "The shares of
@@ -329,6 +332,14 @@ func TestTheIssueListMixNamesEveryFormAtItsRate(t *testing.T) {
 	}
 }
 
+// issueListPriorityAll is the query of the form of every priority level: the levels 0 to 3 and
+// none, which together keep every issue.
+const issueListPriorityAll = "priority=0&priority=1&priority=2&priority=3&priority=none"
+
+// issueListPriorityLevels is the query of the form of the four levels without none, which keeps
+// every issue but those that resolve to none.
+const issueListPriorityLevels = "priority=0&priority=1&priority=2&priority=3"
+
 // issueListV2TenfoldFilters are the filters c-v2-tenfold reads each /api/v2 route with, by the
 // form's name after its route's prefix (v2- or v2-project-), each with the query it sends before
 // limit=250: none, then each filter the routes take, ref on GET /api/v2/issues alone, since the
@@ -339,6 +350,9 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"parent", "parent={il_parent_20}"},
 	{"label", "label=bug"},
 	{"priority", "priority=0"},
+	{"priority-all", issueListPriorityAll},
+	{"priority-levels", issueListPriorityLevels},
+	{"priority-3", "priority=3"},
 	{"advances", "advances={il_largest_priority}"},
 	{"advances-own", "advances={il_largest_priority}&own=true"},
 	{"open", "open=true"},
@@ -355,22 +369,25 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 
 // issueListV2ThreeReaderFilters are the filters whose forms c-v2-tenfold runs as each of its three
 // readers (v2Reader), by their names in issueListV2TenfoldFilters.
-var issueListV2ThreeReaderFilters = []string{"priority", "advances", "advances-own", "changed-after"}
+var issueListV2ThreeReaderFilters = []string{"priority", "priority-all", "priority-levels", "priority-3", "advances", "advances-own", "changed-after"}
 
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
 // limit=250 and 1 a second, in identity encoding with no trees header, read as the reader who sees
 // every project but the private one (v2OutsideReader, a person's token) but for the pinned forms,
-// which read as the corpus's pinner (person:person-0); and the changed_after, priority, advances and
-// advances with own forms (issueListV2ThreeReaderFilters) twice more, each at 1 a second too: as
-// the reader who sees every project (v2EveryProjectReader, person:person-7) on both routes, and as
-// the reader who sees one small project (v2RestrictedReader, person:person-10) on GET
-// /api/v2/issues and on that project's GET /api/v2/projects/{il_restricted_project}/issues, each
-// reader's forms named with its mark after the route's prefix. Each form pages through its whole
-// answer, by offset= ({il_page_offset}, a pager from offset 0) and the changed_after forms by their
-// cursor ({il_page_cursor}, a pager from the corpus's cursor); the mix holds nothing else, and every
-// issue-list mix's checks hold it (checkIssueListMix).
+// which read as the corpus's pinner (person:person-0); the changed_after, priority, every priority
+// level, four-level, priority=3, advances and advances with own forms
+// (issueListV2ThreeReaderFilters) twice more, each at 1 a second too: as the reader who sees every
+// project (v2EveryProjectReader, person:person-7) on both routes, and as the reader who sees one
+// small project (v2RestrictedReader, person:person-10) on GET /api/v2/issues and on that project's
+// GET /api/v2/projects/{il_restricted_project}/issues; and the priority=none, four-level and
+// priority=3 forms on both routes as the walk reader (v2WalkReader, person:person-11), who sees
+// the largest project alone; each reader's forms named with its mark after the route's
+// prefix. Each form pages through its whole answer, by offset= ({il_page_offset}, a pager from
+// offset 0) and the changed_after forms by their cursor ({il_page_cursor}, a pager from the
+// corpus's cursor); the mix holds nothing else, and every issue-list mix's checks hold it
+// (checkIssueListMix).
 func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
 	type line struct {
@@ -403,8 +420,13 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 			want["v2-project-"+reader.mark+f.name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
 		}
 	}
-	if len(want) != 49 {
-		t.Fatalf("c-v2-tenfold names %d forms, want 33 of the reader who sees every project but the private one and 8 of each other reader", len(want))
+	for name, query := range map[string]string{"priority-none": "priority=none", "priority-levels": issueListPriorityLevels, "priority-3": "priority=3"} {
+		query += "&limit=250&offset={il_page_offset}"
+		want["v2-"+v2WalkReader.mark+name] = line{"/api/v2/issues?" + query, v2WalkReader}
+		want["v2-project-"+v2WalkReader.mark+name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, v2WalkReader}
+	}
+	if len(want) != 73 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 39 of the reader who sees every project but the private one, 14 of each of the two other readers and 6 of the walk reader", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
@@ -430,6 +452,69 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
+	}
+}
+
+// TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes holds
+// routes-INFRA-7548-v2-priority-gate.txt to the query-plan gate's priority forms: GET
+// /api/v2/issues and the largest project's GET /api/v2/projects/{il_big_project}/issues, each with
+// priority=none, with every priority level (issueListPriorityAll), with the four levels without
+// none (issueListPriorityLevels), with priority=3 and with advances=none, at limit=250 from offset
+// 0 and 1 a second, in identity encoding with no trees header, as each of c-v2-tenfold's three
+// readers (v2OutsideReader, v2EveryProjectReader, and v2RestrictedReader, who reads its own
+// project's route, {il_restricted_project}, as c-v2-tenfold's mix reads it, since the largest
+// project's answers it 404) and as the walk reader (v2WalkReader); each reader's forms named with
+// its mark after the route's prefix and priority-none, priority-all, priority-levels, priority-3 or
+// advances-none, each paging by offset from 0. A form that c-v2-tenfold's mix names too is the
+// same line there, so v2-explain reads it once; the advances=none forms are the gate's alone; and
+// every issue-list mix's checks hold it (checkIssueListMix).
+func TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes(t *testing.T) {
+	mix := checkIssueListMix(t, issueListV2PriorityGateMixName)
+	type line struct {
+		template string
+		reader   v2Reader
+	}
+	want := map[string]line{}
+	for reader, project := range map[v2Reader]string{
+		v2OutsideReader: "{il_big_project}", v2EveryProjectReader: "{il_big_project}", v2RestrictedReader: "{il_restricted_project}", v2WalkReader: "{il_big_project}",
+	} {
+		for name, query := range map[string]string{"priority-none": "priority=none", "priority-all": issueListPriorityAll,
+			"priority-levels": issueListPriorityLevels, "priority-3": "priority=3", "advances-none": "advances=none"} {
+			query += "&limit=250&offset={il_page_offset}"
+			want["v2-"+reader.mark+name] = line{"/api/v2/issues?" + query, reader}
+			want["v2-project-"+reader.mark+name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
+		}
+	}
+	tenfold, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := 0
+	for _, rt := range mix.Routes {
+		if i := slices.IndexFunc(tenfold.Routes, func(other route) bool { return other.Caller == rt.Caller }); i >= 0 {
+			shared++
+			if other := tenfold.Routes[i]; other.Template != rt.Template || other.Identity != rt.Identity || other.person != rt.person {
+				t.Errorf("%s is %s as %s (%q) in c-v2-tenfold's mix and %s as %s (%q) in the gate's", rt.Caller, other.Template, other.Identity, other.person, rt.Template, rt.Identity, rt.person)
+			}
+		}
+		w, ok := want[rt.Caller]
+		if !ok {
+			t.Errorf("the mix holds %s, which the gate does not name", rt.Name)
+			continue
+		}
+		delete(want, rt.Caller)
+		if rt.Template != w.template || rt.Identity != w.reader.identity || rt.person != w.reader.person || rt.Weight != 1 {
+			t.Errorf("%s is %s as %s (the fixed person %q) at %g a second, want %s as %s (%q) at 1", rt.Caller, rt.Template, rt.Identity, rt.person, rt.Weight, w.template, w.reader.identity, w.reader.person)
+		}
+		if rt.form == nil || rt.form.gzip || rt.form.trees || rt.form.pager == nil || rt.form.pager.key != "offset" || rt.form.pager.start != 0 {
+			t.Errorf("%s is the form %+v, want identity encoding, no trees header and a pager of offset from 0", rt.Caller, rt.form)
+		}
+	}
+	for name := range want {
+		t.Errorf("the mix holds no line of the form %s", name)
+	}
+	if shared != 24 {
+		t.Errorf("c-v2-tenfold's mix names %d of the gate's forms, want the 6 every priority level forms of its three readers, the 16 four-level and priority=3 forms of its four readers and the walk reader's 2 priority=none forms", shared)
 	}
 }
 
@@ -712,10 +797,12 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 
 // v2TenfoldCountChecks are the counts file's checks of the readers, in its order: one private
 // project, the private_project the corpus names; the people's tokens each a full member on no list
-// of a private project; person-0 and person-7 each seeing every project; and person-10 a
-// restricted member who reads one project.
+// of a private project; person-0 and person-7 each seeing every project; person-10 a restricted
+// member who reads one project; and person-11 a restricted member who reads the largest project
+// alone.
 var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-readers-see-all-but-the-private-project",
-	"check:every-project-readers-see-every-project", "check:restricted-reader-reads-one-project"}
+	"check:every-project-readers-see-every-project", "check:restricted-reader-reads-one-project",
+	"check:walk-reader-reads-the-largest-project-alone"}
 
 // TestTheV2TenfoldCountsHoldOneStatementForEachForm holds routes-INFRA-7548-v2-tenfold.counts.sql to
 // its mix: one statement for each form of routes-INFRA-7548-v2-tenfold.txt, which names its row as
@@ -723,10 +810,10 @@ var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-reade
 // those v2_totals sets; a null row for each changed_after form and for no other; each statement
 // its own reader's (v2Reader): the public projects for the reader who sees every project but the
 // private one, no rule for the reader who sees every project (the listed forms and, as person-0,
-// who owns every project, the pinned forms), and the projects person-10 owns or is listed on for
-// the restricted reader; and each form of the project's route held to its project, the largest
-// for every reader but the restricted reader, who reads its one project, which no form of GET
-// /api/v2/issues is.
+// who owns every project, the pinned forms), the projects person-10 owns or is listed on for the
+// restricted reader, and those person-11 owns or is listed on for the walk reader; and each form
+// of the project's route held to its project, the largest for every reader but the restricted
+// reader, who reads its one project, which no form of GET /api/v2/issues is.
 func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
@@ -737,7 +824,10 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 		bigProject     = "i.project_key = :'big_project'"
 		readersProject = "i.project_key = (select r.key from readable r)"
 	)
-	restrictedRule := "a.principal = '" + v2RestrictedReader.person + "'"
+	listRules := map[v2Reader]string{
+		v2RestrictedReader: "a.principal = '" + v2RestrictedReader.person + "'",
+		v2WalkReader:       "a.principal = '" + v2WalkReader.person + "'",
+	}
 	forms := map[string]int{}
 	var checks []string
 	for _, s := range readCountStatements(t) {
@@ -759,14 +849,24 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 			continue
 		}
 		restricted := strings.Contains(s.name, "-"+v2RestrictedReader.mark)
+		listed := v2Reader{}
+		for reader := range listRules {
+			if strings.Contains(s.name, "-"+reader.mark) {
+				listed = reader
+			}
+		}
 		every := strings.Contains(s.name, "-"+v2EveryProjectReader.mark) || strings.HasSuffix(s.name, "-pinned")
 		outside, readable := strings.Contains(s.text, outsideRule), strings.Contains(s.text, "readable")
+		otherList := false
+		for reader, rule := range listRules {
+			otherList = otherList || (reader != listed && strings.Contains(s.text, rule))
+		}
 		switch {
-		case restricted && (!readable || !strings.Contains(s.text, restrictedRule) || outside):
-			t.Errorf("%s's statement reads as %s, want the projects %s owns or is listed on", s.name, s.text, v2RestrictedReader.person)
+		case listed != (v2Reader{}) && (!readable || !strings.Contains(s.text, listRules[listed]) || outside || otherList):
+			t.Errorf("%s's statement reads as %s, want the projects %s owns or is listed on", s.name, s.text, listed.person)
 		case every && readable:
 			t.Errorf("%s's statement reads as %s, want every project, with no readable projects", s.name, s.text)
-		case !restricted && !every && (!outside || strings.Contains(s.text, restrictedRule)):
+		case listed == (v2Reader{}) && !every && (!outside || otherList):
 			t.Errorf("%s's statement reads as %s, want the public projects (%s)", s.name, s.text, outsideRule)
 		}
 		want := ""
@@ -797,28 +897,33 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 }
 
 // TestTheV2TenfoldCountsCountWhatTheFormsKeep runs routes-INFRA-7548-v2-tenfold.counts.sql on
-// Production's corpus (issuelistseed.Production) in a database of its own, beside the restricted
-// reader and the private project as the Tenfold seed writes them (writeRestrictedReader,
-// writePrivateProject), its variables as v2_totals sets them (v2TenfoldCountValues): each
-// statement runs and answers its row, every check of the readers 0, the changed_after forms null
-// and every other form a count.
-// Ten forms' counts equal a count made another way: the plain list's and the project's, the
+// Production's corpus (issuelistseed.Production) in a database of its own, beside the walk reader,
+// the restricted reader and the private project as the Tenfold seed writes them
+// (issuelistseed.WriteLargestProjectReader, writeRestrictedReader, writePrivateProject), its
+// variables as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its
+// row, every check of the readers 0, the changed_after forms null and every other form a count.
+// Thirteen forms' counts equal a count made another way: the plain list's and the project's, the
 // corpus's own sizes as its layout counted them in Go, the private project's issues left out of
-// the list's; status=in_progress's, the public projects' issues whose newest event that carries a
-// status says in_progress, read from the event log rather than the issues' rows; ancestor='s on
-// both routes, the issues whose parent chain climbs to the anchor within 32 links through public
-// projects' issues alone, a walk up from each issue in place of the statement's walk down; open=
-// (the corpus's open issues of each route, the private project's left out of the list's);
-// advances= as person-7 (its largest priority's list); pinned= as person-0 (its pins); and key=
-// (its 100 keys less the private project's). route_status=no_holder's statement takes the
-// listener's roster: with none, every open issue with a route of a public project; with the role
-// its routes name held, those routed to a session; with that role held and every session its
-// routes name reached, none.
+// the list's, and so the every priority level forms' of the token reader on both routes and of
+// person-7 on the list, which keep every issue they may read; status=in_progress's, the public
+// projects' issues whose newest event that carries a status says in_progress, read from the event
+// log rather than the issues' rows; ancestor='s on both routes, the issues whose parent chain
+// climbs to the anchor within 32 links through public projects' issues alone, a walk up from each
+// issue in place of the statement's walk down; open= (the corpus's open issues of each route, the
+// private project's left out of the list's); advances= as person-7 (its largest priority's list);
+// pinned= as person-0 (its pins); and key= (its 100 keys less the private project's). The walk
+// reader's priority=none counts the same on both routes, since it reads the largest project
+// alone, and on each route its four levels without none and its priority=none add up to that
+// project's issues, each of which resolves to a level or to none. route_status=no_holder's
+// statement takes the listener's roster: with none, every open issue with a route of a public
+// project; with the role its routes name held, those routed to a session; with that role held and
+// every session its routes name reached, none.
 // The cut: priority= and advances= of the token reader, on both routes, count fewer issues than the
 // same filters count over the public projects' issues with their whole stored chains, since issues
 // of the largest project hang under the private project's (privateProjectStatement). Each check
 // fails as its control: person-1 on the private project's list, person-7 off it, the largest
-// project private as well, and person-10 on the largest project's list each make their check 1.
+// project private as well, person-10 on the largest project's list, and person-11 on the private
+// project's list each make their check 1.
 // Then a Dispatch built from this tree, started on the database, answers the first page of each
 // form of the mix but the changed_after and route_status forms, sent as the load client sends it
 // as its reader (a token line with person-0's own token, as v2_totals reads it), with a total
@@ -828,6 +933,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	db := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, db.Pool, issuelistseed.Production)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := issuelistseed.WriteLargestProjectReader(ctx, db.Pool, corpus); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err != nil {
@@ -922,6 +1030,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	}{
 		{"v2-plain", int64(corpus.Issues - private.Issues)},
 		{"v2-project-plain", int64(corpus.Projects[0].Issues)},
+		{"v2-priority-all", int64(corpus.Issues - private.Issues)},
+		{"v2-project-priority-all", int64(corpus.Projects[0].Issues)},
+		{"v2-listed-priority-all", int64(corpus.Issues)},
 		{"v2-status", byEvents},
 		{"v2-ancestor", climbs("")},
 		{"v2-project-ancestor", climbs(corpus.LargestProject)},
@@ -933,6 +1044,15 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	} {
 		if n := count(c.row); n != c.want || n == 0 {
 			t.Errorf("%s counts %d, and another way counts %d", c.row, n, c.want)
+		}
+	}
+	if list, project := count("v2-walk-priority-none"), count("v2-project-walk-priority-none"); list != project || list == 0 {
+		t.Errorf("the walk reader's priority=none counts %d on the list and %d on %s, which is all it reads", list, project, corpus.LargestProject)
+	}
+	for _, route := range []string{"v2-", "v2-project-"} {
+		levels, none := count(route+"walk-priority-levels"), count(route+"walk-priority-none")
+		if levels == 0 || levels+none != int64(corpus.Projects[0].Issues) {
+			t.Errorf("the walk reader's four levels count %d and its priority=none %d on %s..., and %s holds %d issues", levels, none, route, corpus.LargestProject, corpus.Projects[0].Issues)
 		}
 	}
 
@@ -1020,6 +1140,8 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		{corpus.LargestProject + " private as well", `update projects set visibility = 'private' where key = '` + corpus.LargestProject + `'`, "check:private-projects"},
 		{"person-10 on " + corpus.LargestProject + "'s list", `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ('` + corpus.LargestProject + `', 'person', 'person-10', '{"kind": "user", "id": "person-0"}')`, "check:restricted-reader-reads-one-project"},
+		{"person-11 on the private project's list", `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('` + private.Key + `', 'person', 'person-11', '{"kind": "user", "id": "person-0"}')`, "check:walk-reader-reads-the-largest-project-alone"},
 	} {
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {

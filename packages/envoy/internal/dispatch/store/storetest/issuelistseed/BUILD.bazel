@@ -19,6 +19,7 @@ go_test(
     ],
     embed = [":issuelistseed"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",

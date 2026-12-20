@@ -1183,11 +1183,234 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsSt
 		{"no reading after the updates", []string{start, end}, `no reading "after the updates"`},
 		{"no reading at the window's end", []string{updated, start}, `no reading "window end"`},
 		{"a reading of another moment", []string{updated, start, strings.Replace(end, "window end", "warm-up start", 1), end}, `"warm-up start"`},
+		{"the start state's updates both made and skipped", []string{updated, strings.Replace(updated, "after the updates", visibilitySkipped, 1), start, end},
+			`a reading "start state skipped" beside "after the updates"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := reportWith(t, readingsOf(t, c.lines...)); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("the readings gave %v, want an error naming %s", err, c.want)
 			}
 		})
+	}
+}
+
+// v2FormLines is n lines of each form of mix at 40 ms of elapsed_ms and 20 of db_ms, each
+// production's line of GET /api/v2/issues with the form's User-Agent, on the form's route: a log
+// in which every row of the /api/v2 forms' report meets the read limits.
+func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
+	t.Helper()
+	v2 := fixtureText(t, "issue-list-production.txt")[6]
+	var text []string
+	for _, rt := range mix.Routes {
+		fields := map[string]string{"user_agent": formAgent(rt.Caller), "elapsed_ms": "40", "db_ms": "20"}
+		if templateForm(rt.Template).route == issueListProjectRoute {
+			fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
+		}
+		text = append(text, slices.Repeat([]string{withFields(v2, fields)}, n)...)
+	}
+	return linesOf(t, text...)
+}
+
+// visibilityReadings writes the three readings of the all-visible share of issues that
+// job/issue-list-run.sh takes for c-v2-tenfold, of 1,000 heap pages each: first, after the start
+// state's updates (or where it skipped them), 400 of them all-visible with autovacuum_count 3; at
+// the window's start, allVisible of them with autovacuum_count 3 plus runs; at its end, 500 with
+// 2 runs more. It answers the file's path.
+func visibilityReadings(t *testing.T, first string, runs, allVisible int64) string {
+	t.Helper()
+	lines := []string{
+		fmt.Sprintf(`{"reading": %q, "at": "2026-12-14T09:58:10Z", "relpages": 1000, "relallvisible": 400, "autovacuum_count": 3}`, first),
+		fmt.Sprintf(`{"reading": "window start", "at": "2026-12-14T10:05:00Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": %d}`, allVisible, 3+runs),
+		fmt.Sprintf(`{"reading": "window end", "at": "2026-12-14T10:35:00Z", "relpages": 1000, "relallvisible": 500, "autovacuum_count": %d}`, 5+runs),
+	}
+	path := filepath.Join(t.TempDir(), "readings.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover: under -v2-forms with -visibility
+// and -judge, the visibility recovery of issues is a verdict of its own beside the read limits: at
+// least one autovacuum of issues from the reading after the start state's updates to the window's
+// start (autovacuum_count at the start less after the updates), and at least 90% of its heap pages
+// all-visible at the window's start (relallvisible over relpages). Over a log in which every row
+// meets the read limits: readings shaped as the run whose build lacks the settings of issues (no
+// autovacuum, 38.80% all-visible) fail, the FAIL line and the verdict naming both readings, and the
+// rows' PASS stands; readings shaped as the head's (6 autovacuums, 98.30%) pass, and a PASS line
+// names the recovery; one autovacuum with 89.90% all-visible fails on the share, and no autovacuum
+// with 95.00% on the autovacuums.
+func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := v2FormLines(t, mix, 100)
+	for _, c := range []struct {
+		name             string
+		runs, allVisible int64
+		pass             bool
+		words            string
+	}{
+		{"the build without the settings of issues", 0, 388, false,
+			"autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 38.80% (388 of 1000), under 90%"},
+		{"the head", 6, 983, true,
+			"autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
+		{"one autovacuum and 89.90% all-visible", 1, 899, false,
+			"autovacuum runs of issues from the reading after the updates to the window's start: 1 (its autovacuum_count 3 and then 4), at least 1; the share of its heap pages all-visible at the window's start: 89.90% (899 of 1000), under 90%"},
+		{"no autovacuum and 95.00% all-visible", 0, 950, false,
+			"autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 95.00% (950 of 1000), at least 90%"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rep := reportOf(t, lines, &mix, nil)
+			if err := rep.keepV2Forms(&mix); err != nil {
+				t.Fatal(err)
+			}
+			if err := rep.withVisibility(visibilityReadings(t, visibilityMoments[0], c.runs, c.allVisible)); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			verdict := issueListVerdict(&out, &rep, true, true, false)
+			text := out.String()
+			if rows := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits", rep.rows()); !strings.Contains(text, rows) {
+				t.Fatalf("the report lacks the rows' %q:\n%s", rows, text)
+			}
+			if c.pass {
+				if want := "\nPASS: the visibility of issues recovered before the window: " + c.words + ".\n"; verdict != nil || !strings.Contains(text, want) {
+					t.Fatalf("the verdict is %v, want none and %q:\n%s", verdict, want, text)
+				}
+				return
+			}
+			if want := "the visibility of issues did not recover before the window: " + c.words; verdict == nil || verdict.Error() != want {
+				t.Fatalf("the verdict is %v, want %q:\n%s", verdict, want, text)
+			}
+			if want := "\nFAIL: the visibility of issues did not recover before the window: " + c.words + ".\n"; !strings.Contains(text, want) {
+				t.Fatalf("the report lacks %q:\n%s", want, text)
+			}
+		})
+	}
+}
+
+// TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState: where ISSUE_LIST_V2_START_STATE=skip
+// skipped the start state's updates, the first reading is named "start state skipped"
+// (visibilitySkipped), taken where the updates would have been made; the report gives it with the
+// window's two, says the start state was skipped and judges no recovery, so readings that would fail
+// it (no autovacuum, 38.80% all-visible) leave the verdict the rows' alone.
+func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := reportOf(t, v2FormLines(t, mix, 100), &mix, nil)
+	if err := rep.keepV2Forms(&mix); err != nil {
+		t.Fatal(err)
+	}
+	if err := rep.withVisibility(visibilityReadings(t, visibilitySkipped, 0, 388)); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	verdict := issueListVerdict(&out, &rep, true, true, false)
+	text := out.String()
+	if verdict != nil {
+		t.Fatalf("the verdict is %v, want the rows' pass alone:\n%s", verdict, text)
+	}
+	for _, want := range []string{
+		"| start state skipped | 2026-12-14T09:58:10Z | 400 | 1000 | 40.00% |",
+		"The start state's updates of `issues` were skipped (ISSUE_LIST_V2_START_STATE=skip)",
+		"Autovacuum runs on `issues` from the reading where the start state was skipped to the window's start: 0",
+		"\nVisibility recovery is not judged: the start state's updates were skipped, so no update dirtied the pages of `issues` before the window.\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "the visibility of issues did not recover") || strings.Contains(text, "the visibility of issues recovered") {
+		t.Errorf("the report judges the recovery of a skipped start state:\n%s", text)
+	}
+}
+
+// TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage: under -v2-forms with a summary.json,
+// each form's row gives what its answers did to its pager over the whole window
+// (requests.routes.<route name>.cursor, summaryOffered's pagers): the pages it read on from, the
+// last pages, after each of which it read its answer from its first page again, and the faults;
+// a form whose pager reached no last page in the window, last_pages 0 or no cursor at all, fails,
+// and the verdict names it apart from the read limits; a form that reached one passes, its faults
+// counted and not judged, since the 5xx limit judges those. Without a summary no pager is known,
+// and none is judged.
+func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string]string{}
+	for _, rt := range mix.Routes {
+		cursor := `, "cursor": {"pages": 99, "refusals": 0, "faults": 0, "last_pages": 1}`
+		switch rt.Caller {
+		case "v2-plain":
+			cursor = `, "cursor": {"pages": 99, "refusals": 0, "faults": 0}`
+		case "v2-open":
+			cursor = ""
+		case "v2-status":
+			cursor = `, "cursor": {"pages": 96, "refusals": 0, "faults": 3, "last_pages": 1}`
+		}
+		routes[rt.Name] = `{"count": 100` + cursor + `}`
+	}
+	var entries []string
+	for name, route := range routes {
+		entries = append(entries, strconv.Quote(name)+": "+route)
+	}
+	summary := filepath.Join(t.TempDir(), "summary.json")
+	if err := os.WriteFile(summary, []byte(`{"requests": {"routes": {`+strings.Join(entries, ", ")+`}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	offered, pagers, err := summaryOffered(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := v2FormLines(t, mix, 100)
+	rep := reportOf(t, lines, &mix, offered)
+	if err := rep.keepV2Forms(&mix); err != nil {
+		t.Fatal(err)
+	}
+	rep.withPagers(&mix, pagers)
+	var out strings.Builder
+	verdict := issueListVerdict(&out, &rep, true, true, true)
+	text := out.String()
+	if want := "2 forms of the /api/v2 issue list reached no last page of their answer in the window: v2-plain, v2-open"; verdict == nil || verdict.Error() != want {
+		t.Fatalf("the verdict is %v, want %q:\n%s", verdict, want, text)
+	}
+	if want := "\nFAIL: 2 forms of the /api/v2 issue list reached no last page of their answer in the window: v2-plain, v2-open.\n"; !strings.Contains(text, want) {
+		t.Errorf("the report lacks %q:\n%s", want, text)
+	}
+	if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits", rep.rows()); !strings.Contains(text, want) {
+		t.Errorf("the report lacks the rows' %q:\n%s", want, text)
+	}
+	if !strings.Contains(text, "| 499 | pages | last pages | pager faults | verdict |") {
+		t.Errorf("the forms' table has no pages, last pages and pager faults before its verdict:\n%s", text)
+	}
+	for form, cells := range map[string]string{
+		"v2-plain":         " | 99 | 0 | 0 | FAIL: its pager reached no last page in the window: 99 pages and 0 last pages |",
+		"v2-open":          " | - | - | - | FAIL: its pager reached no last page in the window: summary.json holds no cursor of it |",
+		"v2-status":        " | 96 | 1 | 3 | pass |",
+		"v2-changed-after": " | 99 | 1 | 0 | pass |",
+	} {
+		var row string
+		for _, l := range strings.Split(text, "\n") {
+			if strings.HasPrefix(l, "| `"+form+"` |") {
+				row = l
+			}
+		}
+		if !strings.Contains(row, cells) {
+			t.Errorf("the form %s's line is %q, want %q", form, row, cells)
+		}
+	}
+
+	plain := reportOf(t, lines, &mix, offered)
+	if err := plain.keepV2Forms(&mix); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := issueListVerdict(&out, &plain, true, true, true); err != nil || strings.Contains(out.String(), "pager") {
+		t.Fatalf("with no pager known the verdict is %v, want a pass that names no pager:\n%s", err, out.String())
 	}
 }
