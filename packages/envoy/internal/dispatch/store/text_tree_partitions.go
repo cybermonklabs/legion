@@ -189,20 +189,37 @@ func isNoTextTreePartition(err error) bool {
 // check's query and its refusal are built from it.
 const textTreesPartitioningVersionList = "20261217203929, 20261217203930, 20261217203931"
 
-// TextTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
-// text_trees, so that the next boot of a build that holds them runs them again. No down file of the
-// three runs it: 20261217203931_text_trees_partitioned.down.sql's header gives it in the by-hand
-// command, and CheckTextTreesPartitioned names it as the remedy.
-const TextTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
+// textTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
+// text_trees, so that the next boot of a build that holds them runs them again.
+const textTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
 
-// CheckTextTreesPartitioned refuses the state a revert of INFRA-9244 leaves: text_trees a plain
-// table while schema_migrations records the migrations that partition it. In that state this
-// build's migrations run nothing, its ensure can attach no partition (42809), and every store would
-// fail, so the boot calls it right after its migrations and refuses to start on its error: a pod of
-// this build recreated during the revert's roll fails until the revert replaces it, and a rollback
-// of the revert gets the remedy, TextTreesRollbackVersionsDelete, after which its next boot
-// partitions the table again.
-func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
+// textTreesMigrationsDirectory is the repository directory that holds the partitioning migrations'
+// down files. The image holds only the binary they are compiled into, so the boot's refusal
+// (CheckTextTreesPartitioned) sends an operator to a checkout for them.
+const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
+
+// TextTreesRecoveryCommand runs, in one transaction, the three partitioning migrations' down files
+// in a rollback's order (20261217203931's, 20261217203930's, then 20261217203929's) and then
+// deletes their versions, under a 5 s lock_timeout, so that the next boot of this build partitions
+// text_trees again. It serves every state a rollback leaves: all three files run, M3's alone, M3's
+// and M2's, or any of them in another order, since each file changes nothing that the ones before
+// it took back, and on a plain text_trees with no CHECK none of them changes anything. Run it from
+// textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
+// 20261217203931_text_trees_partitioned.down.sql's header gives the same command.
+const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -f 20261217203930_text_trees_legacy_validate.down.sql -f 20261217203929_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
+
+// CheckTextTreesPartitioned refuses the state a rollback of INFRA-9244 leaves: text_trees a plain
+// table while schema_migrations records the migrations that partition it. A revert's forward
+// migration leaves it, and so does a rollback by hand that ran some or all of the three down files
+// but not the delete of their versions; one that ran M3's file and not M1's leaves M1's CHECK on the
+// table too. In that state this build's migrations run nothing, its ensure can attach no partition
+// (42809), and every store would fail, so the boot calls it right after its migrations and refuses
+// to start on its error: a pod of this build recreated during a revert's roll fails until the
+// revert replaces it. The error gives the recovery: the checkout of the repository at commit, this
+// build's (empty where the binary records none), that holds the down files, the database's URL in
+// DATABASE_URL, and last TextTreesRecoveryCommand, which leaves text_trees plain with no CHECK and
+// deletes the versions in every such state, so the next boot partitions the table again.
+func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) error {
 	var kind string
 	var recorded int
 	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),
@@ -212,10 +229,17 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 	if kind == "p" || recorded == 0 {
 		return nil
 	}
+	source := "the commit this binary was built from (it records none: take the commit from the release that shipped it)"
+	if commit != "" {
+		source = "commit " + commit
+	}
 	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (%s): "+
-		"a revert of INFRA-9244 ran the down files of 20261217203931, 20261217203930 and 20261217203929, and this build stores display trees only in a partitioned text_trees. "+
-		"To serve this build, run %s on its database and restart it: its next boot partitions text_trees again",
-		kind, recorded, textTreesPartitioningVersionList, TextTreesRollbackVersionsDelete)
+		"a revert or a rollback by hand ran some or all of their down files, and this build stores display trees only in a partitioned text_trees. "+
+		"To serve this build, run the three down files in order and then delete those versions, in one transaction, and restart it: its next boot partitions text_trees again. "+
+		"Each down file changes nothing that the ones before it already took back, so the command below serves whichever of them ran. "+
+		"This image holds only the binary they are compiled into: take the files from %s in github.com/cybermonklabs/legion at %s, "+
+		"and in that directory, with DATABASE_URL set to this database's URL, run: %s",
+		kind, recorded, textTreesPartitioningVersionList, textTreesMigrationsDirectory, source, TextTreesRecoveryCommand)
 }
 
 // ensuredVersions is the set of display-tree versions one database is known to have a partition of

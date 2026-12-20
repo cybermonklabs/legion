@@ -9,8 +9,10 @@
 -- command and says why no down file deletes a row of schema_migrations.
 --
 -- It drops the CHECK only where pg_constraint holds it on text_trees; elsewhere - partitioned, the
--- CHECK on the legacy partition, or gone - it changes nothing and takes no lock on text_trees. The
--- drop takes ACCESS EXCLUSIVE on text_trees until the transaction ends.
+-- CHECK on the legacy partition, or gone - it changes nothing. Run by hand it then takes no lock on
+-- text_trees; run as a revert's forward migration pgmigrate's first lock takes SHARE UPDATE
+-- EXCLUSIVE on it, which no read or store waits on. The drop takes ACCESS EXCLUSIVE on text_trees
+-- until the transaction ends.
 do $$
 begin
   if exists (select from pg_constraint

@@ -11,8 +11,10 @@
 -- and says why no down file deletes a row of schema_migrations.
 --
 -- Where text_trees holds no validated CHECK of that name - partitioned, its CHECK on the legacy
--- partition, NOT VALID already, or gone - it changes nothing and takes no lock on text_trees.
--- Otherwise the drop and the add take ACCESS EXCLUSIVE on text_trees until the transaction ends.
+-- partition, NOT VALID already, or gone - it changes nothing. Run by hand it then takes no lock on
+-- text_trees; run as a revert's forward migration pgmigrate's first lock takes SHARE UPDATE
+-- EXCLUSIVE on it, which no read or store waits on. Otherwise the drop and the add take ACCESS
+-- EXCLUSIVE on text_trees until the transaction ends.
 do $$
 declare checked text;
 begin

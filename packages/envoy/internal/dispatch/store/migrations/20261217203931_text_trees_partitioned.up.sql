@@ -30,11 +30,12 @@
 -- parent keeps with the same key. Postgres plans its prepared statements again against the parent,
 -- and its stores at its own version route to the legacy partition. Rollback: an image rollback alone
 -- while a partition covers the rolled-back release's version (on production, the legacy partition);
--- a revert of this change ships the three partitioning migrations' .down.sql files as forward
--- migrations with it, this file's first, which take text_trees back whether retention has dropped
--- the legacy partition or not and leave the three migrations' versions recorded, so a boot of this
--- build after the revert refuses to start rather than partition the table again; this file's
--- .down.sql header gives the order and the by-hand command, which deletes them.
+-- a revert of this change ships one forward migration whose text is the three partitioning
+-- migrations' .down.sql files in a rollback's order, this file's first, which takes text_trees back
+-- whether retention has dropped the legacy partition or not and leaves the three migrations'
+-- versions recorded, so a boot of this build after the revert refuses to start rather than partition
+-- the table again; this file's .down.sql header gives the order and the by-hand recovery command,
+-- which deletes them.
 --
 -- On a copy of production's table (136 GB of TOAST) under a load of reads and stores, the three
 -- migrations took 0.15 s, 2.31 s and 0.20 s, and the longest store in flight 25.4 ms, 38.8 ms and

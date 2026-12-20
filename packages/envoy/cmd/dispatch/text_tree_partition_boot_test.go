@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,8 +371,11 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 
 // A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
 // table while schema_migrations records the three partitioning migrations, so its migrations run
-// nothing. It refuses to start, naming the state and the delete that lets a boot partition the table
-// again, and leaves the table as it is, rather than serve a table no partition ensure can attach to.
+// nothing. It refuses to start, naming the state, and prints the command that lets a boot partition
+// the table again on a line of its own as it is, so an operator copies it as written, not through
+// slog's quoting; and it leaves the table as it is, rather than serve a table no partition ensure
+// can attach to. The control is the slog line, which carries the same refusal with its quotes
+// escaped, so the command is not in it as written.
 func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -389,8 +393,11 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if !process.logged(store.TextTreesRollbackVersionsDelete) {
-		t.Errorf("the process's output does not name %q:\n%s", store.TextTreesRollbackVersionsDelete, process.Output.String())
+	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 || strings.Contains(refused[0], store.TextTreesRecoveryCommand) {
+		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
+	}
+	if printed := process.logLines(store.TextTreesRecoveryCommand); len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
+		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {

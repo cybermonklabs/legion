@@ -284,6 +284,7 @@ go_test(
         "text_tree_partitions_test.go",
         "text_tree_statement_timeout_test.go",
         "text_trees_partitioned_migration_test.go",
+        "text_trees_revert_test.go",
         "text_versions_plan_test.go",
         "text_versions_test.go",
         "title_lexemes_test.go",
