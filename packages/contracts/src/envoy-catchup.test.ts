@@ -15,13 +15,17 @@ import {
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
+  CATCHUP_REQUEST_MAX_BYTES,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SESSION_EXPORTS,
+  CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_VERBS,
   catchupBudgetKeyDigest,
   catchupDeadLetterDedupeKey,
+  catchupGenerationKey,
   catchupReplaySubject,
+  parseCatchupGenerationKey,
 } from "./envoy-catchup";
 import {
   type CatchupAuthority,
@@ -45,7 +49,17 @@ import {
   type CatchupWireTypeName,
 } from "./envoy-catchup-shapes";
 import { contextId } from "./envoy-native-context";
-import type { EnvoyContextCommitAnswer } from "./envoy-native-context-records";
+import {
+  ENVOY_CONTEXT_BINDING_MAX_BYTES,
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
+  ENVOY_CONTEXT_MANIFEST_MAX_BYTES,
+  ENVOY_CONTEXT_MANIFEST_MAX_TOPICS,
+  type EnvoyContextBinding,
+  type EnvoyContextCommitAnswer,
+  encodeEnvoyContextBinding,
+  encodeEnvoyContextChallenge,
+  encodeEnvoyContextManifest,
+} from "./envoy-native-context-records";
 import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   daemonReadSubject,
@@ -84,6 +98,12 @@ function vectors<Row = VectorRow>(type: string): Vectors<Row> {
 
 const BUILDERS: Record<string, (args: string[]) => string> = {
   CatchupReplaySubject: ([identity = ""]) => catchupReplaySubject(identity),
+  CatchupGenerationKey: ([generation = ""]) => catchupGenerationKey(generation),
+  ParseCatchupGenerationKey: ([key = ""]) => {
+    const generation = parseCatchupGenerationKey(key);
+    if (generation === undefined) throw new Error("not a generation key");
+    return generation;
+  },
   CatchupDeadLetterDedupeKey: ([sid = "", ctx = "", digest = ""]) =>
     catchupDeadLetterDedupeKey(sid, ctx, digest),
   CatchupBudgetKeyDigest: ([sid = "", publicationId = ""]) =>
@@ -230,6 +250,7 @@ interface EncodedRow {
   name: string;
   encoded: string;
   splice?: VectorSplice;
+  canonical?: string;
 }
 
 function nativeFixture<T>(name: string): T {
@@ -264,8 +285,10 @@ test("the tail answer keeps the native restored_through vectors", () => {
 
 // Each container carries a native piece by that piece's own codec: every progress report, request
 // and answer of the native contracts' inherited-read vectors is the tail request's progress, the
-// inherited read's request and the inherited answer's result byte for byte, and each piece those
-// vectors refuse is refused inside the container.
+// inherited read's request and the inherited answer's result byte for byte; every binding of the
+// context-records vectors is a registration's acknowledges and every challenge answer the tail
+// answer's challenge, each encoded in its canonical order; and each piece those vectors refuse is
+// refused inside the container, a piece padded past its bound or naming a member twice among them.
 test("each container carries the native pieces' own bytes", () => {
   const fixture = nativeFixture<{
     progress_reports: EncodedRow[];
@@ -277,6 +300,21 @@ test("each container carries the native pieces' own bytes", () => {
     answers: EncodedRow[];
     answer_refusals: EncodedRow[];
   }>("inherited-read");
+  const native = nativeFixture<{
+    bindings: VectorRow[];
+    binding_orders: (VectorRow & { canonical: string })[];
+    binding_refused: (VectorRow & { splice?: VectorSplice })[];
+    challenges: VectorRow[];
+    challenge_orders: (VectorRow & { canonical: string })[];
+    challenge_refused: (VectorRow & { splice?: VectorSplice })[];
+  }>("context-records");
+  const nativeRows = (rows: (VectorRow & { canonical?: string; splice?: VectorSplice })[]) =>
+    rows.map((row) => ({
+      name: row.name,
+      encoded: row.value,
+      canonical: row.canonical,
+      splice: row.splice,
+    }));
   const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
   const tailResult = (mail: string) =>
     `{"request_id":"${requestId}","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":${mail}}}`;
@@ -300,16 +338,43 @@ test("each container carries the native pieces' own bytes", () => {
       (piece) => `{"request_id":"${requestId}","result":${piece}}`,
       "CatchupInheritedAnswer",
     ],
+    [
+      nativeRows([...native.bindings, ...native.binding_orders]),
+      nativeRows([
+        ...native.binding_refused,
+        {
+          ...(native.bindings[0] as VectorRow),
+          name: "a binding's member name contains non-UTF-8 bytes",
+          splice: { at: '"context"', bytes: [34, 255, 34] },
+        },
+      ]),
+      (piece) =>
+        `{"request_id":"${requestId}","change":"${requestId}","scope":"projects","read_only":false,"projects":[],"topics":[],"acknowledges":${piece}}`,
+      "CatchupRegisterRequest",
+    ],
+    [
+      nativeRows([...native.challenges, ...native.challenge_orders]),
+      nativeRows([
+        ...native.challenge_refused,
+        {
+          ...(native.challenges[0] as VectorRow),
+          name: "a challenge binding's member name contains non-UTF-8 bytes",
+          splice: { at: '"context"', bytes: [34, 255, 34] },
+        },
+      ]),
+      (piece) => `{"request_id":"${requestId}","challenge":${piece}}`,
+      "CatchupTailAnswer",
+    ],
   ];
   for (const [valid, refused, contain, type] of carried) {
     expect(valid.length).toBeGreaterThan(0);
     expect(refused.length).toBeGreaterThan(0);
-    for (const { name, encoded } of valid) {
+    for (const { name, encoded, canonical } of valid) {
       const text = contain(encoded);
       expect({ type, name, text: encodeCatchup(type, decodeCatchup(type, text)) }).toEqual({
         type,
         name,
-        text,
+        text: contain(canonical ?? encoded),
       });
     }
     for (const { name, encoded, splice } of refused) {
@@ -337,9 +402,19 @@ test("a bare registration result carries the native commit answer's own bytes", 
   ) as { commit_answers: CommitAnswerRow[]; commit_answer_refused: VectorRow[] };
   expect(fixtures.commit_answers.length).toBeGreaterThan(0);
   expect(fixtures.commit_answer_refused.length).toBeGreaterThan(0);
+  // A follow's, an unfollow's or a retirement's commit answer names its own record's sequence as
+  // seq, which no registration's answer does.
+  expect(fixtures.commit_answers.some(({ record }) => record.seq !== record.registration_seq)).toBe(
+    true
+  );
   for (const { name, value, record } of fixtures.commit_answers) {
     const result = { commit: record, mailbox_stream_id: "n7Kd2pQwZr9xLmTa", accounted_seq: 0 };
     const text = `{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}`;
+    if (record.seq !== record.registration_seq) {
+      expect(() => decodeCatchup("CatchupRegisterResult", text), name).toThrow();
+      expect(() => encodeCatchup("CatchupRegisterResult", result), name).toThrow();
+      continue;
+    }
     expect({ name, text: encodeCatchup("CatchupRegisterResult", result) }).toEqual({ name, text });
     expect(decodeCatchup("CatchupRegisterResult", text)).toEqual(result);
   }
@@ -420,7 +495,10 @@ test("every committed authority's parts decode to it and it encodes to them, and
 
 // The stated bounds sum each field's independent maximum with 20-digit numbers. Legal values cap
 // numbers at JSON_SEQUENCE_MAX (16 digits) and pair `retirement` with kind `retirement`, so the
-// largest legal head encodes to 83,108 bytes (46 below the 83,154-byte bound).
+// largest legal head encodes to 83,108 bytes (46 below the 83,154-byte bound). The tail result's
+// largest registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and the native encoders'
+// largest binding and challenge answer fit the native bounds a registration and a tail answer carry
+// them at.
 test("the largest legal context values encode within v62's sizes, and one past a bound is refused", () => {
   const digests = (n: number) =>
     Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
@@ -502,6 +580,82 @@ test("the largest legal context values encode within v62's sizes, and one past a
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
   expect(() => encodeCatchupTopicText(`${longestTopic}t`)).toThrow();
+
+  const tail = {
+    mailbox_stream_id: streamId,
+    tail_seq: JSON_SEQUENCE_MAX,
+    tail_at: head.registration.watermark.at,
+    predecessor_mail: false,
+  };
+  const registration = {
+    change: id,
+    seq: JSON_SEQUENCE_MAX,
+    stream: "f".repeat(64),
+    watermark: head.registration.watermark,
+    accounted_seq: JSON_SEQUENCE_MAX,
+    accounted_at: head.registration.watermark.at,
+  };
+  const added =
+    encodeCatchup("CatchupTailAnswer", { request_id: id, result: { ...tail, registration } })
+      .length - encodeCatchup("CatchupTailAnswer", { request_id: id, result: tail }).length;
+  expect(added).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_MAX_BYTES);
+  const binding = largestBinding();
+  expect(encodeEnvoyContextBinding(binding).length).toBeLessThanOrEqual(
+    ENVOY_CONTEXT_BINDING_MAX_BYTES
+  );
+  const challenge = { change: id, challenge: binding, generation_seen: binding.at };
+  expect(encodeEnvoyContextChallenge(challenge).length).toBeLessThanOrEqual(
+    ENVOY_CONTEXT_CHALLENGE_MAX_BYTES
+  );
+});
+
+/** The largest native binding, each field at its longest with numbers at JSON_SEQUENCE_MAX. */
+function largestBinding(): EnvoyContextBinding {
+  return {
+    context: "f".repeat(64),
+    generation: "s".repeat(STREAM_ID_MAX_BYTES),
+    revision: JSON_SEQUENCE_MAX,
+    state: "f".repeat(64),
+    history: "f".repeat(64),
+    reason: "retired",
+    retirement: { seq: JSON_SEQUENCE_MAX, stream: "s".repeat(STREAM_ID_MAX_BYTES) },
+    at: "2999-12-31T23:59:59.123456789Z",
+  };
+}
+
+// A registration whose topics are at their pending bounds, every byte past notifications. one JSON
+// writes as two, with the token answer's fields of the committed vector and acknowledges at the
+// largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin measures
+// it; and the largest manifest that acknowledges that binding fits the native manifest's bound.
+test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", () => {
+  const register = decodeCatchup(
+    "CatchupRegisterRequest",
+    (vectors("CatchupRegisterRequest").valid[0] as VectorRow).value
+  );
+  const tokenBytes = CATCHUP_LIMITS.topic_bytes - "notifications.".length;
+  const topics = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
+    const bits = [...i.toString(2).padStart(9, "0")].map((bit) => (bit === "0" ? '"' : "\\"));
+    return `notifications.${bits.join("")}${'"'.repeat(tokenBytes - bits.length)}`;
+  });
+  const binding = largestBinding();
+  const request = encodeCatchup("CatchupRegisterRequest", {
+    ...register,
+    topics,
+    start: JSON_SEQUENCE_MAX,
+    acknowledges: binding,
+  });
+  expect(request.length).toBe(CATCHUP_REQUEST_MAX_BYTES);
+  const manifest = encodeEnvoyContextManifest({
+    change: register.change,
+    kind: "registration",
+    topics: Array.from({ length: ENVOY_CONTEXT_MANIFEST_MAX_TOPICS }, (_, i) => ({
+      t: i.toString(16).padStart(64, "0"),
+      f: false,
+    })),
+    parts: JSON_SEQUENCE_MAX,
+    acknowledges: binding,
+  });
+  expect(manifest.length).toBeLessThanOrEqual(ENVOY_CONTEXT_MANIFEST_MAX_BYTES);
 });
 
 test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {

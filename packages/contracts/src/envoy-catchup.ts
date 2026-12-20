@@ -1,5 +1,5 @@
 import { utf8Bytes } from "./dispatch-text-rules";
-import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
+import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
   isContextId,
@@ -181,6 +181,19 @@ export type CatchupContextChangeKind = (typeof CATCHUP_CONTEXT_CHANGE_KINDS)[num
 export const CATCHUP_CONTEXT_LOSS_MARKS = ["kept", "stale"] as const;
 export type CatchupContextLossMark = (typeof CATCHUP_CONTEXT_LOSS_MARKS)[number];
 
+/**
+ * What `ResolveRegistration` gives for a registration: a `pair`, the registration's position;
+ * `unknown`, which a complete and consistent read proves no position can ever decide; or
+ * `unavailable`, where a read failed, was partial or inconsistent, or waits for a record that may
+ * still land.
+ */
+export const CATCHUP_RESOLUTION_OUTCOMES = ["pair", "unknown", "unavailable"] as const;
+export type CatchupResolutionOutcome = (typeof CATCHUP_RESOLUTION_OUTCOMES)[number];
+
+/** The first token of a generation key, `g.<generation>` of `envoy_context_records`, which holds an
+ *  empty body once for each logical generation of the bucket. */
+export const CATCHUP_GENERATION_KEY_TOKEN = "g" as const;
+
 /** The stream metadata key of one restore: this prefix and the new stream identity.
  * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
 export const CATCHUP_RECOVERY_METADATA_PREFIX = "envoy_recovery.";
@@ -245,6 +258,14 @@ export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 83154;
 export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
 export const CATCHUP_CONTEXT_SYNC_MAX_BYTES = 50;
 export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;
+
+/**
+ * The most bytes the tail result's `registration` member adds to it, its key included. A
+ * 32-character change id, a 64-character digest, a STREAM_ID_MAX_BYTES identity, two RFC 3339
+ * nanosecond times and three 20-digit numbers add 415 bytes. At JSON_SEQUENCE_MAX (16 digits) the
+ * real encoder adds 403 bytes: 12 bytes of numeric slack and 2 bytes below this bound.
+ */
+export const CATCHUP_TAIL_REGISTRATION_MAX_BYTES = 417;
 
 /**
  * The bytes of one authority part, the value of `<ckey>.authority.<n>` and of a staged part,
@@ -330,13 +351,14 @@ export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
  * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
  * request or record maximum is stated. This is the encoding of a registration whose topics are at
  * their pending bounds, CATCHUP_LIMITS.topics topics of CATCHUP_LIMITS.topic_bytes each, every byte
- * one JSON writes as two, with its request id and change id and its token answer's fields (scope,
+ * one JSON writes as two, with its request id and change id, its token answer's fields (scope,
  * read_only, projects) at the size its committed vector uses, since no bound of their own is
- * stated. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * stated, and `acknowledges` at the largest native binding, 509 bytes. Measured by
+ * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
  * past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2061764;
+export const CATCHUP_REQUEST_MAX_BYTES = 2062289;
 
 /**
  * The largest encoded queued request, measured with the real encoders: an inherited read with no
@@ -392,6 +414,33 @@ export function catchupReplaySubject(identity: string): string {
   const subject = `${ENVOY_CATCHUP_PREFIX}${CATCHUP_REPLAY_VERB}.${CATCHUP_OPERATOR_KIND}.${identity}`;
   if (utf8Bytes(subject) > SUBJECT_MAX_BYTES) refuse("a replay subject past the longest", identity);
   return subject;
+}
+
+/** Whether `generation` can stand in a generation key: a stream identity whose every `.`-separated
+ *  token is non-empty, since a key token may be neither empty nor start or end the key. */
+function isGenerationKeyIdentity(generation: string): boolean {
+  return (
+    isStreamId(generation) &&
+    !generation.startsWith(".") &&
+    !generation.endsWith(".") &&
+    !generation.includes("..")
+  );
+}
+
+/** The generation key of the bucket's logical generation `generation`, its stream identity:
+ *  `g.<generation>`. */
+export function catchupGenerationKey(generation: string): string {
+  if (!isGenerationKeyIdentity(generation)) refuse("not a generation key's identity", generation);
+  return `${CATCHUP_GENERATION_KEY_TOKEN}.${generation}`;
+}
+
+/** The generation a generation key names, or undefined for any other key of the bucket: a head
+ *  key, `h.sync`, and every `<ckey>` key, whose 64 hexadecimal characters never start with `g`. */
+export function parseCatchupGenerationKey(key: string): string | undefined {
+  const prefix = `${CATCHUP_GENERATION_KEY_TOKEN}.`;
+  if (!key.startsWith(prefix)) return undefined;
+  const generation = key.slice(prefix.length);
+  return isGenerationKeyIdentity(generation) ? generation : undefined;
 }
 
 /** The dedupe key of a dead letter's notice to its sender, `envoy.dead-letter.<sid>.<ctx>.<the

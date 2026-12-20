@@ -1,5 +1,5 @@
 {
-  "description": "A registration's request: its change id, the scope, read_only and projects the context id hashes, the topics it accepts, and a start the client may ask, which the service never takes.",
+  "description": "A registration's request: its change id, the scope, read_only and projects the context id hashes, the topics it accepts, a start the client may ask, which the service never takes, and for a registration sent again after a challenge's report, acknowledges: the native binding as the challenge carried it, read by the binding's own decoder and written in its canonical order.",
   "type": "CatchupRegisterRequest",
   "valid": [
     {
@@ -26,6 +26,15 @@
       "name": "a field the decoder does not know",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"],\"later\":{\"x\":1}}",
       "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"]}"
+    },
+    {
+      "name": "a registration that acknowledges a retired challenge's binding",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\"],\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}}"
+    },
+    {
+      "name": "an acknowledged binding whose members come in another order, written in its canonical order",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":{\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\",\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"revision\":0}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}"
     }
   ],
   "refused": [
@@ -156,6 +165,22 @@
     {
       "name": "a start of -1",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"scope\":\"projects\",\"read_only\":false,\"projects\":[\"INFRA\",\"LEGION\"],\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.github.cybermonklabs.legion.*.workflow_run.completed\"],\"start\":-1}"
+    },
+    {
+      "name": "acknowledges that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":\"retired\"}"
+    },
+    {
+      "name": "acknowledges of null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":null}"
+    },
+    {
+      "name": "an acknowledged binding that names its revision twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":-1,\"revision\":0,\"state\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"history\":\"74e2b42c05880bb42b375cf1c943a0eb22e97373aa583ad076e746276aa64004\",\"reason\":\"unknown\",\"at\":\"2026-12-19T18:40:00.000000001Z\"}}"
+    },
+    {
+      "name": "an acknowledged retired binding with no retirement",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b\",\"scope\":\"projects\",\"read_only\":true,\"projects\":[],\"topics\":[],\"acknowledges\":{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"at\":\"2026-12-19T18:37:33.314319000Z\"}}"
     }
   ]
 }

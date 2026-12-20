@@ -58,6 +58,14 @@ type catchupVectors struct {
 // catchupBuilders is each builder a vector file names.
 var catchupBuilders = map[string]func(args []string) (string, error){
 	"CatchupReplaySubject": func(args []string) (string, error) { return listenerwire.CatchupReplaySubject(args[0]) },
+	"CatchupGenerationKey": func(args []string) (string, error) { return listenerwire.CatchupGenerationKey(args[0]) },
+	"ParseCatchupGenerationKey": func(args []string) (string, error) {
+		generation, ok := listenerwire.ParseCatchupGenerationKey(args[0])
+		if !ok {
+			return "", fmt.Errorf("not a generation key")
+		}
+		return generation, nil
+	},
 	"CatchupDeadLetterDedupeKey": func(args []string) (string, error) {
 		return listenerwire.CatchupDeadLetterDedupeKey(args[0], args[1], args[2])
 	},
@@ -140,6 +148,7 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupBucketRecoveryRecord":      catchupRoundTrip[listenerwire.CatchupBucketRecoveryRecord],
 	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
 	"CatchupPredecessorProgress":       catchupRoundTrip[listenerwire.CatchupPredecessorProgress],
+	"CatchupResolutionVector":          catchupRoundTrip[listenerwire.CatchupResolutionVector],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -489,6 +498,16 @@ var (
 	maximalTime      = time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC)
 )
 
+// maximalBinding is the largest native binding: a retired one, each field at its longest with
+// numbers at native.JSONSequenceMax, as listenerwire/native's sizes test builds it.
+func maximalBinding() native.ContextBinding {
+	return native.ContextBinding{
+		Context: maximalContextID, Generation: maximalStreamID, Revision: maximalSeq,
+		State: strings.Repeat("f", 64), History: strings.Repeat("f", 64), Reason: native.ContextChallengeRetired,
+		Retirement: &native.ContextRetirementPair{Seq: maximalSeq, Stream: maximalStreamID}, At: maximalTime,
+	}
+}
+
 func encodedSize[T listenerwire.CatchupWireType](t *testing.T, v T) int {
 	t.Helper()
 	raw, err := listenerwire.EncodeCatchup(v)
@@ -503,7 +522,9 @@ func encodedSize[T listenerwire.CatchupWireType](t *testing.T, v T) int {
 // CatchupRequestMaxBytes are pending, and the token answer's scope and projects state no bound.
 // A registration whose topics are at their pending bounds, CatchupTopicsMax topics of
 // CatchupTopicMaxBytes each, every byte one JSON writes as two, with the token answer's fields of
-// the committed vector, encodes to exactly CatchupRequestMaxBytes, so an encoder that grows fails.
+// the committed vector and acknowledges at the largest native binding, encodes to exactly
+// CatchupRequestMaxBytes, so an encoder that grows fails; the largest manifest that acknowledges
+// that binding fits native.ContextManifestMaxBytes.
 // The largest request of each other verb, of the daemon's read and of the replay is smaller, a tail
 // check's and an inherited read's among them with a progress report of every predecessor the
 // largest inherited answer at NATS's default max_payload covers, and a registration one topic or
@@ -522,10 +543,24 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		Topics:    maximalTopics(listenerwire.CatchupTopicsMax, listenerwire.CatchupTopicMaxBytes),
 		Start:     &maximalSeq,
 	}
+	binding := maximalBinding()
+	register.Acknowledges = &binding
 	largest := encodedSize(t, register)
 	t.Logf("a registration at the pending topic bounds encodes to %d bytes", largest)
 	if largest != listenerwire.CatchupRequestMaxBytes {
 		t.Errorf("a registration at the pending topic bounds encodes to %d bytes, want CatchupRequestMaxBytes = %d", largest, listenerwire.CatchupRequestMaxBytes)
+	}
+	manifestTopics := make([]native.ContextManifestTopic, native.ContextManifestMaxTopics)
+	for i := range manifestTopics {
+		manifestTopics[i] = native.ContextManifestTopic{Digest: fmt.Sprintf("%064x", i)}
+	}
+	manifest, err := native.EncodeContextManifest(native.ContextManifest{
+		Change: maximalChangeID, Kind: native.ContextChangeRegistration,
+		Topics: manifestTopics, Parts: maximalSeq, Acknowledges: &binding,
+	})
+	t.Logf("the largest manifest that acknowledges a binding encodes to %d bytes", len(manifest))
+	if err != nil || len(manifest) > native.ContextManifestMaxBytes {
+		t.Errorf("the largest manifest that acknowledges a binding encodes to %d bytes, %v; want at most ContextManifestMaxBytes = %d", len(manifest), err, native.ContextManifestMaxBytes)
 	}
 	roleToken := wideText(native.SubjectMaxBytes - len(native.RoleMailboxPrefix+"P000000000."))
 	topics := maximalTopics(listenerwire.CatchupTopicsMax, listenerwire.CatchupTopicMaxBytes)
@@ -670,20 +705,28 @@ func deref(s *string) string {
 
 // Each container carries a native piece by that piece's own codec: every progress report, request
 // and answer of the native contracts' inherited-read vectors is the tail request's progress, the
-// inherited read's request and the inherited answer's result byte for byte, and each piece those
-// vectors refuse is refused inside the container, a row's splice put in place of the first of its
-// text's at as raw bytes that are not UTF-8.
+// inherited read's request and the inherited answer's result byte for byte; every binding of the
+// context-records vectors is a registration's acknowledges and every challenge answer the tail
+// answer's challenge, each encoded in its canonical order; and each piece those vectors refuse is
+// refused inside the container, a piece padded past its bound or naming a member twice among them,
+// a row's splice put in place of the first of its text's at as raw bytes that are not UTF-8.
 func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 	t.Parallel()
-	type row struct {
-		Name    string `json:"name"`
-		Encoded string `json:"encoded"`
-		Splice  *struct {
-			At    string `json:"at"`
-			Bytes []int  `json:"bytes"`
-		} `json:"splice"`
+	// row is a native vector: its piece's text, which the inherited-read vectors name encoded and
+	// the context-records vectors value, and for a piece out of its canonical order the text it
+	// encodes to.
+	type splice struct {
+		At    string `json:"at"`
+		Bytes []int  `json:"bytes"`
 	}
-	var fixture struct {
+	type row struct {
+		Name      string  `json:"name"`
+		Encoded   string  `json:"encoded"`
+		Value     string  `json:"value"`
+		Canonical string  `json:"canonical"`
+		Splice    *splice `json:"splice"`
+	}
+	var inherited struct {
 		ProgressReports         []row `json:"progress_reports"`
 		ProgressReportRefusals  []row `json:"progress_report_refusals"`
 		PredecessorMail         []row `json:"predecessor_mail"`
@@ -693,36 +736,67 @@ func TestEachCatchupContainerCarriesTheNativePiecesBytes(t *testing.T) {
 		Answers                 []row `json:"answers"`
 		AnswerRefusals          []row `json:"answer_refusals"`
 	}
-	readNativeCatchupVectors(t, "inherited-read", &fixture)
+	readNativeCatchupVectors(t, "inherited-read", &inherited)
+	var records struct {
+		Bindings         []row `json:"bindings"`
+		BindingOrders    []row `json:"binding_orders"`
+		BindingRefused   []row `json:"binding_refused"`
+		Challenges       []row `json:"challenges"`
+		ChallengeOrders  []row `json:"challenge_orders"`
+		ChallengeRefused []row `json:"challenge_refused"`
+	}
+	readNativeCatchupVectors(t, "context-records", &records)
+	if len(records.Bindings) == 0 || len(records.Challenges) == 0 {
+		t.Fatal("native binding and challenge vectors missing")
+	}
+	for _, piece := range []struct {
+		source  row
+		refused *[]row
+	}{
+		{records.Bindings[0], &records.BindingRefused},
+		{records.Challenges[0], &records.ChallengeRefused},
+	} {
+		bad := piece.source
+		bad.Name = "a native member name contains non-UTF-8 bytes"
+		bad.Splice = &splice{At: `"context"`, Bytes: []int{34, 255, 34}}
+		*piece.refused = append(*piece.refused, bad)
+	}
 	const requestID = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	containers := []struct {
 		valid, refused []row
 		contain        func(piece string) string
 		roundTrip      func([]byte) ([]byte, error)
 	}{
-		{fixture.ProgressReports, fixture.ProgressReportRefusals, func(piece string) string {
+		{inherited.ProgressReports, inherited.ProgressReportRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","progress":` + piece + `}`
 		}, catchupRoundTrip[listenerwire.CatchupTailRequest]},
-		{fixture.PredecessorMail, fixture.PredecessorMailRefusals, func(piece string) string {
+		{inherited.PredecessorMail, inherited.PredecessorMailRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","result":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","tail_seq":1186,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":` + piece + `}}`
 		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
-		{fixture.Requests, fixture.RequestRefusals, func(piece string) string { return piece }, catchupRoundTrip[listenerwire.CatchupInheritedRequest]},
-		{fixture.Answers, fixture.AnswerRefusals, func(piece string) string {
+		{inherited.Requests, inherited.RequestRefusals, func(piece string) string { return piece }, catchupRoundTrip[listenerwire.CatchupInheritedRequest]},
+		{inherited.Answers, inherited.AnswerRefusals, func(piece string) string {
 			return `{"request_id":"` + requestID + `","result":` + piece + `}`
 		}, catchupRoundTrip[listenerwire.CatchupInheritedAnswer]},
+		{slices.Concat(records.Bindings, records.BindingOrders), records.BindingRefused, func(piece string) string {
+			return `{"request_id":"` + requestID + `","change":"` + requestID + `","scope":"projects","read_only":false,"projects":[],"topics":[],"acknowledges":` + piece + `}`
+		}, catchupRoundTrip[listenerwire.CatchupRegisterRequest]},
+		{slices.Concat(records.Challenges, records.ChallengeOrders), records.ChallengeRefused, func(piece string) string {
+			return `{"request_id":"` + requestID + `","challenge":` + piece + `}`
+		}, catchupRoundTrip[listenerwire.CatchupTailAnswer]},
 	}
 	for i, c := range containers {
 		if len(c.valid) == 0 || len(c.refused) == 0 {
 			t.Fatalf("UNKNOWN: container %d has %d valid and %d refused native rows", i, len(c.valid), len(c.refused))
 		}
 		for _, r := range c.valid {
-			text := c.contain(r.Encoded)
-			if encoded, err := c.roundTrip([]byte(text)); err != nil || string(encoded) != text {
-				t.Errorf("container %d, %s: %s round-trips to %s (%v)", i, r.Name, text, encoded, err)
+			text := c.contain(cmp.Or(r.Encoded, r.Value))
+			want := c.contain(cmp.Or(r.Canonical, r.Encoded, r.Value))
+			if encoded, err := c.roundTrip([]byte(text)); err != nil || string(encoded) != want {
+				t.Errorf("container %d, %s: %s round-trips to %s (%v), want %s", i, r.Name, text, encoded, err, want)
 			}
 		}
 		for _, r := range c.refused {
-			body := []byte(c.contain(r.Encoded))
+			body := []byte(c.contain(cmp.Or(r.Encoded, r.Value)))
 			if r.Splice != nil {
 				at := bytes.Index(body, []byte(r.Splice.At))
 				if at < 0 {
@@ -899,7 +973,10 @@ func TestEveryCatchupAuthorityPartsVectorDecodesAndEncodes(t *testing.T) {
 // Each context record's largest legal value encodes within its stated maximum: 83,108 bytes for a
 // head (46 below CatchupContextHeadMaxBytes because its 11 numeric fields cap at 16-digit
 // native.JSONSequenceMax and retirement requires change.kind "retirement"), 21 bytes for a bare
-// creation record, and CatchupContextSyncMaxBytes for a sync record.
+// creation record, and CatchupContextSyncMaxBytes for a sync record. The tail result's largest
+// registration adds at most CatchupTailRegistrationMaxBytes with its member key, and the native
+// encoders' largest binding and challenge answer, the pieces a registration and a tail answer
+// carry, fit native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes.
 func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
 	digests := func(n int) []string {
@@ -982,6 +1059,25 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	}
 	if request > listenerwire.CatchupOwnerRetirementRequestMaxBytes {
 		t.Errorf("the largest owner's retirement request encodes to %d bytes, past CatchupOwnerRetirementRequestMaxBytes = %d", request, listenerwire.CatchupOwnerRetirementRequestMaxBytes)
+	}
+	result := listenerwire.CatchupTailResult{MailboxStreamID: maximalStreamID, TailSeq: maximalSeq, TailAt: maximalTime}
+	bare := encodedSize(t, listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result})
+	result.Registration = &listenerwire.CatchupTailRegistration{
+		Change: maximalChangeID, Seq: maximalSeq, Stream: strings.Repeat("f", 64),
+		Watermark: head.Registration.Watermark, AccountedSeq: maximalSeq, AccountedAt: maximalTime,
+	}
+	registration := encodedSize(t, listenerwire.CatchupTailAnswer{RequestID: maximalRequestID, Result: &result}) - bare
+	binding, bindingErr := native.EncodeContextBinding(maximalBinding())
+	challenge, challengeErr := native.EncodeContextChallenge(native.ContextChallenge{Change: maximalChangeID, Challenge: maximalBinding(), GenerationSeen: maximalTime})
+	t.Logf("the largest tail registration adds %d bytes with its member key; the largest native binding and challenge answer encode to %d and %d", registration, len(binding), len(challenge))
+	if registration > listenerwire.CatchupTailRegistrationMaxBytes {
+		t.Errorf("the largest tail registration adds %d bytes, past CatchupTailRegistrationMaxBytes = %d", registration, listenerwire.CatchupTailRegistrationMaxBytes)
+	}
+	if bindingErr != nil || len(binding) > native.ContextBindingMaxBytes {
+		t.Errorf("the largest binding encodes to %d bytes, %v; want at most ContextBindingMaxBytes = %d", len(binding), bindingErr, native.ContextBindingMaxBytes)
+	}
+	if challengeErr != nil || len(challenge) > native.ContextChallengeMaxBytes {
+		t.Errorf("the largest challenge answer encodes to %d bytes, %v; want at most ContextChallengeMaxBytes = %d", len(challenge), challengeErr, native.ContextChallengeMaxBytes)
 	}
 
 	longest := "notifications." + strings.Repeat("t", listenerwire.CatchupTopicMaxBytes-len("notifications."))

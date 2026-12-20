@@ -158,6 +158,20 @@ const (
 // AllCatchupContextLossMarks is every CatchupContextLossMark, in its list's order.
 var AllCatchupContextLossMarks = []CatchupContextLossMark{CatchupLostKept, CatchupLostStale}
 
+// CatchupResolutionOutcome is what ResolveRegistration gives for a registration: a pair, its
+// position; unknown, which a complete and consistent read proves no position can decide; or
+// unavailable. Generated from CATCHUP_RESOLUTION_OUTCOMES.
+type CatchupResolutionOutcome string
+
+const (
+	CatchupResolutionPair        CatchupResolutionOutcome = "pair"
+	CatchupResolutionUnknown     CatchupResolutionOutcome = "unknown"
+	CatchupResolutionUnavailable CatchupResolutionOutcome = "unavailable"
+)
+
+// AllCatchupResolutionOutcomes is every CatchupResolutionOutcome, in its list's order.
+var AllCatchupResolutionOutcomes = []CatchupResolutionOutcome{CatchupResolutionPair, CatchupResolutionUnknown, CatchupResolutionUnavailable}
+
 // The caller kind of a Legion daemon's trusted read, and the verb and caller kind of the
 // operator's replay, which the session export covers neither of. Generated from
 // CATCHUP_DAEMON_READ_KIND, CATCHUP_REPLAY_VERB and CATCHUP_OPERATOR_KIND.
@@ -235,6 +249,11 @@ const (
 // derivation; catchup_live_test.go builds the largest legal value.
 const CatchupPredecessorProgressMaxBytes = 161
 
+// CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
+// envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
+// generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
+const CatchupGenerationKeyToken = "g"
+
 // The encoded maxima of the values of a context's records, each the encoding with every field at
 // its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
 // authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -249,14 +268,20 @@ const (
 	CatchupAuthorityPartMaxBytes          = 262144
 )
 
+// CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
+// it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
+// size of its largest legal value; catchup_live_test.go measures it.
+const CatchupTailRegistrationMaxBytes = 417
+
 // CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
 // their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses. Generated from CATCHUP_REQUEST_MAX_BYTES,
-// whose comment gives its derivation; catchup_live_test.go measures it.
+// answer's fields at the size its committed vector uses and acknowledges at the largest native
+// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
+// catchup_live_test.go measures it.
 // PENDING: a person's decision on a byte bound for a context's topics
 // (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
 // request or record maximum is stated.
-const CatchupRequestMaxBytes = 2061764
+const CatchupRequestMaxBytes = 2062289
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
 // threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from
@@ -397,19 +422,47 @@ type CatchupTailResult struct {
 	// restored_through from its recovery record, held to the native rule against tail_seq
 	// (decodeRestoredThrough).
 	RestoredThrough *uint64 `json:"restored_through,omitempty"`
+	// When present, the registration in force, with its resolved pair, its captured triple and its
+	// first watermark.
+	Registration *CatchupTailRegistration `json:"registration,omitempty"`
 }
 
 // CatchupTailAnswer is the answer to a tail request: the request id of the attempt it answers, then
-// its result or one refusal. Compatibility: a field added later is optional, and a decoder ignores
-// a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client
-// already deployed reads a later service's body.
+// its result, its challenge or one refusal. Compatibility: a field added later is optional, and a
+// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
+// do, so a client already deployed reads a later service's body.
 type CatchupTailAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
 	// The result.
 	Result *CatchupTailResult `json:"result,omitempty"`
+	// The native challenge answer, with its binding, in place of a result: the state the library's
+	// host reports before the context registers again.
+	Challenge *native.ContextChallenge `json:"challenge,omitempty"`
 	// The refusal, in place of a result.
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
+}
+
+// CatchupTailRegistration is the registration in force that a tail check answers registered with:
+// its change id, its resolved pair, the watermark triple it captured, and the first watermark.
+// Compatibility: a field added later is optional, and a decoder ignores a field it does not know,
+// as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a
+// later service's body.
+type CatchupTailRegistration struct {
+	// The change id of the registration in force.
+	Change string `json:"change"`
+	// The resolved pair's sequence, not the birth pair's.
+	Seq uint64 `json:"seq"`
+	// The resolved pair's stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity that first stored
+	// seq.
+	Stream string `json:"stream"`
+	// The triple the registration captured: the mailbox stream's identity, its tail and the service's
+	// clock.
+	Watermark CatchupHeadWatermark `json:"watermark"`
+	// The first watermark's sequence, 0 when one of the watermarks it covers has none.
+	AccountedSeq uint64 `json:"accounted_seq"`
+	// The first watermark's time; absent when one of the watermarks it covers has none.
+	AccountedAt time.Time `json:"accounted_at,omitzero"`
 }
 
 // CatchupProgressReport is a progress report (ProgressReport of the native catch-up codec): for
@@ -521,20 +574,27 @@ type CatchupRegisterRequest struct {
 	// A start the client asks. The service takes none: an activation's start is its transfer key's,
 	// and every other registration's is its own cut.
 	Start *uint64 `json:"start,omitempty"`
+	// For a registration sent again after a challenge's report: the binding as the challenge carried
+	// it, the native EnvoyContextBinding, which replaces the challenged state only while it still
+	// binds it.
+	Acknowledges *native.ContextBinding `json:"acknowledges,omitempty"`
 }
 
 // CatchupRegisterResult is what a registration answers, bare, with no catch-up envelope, single or
 // by its manifest: its commit answer, whose watermark is the pair captured before its record and
 // kept with it, the mailbox stream identity that pair was captured under, the first watermark, and
 // for an activation the transfer it binds. A retry of the same change answers the same. A refusal
-// is INFRA-8631's ContextRefusal. Compatibility: a field added later is optional, and a decoder
-// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
-// client already deployed reads a later service's body.
+// is the native ContextRefusal and a challenge the native ContextChallenge, each answered bare in
+// its own form. Compatibility: a field added later is optional, and a decoder ignores a field it
+// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
+// deployed reads a later service's body.
 type CatchupRegisterResult struct {
-	// The registration's commit answer: the request's change id; seq, the sequence of its record in
-	// ENVOY_NOTIFICATIONS, which is its cut and so its registration_seq too; the registration_stream
-	// that record landed under; and as watermark the pair captured before the record, the mailbox
-	// stream's tail and the service's clock read just before it.
+	// The registration's commit answer: the request's change id, or the registration in force's when
+	// it changed nothing; registration_seq and registration_stream, the resolved pair, and seq, that
+	// pair's sequence, so a decoder refuses a seq other than registration_seq (a found follow,
+	// unfollow or retirement answers its own record's sequence as seq in its own bare commit answer);
+	// and as watermark the pair captured before the record, the mailbox stream's tail and the
+	// service's clock read just before it.
 	Commit native.ContextCommitAnswer `json:"commit"`
 	// The identity of ENVOY_MAILBOXES the watermark's pair was captured under, which the commit answer
 	// does not hold.
@@ -1248,9 +1308,117 @@ type CatchupPredecessorProgress struct {
 	SentThrough uint64 `json:"sent_through"`
 }
 
+// CatchupHeadPair is a notification pair: a sequence and the SHA-256 of the ENVOY_NOTIFICATIONS
+// identity that first stored it, as registration_seq and registration_stream are written.
+// Compatibility: that of the record, context value or budget record that holds it, which refuses a
+// field it does not know.
+type CatchupHeadPair struct {
+	// The sequence.
+	Seq uint64 `json:"seq"`
+	// The SHA-256 of the identity that first stored seq.
+	Stream string `json:"stream"`
+}
+
+// CatchupResolutionHistory is the selected history a resolution reads: ENVOY_NOTIFICATIONS's
+// current identity and the recovery records in its metadata. Compatibility: that of the record,
+// context value or budget record that holds it, which refuses a field it does not know.
+type CatchupResolutionHistory struct {
+	// ENVOY_NOTIFICATIONS's current identity.
+	Identity string `json:"identity"`
+	// Each recorded restore, in chain order: the newest first, as the walk back from identity meets
+	// them.
+	Restores []CatchupRecoveryRecord `json:"restores"`
+}
+
+// CatchupResolutionRecord is one retained record of the context's head subject in the current
+// ENVOY_NOTIFICATIONS. Compatibility: that of the record, context value or budget record that holds
+// it, which refuses a field it does not know.
+type CatchupResolutionRecord struct {
+	// The record's sequence.
+	Seq uint64 `json:"seq"`
+	// The head key's revision that the record's Nats-Stream-Source names.
+	Revision uint64 `json:"revision"`
+	// The head the record holds; null for a creation record or a body that does not decode, which Go
+	// holds as nil.
+	Head *CatchupContextHead `json:"head"`
+	// Whether the record's body, or a part it names, does not decode.
+	Corrupt bool `json:"corrupt"`
+}
+
+// CatchupResolutionAgain is what a resolution reads again after its evidence reads, each the same
+// as before for a consistent read. Compatibility: that of the record, context value or budget
+// record that holds it, which refuses a field it does not know.
+type CatchupResolutionAgain struct {
+	// The head key's revision read again.
+	HeadRevision uint64 `json:"head_revision"`
+	// ENVOY_NOTIFICATIONS's identity read again.
+	Notifications string `json:"notifications"`
+	// The identity of KV_envoy_context_records read again.
+	Generation string `json:"generation"`
+}
+
+// CatchupResolutionEvidence is the evidence ResolveRegistration takes: the head key, the selected
+// history, the retained records of the head subject, the stream's first sequence before and after
+// the scan, and the reads again. Compatibility: that of the record, context value or budget record
+// that holds it, which refuses a field it does not know.
+type CatchupResolutionEvidence struct {
+	// The head key's value, null for no value or a creation record, which Go holds as nil.
+	Head *CatchupContextHead `json:"head"`
+	// The head key's revision, its delete marker's, or 0.
+	HeadRevision uint64 `json:"head_revision"`
+	// The identity of KV_envoy_context_records under which the head key was read.
+	Generation string `json:"generation"`
+	// Whether the head key's value has landed in the current ENVOY_NOTIFICATIONS.
+	Landed bool `json:"landed"`
+	// The selected history.
+	History CatchupResolutionHistory `json:"history"`
+	// Whether the stream's metadata was read whole and each recovery record in it decoded.
+	HistoryRead bool `json:"history_read"`
+	// The head subject's retained records, in sequence order.
+	Records []CatchupResolutionRecord `json:"records"`
+	// Whether the head subject was read whole.
+	RecordsRead bool `json:"records_read"`
+	// ENVOY_NOTIFICATIONS's first sequence, read at its leader before the scan.
+	FirstSeq uint64 `json:"first_seq"`
+	// ENVOY_NOTIFICATIONS's first sequence, read at its leader after the scan.
+	FirstSeqAgain uint64 `json:"first_seq_again"`
+	// The reads again after the evidence reads.
+	Again CatchupResolutionAgain `json:"again"`
+}
+
+// CatchupResolutionResult is what ResolveRegistration gives: its outcome, the row that decided it,
+// and the pair for outcome pair alone. Compatibility: that of the record, context value or budget
+// record that holds it, which refuses a field it does not know.
+type CatchupResolutionResult struct {
+	// A pair, unknown or unavailable.
+	Outcome CatchupResolutionOutcome `json:"outcome"`
+	// The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1
+	// to 7.
+	Row uint64 `json:"row"`
+	// For outcome pair, and only for it: the registration's resolved pair.
+	Pair *CatchupHeadPair `json:"pair,omitempty"`
+}
+
+// CatchupResolutionVector is one shared vector of ResolveRegistration, test-written: a descriptor,
+// its registration identity, the evidence, and the result the resolver gives. Only tests read it.
+// Compatibility: that of the record, context value or budget record that holds it, which refuses a
+// field it does not know.
+type CatchupResolutionVector struct {
+	// The case the vector holds.
+	Name string `json:"name"`
+	// The registration's descriptor.
+	Descriptor CatchupHeadRegistration `json:"descriptor"`
+	// The registration's accepted identity.
+	Identity CatchupHeadIdentity `json:"identity"`
+	// The evidence the reader read.
+	Evidence CatchupResolutionEvidence `json:"evidence"`
+	// The result the resolver gives.
+	Want CatchupResolutionResult `json:"want"`
+}
+
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -1258,7 +1426,7 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1274,6 +1442,7 @@ var catchupClosedLists = map[string][]string{
 	"context_status":      []string{"registered", "retired", "unknown"},
 	"context_change_kind": []string{"registration", "follow", "unfollow", "retirement"},
 	"context_loss_mark":   []string{"kept", "stale"},
+	"resolution_outcome":  []string{"pair", "unknown", "unavailable"},
 }
 
 // catchupRetryRefusals carry retry_after_ms and catchupTopicRefusals may name their topic.
@@ -1320,11 +1489,21 @@ var catchupShapes = map[string]catchupShape{
 		{json: "tail_at", goName: "TailAt", kind: catchupTime},
 		{json: "predecessor_mail", goName: "PredecessorMail", kind: catchupObject, shape: "CatchupPredecessorMail"},
 		{json: "restored_through", goName: "RestoredThrough", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "registration", goName: "Registration", kind: catchupObject, shape: "CatchupTailRegistration", optional: true},
 	}},
 	"CatchupTailAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupTailResult", optional: true},
+		{json: "challenge", goName: "Challenge", kind: catchupChallenge, optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
+	}},
+	"CatchupTailRegistration": {kind: catchupBody, fields: []catchupField{
+		{json: "change", goName: "Change", kind: catchupRandomID},
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "stream", goName: "Stream", kind: catchupDigest},
+		{json: "watermark", goName: "Watermark", kind: catchupObject, shape: "CatchupHeadWatermark"},
+		{json: "accounted_seq", goName: "AccountedSeq", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "accounted_at", goName: "AccountedAt", kind: catchupTime, optional: true},
 	}},
 	"CatchupProgressReport":   {kind: catchupNative, native: "progress_report"},
 	"CatchupPredecessorMail":  {kind: catchupNative, native: "predecessor_mail"},
@@ -1362,6 +1541,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 0, maxItems: 256, unique: true},
 		{json: "start", goName: "Start", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "acknowledges", goName: "Acknowledges", kind: catchupBinding, optional: true},
 	}},
 	"CatchupRegisterResult": {kind: catchupBody, fields: []catchupField{
 		{json: "commit", goName: "Commit", kind: catchupCommit},
@@ -1622,5 +1802,49 @@ var catchupShapes = map[string]catchupShape{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "progress", goName: "Progress", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "sent_through", goName: "SentThrough", kind: catchupCount, min: 0, max: 9007199254740991},
+	}},
+	"CatchupHeadPair": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "stream", goName: "Stream", kind: catchupDigest},
+	}},
+	"CatchupResolutionHistory": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "identity", goName: "Identity", kind: catchupStreamID},
+		{json: "restores", goName: "Restores", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupRecoveryRecord"}, minItems: 0},
+	}},
+	"CatchupResolutionRecord": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "revision", goName: "Revision", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "head", goName: "Head", kind: catchupObject, shape: "CatchupContextHead", nullable: true},
+		{json: "corrupt", goName: "Corrupt", kind: catchupBool},
+	}},
+	"CatchupResolutionAgain": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "head_revision", goName: "HeadRevision", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "notifications", goName: "Notifications", kind: catchupStreamID},
+		{json: "generation", goName: "Generation", kind: catchupStreamID},
+	}},
+	"CatchupResolutionEvidence": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "head", goName: "Head", kind: catchupObject, shape: "CatchupContextHead", nullable: true},
+		{json: "head_revision", goName: "HeadRevision", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "generation", goName: "Generation", kind: catchupStreamID},
+		{json: "landed", goName: "Landed", kind: catchupBool},
+		{json: "history", goName: "History", kind: catchupObject, shape: "CatchupResolutionHistory"},
+		{json: "history_read", goName: "HistoryRead", kind: catchupBool},
+		{json: "records", goName: "Records", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupResolutionRecord"}, minItems: 0},
+		{json: "records_read", goName: "RecordsRead", kind: catchupBool},
+		{json: "first_seq", goName: "FirstSeq", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "first_seq_again", goName: "FirstSeqAgain", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "again", goName: "Again", kind: catchupObject, shape: "CatchupResolutionAgain"},
+	}},
+	"CatchupResolutionResult": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "resolution_outcome"},
+		{json: "row", goName: "Row", kind: catchupCount, min: 0, max: 7},
+		{json: "pair", goName: "Pair", kind: catchupObject, shape: "CatchupHeadPair", optional: true},
+	}},
+	"CatchupResolutionVector": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "name", goName: "Name", kind: catchupText},
+		{json: "descriptor", goName: "Descriptor", kind: catchupObject, shape: "CatchupHeadRegistration"},
+		{json: "identity", goName: "Identity", kind: catchupObject, shape: "CatchupHeadIdentity"},
+		{json: "evidence", goName: "Evidence", kind: catchupObject, shape: "CatchupResolutionEvidence"},
+		{json: "want", goName: "Want", kind: catchupObject, shape: "CatchupResolutionResult"},
 	}},
 }

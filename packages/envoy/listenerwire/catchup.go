@@ -31,11 +31,12 @@ import (
 // ignores a field it does not know, a record refuses one and any other protocol, and a context
 // value and a budget record one and any other v. The encoder writes each field in table order as
 // ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
-// of native's shapes (the catch-up gap, the stored-read page, the context commit answer), native's
-// type and codec read and write it, and a native shape (catchupNative) is a piece of native's
-// catch-up codec whole, which that piece's own codec reads and writes. Two values of a context's
-// records are bytes rather than JSON, and have codecs of their own here: a topic text
-// (DecodeCatchupTopicText) and the authority parts (DecodeCatchupAuthorityParts).
+// of native's shapes (the catch-up gap, the stored-read page, the context commit answer, the binding
+// and the challenge answer), native's type and codec read and write it, from the field's own raw
+// text, and a native shape (catchupNative) is a piece of native's catch-up codec whole, which that
+// piece's own codec reads and writes. Two values of a context's records are bytes rather than JSON,
+// and have codecs of their own here: a topic text (DecodeCatchupTopicText) and the authority parts
+// (DecodeCatchupAuthorityParts).
 
 // catchupKind is the JSON type and rule of one field (CatchupFieldType in the TypeScript).
 type catchupKind int
@@ -62,6 +63,8 @@ const (
 	catchupGap
 	catchupPage
 	catchupCommit
+	catchupBinding
+	catchupChallenge
 )
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
@@ -216,6 +219,34 @@ func CatchupReplaySubject(identity string) (string, error) {
 		return "", fmt.Errorf("listenerwire: a replay subject of %d bytes, past %d", len(subject), native.SubjectMaxBytes)
 	}
 	return subject, nil
+}
+
+// validGenerationKeyIdentity reports whether generation can stand in a generation key: a stream
+// identity whose every '.'-separated token is non-empty, since a key token may be neither empty nor
+// start or end the key.
+func validGenerationKeyIdentity(generation string) bool {
+	return native.ValidStreamID(generation) && !strings.HasPrefix(generation, ".") &&
+		!strings.HasSuffix(generation, ".") && !strings.Contains(generation, "..")
+}
+
+// CatchupGenerationKey is the generation key of the bucket's logical generation generation, its
+// stream identity: g.<generation>. It refuses a generation that cannot stand in a key.
+func CatchupGenerationKey(generation string) (string, error) {
+	if !validGenerationKeyIdentity(generation) {
+		return "", fmt.Errorf("listenerwire: %q is not a generation key's identity", generation)
+	}
+	return CatchupGenerationKeyToken + "." + generation, nil
+}
+
+// ParseCatchupGenerationKey is the generation a generation key names, and false for any other key
+// of the bucket: a head key, h.sync, and every <ckey> key, whose 64 hexadecimal characters never
+// start with g.
+func ParseCatchupGenerationKey(key string) (string, bool) {
+	generation, ok := strings.CutPrefix(key, CatchupGenerationKeyToken+".")
+	if !ok || !validGenerationKeyIdentity(generation) {
+		return "", false
+	}
+	return generation, true
 }
 
 // CatchupDeadLetterDedupeKey is the dedupe key of a dead letter's notice to its sender,
@@ -452,10 +483,14 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 		}
 	}
 	if shape.answer {
-		_, result := fields["result"]
-		_, refusal := fields["refusal"]
-		if result == refusal {
-			return catchupFail(what, "an answer carries exactly one of result and refusal")
+		held := 0
+		for _, field := range shape.fields {
+			if _, ok := fields[field.json]; ok && field.json != "request_id" {
+				held++
+			}
+		}
+		if held != 1 {
+			return catchupFail(what, "an answer carries not exactly one of its fields beside request_id")
 		}
 	}
 	return catchupRule(what, v.Addr().Interface())
@@ -538,6 +573,18 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 			return catchupFail(what, "%v", err)
 		}
 		setOptional(out, reflect.ValueOf(answer))
+	case catchupBinding:
+		binding, err := native.DecodeContextBinding(raw)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		setOptional(out, reflect.ValueOf(binding))
+	case catchupChallenge:
+		challenge, err := native.DecodeContextChallenge(raw)
+		if err != nil {
+			return catchupFail(what, "%v", err)
+		}
+		setOptional(out, reflect.ValueOf(challenge))
 	default:
 		text, ok := catchupString(raw)
 		if !ok {
@@ -757,6 +804,13 @@ func onlyWhen(what, name string, held, allowed, required bool) error {
 	return nil
 }
 
+func firstWatermark(what string, accountedSeq uint64, accountedAt time.Time) error {
+	if accountedSeq > 0 && accountedAt.IsZero() {
+		return catchupFail(what, "accounted_seq is above 0 with no accounted_at")
+	}
+	return nil
+}
+
 // catchupRule holds v, a pointer to a decoded value, to its shape's rule beyond its fields' own:
 // the twin of RULES in src/envoy-catchup-codec.ts.
 func catchupRule(what string, v any) error {
@@ -815,9 +869,15 @@ func catchupRule(what string, v any) error {
 			return catchupFail(what, "%v", err)
 		}
 	case *CatchupRegisterResult:
-		if v.AccountedSeq > 0 && v.AccountedAt.IsZero() {
-			return catchupFail(what, "accounted_seq is above 0 with no accounted_at")
+		if v.Commit.Seq != v.Commit.RegistrationSeq {
+			return catchupFail(what, "the commit answer's seq is not its registration_seq")
 		}
+		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
+	case *CatchupTailRegistration:
+		return firstWatermark(what, v.AccountedSeq, v.AccountedAt)
+	case *CatchupResolutionResult:
+		pair := v.Outcome == CatchupResolutionPair
+		return onlyWhen(what, "pair", v.Pair != nil, pair, pair)
 	case *CatchupContextRecord:
 		owner, registration := v.Kind == CatchupContextOwnerRetirement, v.Kind == CatchupContextRegistration
 		return errors.Join(
@@ -985,6 +1045,12 @@ func appendCatchupValue(dst []byte, field catchupField, v reflect.Value) ([]byte
 		return append(dst, encoded...), err
 	case catchupCommit:
 		encoded, err := native.EncodeContextCommitAnswer(v.Interface().(native.ContextCommitAnswer))
+		return append(dst, encoded...), err
+	case catchupBinding:
+		encoded, err := native.EncodeContextBinding(v.Interface().(native.ContextBinding))
+		return append(dst, encoded...), err
+	case catchupChallenge:
+		encoded, err := native.EncodeContextChallenge(v.Interface().(native.ContextChallenge))
 		return append(dst, encoded...), err
 	}
 	return appendCatchupJSONString(dst, v.String())

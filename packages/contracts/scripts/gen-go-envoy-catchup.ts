@@ -19,6 +19,7 @@ import {
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_GENERATION_KEY_TOKEN,
   CATCHUP_LIMITS,
   CATCHUP_OPERATOR_KIND,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
@@ -34,6 +35,7 @@ import {
   CATCHUP_REPLAY_HEADER,
   CATCHUP_REPLAY_VERB,
   CATCHUP_REQUEST_MAX_BYTES,
+  CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
@@ -41,13 +43,16 @@ import {
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_TOPIC_BOUND_PENDING,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
 } from "../src/envoy-catchup";
-import { CATCHUP_CLOSED_LISTS } from "../src/envoy-catchup-codec";
+import { CATCHUP_CLOSED_LISTS, encodeCatchup } from "../src/envoy-catchup-codec";
 import {
+  CATCHUP_RESOLUTION_REFUSALS,
+  CATCHUP_RESOLUTION_VECTORS,
   CATCHUP_SHAPES,
   CATCHUP_VERB_TYPES,
   CATCHUP_WIRE_TYPES,
@@ -55,6 +60,7 @@ import {
   type CatchupField,
   type CatchupFieldType,
   type CatchupNativePiece,
+  type CatchupResolutionJson,
   type CatchupShape,
 } from "../src/envoy-catchup-shapes";
 
@@ -146,6 +152,13 @@ const LISTS: Record<
     words: CATCHUP_CONTEXT_LOSS_MARKS,
     doc: "CatchupContextLossMark is the lost member of a head that a restore of envoy_context_records did not prove unchanged: kept, the replaced bucket's head, or stale, the restored head. Generated from CATCHUP_CONTEXT_LOSS_MARKS.",
   },
+  resolution_outcome: {
+    type: "CatchupResolutionOutcome",
+    prefix: "CatchupResolution",
+    all: "AllCatchupResolutionOutcomes",
+    words: CATCHUP_RESOLUTION_OUTCOMES,
+    doc: "CatchupResolutionOutcome is what ResolveRegistration gives for a registration: a pair, its position; unknown, which a complete and consistent read proves no position can decide; or unavailable. Generated from CATCHUP_RESOLUTION_OUTCOMES.",
+  },
 };
 
 /** The Go name of each catch-up bound; a bound added in TypeScript fails here until it has one. */
@@ -183,6 +196,8 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   gap: "catchupGap",
   page: "catchupPage",
   commit: "catchupCommit",
+  binding: "catchupBinding",
+  challenge: "catchupChallenge",
 };
 
 const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
@@ -275,6 +290,10 @@ function goType(type: CatchupFieldType, optional: boolean): string {
       return optional ? "*native.StoredReadPage" : "native.StoredReadPage";
     case "commit":
       return optional ? "*native.ContextCommitAnswer" : "native.ContextCommitAnswer";
+    case "binding":
+      return optional ? "*native.ContextBinding" : "native.ContextBinding";
+    case "challenge":
+      return optional ? "*native.ContextChallenge" : "native.ContextChallenge";
     default:
       return "string";
   }
@@ -499,6 +518,11 @@ const (
 // derivation; catchup_live_test.go builds the largest legal value.
 const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
 
+// CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
+// envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
+// generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
+const CatchupGenerationKeyToken = ${JSON.stringify(CATCHUP_GENERATION_KEY_TOKEN)}
+
 // The encoded maxima of the values of a context's records, each the encoding with every field at
 // its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
 // authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -513,10 +537,16 @@ const (
 	CatchupAuthorityPartMaxBytes          = ${CATCHUP_AUTHORITY_PART_MAX_BYTES}
 )
 
+// CatchupTailRegistrationMaxBytes is the most bytes a tail result's registration member adds to
+// it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
+// size of its largest legal value; catchup_live_test.go measures it.
+const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
+
 // CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
 // their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses. Generated from CATCHUP_REQUEST_MAX_BYTES,
-// whose comment gives its derivation; catchup_live_test.go measures it.
+// answer's fields at the size its committed vector uses and acknowledges at the largest native
+// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
+// catchup_live_test.go measures it.
 ${comment(CATCHUP_TOPIC_BOUND_PENDING)}
 const CatchupRequestMaxBytes = ${CATCHUP_REQUEST_MAX_BYTES}
 
@@ -603,4 +633,27 @@ ${Object.entries(shapes)
   .join("\n")}
 }
 `;
+}
+
+/**
+ * listenerwire/testdata/catchup/CatchupResolutionVector.json, the committed vector file of the
+ * resolver's form in the round-trip form of every catch-up wire type: each of
+ * CATCHUP_RESOLUTION_VECTORS as its canonical encoding, and each of CATCHUP_RESOLUTION_REFUSALS as
+ * its change of the first vector's encoding.
+ */
+export function renderCatchupResolutionVectors(): string {
+  const valid = CATCHUP_RESOLUTION_VECTORS.map((vector) => ({
+    name: vector.name,
+    value: encodeCatchup("CatchupResolutionVector", vector),
+  }));
+  const first = valid[0];
+  if (first === undefined) throw new Error("CATCHUP_RESOLUTION_VECTORS holds no vector");
+  const refused = CATCHUP_RESOLUTION_REFUSALS.map(({ name, change }) => {
+    const vector = JSON.parse(first.value) as CatchupResolutionJson;
+    change(vector);
+    return { name, value: JSON.stringify(vector) };
+  });
+  const description =
+    "ResolveRegistration's shared vectors, generated by packages/contracts/scripts/gen-go.ts from CATCHUP_RESOLUTION_VECTORS and CATCHUP_RESOLUTION_REFUSALS: each a descriptor, its accepted identity, the evidence and the result the resolver gives. Only tests read this file.";
+  return `${JSON.stringify({ description, type: "CatchupResolutionVector", valid, refused }, null, 2)}\n`;
 }

@@ -241,7 +241,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
-import { renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
+import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
@@ -2148,6 +2148,14 @@ const outputs = [
     path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
     rendered: renderEnvoyCatchupGo(),
     language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+    ),
+    rendered: renderCatchupResolutionVectors(),
+    language: "json",
   },
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
