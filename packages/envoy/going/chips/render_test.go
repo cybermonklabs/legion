@@ -1,7 +1,5 @@
 package chips
 
-//ci:reads packages/contracts/fixtures/rendered-answers.json os.ReadFile (../../../contracts/fixtures/rendered-answers.json): TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt holds RenderAnswer to the text the web's MarkdownBody draws
-
 import (
 	"encoding/json"
 	"os"
