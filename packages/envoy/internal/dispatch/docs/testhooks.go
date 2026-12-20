@@ -870,6 +870,24 @@ func countDocumentSpelling(markdown string) {
 	}
 }
 
+// spellingRecord is the record a test installs over each spelling a write's run keeps
+// (SpellingsForTest).
+var spellingRecord atomic.Pointer[func(artifactID, path string, spelling pmdoc.DocumentSpelling)]
+
+// SpellingsForTest records, through record, each spelling a write's run keeps (spellRun.keep), with
+// its document and path: its work and work bound, whether the bound stopped it and whether it took
+// the hold path, which a build Job's row prints for each write. restore puts the record back.
+func SpellingsForTest(record func(artifactID, path string, spelling pmdoc.DocumentSpelling)) (restore func()) {
+	previous := spellingRecord.Swap(&record)
+	return func() { spellingRecord.Store(previous) }
+}
+
+func noteRunSpelling(spelled runSpelling) {
+	if record := spellingRecord.Load(); record != nil {
+		(*record)(spelled.artifactID, spelled.path, spelled.spelling)
+	}
+}
+
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.

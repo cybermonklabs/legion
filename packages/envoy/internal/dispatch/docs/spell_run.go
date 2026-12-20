@@ -353,6 +353,7 @@ func (r *spellRun) foreseenForm(artifactID string, vector crdt.StateVector) (pmd
 
 // keep records spelled on r and answers its index.
 func (r *spellRun) keep(spelled runSpelling) int {
+	noteRunSpelling(spelled)
 	r.spelled = append(r.spelled, spelled)
 	return len(r.spelled) - 1
 }
