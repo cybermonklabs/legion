@@ -548,8 +548,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	}
 	switch rec.State {
 	case StateStarting:
-		e.dropStarting(rec)
-		return nil
+		return e.killStarting(k.Session, k.Call, rec)
 	case StateExited:
 		return nil
 	}
@@ -571,6 +570,37 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		return err
 	}
 	e.follow(k.Session, k.Call, nil)
+	return nil
+}
+
+// killStarting ends a call whose record still says starting, for a cancel: toolwrap is killed,
+// which keeps the gate shut, and the call is recorded exited, so a driver that was told it is live
+// gets its outcome. A toolwrap that opened the gate before the kill landed left the record running:
+// that tool may have begun, so its group is stopped and the call recorded cancelled.
+func (e *Executor) killStarting(sid uuid.UUID, call string, rec *Record) error {
+	if alive(rec.Supervisor, rec.SupervisorStart) {
+		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+		waitFor(killBound, func() bool { return !alive(rec.Supervisor, rec.SupervisorStart) })
+	}
+	if alive(rec.PID, rec.Start) {
+		stopGroup(rec.PGID, e.cfg.Grace, killBound)
+	}
+	path := recordPath(e.cfg.Dir, sid, call)
+	now, err := readRecord(path)
+	if err != nil || now == nil {
+		return err
+	}
+	if now.State != StateExited {
+		now.Ended = EndedNotStarted
+		if now.State == StateRunning {
+			now.Ended = EndedCancelled
+		}
+		now.State = StateExited
+		if err := writeRecord(path, now); err != nil {
+			return err
+		}
+	}
+	e.follow(sid, call, nil)
 	return nil
 }
 
@@ -622,14 +652,9 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	return out, nil
 }
 
-// dropStarting ends a starting record: toolwrap, if it still waits, is killed, which closes the
-// gate, and the held shell with it, and the record and files go. Kill does so for a cancel;
-// Reconcile and New, only once no toolwrap of the record is left.
+// dropStarting removes a starting record no toolwrap of which is left, as Reconcile and New do:
+// the held shell, if it is still there, is killed, and the record and files go.
 func (e *Executor) dropStarting(rec *Record) {
-	if alive(rec.Supervisor, rec.SupervisorStart) {
-		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
-		waitFor(killBound, func() bool { return !alive(rec.Supervisor, rec.SupervisorStart) })
-	}
 	if alive(rec.PID, rec.Start) {
 		_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
 	}

@@ -342,7 +342,8 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		run := r.command("orphan", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
-		run.Deadline = 300 * time.Millisecond
+		// Long enough that the SIGKILL below lands before toolwrap's own timer could fire.
+		run.Deadline = 2 * time.Second
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
@@ -554,6 +555,19 @@ func TestReconcileFromRecords(t *testing.T) {
 		_ = stdin.Close()
 		r.requireNotStarted("held")
 	})
+	t.Run("a live starting call that is killed ends as not started", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.held("cancelled")
+		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"cancelled"}})
+		if err != nil || len(got.Live) != 1 {
+			t.Fatalf("Reconcile answered %+v, %v; want cancelled live", got, err)
+		}
+		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "cancelled", Epoch: r.epoch}); err != nil {
+			t.Fatal(err)
+		}
+		r.requireNotStarted("cancelled")
+	})
 	t.Run("a live starting call whose toolwrap is killed ends as not started", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
@@ -645,13 +659,13 @@ func (r *rig) held(call string) (io.WriteCloser, *Record) {
 	return stdin, rec
 }
 
-// requireNotStarted waits for call's one result and requires it to say that the tool did not run,
-// with the tool's mark absent and the record reported.
+// requireNotStarted waits for call's one result and requires an error for a call its record holds
+// as not started, with the tool's mark absent and the record reported.
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)
-	if res.Status != event.StatusError || len(res.Result.Content) != 2 || !strings.Contains(res.Result.Content[1].Text, "did not run") || fileExists(r.file("ran")) {
-		r.t.Fatalf("result %+v; want an error that says the tool did not run", res)
+	if rec := r.record(call); res.Status != event.StatusError || rec == nil || rec.Ended != EndedNotStarted || fileExists(r.file("ran")) {
+		r.t.Fatalf("result %+v, record %+v; want an error for a call recorded as not started", res, rec)
 	}
 	if _, n, _ := r.log.result(r.t, r.sid, call); n != 1 {
 		r.t.Fatalf("%d results for %s, want 1", n, call)
