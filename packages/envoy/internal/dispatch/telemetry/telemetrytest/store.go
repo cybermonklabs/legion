@@ -107,13 +107,30 @@ func EnvOptions() Options {
 // server has, by stream; reader is how the store runs its reader, and running the reader that
 // runs now, if one does.
 type Store struct {
-	URL      string
-	NATSURL  string
-	JS       nats.JetStreamContext
-	Carried  []string
-	durables map[string]string
-	reader   readerSetup
-	running  *runningReader
+	URL          string
+	NATSURL      string
+	JS           nats.JetStreamContext
+	Carried      []string
+	durables     map[string]string
+	reader       readerSetup
+	running      *runningReader
+	heldSubjects map[string]bool
+	heldMessages map[heldMessageKey]bool
+	caseMessages map[heldMessageKey]bool
+}
+
+// heldMessageKey identifies a message by its subject and complete body.
+type heldMessageKey struct {
+	subject, body string
+}
+
+func requireUniqueHeld(t testing.TB, seen map[heldMessageKey]bool, message Message) {
+	t.Helper()
+	key := heldMessageKey{message.Subject, string(message.Data)}
+	if seen[key] {
+		t.Fatalf("duplicate held message on %s", message.Subject)
+	}
+	seen[key] = true
 }
 
 // Start makes an event store for t with no migration applied and no reader running: the streams
@@ -279,8 +296,9 @@ func (s *Store) Settle(t testing.TB) {
 // acknowledgement wait, so the stream delivers them again while the reader still inserts them.
 // Each durable waits wait for an acknowledgement. A test view on events.bus sleeps hold for a
 // block containing a subject and body it has not held yet, then records that pair in control.held.
-// A redelivery of the same bytes is not held again. The reader inserts one block at a time, so the
-// first block's record is visible before it inserts the next. A subject no durable reads fails t.
+// A redelivery of the same bytes is not held again. Direct refuses to publish the same subject and
+// body under a hold twice, even across holds. The reader inserts one block at a time, so the first
+// record is visible before it inserts the next. A subject no durable reads fails t.
 // ClickHouse caps sleep at 3 s a block; a longer sleep fails the insert before later views run.
 // The view runs as its definer, the administrator, since the reader may not read the bus.
 // release, which runs once however often it is called, drops the view and restores each wait.
@@ -306,8 +324,8 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	}
 	for _, statement := range []string{
 		"CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic",
-		"CREATE TABLE control.held (subject String, body_hash String, slept UInt8) ENGINE = Memory",
-		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, hex(MD5(body)) AS body_hash, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, hex(MD5(body))) NOT IN (SELECT subject, body_hash FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
+		"CREATE TABLE control.held (subject String, body String, slept UInt8) ENGINE = Memory",
+		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, body) NOT IN (SELECT subject, body FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
 	} {
 		s.exec(t, statement)
 	}
@@ -317,6 +335,13 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			t.Fatal(err)
 		}
 	}
+	s.heldSubjects = make(map[string]bool, len(subjects))
+	for _, subject := range subjects {
+		s.heldSubjects[subject] = true
+	}
+	if s.heldMessages == nil {
+		s.heldMessages = make(map[heldMessageKey]bool)
+	}
 	released := false
 	return func() {
 		t.Helper()
@@ -324,6 +349,7 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 			return
 		}
 		released = true
+		s.heldSubjects = nil
 		for d, before := range held {
 			if err := testnatsstream.SetAckWait(urls, d.stream, d.name, before); err != nil {
 				t.Fatal(err)
@@ -346,6 +372,9 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 	}
 	sent := Sent{Duplicate: len(messages) > 0}
 	for _, message := range messages {
+		if s.heldSubjects[message.Subject] {
+			requireUniqueHeld(t, s.heldMessages, message)
+		}
 		ack, err := s.JS.Publish(message.Subject, message.Data)
 		if err != nil {
 			t.Fatalf("%s: publish on %s: %v", p.Path, message.Subject, err)
