@@ -9,8 +9,11 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -359,10 +362,12 @@ func TestTheSeedFileAndTheEmbedKeyFileGetOneAnswer(t *testing.T) {
 }
 
 // redeliver-webhooks reads NATS_NKEY_SEED_FILE once through Dispatch's settings table and hands
-// the seed to the bus: an empty file produces Dispatch's refusal with no path, and a FIFO written
-// once and closed connects as that user without blocking on a second read.
+// the seed to the bus: an empty file produces Dispatch's refusal with no path in anything the
+// subcommand writes, its log lines included, and a FIFO written once and closed connects as that
+// user without blocking on a second read.
 func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the empty seed file case reads the subcommand's log lines through the
+	// process's default logger, which it replaces.
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	database := storetest.Open(t)
@@ -383,14 +388,17 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 
 	t.Run("empty seed file", func(t *testing.T) {
 		emptyFile := writeFile(t, "empty.seed", "")
-		var stdout, stderr bytes.Buffer
+		var stdout, stderr, logged cmdtest.LockedBuffer
+		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
 		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, baseEnv(emptyFile), &stdout, &stderr)
 		const want = "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"
 		if code == 0 || !strings.Contains(stdout.String(), want) {
 			t.Fatalf("redeliver-webhooks with empty seed file: exit %d, stdout %q, stderr %q; want non-zero exit and %q", code, stdout.String(), stderr.String(), want)
 		}
-		if strings.Contains(stdout.String(), emptyFile) || strings.Contains(stderr.String(), emptyFile) {
-			t.Fatalf("redeliver-webhooks leaked seed file path %q in stdout=%q stderr=%q", emptyFile, stdout.String(), stderr.String())
+		for name, written := range map[string]string{"stdout": stdout.String(), "stderr": stderr.String(), "log lines": logged.String()} {
+			if strings.Contains(written, emptyFile) {
+				t.Errorf("redeliver-webhooks wrote the seed file's path %q to its %s: %q", emptyFile, name, written)
+			}
 		}
 	})
 
