@@ -95,7 +95,8 @@ function unconfigured(env: BrokerEnvironment): BrokerEnvironment {
   return { ...env, [SIGNIN_CLIENT_ID_VAR]: undefined, [SIGNIN_CLIENT_SECRET_FILE_VAR]: undefined };
 }
 
-const NO_CLIENT = `${PERSON} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`;
+// The box's environment names no HOME, so no settings file is read.
+const NO_CLIENT = `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`;
 
 /** The machine's own trade: its own Google identity as the subject, no actor, the box's session,
  *  and the launcher credential declined. */
