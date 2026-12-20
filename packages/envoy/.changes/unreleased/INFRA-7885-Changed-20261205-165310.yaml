@@ -24,7 +24,7 @@ body: |-
   came back from a `304`, and a listing that fails at its page cap fails there behind such a page
   too. The GitHub proxy and the merge window's branch rules, whose callers keep their own
   validators, and the merge-group cancel's repository reads and run listings stay unconditional;
-  the cancel's client and the merge bot's writer share the process's one answer store. The rate
+  every App client of the process keeps its answers in the one cache. The rate
   reading's core reads are conditional too and read the core counter off a `304`'s own
   rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
   unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
