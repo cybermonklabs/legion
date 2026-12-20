@@ -80,13 +80,28 @@ theorem fr_tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (rd : Roun
   repeat' split
   all_goals repeat' fr_step
 
-/-- `stuckRound` writes at most the round's row or linked pull request and tells the owner: a frame. -/
+/-- A write of the rows, the linked pull requests, the told records and the evidence, which no part of the invariant
+reads. -/
+theorem fr_rec (a : Stepping) (rows : List Row) (linked : List PullRequest) (told : List Told) (ev : List Attestation) :
+    Fr a { a with s.rows := rows, s.linked := linked, s.told := told, s.evidence := ev } :=
+  ⟨by same_rfl, ProgressEntry.grows_of_eq rfl rfl⟩
+
+theorem fr_ite {a x y : Stepping} {c : Prop} [Decidable c] (hx : Fr a x) (hy : Fr a y) :
+    Fr a (if c then x else y) := by
+  split
+  · exact hx
+  · exact hy
+
+/-- `stuckRound` writes at most the round's row or linked pull request and tells the owner: a frame. Its body is a
+choice of record writes of `st`, each at most followed by the owner's notice. -/
 theorem fr_stuckRound (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ : String) :
     Fr st (stuckRound st t row rd by_) := by
   unfold stuckRound
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals repeat' fr_step
+  repeat' (with_reducible apply fr_ite)
+  all_goals first
+    | with_reducible exact fr_rec _ _ _ _ _
+    | with_reducible exact (fr_rec _ _ _ _ _).trans (fr_emit _ _)
 
 /-- The round effect and its episode recorded as the task's `round`, which no part of the invariant reads. -/
 theorem fr_openRound (st : Stepping) (ti : Nat) (w : StepRecord) : Fr st (openRound st ti w) := by
@@ -121,11 +136,11 @@ theorem fr_waitOnGitHub (st : Stepping) (ti : Nat) : Fr st (waitOnGitHub st ti) 
   · exact (fr_endRound st ti).trans (fr_emit _ _)
   · exact fr_endRound st ti
 
-theorem keeps_clearRound {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
-    Keeps P (clearRound st ti) := h.fr (fr_clearRound st ti)
+theorem keeps_clearRound {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (ti : Nat) :
+    ProgressEntry.Keeps P (clearRound st ti) := h.fr (fr_clearRound st ti)
 
-theorem keeps_waitOnGitHub {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
-    Keeps P (waitOnGitHub st ti) := h.fr (fr_waitOnGitHub st ti)
+theorem keeps_waitOnGitHub {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (ti : Nat) :
+    ProgressEntry.Keeps P (waitOnGitHub st ti) := h.fr (fr_waitOnGitHub st ti)
 
 /-- A frame keeps what the round's moves read of the task at each index. -/
 theorem fr_moves {a b : Stepping} (f : Fr a b) {ti : Nat} (hi : ti < a.s.tasks.length)
@@ -147,7 +162,7 @@ theorem stepAt_reruns (t : Task) (rr : List Int64) (p : Int64) : stepAt { t with
 
 theorem getD_clearReruns {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.length) :
     (clearReruns st ti).s.tasks.getD ti default = { st.s.tasks.getD ti default with reruns := [] } :=
-  getD_putTask_self hi _
+  getD_putTask_self hi
 
 theorem length_clearReruns (st : Stepping) (ti : Nat) : (clearReruns st ti).s.tasks.length = st.s.tasks.length := by
   simp only [clearReruns, putTask, List.length_set]
@@ -170,17 +185,22 @@ theorem invalidAgentWait_reruns {a b : State} (hg : b.generation = a.generation)
   have hst : (b.tasks.getD (taskIndex a.tasks w.task).1 default).state =
       (a.tasks.getD (taskIndex a.tasks w.task).1 default).state := by rw [ht]
   have hwb : (b.tasks.getD (taskIndex a.tasks w.task).1 default).wait = WaitAgent := by rw [ht]; exact hw
+  have hr : (b.tasks.getD (taskIndex a.tasks w.task).1 default).ownersRetro =
+      (a.tasks.getD (taskIndex a.tasks w.task).1 default).ownersRetro := by rw [ht]
   unfold invalidAgentWait claimOf rerunWaits
-  simp only [hi, hg, ho, hat, hst, hwb, hw, hs, hp, beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.true_or]
+  simp only [hi, hg, ho, hat, hst, hwb, hw, hr, hs, hp, beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.true_or]
 
 /-- The reruns of the running task at `ti` cleared (`clearReruns`) keep the invariant with that task exempt at its place:
 it keeps its state, wait, place and line, so its held start and its occupant's clause stand, and only its carried merge
 clause may fail (a task idle at its merge whose own pull request merged to main owes no rerun after it). -/
-theorem clearReruns_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+theorem clearReruns_keepsEx {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning) :
-    Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P) (clearReruns st ti) := by
+    ProgressEntry.Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P)
+      (clearReruns st ti) := by
   have hT : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-  refine (h.mono fun x hx => List.mem_cons_of_mem _ hx).step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
+  have h' : ProgressEntry.Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P) st :=
+    h.mono fun x hx => List.mem_cons_of_mem _ hx
+  refine h'.step (ProgressEntry.grows_of_eq rfl rfl) fun hI => Or.inr ?_
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   refine core_task (u := { st.s.tasks.getD ti default with reruns := [] }) hc hi rfl (by same_rfl) rfl rfl rfl
@@ -198,20 +218,20 @@ theorem clearReruns_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Ke
     have hti : (taskIndex st.s.tasks w.task).1 = ti := by rw [h1, C5Frames.taskIndex_nodup hN hi]
     refine heldStart_iff.mpr ⟨w, hw, h1, h2, h3, h4,
       (invalidAgentWait_reruns rfl rfl (map_id_set' rfl) w [] ?_ ?_ ?_).trans h5, h6⟩
-    · rw [hti]; exact getD_putTask_self hi _
+    · rw [hti]; exact getD_putTask_self hi
     · rw [hti]; exact hwa
     · rw [hti]; exact h2.symm
 
 /-- The return out of the merge's reruns (`returnWork` after `clearReruns`, a rerun's failing report, `C5Reach.ReachAt`'s
 `rerunReturn`) keeps the invariant: the cleared task is exempt between the clear and the return, and the return
 discharges it (`returnWork_keeps`). -/
-theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+theorem keeps_rerunReturn {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     {returnTo : Int64} (hto : 0 < returnTo → (stepAt (st.s.tasks.getD ti default) returnTo).2 = true)
     (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-    Keeps P (returnWork (clearReruns st ti) ti returnTo c reason n w) := by
+    ProgressEntry.Keeps P (returnWork (clearReruns st ti) ti returnTo c reason n w) := by
   have hg := getD_clearReruns (st := st) hi
   refine returnWork_keeps (clearReruns_keepsEx h hi hT.1) (by rw [length_clearReruns]; exact hi)
     ⟨by rw [hg]; exact hT.1, by rw [hg, stepAt_reruns]; exact hT.2⟩
@@ -279,7 +299,7 @@ theorem settleRound_keeps_of
   have frj := fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have fra := fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   unfold settleRound
-  dsimp only
+  dsimp only [Id.run, pure, bind]
   generalize rejectedAttestation st (st.s.tasks.getD ti default) row = R at frj ⊢
   generalize approveAttestation st (st.s.tasks.getD ti default) row = A at fra ⊢
   obtain ⟨rb, R2⟩ := R
@@ -287,17 +307,17 @@ theorem settleRound_keeps_of
   dsimp only at frj fra ⊢
   repeat' split
   all_goals first
-    | exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
-    | exact hM _ (fr_tellRejection _ _ _ _) _ _ _
-    | exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | exact hB _ frj _
-    | exact hRt _ frj _
-    | exact hP _ (Fr.refl _) (hstand ‹_›) _ _
-    | exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
-    | exact hM _ fra _ _ _
-    | exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | exact h.fr (fr_roundOpens _ _ _ _)
+    | with_reducible exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
+    | with_reducible exact hM _ (fr_tellRejection _ _ _ _) _ _ _
+    | with_reducible exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
+    | with_reducible exact hB _ frj _
+    | with_reducible exact hRt _ frj _
+    | with_reducible exact hP _ (Fr.refl _) (hstand ‹_›) _ _
+    | with_reducible exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
+    | with_reducible exact hM _ fra _ _ _
+    | with_reducible exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
+    | with_reducible exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
+    | with_reducible exact h.fr (fr_roundOpens _ _ _ _)
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of

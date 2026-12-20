@@ -183,7 +183,7 @@ theorem step_of_merging {t : Task} (h : phaseAt t = Merging) : (stepAt t t.«at�
   unfold stepAt
   split
   · rename_i hc
-    rw [if_pos hc] at h
+    simp only [hc, ↓reduceIte] at h
     exact absurd h (by decide)
   · rfl
 
@@ -234,9 +234,9 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
       A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)) := by rw [hE]
   refine core_shrink hi hPQ (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
     (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE]) (by rw [hE])
-    (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_ ?_
-  swap
-  · -- the stale step a task idle at its merge runs again stays carried
+    (fun o ho => hF.1 o (hEo ▸ ho)) (fun r hr => (List.mem_filter.mp (hEr ▸ hr)).1) ?_ ?hrr
+  case hrr =>
+    -- the stale step a task idle at its merge runs again stays carried
     intro t ht _ p hra hpq hrc
     have hgen : (endOverRuns A starting).s.generation = A.s.generation := by rw [hE]
     have hw : (endOverRuns A starting).s.agentWaiters = A.s.agentWaiters := by rw [hE]
