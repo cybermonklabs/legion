@@ -13,7 +13,8 @@ test took. --targets are the modelled seconds the first two groups take;
 the last group holds the rest. PLACED puts the heaviest tests in their groups before the deal.
 
 It rewrites test_groups.bzl beside this file: the header, NO_DATABASE as the file holds it, and
-GROUPS. A test in NO_DATABASE is in no group. It prints each group's modelled time and size.
+GROUPS. A test in NO_DATABASE, or in the BUILD file's CORPUS_MEASUREMENTS, is in no group. It
+prints each group's modelled time and size.
 """
 import argparse
 import re
@@ -126,8 +127,9 @@ def main():
     args = parser.parse_args()
 
     groups_file = HERE / "test_groups.bzl"
+    build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
-    apart = set(no_database)
+    apart = set(no_database) | set(bzl_names(build, "CORPUS_MEASUREMENTS", r"\]"))
     every = listed(args.list)
     if missing := [name for name in no_database if name not in every]:
         raise SystemExit(f"NO_DATABASE names no test of the list: {missing}")
