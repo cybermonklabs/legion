@@ -334,10 +334,11 @@ def tree_checks_targets():
     # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
     # every shell file the change adds or edits with ShellCheck at error severity", each a target of
     # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
+    # hands each once it has checked that the checkout holds the commit. The contract check reads
+    # files of the base, which git fetches as it reads them where the blobless checkout lacks them
+    # (requires-network). With no LEGION_BASE_SHA each fails, naming it, but where the run carries
+    # the no-base fact CI_COMPARISON_KIND=none, which the daemon API contract check reads for its
+    # head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
         src = "with-legion-base.sh",
@@ -362,12 +363,14 @@ def tree_checks_targets():
 
     # ShellCheck is the declared shellcheck (the release .github/ci-tools.yaml's shellcheck row
     # pins), first on PATH, which shellcheck-changed.sh holds to the version the quality report
-    # pins; no Docker and no image. It keeps the requires-network the comment above gives both
-    # halves for their base read. The script runs four ShellChecks at once, the four CPUs of a leg's
-    # runner that the target reserves (cpu:4): Bazel 8.9.0 counts a CPU request at
-    # 0.6 to admit it (ResourceManager.java), so it starts beside at most one running one-CPU action
-    # and starts no other until it ends. Four at once over the whole tree peaked at 2.8 GB on an
-    # arm runner (run 49608249571, job 152772040538).
+    # pins; no Docker and no image. Its base read lists names alone (git diff --name-only
+    # --no-renames), which needs the trees a blobless checkout holds and no file of the base, so it
+    # reads no network: in a blobless clone with no network it checked all 836 shell files and
+    # passed (#11068's verification names the run). The script runs
+    # four ShellChecks at once, the four CPUs of a leg's runner that the target reserves (cpu:4):
+    # Bazel 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts
+    # beside at most one running one-CPU action and starts no other until it ends. Four at once
+    # over the whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     tool_harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -385,7 +388,6 @@ def tree_checks_targets():
         tags = [
             "cpu:4",
             "no-sandbox",
-            "requires-network",
         ],
         tools = ["shellcheck"],
     )
