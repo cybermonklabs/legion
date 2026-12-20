@@ -635,6 +635,15 @@ type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
+// IssuePodGitHubOwners answers the owner directories the gh volume of slot projects in the issue's
+// live pod, and whether such a pod with that slot's gh volume is there. A pod's projection is fixed
+// when the pod is made, so a launch that keeps the pod gives its role those directories and no
+// other, whatever its App reaches now; the daemon names a launch's owners from it
+// (internal/daemon's plan.appOwners). A runtime with no pods (tmux) does not implement it.
+type IssuePodGitHubOwners interface {
+	SlotGitHubOwners(issue string, slot claim.Agent) (owners []string, live bool)
+}
+
 // JudgedRole is the role a pod is judged by (PodLacks) for a launch in slot on a step of role.
 // A plan role uses only its effective slot, including its own name or a numbered own-role name:
 // it takes no deployment overlays keyed by the role. A legacy or injected alias also judges

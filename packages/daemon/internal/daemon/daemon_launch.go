@@ -40,8 +40,8 @@ import (
 // app is the App the claim's role acts as on its issue, which the launch resolved once
 // (resolveClaimRole). A role that acts as no App (app "") holds no bundle, and an App no bundle
 // or proof has read yet has no read to report, so the addressing of either names no owner.
-func (p plan) appOwners() func(app appauth.AppRole, role claim.Role) []string {
-	return func(app appauth.AppRole, _ claim.Role) []string {
+func (p plan) appOwners(pods runtime.IssuePodGitHubOwners) func(app appauth.AppRole, c supervise.Claim) []string {
+	return func(app appauth.AppRole, _ supervise.Claim) []string {
 		if app == "" {
 			return nil
 		}
@@ -163,6 +163,15 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 	}
 }
 
+// launchPodOwners is the reader a launch's addressing reads a kept pod's gh projection from
+// (plan.appOwners): rt where it makes pods whose projection is fixed for their life
+// (runtime.IssuePodGitHubOwners, the Sandbox runtime), and nil under any other, tmux's among
+// them, whose pane holds its own role's bundle.
+func launchPodOwners(rt runtime.Runtime) runtime.IssuePodGitHubOwners {
+	pods, _ := rt.(runtime.IssuePodGitHubOwners)
+	return pods
+}
+
 // promptAgents is the sorted names of every task agent the role prompts dispatch
 // (prompts.RoleReferences), which the registration answers (api.Options.PromptAgents, whose
 // register writes an empty list for none).
@@ -173,12 +182,13 @@ func promptAgents(references promptrefs.Names) []string {
 // launchSpecs is the specs every launch of the daemon is built by (supervise.Deps.Specs), from its
 // configuration and its plan: openSupervision's, over the plan the workflow completed, and the
 // launch tests' (bootedChecker), over the plan boot prepared, so a test of a launch runs the
-// daemon's own wiring. hostWorkspaces, variants, mergedHeads and planRole need supervision's
+// daemon's own wiring. hostWorkspaces, variants, mergedHeads, pods and planRole need supervision's
 // runtime and store: whether the runtime leaves workspaces to the host, each launch's experiment
-// arms, merged heads for a runtime.PodWorkspaceReader, and the issue's stored role definitions.
+// arms, merged heads for a runtime.PodWorkspaceReader, a kept pod's gh projection for a
+// runtime.IssuePodGitHubOwners, and the issue's stored role definitions.
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
-	mergedHeads func(ctx context.Context, issue string) ([]string, error), planRole planRoleReader) specs {
+	mergedHeads func(ctx context.Context, issue string) ([]string, error), pods runtime.IssuePodGitHubOwners, planRole planRoleReader) specs {
 	var reviewGit string
 	if hostWorkspaces && p.prepareReview != nil {
 		reviewGit = resolveReviewGit(p.tools["git"], os.Getenv("PATH"))
@@ -190,7 +200,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		rolePromptFiles: cfg.RolePromptFiles,
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-		appOwners: p.appOwners(), deployed: p.deploymentApps,
+		appOwners: p.appOwners(pods), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,

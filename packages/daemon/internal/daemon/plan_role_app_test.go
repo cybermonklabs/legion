@@ -72,21 +72,18 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 }
 
 // The addressing of a role an owner's plan defines names the owners the App of its type reaches,
-// as it does for every role: the owners that App was read installed on that the project's live
-// repositories are of and the role's container holds a directory for (plan.appOwners), for the
-// App the launch's one resolution of the claim's role names (resolveClaimRole) for the claim's own
-// issue. The project works acme/widgets and globex/gadgets, the implement App is installed on acme
-// and globex and the review App on acme alone, so the owners show which App the role acts as:
-// under tmux, whose pane holds its own App's bundle, and under Kubernetes, where each role of the
-// issue pod projects its own App's bundle, coder, of the type implementation, is named acme and
-// globex, where the review App's coder would be named acme alone.
+// as it does for every role: the owners that App was read installed on that the role's container
+// holds a directory for (plan.appOwners), for the App the launch's one resolution of the claim's
+// role names (resolveClaimRole) for the claim's own issue. The implement App is installed on acme
+// and globex and the review App on acme alone, so the owners show which App the role acts as: its
+// pane or its pod's slot holds its own App's bundle, so coder, of the type implementation, is
+// named acme and globex, where the review App's coder would be named acme alone.
 // The role is its issue's alone, so the same name on another issue, whose plan defines no such
 // role, resolves to no App and its addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	t.Parallel()
 	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
 	p.repositories.fill(ghrepo.MustParse("acme/widgets"))
-	p.repositories.setLive(liveOf(t, "acme/widgets", "globex/gadgets"))
 	source := appOwnersSource{installed: map[appauth.AppRole][]string{appauth.Implement: {"acme", "globex"}, appauth.Review: {"acme"}}}
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
@@ -99,7 +96,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}
-		if got, want := p.appOwners()(resolved.app, "coder"), owners[issue]; !slices.Equal(got, want) {
+		if got, want := p.appOwners(nil)(resolved.app, supervise.Claim{Issue: issue, Role: "coder"}), owners[issue]; !slices.Equal(got, want) {
 			t.Errorf("appOwners of coder on %s (App %q) = %q, want %q: the owners of the implement App, LEGION-43's coder's alone",
 				issue, resolved.app, got, want)
 		}
@@ -110,7 +107,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, planRole: planRole,
-		appOwners: p.appOwners(),
+		appOwners: p.appOwners(nil),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}

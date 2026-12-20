@@ -831,6 +831,13 @@ func (r *Runtime) narrowedGhOwners(ctx context.Context, pod *corev1.Pod, uid typ
 		held: ghDirsName(owned), handed: ghDirsName(served)}, true, nil
 }
 
+var _ runtime.IssuePodGitHubOwners = (*Runtime)(nil)
+
+// SlotGitHubOwners satisfies runtime.IssuePodGitHubOwners. Not read yet.
+func (r *Runtime) SlotGitHubOwners(issue string, slot claim.Agent) ([]string, bool) {
+	return nil, false
+}
+
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
 // fixed for the pod's life: dirs, the bundle directories they name (GitHubHostsDir), in the order
 // they come, pairs, whether they hold the bundle's pairs file (GitHubPairsKey), and secret,

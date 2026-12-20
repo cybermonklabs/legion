@@ -151,8 +151,9 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners names the installed owners whose tokens the role's pod or pane can use.
-	appOwners func(app appauth.AppRole, role claim.Role) []string
+	// appOwners names the installed owners whose tokens the claim's pod or pane holds, for the App
+	// the claim's role acts as (plan.appOwners).
+	appOwners func(app appauth.AppRole, c supervise.Claim) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
 	// (workflowRuntime.owningArchitect): what the claim's addressing names (ownerOf). It is nil
@@ -215,14 +216,15 @@ func rolePromptPath(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
-// ownersOf is the owner accounts app, the GitHub App role acts as, is installed on (appOwners),
-// and none for a specs built without that function, which is a test's literal: a launch is told
-// its App reaches nothing rather than told nothing at all.
-func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
+// ownersOf is the owner accounts app, the GitHub App c's role acts as, is installed on that c's
+// container holds a directory for (appOwners), and none for a specs built without that function,
+// which is a test's literal: a launch is told its App reaches nothing rather than told nothing at
+// all.
+func (s specs) ownersOf(app appauth.AppRole, c supervise.Claim) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(app, role)
+	return s.appOwners(app, c)
 }
 
 // SpawnSpec is the launch's secrets (launchSecrets: the Envoy bearer, the deployment's private-name
@@ -422,7 +424,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
+	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c), corrected)
 	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
 	// own roles name the listed models the next sentence gives; both stand before the tree
 	// architect's design-gate line, and the production check line ends every architect's
@@ -965,7 +967,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
