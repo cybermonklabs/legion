@@ -128,7 +128,9 @@ func TestEachWriteIsAPutOfItsBodyToItsRoute(t *testing.T) {
 }
 
 // What a write comes to is its answer's status: a 2xx is Sent; a 404, a listener that predates
-// the route, is NotFound, logged once for each route however often it answers so; a 400 or 409 is
+// the route, is NotFound, logged once for each route however often it answers so; a 401 or 403, a
+// credential the listener refuses, is CredentialRefused (the mirror's own test holds its ERROR
+// line); a 400 or 409 is
 // Refused, logged with the status and the listener's answer, bounded to 4096 bytes and with every
 // URL's credentials taken out (redact.Read); any other status is Failed, logged the same way; and a
 // write no listener answered is Failed, logged unless its own context ended.
@@ -147,6 +149,8 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 		{http.StatusNotFound, NotFound},
 		{http.StatusBadRequest, Refused},
 		{http.StatusConflict, Refused},
+		{http.StatusUnauthorized, CredentialRefused},
+		{http.StatusForbidden, CredentialRefused},
 		{http.StatusRequestEntityTooLarge, Failed},
 		{http.StatusInternalServerError, Failed},
 		{http.StatusServiceUnavailable, Failed},
