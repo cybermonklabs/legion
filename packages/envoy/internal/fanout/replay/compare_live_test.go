@@ -16,16 +16,18 @@ import (
 // decided them (dispatch://INFRA-8633/comment/1b95fb29-9c08-431b-8d52-da58d4047b11 and
 // dispatch://INFRA-8633/comment/15881f88-2e05-48c5-8082-e86845b8a54c).
 //
-// The restart mapping. The model's restartOwner keeps the owner's term. The arm restarts an owner
-// only by activating its holder again, which takes the next term (store.Contender.TakeOwnerKey)
-// and installs both fences again, so no write of the old process can land. So the arm's term after
-// a restart stands for the same model term, which must have risen by exactly one (restartOwner),
-// and each fence's position is weighed at the first arm version of its model term (fenceAt). The
-// model keeps the fences outside the streams, so its restore never puts one back; a restore after
-// a restart can put back the arm's older version, which stops the restarted owner (store.ErrRestored).
-// After that stop alone the holder is activated again: its term rises by exactly one more, stands
-// for the same model term, and its rebuild ends at its checkpoint (reactivate). Every other stop is
-// a difference the comparison reports.
+// The restart mapping. The model's restartOwner keeps the owner's term and installs a new mailbox
+// fence. The arm restarts an owner only by activating its holder again, which takes the next term
+// (store.Contender.TakeOwnerKey) and installs both fences again, so no write of the old process can
+// land. So the arm's term after a restart stands for the same model term, which must have risen by
+// exactly one (restartOwner). The model installs no copy fence at a restart, so the copy fence's
+// position is weighed at the first arm version of its model term (fenceAt). The model keeps the
+// mailbox fences in ENVOY_MAILBOXES and the copy fence outside ENVOY_NOTIFICATIONS: a restore that
+// puts back an older mailbox fence stops the model's process and the arm's owner alike, and the
+// model's forced restartOwner activates the holder again (reactivate); a restore that puts back
+// only the copy fence's older version stops the arm's owner alone (store.ErrRestored), which is
+// activated again at once, its new mailbox fence version standing for the model's fence in force
+// (mailboxFenceAt). Every other stop is a difference the comparison reports.
 //
 // The acknowledgement rule. An owner acknowledges only the deliveries it holds, and after a
 // takeover or a restore of ENVOY_NOTIFICATIONS it may hold none of the sources the model has
@@ -169,7 +171,7 @@ func (r *replay) armView(st modelState) view {
 		if err != nil {
 			r.t.Fatalf("decode the checkpoint: %v", err)
 		}
-		v.checkpoint = r.modelAt(cp.SourceStreamID, cp.SourceSeq)
+		v.checkpoint = live(st, r.modelAt(cp.SourceStreamID, cp.SourceSeq))
 	}
 	want := uint64(0)
 	if p := live(st, st.fanout.acked); p > 0 {
@@ -212,7 +214,7 @@ func (r *replay) armView(st modelState) view {
 			r.t.Fatalf("decode the mailbox fence: %v", err)
 		}
 		term := r.modelTerm(version.Term)
-		first := r.fenceAt(native.MailboxStream, term, fence.Sequence)
+		first := r.mailboxFenceAt(fence.Sequence)
 		before := 0
 		for _, seq := range r.armItems() {
 			if seq < first {
@@ -246,6 +248,15 @@ func (r *replay) fenceAt(stream string, term int, seq uint64) uint64 {
 		return first
 	}
 	r.fences[key] = seq
+	return seq
+}
+
+// mailboxFenceAt is the sequence of the arm's mailbox fence version that stands for the version at
+// seq: itself, unless the arm installed it where the model installed none.
+func (r *replay) mailboxFenceAt(seq uint64) uint64 {
+	if first, ok := r.mailboxFences[seq]; ok {
+		return first
+	}
 	return seq
 }
 

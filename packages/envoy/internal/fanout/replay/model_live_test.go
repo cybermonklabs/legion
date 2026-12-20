@@ -40,7 +40,8 @@ type modelProc struct {
 // modelFence is a fence's term and the length of its stream when that term installed it.
 type modelFence struct{ term, at int }
 
-// modelFanout is the model's fanout record.
+// modelFanout is the model's fanout record, with the mailbox fence in force, which the model keeps
+// in ENVOY_MAILBOXES (promise's mboxFence).
 type modelFanout struct {
 	ownerTerm            int
 	ownerPhase           string
@@ -89,6 +90,11 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	}
 	mailbox := d.record(s.Vars["mailbox"], "mailbox")
 	st.sid = d.int(mailbox["sid"], "mailbox.sid")
+	st.fanout.mboxFence = modelFence{term: 0, at: -1}
+	for _, v := range d.list(mailbox["fences"], "mailbox.fences") {
+		r := d.record(v, "mailbox fence")
+		st.fanout.mboxFence = modelFence{term: d.int(r["term"], "fence.term"), at: d.int(r["at"], "fence.at")}
+	}
 	for i, v := range d.list(mailbox["items"], "mailbox.items") {
 		r := d.record(v, fmt.Sprintf("items[%d]", i))
 		st.items = append(st.items, modelItem{
@@ -106,7 +112,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	st.fanout = modelFanout{
 		ownerTerm: d.int(owner["term"], "owner.term"), ownerPhase: d.str(owner["phase"], "owner.phase"),
 		ownerRev: d.int(owner["rev"], "owner.rev"), cpSeq: d.int(cp["seq"], "cp.seq"),
-		copyFence: fence(f["copyFence"], "copyFence"), mboxFence: fence(f["mboxFence"], "mboxFence"),
+		copyFence: fence(f["copyFence"], "copyFence"), mboxFence: st.fanout.mboxFence,
 		procs: map[int]modelProc{}, acked: d.int(f["acked"], "acked"),
 		rebuildAt: d.int(f["rebuildAt"], "rebuildAt"), rebuildTo: d.int(f["rebuildTo"], "rebuildTo"),
 	}
