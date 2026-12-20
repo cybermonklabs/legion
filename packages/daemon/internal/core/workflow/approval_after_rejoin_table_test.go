@@ -508,6 +508,10 @@ func TestMergeGateRerunsReadyDoneAttesterFirst(t *testing.T) {
 	}
 }
 
+// While m verifies, c's stale join is not rejoined, and c records why it waits: its wait is the
+// verifying (WaitVerifying), so a read of c names its next move. Once the verifying ends (m done,
+// the issue closed), the next settle rejoins c, which ends that wait. The copy's
+// Witnesses/VerifyingWait.lean holds the same reading of the guard.
 func TestStaleJoinRejoinWaitsWhileAnotherTaskVerifies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -543,8 +547,22 @@ func TestStaleJoinRejoinWaitsWhileAnotherTaskVerifies(t *testing.T) {
 				if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
 					t.Errorf("c = %+v, joins = %d; want the stale join rerun when nothing verifies", c, joins)
 				}
-			} else if c.State != TaskPassed || c.Wait != "" || c.JoinAttempt != 1 || joins != 0 {
-				t.Errorf("c = %+v, joins = %d; want no stale-join rejoin while m verifies", c, joins)
+			} else if c.State != TaskPassed || c.Wait != "verifying" || c.JoinAttempt != 1 || joins != 0 {
+				t.Errorf("c = %+v, joins = %d; want no stale-join rejoin while m verifies, c waiting for that verifying", c, joins)
+			}
+			if !tc.verifying {
+				return
+			}
+			got.Tasks[2].State = TaskDone
+			after, effects := Step(got, NewSettle(400))
+			c, joins = after.Tasks[1], 0
+			for _, effect := range effects {
+				if effect.Kind == EffectJoin && effect.Join.Task == "c" {
+					joins++
+				}
+			}
+			if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
+				t.Errorf("after m's verifying ended c = %+v, joins = %d; want the stale join rerun, its verifying wait ended", c, joins)
 			}
 		})
 	}
