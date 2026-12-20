@@ -258,8 +258,11 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     attempt, the merge bot's staging push's first attempt and the scheduled run), needing no job,
     and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
-    VERDICT_JOB needs it, so on a merge group and on the merge bot's staging push the verdict posts
-    only once the check's job has ended. A ci.yaml without ROUTER_JOB is held to none of this."""
+    VERDICT_JOB needs it: main's ruleset requires ci-ok and pr-title, not the check's own run, so
+    ci.yaml's verdict step judges the check's job wherever it ran, and on a merge group and on the
+    merge bot's staging push the verdict posts only once that job has ended; the merge bot reads
+    ci-ok alone, so on its staging push the verdict also fails unless that job succeeded. A ci.yaml
+    without ROUTER_JOB is held to none of this."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
@@ -270,8 +273,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
         job = jobs.get(check)
         if not isinstance(job, dict):
             problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
-                                            f"merge group, so a group gets the check {check} only from a job of "
-                                            f"this file of that id"))
+                                            f"merge group, so a group gets the check {check}, which the verdict "
+                                            f"judges, only from a job of this file of that id"))
             continue
         name = str(job.get("name", check))
         if name != merge_group_check_name(check):
@@ -295,8 +298,10 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
                                             f"rules alone, and the deployment's list stays with "
                                             f"{MERGE_GROUP_CHECKS[check]}"))
         if check not in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: on a merge group and on the "
-                                            f"merge bot's staging push the verdict would post before {check} ends"))
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {check}: main's ruleset requires "
+                                            f"{VERDICT_JOB}, not the check's own run, so the verdict must judge "
+                                            f"{check} wherever it ran, and on a merge group and on the merge bot's "
+                                            f"staging push it would post before {check} ends"))
 
 
 def check_push_conditions(documents: dict, problems: list) -> None:

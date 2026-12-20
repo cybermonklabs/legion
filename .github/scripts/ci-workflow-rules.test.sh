@@ -191,7 +191,7 @@ for drift in name if push-arm needs secret verdict; do
               "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
             want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
     verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint, private-names]" "    needs: [app, image, lint]"
-             want="job ci-ok does not need private-names: on a merge group and on the merge bot's staging push the verdict would post before private-names ends" ;;
+             want="job ci-ok does not need private-names: main's ruleset requires ci-ok, not the check's own run, so the verdict must judge private-names wherever it ran, and on a merge group and on the merge bot's staging push it would post before private-names ends" ;;
   esac
   run_check "$root"
   check "$drift: fails" "$(is "$status" 1)"
