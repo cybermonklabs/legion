@@ -45,6 +45,48 @@ import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scrol
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
+// A read from the row's side (`watchRoutedAnswers`) whose own fetch of the answer fails gives the
+// request no second life: the page is told it failed, as on a dropped connection, the failure is
+// listed as its answer, and the server meets the request once. Handed back to the browser instead,
+// it would reach the server a second time. The server is this row's own, which drops every POST
+// once it has read it, so the fetch fails after the request arrived.
+test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({
+  browser,
+}) => {
+  let posts = 0;
+  const server = createServer((socket: Socket) => {
+    socket.once("data", (chunk) => {
+      if (chunk.toString("latin1").startsWith("POST /write ")) {
+        posts += 1;
+        socket.destroy();
+        return;
+      }
+      socket.end(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 13\r\n\r\n<p>a page</p>"
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    const answers = await watchRoutedAnswers(page, "POST", "/write");
+    const sent = await page.evaluate(() =>
+      fetch("/write", { body: "x", method: "POST" }).then(
+        () => "answered",
+        () => "failed"
+      )
+    );
+    expect(posts, "the server met the request once").toBe(1);
+    expect(sent, "the page is told its request failed").toBe("failed");
+    expect(answers).toEqual([expect.objectContaining({ code: "FETCH_FAILED", status: 0 })]);
+  } finally {
+    await context.close();
+    server.close();
+  }
+});
+
 // Every write the page makes goes under an `Idempotency-Key` minted for the person's one action,
 // and the page tries it again under that key until Dispatch answers it (`ApiClient.send`). These
 // rows drive the general path against the real server, for three surfaces that are not a send to

@@ -404,15 +404,17 @@ export function watchAnswers(page: Page, method: string, path: string): KeyedAns
  * The route's fetch is Playwright's, outside the browser's network, so two requests stay the
  * browser's to answer, since a fetch from here would reach Dispatch for both: one the page gave up
  * on while an earlier route held it, and one made while the context is offline (`setOffline`),
- * which the page reads in `navigator.onLine`. A fetch that fails leaves its request to the network,
- * as if no route were here. A route the caller adds afterwards runs first: an outage that fails a
+ * which the page reads in `navigator.onLine`. A request whose fetch from here fails is never sent
+ * again, since it may have reached Dispatch before the fetch failed: the page is told it failed,
+ * as on a dropped connection (`route.abort`), and the failure is listed as its answer, of status 0
+ * and code `FETCH_FAILED`. A route the caller adds afterwards runs first: an outage that fails a
  * request keeps it from here, and one that passes it on (`route.fallback`) leaves it to this one.
  */
 export async function routedAnswers<T>(
   page: Page,
   method: string,
   path: string,
-  read: (request: Request, answer: APIResponse, body: unknown) => T
+  read: (request: Request, answer: Pick<APIResponse, "headers" | "status">, body: unknown) => T
 ): Promise<T[]> {
   const answers: T[] = [];
   await page.route(
@@ -426,8 +428,11 @@ export async function routedAnswers<T>(
         let answer: APIResponse;
         try {
           answer = await route.fetch({ timeout: 0 });
-        } catch {
-          return await route.fallback();
+        } catch (error) {
+          await route.abort("failed");
+          const failed = { headers: () => ({}), status: () => 0 };
+          answers.push(read(request, failed, { code: "FETCH_FAILED", error: String(error) }));
+          return;
         }
         const body: unknown = await answer.json().catch(() => null);
         await route.fulfill({ response: answer });
