@@ -1034,14 +1034,15 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds
-// it at its boot, each standing at its phase as the workflow leaves it there (recordtest.SeedAt):
-// each slot holder its tree's root with its slot, its lifecycle open, its pull request and its
-// worker's claim on the open run of its step, operator-suspended with its session kept (the boot
-// resumes no such claim), and each reviewer's entry on its run (recordtest.SeedEntry); a
-// completion root's planner mid-launch with its start's task pending, so the boot starts its
-// stand-in; each running child's implementer operator-suspended; each parent of running children
-// in awaiting_children, its wait holding its task's start of implementing; each root of the line
-// in todo. Phase rows match the seeded claims, so the boot owes no entry repair.
+// it at its boot, each past admitted standing at its phase as the workflow leaves it there
+// (recordtest.SeedAt): each slot holder its tree's root with its slot, its lifecycle open, its pull
+// request and its worker's claim on the open run of its step, operator-suspended with its session
+// kept (the boot resumes no such claim); each reviewer's entry on its run (recordtest.SeedEntry),
+// its claim and a completion root's planner's mid-launch, so the boot launches each again, the
+// planner with its start's task pending; each running child's implementer operator-suspended; each
+// parent of running children in awaiting_children, its wait holding its task's start of
+// implementing; each root of the line in todo. Phase rows match the seeded claims, so the boot owes
+// no entry repair.
 func (r *loadRig) seedRecords() {
 	t := r.t
 	ctx := t.Context()
@@ -1085,37 +1086,23 @@ func (r *loadRig) seedRecords() {
 			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
 			// the open run of its place, as the workflow's entry into the phase writes them: the
 			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
-			// gives it no phase task.
+			// gives it no phase task. A parent in awaiting_children is seeded there with its default
+			// plan's one task running at the start its wait holds, the wait's owner
+			// (record.ChildrenWait.Owner, which SeedAt names): the store refuses a wait whose owner is
+			// no task of the issue's generation, and a wait holds its owner's start only where the
+			// owner runs at that start's place (record.Issue.WaitHolds), so a task at no act leaves the
+			// parent standing at admitted.
+			if i.phase == phase.AwaitingChildren {
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
+			}
 			switch i.phase {
-			case phase.Admitted, phase.AwaitingChildren:
+			case phase.Admitted:
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 			default:
 				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
-					return err
-				}
-			}
-			if i.phase == phase.AwaitingChildren {
-				// A wait on children holds the start of one task of the issue's own plan at its
-				// generation, which owns it (record.ChildrenWait.Owner): the seed writes that plan,
-				// one running implementation task, and the wait after it.
-				v := record.PlanVersion{Issue: i.key, Generation: 1, Version: 1, ArtifactID: "plan-" + i.key, Source: record.PlanSourceOwner,
-					GivenBy: mustClaimToken(t, i.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-				task := record.PlanTask{Issue: i.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Continue " + i.key + ".", State: record.TaskRunning}
-				steps := []record.PlanStep{{Issue: i.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
-				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-					return err
-				}
-				owner, err := recordtest.TaskOf(ctx, tx, records, i.key, 1, "a")
-				if err != nil {
-					return err
-				}
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Owner: owner, Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
-				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
 					return err
 				}
 			}
