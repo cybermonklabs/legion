@@ -433,6 +433,10 @@ type StatusObservation struct {
 	CreatedAt   string
 	URL         string
 	Description string
+	// CreatorLogin and CreatorID (a decimal id) name who created the status; both are "" for a
+	// creator GitHub does not name.
+	CreatorLogin string
+	CreatorID    string
 }
 
 // TerminalStatusState reports whether state is a commit status state the CI record keeps:
