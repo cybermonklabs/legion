@@ -583,21 +583,6 @@ func (r *statesProof) awaitIntakeIdle(assertion string) {
 	}
 }
 
-// awaitSettlement waits up to statesWait for the listener's settlement of pull request number at
-// or after from, and ends the row at assertion where none comes.
-func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
-	deadline := time.Now().Add(statesWait)
-	for {
-		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 {
-			return settled[0]
-		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "the listener published no settlement of #%d within %s", number, statesWait)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
 // subjectMessages is how many envelopes of liveRepo's pull request number the notification stream
 // holds (`notifications.github.<owner>.<name>.pr.<n>`).
 func (r *statesProof) subjectMessages(number int) uint64 {

@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -76,14 +74,6 @@ func workflowJobBody(action string, id, attempt int) map[string]any {
 		"sender":     map[string]any{"login": "ci", "type": "Bot"},
 		"repository": heldRepository(),
 	}
-}
-
-// recordingLane is a CI lane that keeps each envelope the route publishes on it.
-type recordingLane struct{ published []contracts.Envelope }
-
-func (l *recordingLane) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-	l.published = append(l.published, item)
-	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
 }
 
 // postJob posts body as a signed workflow_job delivery under a delivery GUID, which the CI lane
