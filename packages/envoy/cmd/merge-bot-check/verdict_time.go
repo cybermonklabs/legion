@@ -64,8 +64,13 @@ type verdictTimeRecord struct {
 	Day  string `json:"day"`
 	// Decisions is the journal of the day before, the day and the day after, so an event near
 	// midnight finds its row on whichever side its row's time fell.
-	Decisions         []journalRow       `json:"decisions"`
-	LabelWrites       []labelWrite       `json:"label_writes"`
+	Decisions []journalRow `json:"decisions"`
+	// LabelWriter is the merge of the pull request that adds the CI gate's label writer, and
+	// LabelWrites its writes of the day, read only where it merged before the day ended.
+	LabelWriter *labelWriter `json:"label_writer"`
+	LabelWrites []labelWrite `json:"label_writes"`
+	// ReadErrors are the reasons each source the collection could not read was not read.
+	ReadErrors        []string           `json:"read_errors,omitempty"`
 	DesignGateChanges []designGateChange `json:"design_gate_changes"`
 	// WorkflowChanges are the day's writes of issues' plans and acceptance runs, which append no
 	// event.
@@ -108,6 +113,21 @@ type labelWrite struct {
 	Action    string    `json:"action"`
 	WrittenAt time.Time `json:"written_at"`
 	Outcome   string    `json:"outcome"`
+}
+
+// labelWriterPull is the pull request of cybermonklabs/legion that adds the CI gate's label writer.
+// No build of Dispatch wrote a label before it merged, so a day that ended before its merge has no
+// label write to judge.
+const labelWriterPull = 11123
+
+type labelWriter struct {
+	PullRequest int        `json:"pull_request"`
+	MergedAt    *time.Time `json:"merged_at"`
+}
+
+// mergedBefore is whether the label writer's pull request merged before end.
+func (w labelWriter) mergedBefore(end time.Time) bool {
+	return w.MergedAt != nil && w.MergedAt.Before(end)
 }
 
 type designGateChange struct {
@@ -369,7 +389,10 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		return out
 	}
 	end := day.AddDate(0, 0, 1)
-	for _, source := range r.unread() {
+	for _, reason := range r.ReadErrors {
+		out.unread("%s", reason)
+	}
+	for _, source := range r.unread(end) {
 		out.unread("%s unread", source)
 	}
 	for _, fault := range r.rulesetFaults(day) {
@@ -429,6 +452,10 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
 		}
 	}
+	if !r.LabelWriter.mergedBefore(end) {
+		out.summary = append(out.summary, fmt.Sprintf("the CI gate's label writer, #%d, had not merged when the day ended, so no label write is judged", r.LabelWriter.PullRequest))
+		return out
+	}
 	if len(r.LabelWrites) == 0 {
 		out.summary = append(out.summary, "the CI gate wrote no label that day, so no label write is required")
 		return out
@@ -437,14 +464,16 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	return out
 }
 
-// unread names each source the record holds no reading of.
-func (r *verdictTimeRecord) unread() []string {
+// unread names each source the record holds no reading of. The label writes are a source only
+// where the label writer merged before end.
+func (r *verdictTimeRecord) unread(end time.Time) []string {
 	var unread []string
 	for _, source := range []struct {
 		name string
 		read bool
 	}{
-		{"decision journal", r.Decisions != nil}, {"label writes", r.LabelWrites != nil},
+		{"decision journal", r.Decisions != nil}, {"label writer", r.LabelWriter != nil},
+		{"label writes", r.LabelWrites != nil || r.LabelWriter == nil || !r.LabelWriter.mergedBefore(end)},
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},

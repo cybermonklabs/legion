@@ -292,6 +292,10 @@
       "holders": []
     }
   ],
+  "label_writer": {
+    "pull_request": 11123,
+    "merged_at": "2026-12-01T00:00:00Z"
+  },
   "label_writes": [
     {
       "number": 12,

@@ -14,58 +14,78 @@ import (
 	"time"
 )
 
+// collectVerdictTime reads every source of the day, whatever another source's read gave, so that
+// one run names every source it could not read (ReadErrors), each of which the check reads as
+// UNKNOWN.
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day = o.repo, o.day
 	day, _ := time.Parse(time.DateOnly, o.day)
-	if err := c.collectVerdictDispatch(ctx, r, day); err != nil {
-		return err
+	var pull struct {
+		MergedAt *time.Time `json:"merged_at"`
 	}
-	return c.collectVerdictGitHub(ctx, r, day)
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", r.Repo, labelWriterPull), &pull); r.readOK(err) {
+		r.LabelWriter = &labelWriter{PullRequest: labelWriterPull, MergedAt: pull.MergedAt}
+	}
+	c.collectVerdictDispatch(ctx, r, day)
+	c.collectVerdictGitHub(ctx, r, day)
+	return nil
+}
+
+// readOK records err, where there is one, as a reason a source of the day is unread, and is
+// whether the read succeeded.
+func (r *verdictTimeRecord) readOK(err error) bool {
+	if err != nil {
+		r.ReadErrors = append(r.ReadErrors, err.Error())
+	}
+	return err == nil
 }
 
 func verdictDayQuery(repo string, day time.Time) url.Values {
 	return url.Values{"repo": {repo}, "day": {day.Format(time.DateOnly)}}
 }
 
-func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRecord, day time.Time) error {
-	r.Decisions = []journalRow{}
+func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRecord, day time.Time) {
+	decisions := []journalRow{}
 	for _, offset := range []int{-1, 0, 1} {
 		rows, err := dispatchList[journalRow](ctx, c, "merge-window/decisions", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "events")
-		if err != nil {
-			return err
+		if !r.readOK(err) {
+			decisions = nil
+			break
 		}
-		r.Decisions = append(r.Decisions, rows...)
+		decisions = append(decisions, rows...)
 	}
-	var err error
-	if r.LabelWrites, err = dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes"); err != nil {
-		return err
+	r.Decisions = decisions
+	if r.LabelWriter != nil && r.LabelWriter.mergedBefore(day.AddDate(0, 0, 1)) {
+		if writes, err := dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes"); r.readOK(err) {
+			r.LabelWrites = writes
+		}
 	}
-	if r.DesignGateChanges, err = dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); err != nil {
-		return err
+	if changes, err := dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
+		r.DesignGateChanges = changes
 	}
-	if r.WorkflowChanges, err = dispatchList[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {r.Day}}, "changes"); err != nil {
-		return err
+	if changes, err := dispatchList[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
+		r.WorkflowChanges = changes
 	}
-	if r.StagingsStarted, err = dispatchList[stagingSpan](ctx, c, "merge-bot/staging", verdictDayQuery(r.Repo, day), "stagings"); err != nil {
-		return err
+	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", verdictDayQuery(r.Repo, day), "stagings"); r.readOK(err) {
+		r.StagingsStarted = stagings
 	}
 	byEnd := verdictDayQuery(r.Repo, day)
 	byEnd.Set("by", "ended")
-	if r.StagingsEnded, err = dispatchList[stagingSpan](ctx, c, "merge-bot/staging", byEnd, "stagings"); err != nil {
-		return err
+	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", byEnd, "stagings"); r.readOK(err) {
+		r.StagingsEnded = stagings
 	}
-	if r.Events, err = c.verdictEvents(ctx, day); err != nil {
-		return err
+	events, err := c.verdictEvents(ctx, day)
+	if !r.readOK(err) {
+		return
 	}
-	r.IssuePulls = map[string]*issuePull{}
+	r.Events = events
+	pulls := map[string]*issuePull{}
 	for _, issue := range r.namedIssues() {
-		pull, err := c.issuePullOf(ctx, issue)
-		if err != nil {
-			return err
+		if pull, err := c.issuePullOf(ctx, issue); r.readOK(err) {
+			pulls[issue] = pull
 		}
-		r.IssuePulls[issue] = pull
 	}
-	return nil
+	r.IssuePulls = pulls
 }
 
 // issuePullOf is the pull request GET /api/v1/issues/{key} names for issue, nil for none:
@@ -180,49 +200,42 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 	}
 }
 
-func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeRecord, day time.Time) error {
+func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeRecord, day time.Time) {
 	end := day.AddDate(0, 0, 1)
-	var err error
-	if r.Rulesets, err = c.dayRulesets(ctx, r.Repo, day, end); err != nil {
-		return err
+	if rulesets, err := c.dayRulesets(ctx, r.Repo, day, end); r.readOK(err) {
+		r.Rulesets = rulesets
 	}
-	if r.Activity, err = c.activitySince(ctx, r.Repo, day); err != nil {
-		return err
+	if activity, err := c.activitySince(ctx, r.Repo, day); r.readOK(err) {
+		r.Activity = activity
 	}
 	open, err := c.searchPRs(ctx, r.Repo, "is:open created:<="+r.Day)
-	if err != nil {
-		return err
+	if !r.readOK(err) {
+		return
 	}
 	closed, err := c.searchPRs(ctx, r.Repo, "is:closed created:<="+r.Day+" closed:>="+r.Day)
-	if err != nil {
-		return err
+	if !r.readOK(err) {
+		return
 	}
 	r.PullRequests = []dayPull{}
 	for _, found := range append(open, closed...) {
 		p, err := c.dayPull(ctx, r.Repo, found.Number)
-		if err != nil {
-			return err
+		if !r.readOK(err) {
+			continue
 		}
 		if p.HeadRepo != "" && r.HeadActivity[p.HeadRepo] == nil {
-			activity, err := c.activitySince(ctx, p.HeadRepo, day)
-			if err != nil {
-				return err
+			if activity, err := c.activitySince(ctx, p.HeadRepo, day); r.readOK(err) {
+				if r.HeadActivity == nil {
+					r.HeadActivity = map[string][]repoActivity{}
+				}
+				r.HeadActivity[p.HeadRepo] = activity
 			}
-			if r.HeadActivity == nil {
-				r.HeadActivity = map[string][]repoActivity{}
-			}
-			r.HeadActivity[p.HeadRepo] = activity
 		}
-		events, err := pageList[issueEvent](ctx, c, fmt.Sprintf("/repos/%s/issues/%d/events", r.Repo, p.Number), "")
-		if err != nil {
-			return err
+		if events, err := pageList[issueEvent](ctx, c, fmt.Sprintf("/repos/%s/issues/%d/events", r.Repo, p.Number), ""); r.readOK(err) {
+			p.IssueEvents = orEmpty(events)
 		}
-		p.IssueEvents = orEmpty(events)
-		reviews, err := pageList[prReview](ctx, c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", r.Repo, p.Number), "")
-		if err != nil {
-			return err
+		if reviews, err := pageList[prReview](ctx, c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", r.Repo, p.Number), ""); r.readOK(err) {
+			p.Reviews = orEmpty(reviews)
 		}
-		p.Reviews = orEmpty(reviews)
 		p.CheckRuns = []verdictCheckRun{}
 		var read []string
 		for _, span := range p.heads(p.pushes(r.activityOf(p)), day, end) {
@@ -231,8 +244,9 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 			}
 			read = append(read, span.sha)
 			runs, err := pageList[verdictCheckRun](ctx, c, fmt.Sprintf("/repos/%s/commits/%s/check-runs?filter=all", r.Repo, span.sha), "check_runs")
-			if err != nil {
-				return err
+			if !r.readOK(err) {
+				p.CheckRuns = nil
+				break
 			}
 			for _, run := range runs {
 				if within(run.CompletedAt, day, end) && r.requiredAt(run.CompletedAt).holds(run) {
@@ -242,7 +256,6 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 		}
 		r.PullRequests = append(r.PullRequests, p)
 	}
-	return nil
 }
 
 // orEmpty is list, or an empty list where a complete read found nothing, so that a record tells

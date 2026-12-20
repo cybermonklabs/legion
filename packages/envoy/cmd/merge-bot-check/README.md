@@ -113,8 +113,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
   since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
   labels, a changed verdict that `merge-window:held` does not match needs that label's write by
-  App 5341240 after the decision. An unread source, a fork that no longer exists or a day with no
-  event gives UNKNOWN. A Dispatch change of an issue is checked for the one pull request
+  App 5341240 after the decision. The label writes are read only where #11123, which adds the
+  label writer, merged before the day ended (GitHub's `merged_at`); for an earlier day no label
+  write is judged. An unread source, a fork that no longer exists or a day with no event gives
+  UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
+  source it could not read. A Dispatch change of an issue is checked for the one pull request
   `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
   one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
   a pull request only its links name, the journal's rows of those go unchecked. The required

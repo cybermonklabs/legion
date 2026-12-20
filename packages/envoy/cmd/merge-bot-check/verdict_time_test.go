@@ -88,6 +88,9 @@ type standInShape struct {
 	// pagedEvents puts a full page of other events above the day's, so the day's events are on the
 	// event log's second page.
 	pagedEvents bool
+	// refuse answers each path it names with that HTTP status, as a route a server lacks or a token
+	// may not read.
+	refuse map[string]int
 }
 
 // verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
@@ -124,7 +127,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 		w.Header().Set("Content-Type", "application/json")
 		write := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 		path, query := r.URL.Path, r.URL.Query()
+		if status, refused := shape.refuse[path]; refused {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
 		switch {
+		case path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", labelWriterPull):
+			write(map[string]any{"number": labelWriterPull, "merged_at": fixture["label_writer"].(map[string]any)["merged_at"]})
 		case path == "/api/v2/merge-window/decisions":
 			rows := []any{}
 			for _, row := range fixture["decisions"].([]any) {
@@ -360,6 +369,16 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		{"a rank row on GitHub's clock on the event log's second page", "rank-on-github-clock", standInShape{pagedEvents: true}, nil, 1, "dispatch rank row of #12"},
 		{"rows journalled on the days either side of the day's midnights", "pass", standInShape{}, withMidnightRows, 0, "PASS"},
 		{"main's rules changed after the day", "pass", standInShape{}, withRulesChangedAfterTheDay, 0, "PASS"},
+		{"the label writer had not merged when the day ended", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
+			func(fixture map[string]any) { fixture["label_writer"].(map[string]any)["merged_at"] = nil }, 0, "#11123, had not merged when the day ended"},
+		{"the labels route answers 404 after the label writer merged", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
+			nil, 3, "Dispatch merge-window/labels: HTTP 404"},
+		{"every source that cannot be read is named", "pass", standInShape{refuse: map[string]int{
+			"/api/v2/merge-window/labels":                   http.StatusNotFound,
+			"/api/v2/workflow-changes":                      http.StatusNotFound,
+			"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden,
+			"/repos/acme/widgets/issues/13/events":          http.StatusGone,
+		}}, nil, 3, "Dispatch merge-window/labels: HTTP 404|Dispatch workflow-changes: HTTP 404|rulesets/12331919/history|HTTP 403|issues/13/events|HTTP 410|rulesets unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
@@ -374,8 +393,11 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			defer cancel()
 			var stdout, stderr bytes.Buffer
 			code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
-			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
-				t.Fatalf("live exit=%d, want %d naming %q: %s", code, tc.code, tc.message, output)
+			output := stdout.String() + stderr.String()
+			for _, message := range strings.Split(tc.message, "|") {
+				if code != tc.code || !strings.Contains(output, message) {
+					t.Fatalf("live exit=%d, want %d naming %q: %s", code, tc.code, message, output)
+				}
 			}
 			stdout.Reset()
 			stderr.Reset()

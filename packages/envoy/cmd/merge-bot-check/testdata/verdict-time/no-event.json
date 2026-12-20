@@ -2,6 +2,10 @@
   "repo": "acme/widgets",
   "day": "2026-12-07",
   "decisions": [],
+  "label_writer": {
+    "pull_request": 11123,
+    "merged_at": "2026-12-01T00:00:00Z"
+  },
   "label_writes": [],
   "design_gate_changes": [],
   "events": [],
