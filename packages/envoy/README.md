@@ -310,11 +310,18 @@ Its API, which the deployment admits Dispatch's pods alone to:
   It answers `400` without access, without a run, or with a ref of neither `automation/merge-bot-run/<UUIDv7>/<n>` nor `automation/merge-bot/<UUIDv7>/<n>`, `409` while another run is in flight or for another push under a run's name, and `503 runner_stopping` once the runner is stopping.
 - `GET /v1/runs/{run}` answers the run, or `404 unknown_run` for a run this runner does not hold: a runner on a new volume holds none, and the bot then reads the run's results from its GitHub artifact.
 - `POST /v1/runs/{run}/cancel` stops a run in flight, which ends `unavailable: cancelled`.
-- `GET /v1/health` answers the runner's architecture and the tags it leaves out.
+- `GET /v1/health` answers the runner's architecture, the tags it leaves out, and, for each property set its checkout owes, the state of one probe after at most 20 seconds: `executing`, `executed`, `queued`, `refused`, `failed`, `auth_failed` or `unreachable`.
 
 A run's verdict is `green` only when every check the runner owes for the push (`RequiredChecks`, held to `ci.yaml`'s group route by `checks_inventory_test`) passed and the verdict reader judged every requested label PASS and complete; a missing result is never green.
 It is `red` naming the first owed check, in the table's order, that failed (`<id>`) or left no result (`missing_check:<id>`), or `tests` for a test command that did not exit 0.
-It is `unavailable` where the runner could not judge the push: `runner_lost` (a run in flight when the process stopped: the runner interrupts its Bazel and records it as it stops, or records it at its next start where it could not), `cancelled`, `run_bound`, `bazel_exit_34`, `bazel_exit_36` or `bazel_exit_37`, or `runner_setup` (its own checkout or working directory failed).
+It is `unavailable` where the runner could not judge the push: `runner_lost` (a run in flight when the process stopped: the runner interrupts its Bazel and records it as it stops, or records it at its next start where it could not), `cancelled`, `run_bound`, `bazel_exit_34`, `bazel_exit_36` or `bazel_exit_37`, `runner_setup` (its own checkout or working directory failed), or one of the start signal's below.
+
+The start signal tells a run whose executor service never starts its work from one that is slow.
+Once its checkout is made, a run sends the service one small action (`/bin/true`, with `skip_cache_lookup` and `do_not_cache`) for each property set of its architecture that `bazel/remote/property-sets.json` lists, with the set's platform properties, over the endpoint, instance and credential route the operator's file names (`--remote_executor`, `--remote_instance_name`, `--credential_helper`, the TLS options, `--remote_header`).
+A probe that a worker takes (`EXECUTING`), or that completes with exit 0, is the set's signal; any action that completes in the build events of the run's Bazel commands, a cache hit included, is progress.
+A run with no signal from some set and no progress at `MERGE_BOT_RUNNER_DETECT_BOUND` after its request ends `unavailable: executor_stalled`, and Bazel is interrupted.
+A probe's fault ends the run at once: `executor_refused:<set>` where the service has no worker for the set (`FAILED_PRECONDITION`), `executor_failed:<set>` where the probe exits non-zero, `auth_failed` where the service refuses the credential, and `executor_unreachable` where the runner cannot reach the service.
+A set is named by its properties, `key=value` in key order and joined by commas, such as `arch=x86_64,docker=1`.
 
 Each architecture keeps one checkout and one Bazel output base on the runner's volume, so a run finds the repository, its history and the Bazel server of the run before it.
 The checkout is a partial clone of the whole history, never a shallow one: each run fetches the staging's ref and `main` without their blobs and checks out the commit, whose blobs alone it fetches.
@@ -332,6 +339,7 @@ The runner keeps each run's record on its volume for 30 days.
 | `MERGE_BOT_RUNNER_ARCH`, `x86_64` or `arm64`; startup refuses one that is not the host's `uname -m` | required |
 | `MERGE_BOT_RUNNER_EXCLUDE_TAGS`, the tags of tests whose preparation the runner has not taken over, comma-separated; a run that leaves tests out is `red: missing_check:prepare` | none |
 | `MERGE_BOT_RUNNER_RUN_BOUND` | `60m` |
+| `MERGE_BOT_RUNNER_DETECT_BOUND`, how long after a run's request its executor service must show a start of its work | `120s` |
 | `MERGE_BOT_RUNNER_LISTEN`, the API's address | `:8790` |
 
 Startup also refuses a checkout whose `.bazelrc`, or a file of the checkout it imports, names a remote executor, and so does each run's `validate` check for the tree it tests.

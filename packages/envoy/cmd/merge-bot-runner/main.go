@@ -9,6 +9,8 @@
 //	MERGE_BOT_RUNNER_ARCH          x86_64 or arm64, the host's architecture (required)
 //	MERGE_BOT_RUNNER_EXCLUDE_TAGS  the tags of the tests it leaves out, comma-separated
 //	MERGE_BOT_RUNNER_RUN_BOUND     the time a run may take (60m)
+//	MERGE_BOT_RUNNER_DETECT_BOUND  the time from a run's request in which its executor must start
+//	                               its work (120s)
 //	MERGE_BOT_RUNNER_LISTEN        the address of its API (:8790)
 //
 // It refuses to start without a readable operator's file, with an architecture that is not the
@@ -72,10 +74,16 @@ func settings(getenv func(string) string) (runner.Settings, string, error) {
 			s.ExcludeTags = append(s.ExcludeTags, tag)
 		}
 	}
-	s.RunBound = time.Hour
-	if value := getenv("MERGE_BOT_RUNNER_RUN_BOUND"); value != "" {
-		if s.RunBound, err = time.ParseDuration(value); err != nil || s.RunBound <= 0 {
-			return s, "", fmt.Errorf("MERGE_BOT_RUNNER_RUN_BOUND must be a positive duration, got %q", value)
+	for _, bound := range []struct {
+		name  string
+		value *time.Duration
+		fall  time.Duration
+	}{{"MERGE_BOT_RUNNER_RUN_BOUND", &s.RunBound, time.Hour}, {"MERGE_BOT_RUNNER_DETECT_BOUND", &s.DetectBound, 2 * time.Minute}} {
+		*bound.value = bound.fall
+		if value := getenv(bound.name); value != "" {
+			if *bound.value, err = time.ParseDuration(value); err != nil || *bound.value <= 0 {
+				return s, "", fmt.Errorf("%s must be a positive duration, got %q", bound.name, value)
+			}
 		}
 	}
 	bazel, err := exec.LookPath("bazel")
