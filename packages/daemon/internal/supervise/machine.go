@@ -584,6 +584,14 @@ type Claim struct {
 	// try (writeTry). An earlier writer that moves the generation without these columns cannot
 	// leave a queue time that dates another launch.
 	StartOwedGeneration uint64
+	// RelaunchOwedAt is when the boot's release of a launch the previous daemon left unfinished was
+	// written (ReleaseUnfinishedLaunch), and the zero time where no boot relaunch is owed: the
+	// boot's relaunch of that launch is owed until the launch's first launching write (writeTry),
+	// a stop, an end of the claim's session or a failure clears it. Every other write carries it as
+	// it stands. So a boot relaunch is always a queued claim with the mark set
+	// (Claim.OwedBootRelaunch), or a launch in this daemon's run, and a restart reads which. The
+	// store holds it (claims.relaunch_owed_at).
+	RelaunchOwedAt time.Time
 	// PodReplacement keeps a shutdown's turn-end/result frames from retiring the task before
 	// actual displacement takes it back. It survives the replacement's notice record.
 	PodReplacement PodReplacementHold `json:"-"`
@@ -3402,6 +3410,13 @@ func (c Claim) Unstarted() bool {
 // it never launched, and the desired state's start launches it.
 func (c Claim) UnfinishedLaunch() bool {
 	return c.Locator == nil && slices.Contains(live, c.State)
+}
+
+// OwedBootRelaunch is whether the claim is a launch the boot released and has not relaunched yet:
+// queued with the boot's relaunch owed (Claim.RelaunchOwedAt). A restart reads it as the boot reads
+// an unfinished launch: the boot relaunches it.
+func (c Claim) OwedBootRelaunch() bool {
+	return c.State == StateQueued && !c.RelaunchOwedAt.IsZero()
 }
 
 // StartedBy records the outbox row of the start being run against this claim, so a stop written

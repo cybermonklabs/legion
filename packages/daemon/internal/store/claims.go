@@ -94,7 +94,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
-	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
+	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation, c.relaunch_owed_at,
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
@@ -672,12 +672,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, launch_failure_times, readmissions,
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task)
+		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, relaunch_owed_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -776,6 +776,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		start_owed_since = excluded.start_owed_since,
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
+		-- The mark of a boot relaunch owed (supervise.Claim.RelaunchOwedAt): the boot's release sets
+		-- it and the machine's own writes clear it, so the write carries it as the machine holds it.
+		relaunch_owed_at = excluded.relaunch_owed_at,
 		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
 		pod_replacement_operation = case when excluded.locator->>'incarnation' = claims.pod_replacement_incarnation
 			and excluded.locator#>>'{sandbox,podUid}' = claims.pod_replacement_pod_uid
@@ -836,6 +839,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (time.Time, 
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask,
+		instant(c.RelaunchOwedAt),
 	).Scan(&mark)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1732,6 +1736,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwedGeneration                                  int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
+		relaunchOwed                                         *time.Time
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1756,7 +1761,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
-		&c.ProcessEnded.Incarnation, &startOwedGeneration,
+		&c.ProcessEnded.Incarnation, &startOwedGeneration, &relaunchOwed,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
@@ -1865,6 +1870,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		Incarnation: c.ProcessEnded.Incarnation,
 		TurnStart:   orZero(endedTurn), TurnClosedAt: orZero(endedTurnClosed), TurnEndBefore: orZero(turnBefore)}
 	c.StartOwedSince, c.StartOwedGeneration = orZero(startOwed), uint64(startOwedGeneration)
+	c.RelaunchOwedAt = orZero(relaunchOwed)
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}

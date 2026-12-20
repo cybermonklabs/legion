@@ -1,0 +1,33 @@
+-- 20261220164132_claims_relaunch_owed.up.sql — a claim records that the boot's relaunch of a launch
+-- it released is owed.
+--
+-- The boot releases a launch the previous daemon left unfinished to queued once its orphan
+-- reconciliation proves no process of it runs, and then relaunches it (supervise's
+-- ReleaseUnfinishedLaunch, internal/daemon's launchUnfinished). relaunch_owed_at is when that
+-- release was written, null where no boot relaunch is owed (supervise.Claim.RelaunchOwedAt). The
+-- release sets it in the write that makes the claim queued; the relaunch's first launching write
+-- clears it, and so do a stop, an end of the claim's session and a failure; every other write
+-- carries it as it stands. So a boot relaunch is always queued with the mark set, or launching in
+-- the daemon's run: a daemon that restarts before the relaunch launches finds the mark and
+-- relaunches the claim, which its memory alone held before, and a claim that is not the eligible
+-- owner of an open step has no other start.
+--
+-- Every row the table already holds takes null, no relaunch owed: a boot relaunch the release
+-- before left waiting in its memory is lost at the upgrade as it was at any restart of that
+-- release. Adding a nullable column with no default rewrites no row, and no index reads it.
+--
+-- Run the way back with every daemon sharing the database stopped, before the release before
+-- starts, in its place among the ways back the store's recorded application order determines ("The
+-- ways back a rollback runs" in docs/kubernetes.md). The release before names each claims column it
+-- writes (the store's upsertClaim) and never this one, so a release before that starts over a
+-- database still holding it keeps the mark through every write: a claim it stops keeps a mark its
+-- stop should have cleared, and the roll forward after it relaunches the claim the operator
+-- stopped (TestARollBackWithoutTheWayBackRelaunchesAStoppedClaimAtTheRollForward). The way back
+-- drops the column and deletes the version row, so the roll forward adds the column again, null on
+-- every row. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims drop column if exists relaunch_owed_at;
+-- delete from schema_version where version = 20261220164132;
+-- commit;
+alter table claims add column relaunch_owed_at timestamptz;
