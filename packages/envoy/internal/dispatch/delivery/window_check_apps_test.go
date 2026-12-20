@@ -224,3 +224,27 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 		t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
 	}
 }
+
+// An older report that names a run's App keeps the window's newer copy of that run: the window
+// holds ci-ok's newest run, 200, which passed, named by no App, beside Actions' run 100, which
+// failed; an older settlement then names Actions for run 200, still running. Run 200 is Actions'
+// newest run, and the window keeps its newer copy, which passed, under Actions.
+func TestTheWindowKeepsItsNewerCopyOfARunAnOlderReportNamesTheAppOf(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
+		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["conclusion"] = "success"
+		wire["checks"].(map[string]any)["ci-ok"].(map[string]any)["app_id"] = ""
+		wire["checks_by_app"].(map[string]any)["ci-ok"].(map[string]any)["15368"].(map[string]any)["conclusion"] = "failure"
+	})))
+	recordWindowSettlement(t, ctx, pool, cistore.SummaryOf(windowAppsRecord(t, "h1", func(wire map[string]any) {
+		delete(wire, "checks_by_app")
+		wire["generation"] = 1
+		wire["checks"] = map[string]any{"ci-ok": map[string]any{"name": "ci-ok", "check_run_id": 200, "url": "", "status": "in_progress",
+			"conclusion": "", "observed_at": "2026-12-20T09:03:00Z", "app_id": "15368"}}
+	})))
+	if runs, want := windowAppsCheckRuns(t, ctx, pool, "h1"), []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
+		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 200 as the newer copy says it, passed: %+v", runs, want)
+	}
+}
