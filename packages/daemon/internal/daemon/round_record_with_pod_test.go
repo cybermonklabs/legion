@@ -174,7 +174,7 @@ func TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart(t *t
 
 // unfinishedHoldLine is the sweep's line for an issue it decides nothing of, since the record of a
 // replacement of the issue's pod stands for a round that is not over (reconcilePodUpdates).
-const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep"
+const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished, or a replacement of the pod is in flight; no update round of the issue is decided this sweep"
 
 func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T) {
 	t.Parallel()
