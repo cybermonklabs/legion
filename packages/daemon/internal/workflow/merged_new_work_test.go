@@ -906,7 +906,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// unfollowable rewrites the child's merged row as a merge into the root's branch whose
-		// merge time was not recorded.
+		// merge time was not recorded. It writes the row with SQL: PutPullRequest keeps where a
+		// merged row merged.
 		unfollowable bool
 	}{
 		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
@@ -922,8 +923,10 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 			if tc.unfollowable {
 				stacked := recordedPR(t, rig.pool, waitChild)
-				stacked.Base, stacked.MergedIntoIssueBase, stacked.MergedAt = "legion/"+waitRoot, true, time.Time{}
-				seedPR(t, rig.pool, stacked)
+				if _, err := rig.pool.Exec(t.Context(), "update pull_requests set base = $3, merged_into_issue_base = true, merged_at = null where repo = $1 and number = $2",
+					stacked.Repo, stacked.Number, "legion/"+waitRoot); err != nil {
+					t.Fatal(err)
+				}
 				var (
 					merged *record.PullRequest
 					path   stackedCheckPath
