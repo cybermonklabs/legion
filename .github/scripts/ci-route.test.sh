@@ -1370,6 +1370,19 @@ class EmptyLegs(unittest.TestCase):
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
 
 
+class FreshPacking(unittest.TestCase):
+    def test_selector_receives_the_same_fresh_input_as_the_test_step(self):
+        document = load(CI_TEXT)
+        selector = next(step for step in document["jobs"]["targets"]["steps"] if step.get("id") == "select")
+        ordinary = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                        if "ci-leg.sh ordinary" in str(step.get("run", "")))
+        self.assertEqual(selector.get("env", {}).get("CI_LEG_FRESH"),
+                         ordinary["env"]["CI_LEG_FRESH"])
+        self.assertEqual(selector["env"]["CI_LEG_FRESH"], "${{ inputs.fresh }}")
+        del selector["env"]["CI_LEG_FRESH"]
+        self.assertNotEqual(selector["env"].get("CI_LEG_FRESH"), ordinary["env"]["CI_LEG_FRESH"])
+
+
 class DailyPair(unittest.TestCase):
     def spellings(self, document, case):
         evaluator = Evaluator(case.context(document))
