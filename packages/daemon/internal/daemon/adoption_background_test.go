@@ -768,3 +768,167 @@ func TestAJobOfAClaimWhoseWorkIsOverHoldsNoLaterPhaseTask(t *testing.T) {
 		})
 	}
 }
+
+// A claim's own job never holds its own phase task (supervise.Machine.AdoptionClaim): its jobs are
+// its own agent's, and that agent is the one the task goes to. The tester's agent is in a turn of
+// its own when its task of run 2 is to go, and its session reports a job of its own running. The
+// turn's end is where the task is sent: one the daemon saw start, or one the agent named when it
+// answered the task's first send busy, as an implementer's agent answered on a project's daemon
+// before its own job held its task for 60 hours.
+//
+// In each case the task goes at that turn's end, whatever copy it adopts, and the tester then
+// serves run 2. Where the task moves the tester to another copy, the copy it leaves stays one its
+// jobs may run in (supervise.ClaimView.JobsMayRunIn), so the control holds: the implementer's task
+// of the copy the tester left waits while the tester's job runs, and goes once its session reports
+// nothing running. The fault: the tester's own job held its task of run 2 for as long as its
+// session reported a job running, a watcher that starts its next turn each time it reports, with
+// no end.
+func TestAClaimsOwnJobHoldsNoTaskOfItsOwnAndTheCopyItLeavesStillHoldsOthers(t *testing.T) {
+	t.Parallel()
+	const taskB = "legion/LEGION-209.b"
+	for _, tc := range []struct {
+		name   string
+		knows  bool
+		branch string
+		busy   bool
+	}{
+		{name: "its machine does not know the copy it works in"},
+		{name: "a task of the copy it works in", knows: true},
+		{name: "a task of another copy", knows: true, branch: taskB},
+		{name: "a task of another copy, after the agent answered its first send busy", knows: true, branch: taskB, busy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBackgroundRig(t)
+			// takeTask runs the tester's turn of the prompt it was sent last to its result, which
+			// confirms the task and retires it.
+			takeTask := func(task string) {
+				t.Helper()
+				prompts := rig.testerConn.Prompts()
+				if len(prompts) == 0 || prompts[len(prompts)-1].Message != task {
+					t.Fatalf("the tester was prompted %+v, want its last prompt %q", prompts, task)
+				}
+				sent := prompts[len(prompts)-1].DeliveryID
+				if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.tester}); err != nil {
+					t.Fatalf("the start of the tester's turn of %q: %v", task, err)
+				}
+				rig.clock.advance(time.Minute)
+				for _, ev := range []supervise.Event{
+					supervise.StreamTurnEnd{Claim: rig.tester},
+					supervise.StreamPromptResult{Claim: rig.tester, DeliveryID: sent, AgentInvoked: true},
+				} {
+					if err := rig.waiting.Handle(rig.ctx, ev); err != nil {
+						t.Fatalf("handle %T for the tester's turn of %q: %v", ev, task, err)
+					}
+				}
+				rig.waiting.Wait()
+				if p := rig.waiting.Claim().Pending; p != nil {
+					t.Fatalf("the tester holds %+v after its turn of %q and its result, want it retired", p, task)
+				}
+			}
+			deliver := func() {
+				t.Helper()
+				if err := rig.waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: rig.tester, Task: "test run 2", ID: "outbox:12",
+					Phase: phase.Testing, Generation: 2, Branch: tc.branch}); err != nil {
+					t.Fatalf("deliver the tester's task of run 2: %v", err)
+				}
+				rig.waiting.Wait()
+			}
+
+			rig.clock.advance(time.Minute)
+			if tc.knows {
+				rig.deliverTesterTask()
+				rig.requireTesterSent("with nothing running")
+				takeTask("test the branch")
+				if in := rig.waiting.View().AgentCopy; in != "legion/LEGION-209" {
+					t.Fatalf("the tester's agent works in %q after its task of run 1, want the issue's own copy", in)
+				}
+			} else if in := rig.waiting.View().AgentCopy; in != "" {
+				t.Fatalf("the tester's machine knows its agent works in %q before any task, want no copy", in)
+			}
+			launch := rig.waiting.Claim().Generation
+			jobRuns := func() {
+				rig.reports.put(rig.tester, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
+			}
+			rig.clock.advance(time.Minute)
+			if tc.busy {
+				// The task's first send goes with nothing running, and the agent answers it busy: a
+				// turn of its own had begun, in which its session then reports a job of its own.
+				deliver()
+				prompts := rig.testerConn.Prompts()
+				if len(prompts) == 0 || prompts[len(prompts)-1].Message != "test run 2" {
+					t.Fatalf("the tester was prompted %+v, want the first send of its task of run 2", prompts)
+				}
+				if err := rig.waiting.Handle(rig.ctx, supervise.StreamLateRefusal{Claim: rig.tester, DeliveryID: prompts[len(prompts)-1].DeliveryID,
+					Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy}); err != nil {
+					t.Fatalf("the agent's busy answer to the first send: %v", err)
+				}
+				rig.waiting.Wait()
+				if c := rig.waiting.Claim(); c.State != supervise.StateWorking {
+					t.Fatalf("the tester is %s after its agent answered busy, want it recorded working for that turn", c.State)
+				}
+				rig.clock.advance(time.Minute)
+				jobRuns()
+			} else {
+				jobRuns()
+				rig.clock.advance(time.Minute)
+				if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.tester}); err != nil {
+					t.Fatalf("the start of the tester's own turn: %v", err)
+				}
+				rig.waiting.Wait()
+				deliver()
+			}
+			before := len(rig.testerConn.Prompts())
+			adopted := rig.adoptions()
+
+			rig.clock.advance(time.Minute)
+			if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.tester}); err != nil {
+				t.Fatalf("the end of the tester's turn: %v", err)
+			}
+			rig.waiting.Wait()
+			if prompts := rig.testerConn.Prompts(); len(prompts) != before+1 || prompts[before].Message != "test run 2" {
+				t.Fatalf("the tester was prompted %+v at its turn's end while its own job ran, want its task of run 2 after the %d before it", prompts, before)
+			}
+			if made := rig.rt.CallsOf("AdoptWorkingCopy"); len(made) != adopted+1 || made[adopted].Branch != tc.branch {
+				t.Fatalf("adoptions = %+v, want one more, of %q", made, tc.branch)
+			}
+			takeTask("test run 2")
+			if served := rig.waiting.Claim().ServingGeneration; served != 2 {
+				t.Fatalf("the tester serves run %d after its turn took its task of run 2, want 2", served)
+			}
+			if tc.branch == "" {
+				return
+			}
+
+			// The control: the tester's job still runs in the copy it left, and holds the
+			// implementer's task of that copy until its session reports nothing running.
+			registered, _ := rig.conns.Conn(rig.implementer)
+			implementerConn, ok := registered.(*fake.Conn)
+			if !ok {
+				t.Fatalf("the implementer's connection is %T, want the rig's fake", registered)
+			}
+			rig.clock.advance(time.Minute)
+			jobRuns()
+			rig.clock.advance(time.Minute)
+			left := rig.adoptions()
+			if err := rig.writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: rig.implementer, Task: "implement more", ID: "outbox:40",
+				Phase: phase.Implementing, Generation: 2}); err != nil {
+				t.Fatalf("deliver the implementer's task of the issue's copy: %v", err)
+			}
+			rig.writing.Wait()
+			if prompts := implementerConn.Prompts(); len(prompts) != 0 || rig.adoptions() != left {
+				t.Fatalf("the implementer was prompted %+v (adoptions %d, %d before) while the tester's job ran in the copy it left, want its task held",
+					prompts, rig.adoptions(), left)
+			}
+			rig.clock.advance(time.Minute)
+			rig.reports.put(rig.tester, launch, supervise.ActivityReport{At: rig.clock.Now()})
+			if err := rig.writing.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: rig.implementer}); err != nil {
+				t.Fatalf("wake the implementer: %v", err)
+			}
+			rig.writing.Wait()
+			if prompts := implementerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "implement more" {
+				t.Fatalf("the implementer was prompted %+v once the tester's job was reported over, want its task once", prompts)
+			}
+		})
+	}
+}
