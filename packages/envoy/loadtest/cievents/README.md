@@ -41,9 +41,16 @@ Give it in one of two ways:
   is then built from this checkout.
 
 The script does not create the stream. After the listener starts, it waits up to 5 minutes for
-`ENVOY_NOTIFICATIONS` to be on interest retention, with three copies, the run's byte limit and a
-keeper whose filters reach no CI copy. A build without the keeper leaves the stream on limits
-retention, and the run stops with UNKNOWN. The listener's `go version -m` output is in
+`ENVOY_NOTIFICATIONS` to be on the run's retention (`--retention`), with three copies and the run's
+byte limit:
+
+- `--retention interest`, the default: interest retention and a keeper whose filters reach no CI
+  copy. A build without the keeper leaves the stream on limits retention, and the run stops with
+  UNKNOWN.
+- `--retention limits`: limits retention, as production runs until a NATS release passes the drain
+  and restart gate, with P3's listener alone; no keeper is read.
+
+The retention the run measured is in `retention.txt`, and the listener's `go version -m` output in
 `listener-build.txt`. The script reads the stream again at the end, with the same check.
 
 ## Run it

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # The CI webhook rig of W2-E1 (README.md beside this file). Run it in a remote build Job:
 #
-#   load.sh [--smoke] [--listener-bin PATH] [rates.json]
+#   load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]
 #
 # It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
-# check reads (UNKNOWN), or on a usage error.
+# check reads (UNKNOWN), or on a usage error. --retention names the stream's retention the run
+# measures: interest (the default), with the listener's keeper, or limits, which production runs
+# until a NATS release passes the drain and restart gate, with no keeper.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -12,16 +14,23 @@ ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
 SMOKE=0
 LISTENER_BIN=
+RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
+USAGE="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
     --listener-bin)
-      [ "$#" -ge 2 ] || { echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       LISTENER_BIN=$2
       shift
       ;;
-    -*) echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2 ;;
+    --retention)
+      [ "$#" -ge 2 ] && { [ "$2" = interest ] || [ "$2" = limits ]; } || { echo "$USAGE" >&2; exit 2; }
+      RETENTION=$2
+      shift
+      ;;
+    -*) echo "$USAGE" >&2; exit 2 ;;
     *) RATES=$1 ;;
   esac
   shift
@@ -147,10 +156,11 @@ for i in 0 1 2; do
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
-# The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): a build
-# that holds P3 and the interest-retention keeper switches the stream to interest retention once
-# its keeper exists; a build without the keeper leaves it on limits, and the run stops here. The
-# listener's API key is drawn for the run, and Dispatch presents it.
+# The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): with
+# --retention interest, a build that holds P3 and the interest-retention keeper switches the stream
+# to interest retention once its keeper exists, and a build without the keeper leaves it on limits,
+# and the run stops here; with --retention limits, the stream stays on limits and no keeper is
+# read. The listener's API key is drawn for the run, and Dispatch presents it.
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-events-rig NATS_URLS="$NATS_URLS" \
@@ -167,13 +177,15 @@ for _ in $(seq 1 300); do
 done
 [ "$ready" = 1 ] || unknown "the listener did not open its webhooks; see $OUT/listener.log"
 
-# stream_holds FILE: the stream read into FILE is on interest retention, three copies and the run's
-# byte limit, and a keeper consumer of the stream's generation holds every subject but GitHub's CI
-# copies. Its reads are written beside FILE.
+# stream_holds FILE: the stream read into FILE is on the run's retention, three copies and the run's
+# byte limit, and on interest retention a keeper consumer of the stream's generation holds every
+# subject but GitHub's CI copies. Its reads are written beside FILE.
 stream_holds() {
   local file=$1 generation keeper
   nats stream info ENVOY_NOTIFICATIONS --json > "$file" 2> /dev/null || return 1
-  jq -e --argjson bytes "$STREAM_MAX_BYTES" '.config.retention == "interest" and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  jq -e --argjson bytes "$STREAM_MAX_BYTES" --arg retention "$RETENTION" \
+    '.config.retention == $retention and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  [ "$RETENTION" = interest ] || return 0
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
@@ -193,7 +205,8 @@ for _ in $(seq 1 300); do
   kill -0 "$LPID" 2> /dev/null || break
   sleep 1
 done
-[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on interest retention with a keeper that leaves out the CI copies, three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with a keeper that leaves out the CI copies, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 # Dispatch on a database of its own on the Job's server: it creates dispatch-ci at its first bind.
 DBNAME=ci_events_$$
