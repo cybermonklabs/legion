@@ -29,11 +29,9 @@ type KeepWarmClock interface {
 // nil or interval is not positive. A call that fails is logged on log, and the next attempt waits
 // a full interval after it ends, even when a sign-in failure posted no call to the host.
 //
-// Production's query embeddings were slower the longer the pod had made none: 30-33% were in the
-// slow group, near 853 ms, after under 3 s, 46% after 10-20 s and 70% after 40-90 s. Which target
-// is warmed is the arm of INFRA-8556's idle bench: the deployment a query's first call goes to
-// (warm-same), or the other deployment of the same host and model (warm-other), whose calls keep
-// the connection and the account's gateway busy while the first deployment idles.
+// The target is the deployment named by DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT.
+// Search records show an association between slow embeddings and the time since the previous
+// search began; they do not measure per-connection idle time or establish its cause.
 func KeepWarm(ctx context.Context, c KeepWarmClock, interval time.Duration, target *AzureClient, log *slog.Logger) {
 	if target == nil || interval <= 0 {
 		return

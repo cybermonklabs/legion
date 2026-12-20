@@ -8,12 +8,11 @@ import "context"
 // has returned, so no call outlives the embedding: not the search's meaning slot, which bounds the
 // embedding calls in flight, nor its record's list of calls, nor a test's count of them. A call
 // whose context has ended returns at once (the clients' calls end with their context), so the
-// wait for the others costs the time a cancel takes. Search embeds each query so (the api
-// package's queryEmbedders), because production's query embeddings answer in two groups, near 386
-// ms and near 853 ms, and two calls sent together were both in the slow group in 19.2% of 731 pairs
-// where one alone is in it 38.1% of the time. Where the call's context carries a CallLog
-// (WithCallLog), FirstOf marks the call whose answer it took (Call.Taken), and reads the idle time
-// of each host it calls before it sends any call, which each call to that host lists (Call.Idle).
+// wait for the others costs the time a cancel takes. Search uses this for query embeddings
+// (the api package's queryEmbedders). Historical pairs of distinct nearby searches are only a
+// proxy for same-query hedge latency. Where the call's context carries a CallLog (WithCallLog),
+// FirstOf marks the call whose answer it took (Call.Taken), and reads the idle time of each host
+// it calls before it sends any call, which each call to that host lists (Call.Idle).
 // A panic of one of the calls is raised on the caller's goroutine, once the others have returned.
 //
 // The first embedder is the primary, whose Identity and Limits FirstOf keeps, so a vector it

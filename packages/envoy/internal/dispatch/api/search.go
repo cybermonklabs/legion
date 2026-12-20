@@ -3824,11 +3824,9 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 // that answers (embed.FirstOf): the primary, Deps.Embedder, whose identity names the vector set
 // either answer is compared in, and the hedge target, Deps.HedgeEmbedder (through queryHedge),
 // another deployment of the same model and version (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), or the
-// primary again where none is configured. Of 731 pairs of production's query embeddings that
-// began within 200 ms of each other, both were in the slow group in 19.2%, where one alone is in
-// it 38.1% of the time, so two calls halve the searches that searchEmbedBudget answers by
-// keywords. It costs a second call per query: production's busiest minute of the 24 hours to
-// 2026-12-18T20:15Z held 100 embedded searches, so 200 calls instead of 100.
+// primary again where none is configured. A historical sample of distinct searches begun within
+// 200 ms suggests that taking the faster embedding can reduce slow answers, but does not measure
+// the joint latency of two calls for the same query. Each query costs a second call.
 func (s *server) queryEmbedders() []embed.Embedder {
 	if s.deps.HedgeEmbedder == nil {
 		return []embed.Embedder{s.deps.Embedder, s.deps.Embedder}

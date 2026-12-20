@@ -436,11 +436,11 @@ A2 checks that a query sharing no word with its issue finds that issue in the to
 the coverage report: every item has a current vector from the expected model.
 
 A1 and each A2 pair search up to 3 times, and stop at the first answer without a `degraded` field.
-A search whose query embedding outlasts Dispatch's budget for it answers by keywords, marked
-`degraded`, as about 1 search in 200 does in production, so a healthy but slow deployment can
-answer one search so; only an answer degraded on every attempt says meaning search is off. The
-check judges that first answer without `degraded`, or the last answer where every attempt was
-degraded, and prints how many searches it took as `attempts=<1-3>`.
+A search whose query embedding outlasts Dispatch's budget answers by keywords, marked
+`degraded`; a healthy but slow deployment can answer one search that way. The check judges the
+first answer without `degraded`, or the last answer where every attempt was degraded, and prints
+how many searches it took as `attempts=<1-3>`. A1 fails when every attempt is degraded; A2
+judges the last answer's position and lexemes even when every attempt is degraded.
 
 ```bash
 bun scripts/dispatch/meaning-search-check.ts \

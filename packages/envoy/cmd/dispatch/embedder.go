@@ -26,10 +26,7 @@ const (
 	// azureKeylessNames is the keyless form of Azure credential, as a refusal names it.
 	azureKeylessNames = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
 	// keepWarmIntervalMin is the shortest DISPATCH_EMBED_KEEP_WARM_INTERVAL that turns the
-	// keep-warm on. Production's slow share of query embeddings rose with the idle time measured
-	// in seconds (30-33% after under 3 s, 46% after 10-20 s), so a shorter interval buys nothing,
-	// and one typed in milliseconds for seconds would spend the deployment's quota on keep-warm
-	// calls: at 1 s it is at most 60 calls a minute to each deployment, of 1,000.
+	// keep-warm on. It also limits the rate of keep-warm calls.
 	keepWarmIntervalMin = time.Second
 )
 

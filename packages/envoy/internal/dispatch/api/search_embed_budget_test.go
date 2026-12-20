@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,13 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// twoCallQueryEmbedMS is when production's query embeddings answer with two calls at once, in
-// milliseconds, as the 100 quantiles at the middle of each hundredth (the 0.5th percentile, the
-// 1.5th, and so on) of 1,167 pairs: two embed steps of the search records of 2026-12-17T20:15Z to
-// 2026-12-18T20:15Z and of 2026-12-19T05:45Z to 17:45Z whose searches began within 200 ms of each
-// other and answered, the pair's time being the faster of the two, which is when a search that
-// sends both calls (queryEmbedders) has its vector. Both times are production's own, so how often
-// both calls are slow at once is measured, not assumed.
+// twoCallQueryEmbedMS contains 100 midpoint quantiles of minima from 1,167 pairs
+// of distinct successful searches begun within 200 ms of each other. These are
+// inputs to the server-path test, not measured same-query hedge latencies.
 var twoCallQueryEmbedMS = []int{
 	201, 205, 215, 215, 218, 219, 221, 223, 226, 227,
 	229, 230, 232, 235, 239, 245, 270, 303, 320, 335,
@@ -43,8 +42,7 @@ var twoCallQueryEmbedMS = []int{
 }
 
 const (
-	// keywordOnlyPercentMax is the share of searches, in percent, that the embedding's budget may
-	// answer by keywords alone in production: INFRA-8556's rule of 2026-12-19.
+	// keywordOnlyPercentMax is the maximum share allowed by the sample proxy.
 	keywordOnlyPercentMax = 1
 	// neverAnswers is a query embedding's time that no test reaches: the embedding answers only
 	// once the search ends it.
@@ -213,15 +211,10 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 	}
 }
 
-// At production's times for two query-embedding calls at once, the embedding's budget answers at
-// most keywordOnlyPercentMax of searches by keywords alone. The server's clock is a fake the test
-// moves, so the search's reads and statements take none of its time and only the budget can end
-// its wait: for each of the 100 quantiles, one search's two calls both answer at that time, so its
-// embedding answers at the faster of a production pair, and the test moves the clock from the
-// embedding's start to its answer or to the search's budget, whichever comes first. The search must
-// answer by meaning where the embedding answered by its budget and by keywords, marked, where it
-// did not.
-func TestAtProductionsTwoCallEmbedTimesAtMostOnePercentOfSearchesLoseTheirMeaningHalf(t *testing.T) {
+// Exercise both server paths at the quantiles of the distinct-search pair minima.
+// The frozen clock isolates the budget from the time taken by database reads.
+// At equality either the embedding or the budget timer may win.
+func TestSearchPathsAtDistinctQueryPairQuantiles(t *testing.T) {
 	t.Parallel()
 	f := newBudgetFixture(t, nil)
 	keywordOnly := 0
@@ -236,6 +229,15 @@ func TestAtProductionsTwoCallEmbedTimesAtMostOnePercentOfSearchesLoseTheirMeanin
 			answer, record := f.answer(t, answered)
 			requireKeywordsForTheBudget(t, what, answer, record)
 			keywordOnly++
+		} else if embedded.Equal(budget) {
+			f.clock.Set(budget)
+			answer, record := f.answer(t, answered)
+			if answer.Degraded == "" {
+				requireByMeaning(t, what, answer, record)
+			} else {
+				requireKeywordsForTheBudget(t, what, answer, record)
+				keywordOnly++
+			}
 		} else {
 			f.clock.Set(embedded)
 			answer, record := f.answer(t, answered)
@@ -245,8 +247,36 @@ func TestAtProductionsTwoCallEmbedTimesAtMostOnePercentOfSearchesLoseTheirMeanin
 	searches := len(twoCallQueryEmbedMS)
 	t.Logf("a budget of %s answered %d of %d searches by keywords alone", searchEmbedBudget, keywordOnly, searches)
 	if keywordOnly*100 > keywordOnlyPercentMax*searches {
-		t.Errorf("a budget of %s answered %d of production's %d two-call embed times by keywords alone, more than %d%%",
+		t.Errorf("a budget of %s answered %d of %d sampled quantile searches by keywords alone, more than %d%%",
 			searchEmbedBudget, keywordOnly, searches, keywordOnlyPercentMax)
+	}
+}
+
+// This historical distinct-query proxy is not a production loss guarantee or a
+// measurement of the joint latency of two calls for the same query.
+func TestSearchEmbedBudgetAgainstAllDistinctQueryPairMinima(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/search-embed-pair-minima-us.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 1167 {
+		t.Fatalf("sample contains %d pair minima, want 1167", len(fields))
+	}
+	over := 0
+	for _, field := range fields {
+		us, err := strconv.ParseInt(field, 10, 64)
+		if err != nil || us < 0 {
+			t.Fatalf("invalid sample duration %q", field)
+		}
+		if time.Duration(us)*time.Microsecond > searchEmbedBudget {
+			over++
+		}
+	}
+	t.Logf("%d of %d historical pair minima exceed %s (%.2f%%)", over, len(fields), searchEmbedBudget, 100*float64(over)/float64(len(fields)))
+	if over*100 > keywordOnlyPercentMax*len(fields) {
+		t.Errorf("historical sample exceeds %d%%", keywordOnlyPercentMax)
 	}
 }
 

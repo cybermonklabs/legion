@@ -30,11 +30,9 @@ const WHOLE_SECONDS = /^[0-9]+$/;
 const POSTGRES_URL = /^postgres(?:ql)?:\/\//;
 /** A2 looks for the issue's own row among this many results, and asks search for no more. */
 const A2_DEPTH = 5;
-/** How many times A1 and each A2 pair search before they judge an answer marked `degraded`. A
- * search whose query embedding outlasts the server's budget for it answers by keywords, marked
- * `degraded`, as about 1 search in 200 does in production (INFRA-8556), so one degraded answer
- * says the deployment was slow that once, and only every attempt degraded says meaning search is
- * off. */
+/** How many times A1 and each A2 pair search before judging a degraded answer. An embedding
+ * that outlasts its budget can degrade a search even when the deployment answers later, so the
+ * check retries before judging the last answer. */
 const SEARCH_ATTEMPTS = 3;
 const COVERAGE_INTERVAL_MS = 5000;
 const DEFAULT_COVERAGE_WAIT_SECONDS = 600;

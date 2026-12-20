@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -386,6 +388,102 @@ func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
 			}
 			cancel()
 			testwait.Returns(t, "the keep-warm to return once its context ended", wait)
+		})
+	}
+}
+
+// The real command builds its keep-warm client, starts it with the router and
+// cancels an in-flight call during shutdown. The stand-in uses TLS so boot
+// validates the endpoint exactly as it does for an Azure deployment.
+func TestServerKeepWarmLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		name := "off"
+		if enabled {
+			name = "on"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			calls := make(chan string, 4)
+			canceled := make(chan struct{}, 4)
+			release := make(chan struct{})
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Model string   `json:"model"`
+					Input []string `json:"input"`
+					Type  string   `json:"input_type"`
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/models/embeddings" || r.Header.Get("api-key") != testAzureKey {
+					t.Errorf("unexpected embedding request method, path or credential")
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode embedding request: %v", err)
+					return
+				}
+				if body.Type != "query" {
+					data := make([]map[string]any, len(body.Input))
+					for i := range data {
+						vector := make([]float32, embed.Dimension)
+						vector[0] = 1
+						data[i] = map[string]any{"index": i, "embedding": vector}
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+					return
+				}
+				calls <- body.Model
+				select {
+				case <-r.Context().Done():
+					canceled <- struct{}{}
+				case <-release:
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(func() { close(release) })
+			cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+			certFile := writeFile(t, "embed-test-ca.pem", string(cert))
+			env := map[string]string{
+				"DISPATCH_EMBEDDER":                      "azure",
+				"DISPATCH_AZURE_EMBED_ENDPOINT":          server.URL + "/models",
+				"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+				"DISPATCH_AZURE_EMBED_KEY":               testAzureKey,
+				"DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT":  "eval-embed-v-4-0",
+				"SSL_CERT_FILE":                          certFile,
+			}
+			if enabled {
+				env["DISPATCH_EMBED_KEEP_WARM_INTERVAL"] = "1s"
+				env["DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"] = "eval-embed-v-4-0"
+			}
+			database := storetest.Open(t)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+			process.waitHealthy(t)
+			if enabled {
+				if got := testwait.Receive(t, "the server's keep-warm call", calls); got != "eval-embed-v-4-0" {
+					t.Errorf("keep-warm called deployment %q, want eval-embed-v-4-0", got)
+				}
+				select {
+				case <-canceled:
+					t.Fatal("keep-warm call ended before shutdown")
+				default:
+				}
+			} else {
+				select {
+				case got := <-calls:
+					t.Fatalf("keep-warm is off but called %q", got)
+				case <-time.After(2500 * time.Millisecond):
+				}
+			}
+			process.Terminate(t)
+			if enabled {
+				testwait.Receive(t, "shutdown to cancel the in-flight keep-warm", canceled)
+			}
+			process.WaitExit(t, "SIGTERM")
+			select {
+			case got := <-calls:
+				t.Errorf("unexpected additional embedding call to %q", got)
+			default:
+			}
 		})
 	}
 }
