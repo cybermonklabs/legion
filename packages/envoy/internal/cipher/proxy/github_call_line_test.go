@@ -112,6 +112,24 @@ func TestAGraphQLCallOfAGrantWithNoServesNamesItsRoute(t *testing.T) {
 	}
 }
 
+// TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute: a routed node read whose owner lookup
+// GitHub answers 401 (every token of the stand ended) is answered 502 by the chooser and sent
+// nowhere (TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository), and its call line names its
+// route all the same.
+func TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr.stand.EndTokens()
+	read := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 7)+`"}`)
+	if answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the node read answered %d %q; want the chooser's 502", answer.StatusCode, body)
+	}
+	// The call's line names its route though the chooser answered it: every call line of a call to
+	// the GitHub API host does (callFields).
+	if got := rr.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query node" {
+		t.Errorf("the 502's call line names the route %#v; want graphql query node", got)
+	}
+}
+
 // TestARefusalLineNamesTheCallersSession: a call the chooser refuses on a decrypted connection, a
 // routed grant's {viewer{login}} that names no account, writes its refusal line with the session,
 // the machine and the invocation the proxy user names, the session in place of the enrollment's;

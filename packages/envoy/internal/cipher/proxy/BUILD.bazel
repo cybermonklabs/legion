@@ -25,6 +25,7 @@ go_library(
         "intermediate.go",
         "leftover.go",
         "proxy.go",
+        "proxy_caller.go",
         "record.go",
         "refuse.go",
         "slack.go",
