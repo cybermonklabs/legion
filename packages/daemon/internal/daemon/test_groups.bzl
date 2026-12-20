@@ -3021,6 +3021,8 @@ PLUGIN_PACK = [
 # groups take.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
+    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
+    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
 # The kept-decision property test (daemon_kept_property_test), which no group holds and the race

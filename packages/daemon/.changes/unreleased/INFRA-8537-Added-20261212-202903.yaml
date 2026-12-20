@@ -6,7 +6,9 @@ body: |-
   prints its `consumer` line, `/legion/v1/state`'s `consumers` carries it, and its messages are
   given up, swept, replayed and discarded as the other three consumers' are. It needs no new NATS
   grant: the daemon's consumer subjects already reach every consumer of the stream, so its filter
-  alone keeps one project's notices from another project's daemon. The daemon applies each notice
+  alone keeps one project's notices from another project's daemon. Under `consumer_names: fresh` it
+  takes a fresh physical name at each creation, `legion-go-<project>-kept~<id>`, as the other
+  durables do, and its logical name is a key of the daemon's `intake_consumers` table. The daemon applies each notice
   once by its complete `Nats-Msg-Id`, `role-expired:<publication id>:<nonce>`, also when it is
   delivered again after a restart. For a notice whose message is a notice its outbox sent to one of
   its architects, it decides by the reason alone: `lost` queues that notice again as a

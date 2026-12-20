@@ -10,7 +10,8 @@ body: |-
   id and event id still come from the whole role, the trace id is now derived from the event id, so
   one notice always builds the same bytes, and `rolenotice.DecodeSenderNotice` refuses a sender
   notice past its bound as malformed. `bus.KeptSessionSubject` now refuses a session id no session
-  can hold.
+  can hold. The daemon family of `consumernames` takes `legion-go-<project>-kept` as a key, so a
+  daemon on fresh names keeps a selection record for its stored-notice durable.
 time: 2026-12-20T10:00:00Z
 custom:
     Issue: INFRA-8537
