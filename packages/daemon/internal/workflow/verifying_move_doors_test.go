@@ -46,10 +46,10 @@ func verifyingMoveDoors(t *testing.T) (*pgxpool.Pool, *Engine, string) {
 func TestVerifyingMoveDoorsBackward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name      string
 		requester claim.Role
-		returnTo int
-		code string
+		returnTo  int
+		code      string
 	}{
 		{"worker", claim.RoleReviewer, 0, "BACKWARD_REFUSED"},
 		{"worker with returnTo", claim.RoleReviewer, 1, "BACKWARD_REFUSED"},
