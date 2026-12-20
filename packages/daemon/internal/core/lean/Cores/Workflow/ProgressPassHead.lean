@@ -974,6 +974,15 @@ theorem Ph.engineRejectionReturnsWork {st : Stepping} {t : Task} {row : Row} {fa
   repeat' ph_step
   all_goals (unfold Workflow.engineTell; repeat' ph_step)
 
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+(`engineTellOwnOnMain`), no evidence. -/
+theorem Ph.engineTellOwnOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
+    Ph (engineTellOwnOnMain st t row other).2 := by
+  show PhP _
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' ph_step
+  all_goals (unfold Workflow.engineTell; repeat' ph_step)
+
 /-- The engine's rejection writes one row, a fail (`ReviewHandler.lean`, `engineRejectedAttestation`). -/
 theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
     Ph (engineRejectedAttestation st t row other).2 := by
@@ -983,6 +992,7 @@ theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {oth
   all_goals first
     | exact good_of_verdict fail_ne_pass
     | exact Ph.engineRejectionReturnsWork ‹_›
+    | exact Ph.engineTellOwnOnMain ‹_›
     | skip
 
 theorem Ph.keepCore {b x : Stepping} (h : Ph x) : Ph (keepCore b x) := h
@@ -1047,47 +1057,6 @@ theorem Ph.engineMergeAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engi
 
 /-! ### The engine's moves, which may err (`Option`) -/
 
-/-- Every result of an `Option` computation meets `I`. -/
-def Opt {α : Type} (I : α → Prop) (o : Option α) : Prop := ∀ x, o = some x → I x
-
-theorem opt_pure {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (pure a) := by
-  intro x hx
-  cases hx
-  exact h
-
-theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) := by
-  intro x hx
-  cases hx
-
-theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
-    (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
-  intro x hx
-  cases hm' : m with
-  | none => rw [hm'] at hx; cases hx
-  | some a => rw [hm'] at hx; exact hk a (hm a hm') x hx
-
-theorem opt_ite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : Opt I a)
-    (hb : Opt I b) : Opt I (if c then a else b) := by
-  split
-  · exact ha
-  · exact hb
-
-/-- A loop in `Option` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
-theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Option (ForInStep β)) (I : β → Prop)
-    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → Opt (fun r => I r.value) (f a b)) : Opt I (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact opt_pure h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    refine opt_bind (hf a List.mem_cons_self init h0) fun r hr => ?_
-    cases r with
-    | done b => exact opt_pure hr
-    | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
-
-/-- A pass that errs (`failure`) has no result. -/
-theorem opt_failure_bind {α β : Type} {I : β → Prop} {k : α → Option β} : Opt I ((failure : Option α) >>= k) :=
-  opt_bind (J := fun _ => False) opt_failure fun _ hf => hf.elim
-
 /-- The walk of an engine move that may err, for `Ph`: its branches, its errors, its binds of the engine's moves
 (each named lemma gives the invariant of the move's result), and the steppings it returns. -/
 syntax "opt_ph" ("[" term,* "]")? : tactic
@@ -1109,11 +1078,6 @@ macro_rules
       all_goals (try dsimp only [ForInStep.value])
       all_goals (repeat' (first | assumption | ph_step))))
 
-theorem opt_some {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (some a) := by
-  intro x hx
-  cases hx
-  exact h
-
 /-- The engine's gate in an `Option` walk, where `engineMoveOn` reads its pure result (`some`). -/
 theorem optPh_gate {st : Stepping} {ti : Nat} (h : Ph st) :
     Opt (fun p : Bool × Stepping => Ph p.2) (some (engineMergeAttested st ti)) :=
@@ -1124,31 +1088,17 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
   dsimp only
   opt_ph [optPh_gate]
 
-/-- The rejoin of an attester whose own work is on main writes its task, the round of the step it enters and a join,
-no evidence (`engineRejoinAttester`). -/
-theorem Ph.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineRejoinAttester st ti) := by
-  ok_unfold [Workflow.engineRejoinAttester]
-  repeat' ph_step
-  all_goals first
-    | exact Ph.engineWait ‹_›
-    | (unfold Workflow.engineTell; repeat' ph_step)
-
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
   unfold Workflow.engineReturnAttested
   dsimp only
   split
   · exact opt_failure_bind
-  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph ?_ fun id _ b hb =>
+  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
     opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact Ph.engineWait h
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ph
-  · split
-    · exact opt_pure (Ph.engineRejoinAttester hz)
-    · exact opt_pure hz
+  · exact opt_pure hz
 
 theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnWork st ti row) := by

@@ -1754,7 +1754,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations {
+		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
 			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
 			if err != nil || !ready {
 				return false, err

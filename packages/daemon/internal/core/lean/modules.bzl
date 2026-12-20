@@ -743,10 +743,6 @@ MODULES = {
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.SettleRepeat",
     ],
-    "Cores.Workflow.EngineRejoinRound": [
-        "Cores.Workflow.RejoinRound",
-        "Cores.Workflow.ReviewHandler",
-    ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
     ],
@@ -847,9 +843,6 @@ MODULES = {
     "Cores.Workflow.Faults.EndHoldOnMain": [
         "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.MergedNeverBackStep",
-    ],
-    "Cores.Workflow.Faults.EngineRejoinKeepsRound": [
-        "Cores.Workflow.EngineRejoinRound",
     ],
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
@@ -1845,14 +1838,12 @@ ENTRIES = {
             "Cores.Workflow",
             "Cores.Workflow.DoneKept",
             "Cores.Workflow.DoneKeptStep",
-            "Cores.Workflow.EngineRejoinRound",
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
-            "Cores.Workflow.Faults.EngineRejoinKeepsRound",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",

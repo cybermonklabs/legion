@@ -3,7 +3,10 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -145,7 +148,9 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/leancopy/..."],
+    "packages": [
+      "./internal/core/workflow/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -8341,26 +8346,6 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
-    },
-    {
-      "name": "Workflow.EngineRejoinRound.engineRejoin_clears",
-      "module": "Cores.Workflow.EngineRejoinRound",
-      "test": "TestLean_EngineRejoinRound_engineRejoin_clears"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.preRejoin_rejoins",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_preRejoin_rejoins"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.fires_row",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_fires_row"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.fires",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_fires"
     }
   ],
   "faults": [
@@ -10682,16 +10667,6 @@
       "test": "TestLean_Faults_ApprovalBehindWaits_refutes",
       "valid": "Workflow.Faults.ApprovalBehindWaits.control",
       "valid_test": "TestLean_Faults_ApprovalBehindWaits_control"
-    },
-    {
-      "id": "engine-rejoin-kept-decision",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "refutes": "Workflow.EngineRejoinRound.engineRejoin_clears",
-      "witness": "Workflow.Faults.EngineRejoinKeepsRound.refutes",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_refutes",
-      "valid": "Workflow.Faults.EngineRejoinKeepsRound.control",
-      "valid_test": "TestLean_Faults_EngineRejoinKeepsRound_control"
     }
   ]
 }

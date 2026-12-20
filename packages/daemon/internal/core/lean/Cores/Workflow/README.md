@@ -128,8 +128,8 @@ writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`, `childrenHold`); `Close
 engine's review handler and its settle of a review round are the writes `EngineWrite.reviewHandler` and `roundSettle`,
 on the engine's copy of `review.go` ([ReviewHandler.lean](ReviewHandler.lean)); every write theorem's case for them is
 proved (`Writes.ledger_reviewHandler`, `Holds.reviewHandler_unheld`, `reviewHandler_passReadHead`, and their
-`roundSettle` twins), and the engine's rejoin clears the round it enters as the core's does
-([EngineRejoinRound.lean](EngineRejoinRound.lean)).
+`roundSettle` twins), and a rejection of a task whose own pull request merged returns nothing and tells its reviewer
+once, as the core's rejection does (`handler_cases`, case 9).
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
