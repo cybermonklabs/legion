@@ -86,3 +86,40 @@ func TestSkipWithoutServerSkipsFailsOrAnswersTheServer(t *testing.T) {
 		})
 	}
 }
+
+// TrimmedServer answers the server's URL without the white space around it, from the variable
+// Server reads, so a value with a space or a newline around a valid URL runs; a value of white
+// space alone names no server. Server itself still refuses such a value: the trim is for the
+// callers that ask for it.
+func TestTrimmedServerAnswersTheURLWithoutTheSpaceAroundIt(t *testing.T) {
+	// Not parallel: each row sets the process's environment (t.Setenv).
+	const valid, secret = "postgres://u@127.0.0.1:5432/postgres", "s3cret"
+	for _, row := range []struct {
+		name, plain, named      string
+		wantRaw, wantErr        string
+		wantSet, wantServerFail bool
+	}{
+		{name: "a newline after the plain variable's URL", plain: " " + valid + "\n", wantRaw: valid, wantSet: true, wantServerFail: true},
+		{name: "a tab before the named variable's URL", named: "\t" + valid + " ", wantRaw: valid, wantSet: true, wantServerFail: true},
+		{name: "white space alone", plain: "   ", wantSet: false},
+		{name: "a URL that does not parse once trimmed", plain: " postgres://user:" + secret + "@host:port/db\n", wantSet: true, wantErr: DatabaseURLEnv + " does not parse", wantServerFail: true},
+		{name: "a URL with nothing around it", plain: valid, wantRaw: valid, wantSet: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv(DatabaseURLEnv, row.plain)
+			t.Setenv(DatabaseURLFromEnv, "TESTDB_OWN_DATABASE_URL")
+			t.Setenv("TESTDB_OWN_DATABASE_URL", row.named)
+			raw, set, err := TrimmedServer()
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if raw != row.wantRaw || set != row.wantSet || gotErr != row.wantErr || strings.Contains(gotErr, secret) {
+				t.Errorf("TrimmedServer() = %q, %t, %q; want %q, %t, %q", raw, set, gotErr, row.wantRaw, row.wantSet, row.wantErr)
+			}
+			if _, _, err := Server(); (err != nil) != row.wantServerFail {
+				t.Errorf("Server() answered the error %v for the same value; want an error: %t", err, row.wantServerFail)
+			}
+		})
+	}
+}

@@ -320,10 +320,11 @@ func defectsCheckoutCommit(t *testing.T) string {
 // defectsDatabase creates an empty database on the test server for the build
 // DISPATCH_DEFECTS_SERVER_BINARY names alone, as censusDatabase does, and answers its URL: that
 // build runs its own migrations on it, which a clone of this build's migrated template would
-// refuse where it is the base release.
+// refuse where it is the base release. The server's URL is read without the white space around it
+// (testdb.TrimmedServer), as this helper's own read took it.
 func defectsDatabase(t *testing.T) string {
 	t.Helper()
-	raw, set, err := testdb.Server()
+	raw, set, err := testdb.TrimmedServer()
 	if !set {
 		t.Fatalf("%s names a build, which serves a database this test creates on the server %s names, and %s is unset",
 			defectsServerBinaryEnv, testdb.DatabaseURLEnv, testdb.DatabaseURLEnv)
@@ -331,7 +332,7 @@ func defectsDatabase(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// testdb.Server refused a URL that does not parse.
+	// testdb.TrimmedServer refused a URL that does not parse.
 	server, _ := url.Parse(raw)
 	admin := *server
 	admin.Path = "/postgres"

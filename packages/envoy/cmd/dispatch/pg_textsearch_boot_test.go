@@ -13,10 +13,17 @@ import (
 )
 
 // A real boot creates pg_textsearch rather than inheriting it, and a second boot keeps it.
-// The test server (testdb.Server) needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
+// The test server (testdb.TrimmedServer, which takes its URL without the white space around it, as
+// this test's own read did) needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
-	serverURL := testdb.SkipWithoutServer(t)
+	serverURL, set, err := testdb.TrimmedServer()
+	if !set {
+		t.Skip(testdb.ServerVariable() + " is not set")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
 	if err != nil {

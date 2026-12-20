@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -32,12 +33,29 @@ func ServerVariable() string {
 // one, and err, where it does not parse, is a fixed text that carries nothing of the URL. url.Parse's
 // error quotes the URL, and even the error it wraps can (an invalid port's quotes what follows the
 // authority's last colon, which for a password holding an unescaped '#', '/' or '?' is the
-// password's first part). Every test reads the server's URL through here or SkipWithoutServer, so
-// each test of a binary whose server DatabaseURLFromEnv names runs on that server rather than
-// skipping (internal/textcheck's TestEveryTestServerReadGoesThroughTestdb).
+// password's first part). Every test reads the server's URL through here, TrimmedServer or
+// SkipWithoutServer, so each test of a binary whose server DatabaseURLFromEnv names runs on that
+// server rather than skipping (internal/textcheck's TestEveryTestServerReadGoesThroughTestdb).
 func Server() (raw string, set bool, err error) {
+	return read(false)
+}
+
+// TrimmedServer is Server on the variable's value without the white space around it, for the two
+// tests whose own read trimmed it before the variable moved here (cmd/dispatch's defectsDatabase
+// and TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0): a value with a space or a newline
+// around a valid URL names that URL, and one of white space alone names no server. Server does not
+// trim, as storetest's read never did.
+func TrimmedServer() (raw string, set bool, err error) {
+	return read(true)
+}
+
+// read is Server, and with trim TrimmedServer.
+func read(trim bool) (raw string, set bool, err error) {
 	variable := ServerVariable()
 	raw = os.Getenv(variable)
+	if trim {
+		raw = strings.TrimSpace(raw)
+	}
 	if raw == "" {
 		return "", false, nil
 	}
