@@ -26,8 +26,8 @@ legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
 legion harness
-legion harness gateway	--agent string	--listen string	--postgres-dsn-file string
-legion harness run	--agent string	--listen string	--postgres-dsn-file string
+legion harness gateway	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
+legion harness run	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
 legion harness tool	hidden
 legion harness toolwrap	hidden
 legion intake

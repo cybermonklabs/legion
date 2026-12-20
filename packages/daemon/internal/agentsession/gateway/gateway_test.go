@@ -1,29 +1,37 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 // A prompt commits its input, streams the turn's reply, and answers when the turn that took the
 // input ends, with the turn's code. A client that opted in gets the turn's end as a Legion
-// notification and a stock client gets none; neither gets its own prompt back. A prompt with no
-// delivery id gets one.
+// notification and a stock client gets none; neither gets its own prompt back; every update of a
+// committed event names its seq. A prompt with no delivery id gets one from its JSON-RPC id.
 func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	init := c.initialize()
-	var ext ExtensionSet
-	var steering struct{ Supported bool }
-	if err := init.AgentCapabilities.Meta.Get(Namespace, &ext); err != nil || !init.AgentCapabilities.LoadSession || !slices.Contains(ext.Prompt, "deliveryId") || init.Meta.Get("steering", &steering) != nil || !steering.Supported {
-		t.Fatalf("initialize answered %+v, _meta %v (extensions %+v, %v); want loadSession, the Legion extensions and steering", init.AgentCapabilities, init.Meta, ext, err)
+	var ext legionacp.ExtensionSet
+	var replay string
+	var steering legionacp.SteeringSupported
+	if err := init.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &ext); err != nil || !init.AgentCapabilities.LoadSession || !slices.Contains(ext.Prompt, legionacp.KeyDeliveryID) ||
+		init.AgentCapabilities.Meta.Get(legionacp.KeyReplay, &replay) != nil || replay != legionacp.ReplayFromCheckpoint ||
+		init.Meta.Get(legionacp.SteeringKey, &steering) != nil || !steering.Supported || len(init.AuthMethods) != 0 {
+		t.Fatalf("initialize answered %+v, _meta %v, auth %v (extensions %+v, %v); want loadSession, the Legion extensions, replay from the checkpoint, steering and no authentication on stdio", init.AgentCapabilities, init.Meta, init.AuthMethods, ext, err)
 	}
 	sid := c.newSession()
 	plain := r.dialTCP()
@@ -60,8 +68,8 @@ func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 		body, err := event.Decode[event.Input](ev.Body)
 		return err == nil && body.Items[0].Content[0].Text == "no id"
 	})
-	if body, _ := event.Decode[event.Input](in.Body); body.DeliveryID == "" || !body.Wake || body.Source != event.SourceACP {
-		t.Fatalf("a prompt with no Legion _meta committed %+v; want an assigned delivery id, wake and source acp", body)
+	if body, _ := event.Decode[event.Input](in.Body); !strings.HasPrefix(body.DeliveryID, "acp:") || strings.Count(body.DeliveryID, ":") != 2 || !body.Wake || body.Source != event.SourceACP {
+		t.Fatalf("a prompt with no Legion _meta committed %+v; want the delivery id acp:<connection>:<JSON-RPC id>, wake and source acp", body)
 	}
 	r.startTurn(sid, 2, in.Seq)
 	r.endTurn(sid, 2, event.CodeDone, in.Seq)
@@ -71,6 +79,12 @@ func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if n := len(plain.turnEnds()); n != 0 {
 		t.Fatalf("a client that did not opt in got %d Legion notifications", n)
+	}
+	for _, n := range plain.notifications() {
+		var seq int64
+		if err := n.Meta.Get(legionacp.KeySeq, &seq); err != nil || seq == 0 {
+			t.Fatalf("the update %+v names no seq (%v)", n, err)
+		}
 	}
 }
 
@@ -212,8 +226,8 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result LoadSessionResult
-	if err := getMeta(resp.Meta, &result); err != nil || !result.FromCheckpoint || result.HeadSeq != head {
+	var result legionacp.LoadResult
+	if err := resp.Meta.Get(legionacp.KeyLoad, &result); err != nil || !result.FromCheckpoint || result.HeadSeq != head {
 		t.Fatalf("load answered %+v (%v); want it from the checkpoint to seq %d", result, err, head)
 	}
 	if got, want := reader.texts(sid, "user"), []string{"summary of the old exchange", "new question"}; !slices.Equal(got, want) {
@@ -230,7 +244,7 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	again.initialize()
 	after := head - 1
 	req := acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}
-	if err := setMeta(&req.Meta, LoadSessionMeta{AfterSeq: &after}); err != nil {
+	if err := req.Meta.Set(legionacp.KeyAfterSeq, after); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := again.conn.LoadSession(again.ctx, req); err != nil {
@@ -243,7 +257,8 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 
 // The submit method answers once the input is committed, with the seq the log gave it, the first
 // seq for a repeat, and the turn running when it committed; _session/steering commits the same
-// way, or nothing when no turn runs and the client asked to send a prompt itself.
+// way, or nothing when no turn runs and the client asked to send a prompt itself. A quiet input
+// goes only through submit: a prompt always wakes.
 func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -251,13 +266,13 @@ func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	c.initialize()
 	sid := c.newSession()
 
-	submit := func(deliveryID string) SubmitResult {
+	submit := func(deliveryID string) legionacp.SubmitResult {
 		t.Helper()
-		raw, err := c.conn.CallExtension(c.ctx, MethodSubmit, SubmitParams{SessionID: sid.String(), DeliveryID: deliveryID, Prompt: []acp.ContentBlock{acp.TextBlock("note")}})
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: deliveryID, Prompt: []acp.ContentBlock{acp.TextBlock("note")}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var res SubmitResult
+		var res legionacp.SubmitResult
 		if err := json.Unmarshal(raw, &res); err != nil {
 			t.Fatal(err)
 		}
@@ -275,60 +290,117 @@ func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 		t.Fatalf("a submit during turn 1 answered %+v; want joined turn 1", during)
 	}
 
-	raw, err := c.conn.CallExtension(c.ctx, MethodState, SessionParams{SessionID: sid.String()})
+	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state StateResult
+	var state legionacp.StateResult
 	if err := json.Unmarshal(raw, &state); err != nil || state.OpenTurn != 1 || state.Agent != "default" {
 		t.Fatalf("state answered %+v (%v); want turn 1 open on the default agent", state, err)
 	}
-	raw, err = c.conn.CallExtension(c.ctx, MethodHistory, HistoryParams{SessionID: sid.String(), From: 1, To: 100})
+	raw, err = c.conn.CallExtension(c.ctx, legionacp.MethodHistory, legionacp.HistoryParams{SessionID: sid.String(), From: 1, To: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var history HistoryResult
+	var history legionacp.HistoryResult
 	if err := json.Unmarshal(raw, &history); err != nil || len(history.Events) != 3 || history.Events[1].Kind != "turn_started" {
 		t.Fatalf("history answered %+v (%v); want the input, the turn's start and the second input", history, err)
 	}
 
-	steer := func(sid string, promptRequired bool) SteeringResult {
+	steer := func(sid string, promptRequired bool) legionacp.SteeringResult {
 		t.Helper()
-		p := SteeringParams{SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("steer")}}
+		p := legionacp.SteeringParams{SessionID: sid, Prompt: []acp.ContentBlock{acp.TextBlock("steer")}}
 		if promptRequired {
-			p.Meta = acp.Meta{"steering": json.RawMessage(`{"idleBehavior":"promptRequired"}`)}
+			if err := p.Meta.Set(legionacp.SteeringKey, legionacp.SteeringMeta{IdleBehavior: legionacp.IdlePromptRequired}); err != nil {
+				t.Fatal(err)
+			}
 		}
-		raw, err := c.conn.CallExtension(c.ctx, MethodSteering, p)
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSteering, p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var res SteeringResult
+		var res legionacp.SteeringResult
 		if err := json.Unmarshal(raw, &res); err != nil {
 			t.Fatal(err)
 		}
 		return res
 	}
-	if res := steer(sid.String(), true); res.Outcome != "injected" {
+	if res := steer(sid.String(), true); res.Outcome != legionacp.OutcomeInjected {
 		t.Fatalf("steering during turn 1 answered %+v, want injected", res)
 	}
 	idle := c.newSession()
-	if res := steer(idle.String(), true); res.Outcome != "promptRequired" || res.Reason != "noRunningTurn" {
+	if res := steer(idle.String(), true); res.Outcome != legionacp.OutcomePromptRequired || res.Reason != legionacp.ReasonNoRunningTurn {
 		t.Fatalf("steering an idle session that asked for a prompt answered %+v, want promptRequired", res)
 	}
 	if evs, err := r.log.Range(r.ctx, idle, 1, 100); err != nil || len(evs) != 0 {
 		t.Fatalf("a promptRequired steer committed %d events (%v), want none", len(evs), err)
 	}
-	if res := steer(idle.String(), false); res.Outcome != "startedNewTurn" {
+	if res := steer(idle.String(), false); res.Outcome != legionacp.OutcomeStartedNewTurn {
 		t.Fatalf("steering an idle session answered %+v, want startedNewTurn", res)
 	}
 	if in, err := event.Decode[event.Input](r.waitEvent(idle, event.KindInput, nil).Body); err != nil || !in.Wake {
 		t.Fatalf("the steer committed %+v (%v), want a wake input", in, err)
 	}
+
+	quiet := c.newSession()
+	wake := false
+	if _, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: quiet.String(), DeliveryID: "q-1", Wake: &wake, Prompt: []acp.ContentBlock{acp.TextBlock("fyi")}}); err != nil {
+		t.Fatal(err)
+	}
+	if in, err := event.Decode[event.Input](r.waitEvent(quiet, event.KindInput, nil).Body); err != nil || in.Wake {
+		t.Fatalf("the quiet submit committed %+v (%v), want an input that does not wake", in, err)
+	}
+	req := acp.PromptRequest{SessionId: acp.SessionId(quiet.String()), Prompt: []acp.ContentBlock{acp.TextBlock("quiet prompt")}}
+	if err := errors.Join(req.Meta.Set(legionacp.KeyDeliveryID, "q-2"), req.Meta.Set(legionacp.KeyWake, false)); err != nil {
+		t.Fatal(err)
+	}
+	var refusal *acp.RequestError
+	if _, err := c.conn.Prompt(c.ctx, req); !errors.As(err, &refusal) || refusal.Code != -32602 || r.inputs(quiet, "q-2") != 0 {
+		t.Fatalf("a prompt that does not wake answered %v with %d inputs committed; want it refused and nothing committed", err, r.inputs(quiet, "q-2"))
+	}
+}
+
+// A prompt waiting when its session ends answers with an error naming the session's state, and an
+// ended session takes no further prompt or submit.
+func TestAnEndedSessionTakesNoInput(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+
+	p := c.prompt(sid, "last words", "d-1")
+	r.waitInput(sid, "d-1")
+	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	ended := func(what string, err error) {
+		t.Helper()
+		var refusal *acp.RequestError
+		var data struct{ State string }
+		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &data) != nil || data.State != "ended" {
+			t.Fatalf("%s answered %v; want an error naming the state ended", what, err)
+		}
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt waiting on an ended session got no answer")
+	}
+	ended("the prompt waiting when the session ended", p.err)
+	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	ended("a prompt on the ended session", err)
+	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: "s-1", Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	ended("a submit on the ended session", err)
+	if n := r.inputs(sid, "s-1"); n != 0 {
+		t.Fatalf("the ended session's log took %d inputs of the refused submit", n)
+	}
 }
 
 // A driver in the same process streams token deltas before the reply commits, and the client
-// gets the reply's text once; the reply's tool calls show as the driver plans, starts and
-// finishes them.
+// gets the reply's text once. An attempt that failed part way is followed by a notice before the
+// next model's text, since the client keeps what it already shows. The reply's tool calls show as
+// the driver plans, starts and finishes them.
 func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -339,8 +411,10 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
 	r.startTurn(sid, 1, seq)
-	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "Let me "})
-	r.g.Delta(Delta{Session: sid, Turn: 1, Step: 1, Text: "look."})
+	r.g.Delta(sid, 1, 1, false, "I wi")
+	r.g.AttemptFailed(sid, 1, 1, "stream cut")
+	r.g.Delta(sid, 1, 1, false, "Let me ")
+	r.g.Delta(sid, 1, 1, false, "look.")
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
 	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
@@ -358,8 +432,28 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 		}
 		return false
 	})
-	if got, want := c.texts(sid, "agent"), []string{"Let me ", "look."}; !slices.Equal(got, want) {
-		t.Fatalf("the client got the agent's text %q, want the two deltas %q and nothing more", got, want)
+	if got, want := c.texts(sid, "agent"), []string{"I wi", attemptFailedText("stream cut"), "Let me ", "look."}; !slices.Equal(got, want) {
+		t.Fatalf("the client got the agent's text %q, want the deltas %q and nothing more", got, want)
+	}
+	var notices, deltas int
+	for _, n := range c.notifications() {
+		var delta legionacp.Delta
+		if n.Meta.Get(legionacp.KeyDelta, &delta) != nil {
+			continue
+		}
+		deltas++
+		if delta.After < seq {
+			t.Fatalf("a delta is placed after seq %d, before the prompt's input %d", delta.After, seq)
+		}
+		if delta.Failed {
+			notices++
+		}
+	}
+	if deltas != 4 {
+		t.Fatalf("the client got %d deltas, want 4", deltas)
+	}
+	if notices != 1 {
+		t.Fatalf("the client got %d notices of a failed attempt, want 1", notices)
 	}
 	var kinds []string
 	for _, n := range c.notifications() {
@@ -373,5 +467,173 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	}
 	if want := []string{"tool_call:pending", "update:in_progress", "update:completed"}; !slices.Equal(kinds, want) {
 		t.Fatalf("the tool call showed as %q, want %q", kinds, want)
+	}
+}
+
+// A listener serves a client only once it authenticates with the listener's token: before that,
+// and with another token, every request is refused with auth_required and a cancel commits
+// nothing.
+func TestAListenerServesOnlyAClientWithItsToken(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	owner := r.dialStdio()
+	owner.initialize()
+	sid := owner.newSession()
+
+	c := r.dialListener()
+	init := c.initializePlain()
+	if len(init.AuthMethods) != 1 || init.AuthMethods[0].Agent == nil || init.AuthMethods[0].Agent.Id != legionacp.AuthMethodToken {
+		t.Fatalf("a listener's initialize offered %+v, want the token method", init.AuthMethods)
+	}
+	authRequired := func(what string, err error) {
+		t.Helper()
+		var refusal *acp.RequestError
+		if !errors.As(err, &refusal) || refusal.Code != -32000 {
+			t.Fatalf("%s answered %v, want auth_required", what, err)
+		}
+	}
+	_, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}})
+	authRequired("session/new before authenticate", err)
+	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
+	authRequired("a Legion method before authenticate", err)
+	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+	authRequired("authenticate with another token", c.authenticate("not-the-token"))
+	if err := c.authenticate(testToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()}); err != nil {
+		t.Fatalf("state after authenticate: %v", err)
+	}
+	if evs, err := r.log.Range(r.ctx, sid, 1, 100); err != nil || len(evs) != 0 {
+		t.Fatalf("the session's log holds %d events (%v); the cancel before authenticate should commit none", len(evs), err)
+	}
+}
+
+// session/new takes an agent by name or by its text, never both; a workspace; and a delivery id
+// under which a repeated session/new answers the first session.
+func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	create := func(meta map[string]any) (uuid.UUID, error) {
+		t.Helper()
+		req := acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}}
+		for key, v := range meta {
+			if err := req.Meta.Set(key, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resp, err := c.conn.NewSession(c.ctx, req)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return uuid.MustParse(string(resp.SessionId)), nil
+	}
+	state := func(sid uuid.UUID) legionacp.StateResult {
+		t.Helper()
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s legionacp.StateResult
+		if err := json.Unmarshal(raw, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\n---\nReview the change."}
+	_, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyAgentDefinition: definition})
+	var refusal *acp.RequestError
+	if !errors.As(err, &refusal) || refusal.Code != -32602 || !strings.Contains(string(refusal.Data), legionacp.KeyAgent) || !strings.Contains(string(refusal.Data), legionacp.KeyAgentDefinition) {
+		t.Fatalf("a session/new naming an agent and carrying one answered %v; want it refused naming both keys", err)
+	}
+
+	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := state(byBody); s.Agent != "reviewer" || !strings.HasPrefix(s.AgentDigest, "sha256:") || s.Workspace == nil || *s.Workspace != (legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}) {
+		t.Fatalf("the session of a carried definition reads %+v; want agent reviewer by digest in pod-7's /repo", s)
+	}
+	_, body, err := r.log.AgentDefinition(r.ctx, state(byBody).AgentDigest)
+	if err != nil || string(body) != definition.Body {
+		t.Fatalf("the log keeps %q under the session's digest (%v), want the definition's body", body, err)
+	}
+
+	first, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyDeliveryID: "new-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyDeliveryID: "new-1"})
+	if err != nil || again != first {
+		t.Fatalf("a repeated session/new under one delivery id answered %s (%v), want the first session %s", again, err, first)
+	}
+	if s := state(first); s.Agent != "implementer" || s.Key != "new-1" || s.Workspace == nil || s.Workspace.Dir != "/work" || s.Workspace.ExecutorID != "local" {
+		t.Fatalf("the named agent's session reads %+v; want implementer, key new-1, and the cwd on the gateway's executor", s)
+	}
+}
+
+// Close and workspace requests, the Legion methods and ACP's session/close, commit their inputs
+// once per delivery id, for a session this connection never loaded; so do a submit and a cancel.
+func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	owner := r.dialStdio()
+	owner.initialize()
+	sid := owner.newSession()
+	c := r.dialTCP()
+	c.initialize()
+
+	call := func(method string, params any) legionacp.Committed {
+		t.Helper()
+		raw, err := c.conn.CallExtension(c.ctx, method, params)
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		var res legionacp.Committed
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	ws := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Workspace: &legionacp.WorkspaceRef{ExecutorID: "pod-9", Dir: "/repo"}, Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"})
+	if again := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"}); !again.Dup || again.Seq != ws.Seq {
+		t.Fatalf("a repeated workspace request answered %+v, want dup at seq %d", again, ws.Seq)
+	}
+	compact := call(legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: string(event.MethodSoft)})
+	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitEvent(sid, event.KindCancelRequested, nil)
+	closed := call(legionacp.MethodClose, legionacp.CloseParams{SessionID: sid.String(), Reason: "claim retired"})
+	if _, err := c.conn.CloseSession(c.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+
+	evs, err := r.log.Range(r.ctx, sid, 1, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKind := map[event.Kind][]event.Event{}
+	for _, ev := range evs {
+		byKind[ev.Kind] = append(byKind[ev.Kind], ev)
+	}
+	if set, err := event.Decode[event.WorkspaceSet](byKind[event.KindWorkspaceSet][0].Body); len(byKind[event.KindWorkspaceSet]) != 1 || err != nil || set.Workspace == nil || set.Workspace.ExecutorID != "pod-9" || set.Reason != event.WorkspacePause {
+		t.Fatalf("the log holds workspace requests %+v (%v); want one, pod-9 paused", byKind[event.KindWorkspaceSet], err)
+	}
+	if req, err := event.Decode[event.CompactRequested](byKind[event.KindCompactRequested][0].Body); err != nil || req.Method != event.MethodSoft || !strings.HasPrefix(req.DeliveryID, "acp:") || byKind[event.KindCompactRequested][0].Seq != compact.Seq {
+		t.Fatalf("the compaction request reads %+v (%v); want soft, with an assigned delivery id, at seq %d", req, err, compact.Seq)
+	}
+	closes := byKind[event.KindCloseRequested]
+	if len(closes) != 2 || closes[0].Seq != closed.Seq {
+		t.Fatalf("the log holds close requests %+v; want the Legion close at seq %d and session/close", closes, closed.Seq)
+	}
+	first, _ := event.Decode[event.CloseRequested](closes[0].Body)
+	second, _ := event.Decode[event.CloseRequested](closes[1].Body)
+	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
+		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
 }
