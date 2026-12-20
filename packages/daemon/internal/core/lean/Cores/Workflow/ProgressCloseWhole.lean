@@ -35,7 +35,7 @@ waits for nothing or its agent (`StartMatches`), changes nothing, enters the tas
 wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or releases
 it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
 attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
-`MidKeeps`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's
+`MidKeeps`). So the close's result stands to the return pass's input as `CloseRel` says (`closeRel`) and to the settle's
 stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a
 next move (`progressing_of_settled`).
 
@@ -56,7 +56,7 @@ theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : 
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
     b9.trans a9, b10.trans a10⟩
 
-/-- What the settle's last pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
+/-- What the settle's return pass leaves of a task it read: as it was, or, where it ran or passed, of the same view
 running and not waiting for its attestation. -/
 def LastPassMoved (x y : Task) : Prop :=
   y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed) ∧ y.state = TaskRunning ∧
@@ -66,7 +66,7 @@ theorem waitAgent_ne_attestation : WaitAgent ≠ WaitAttestation := by decide
 theorem waitJoin_ne_attestation : WaitJoin ≠ WaitAttestation := by decide
 theorem empty_ne_attestation : ("" : String) ≠ WaitAttestation := by decide
 
-/-- A task the last pass returns or rejoins runs or passed: it passed, or waits at the merge's gate. -/
+/-- A task the return pass returns or rejoins runs or passed: it passed, or waits at the merge's gate. -/
 theorem state_of_lastPass {t : Task} (h : (t.state == TaskPassed ||
     t.state == TaskRunning && t.wait == WaitAttestation && merges t) = true) :
     t.state = TaskRunning ∨ t.state = TaskPassed := by
@@ -247,7 +247,7 @@ theorem rejoinBlockingAttesters_midKeeps (st : Stepping) (input : String) (ident
     MidKeeps st.s (rejoinBlockingAttesters st input identity).s := by
   unfold Workflow.rejoinBlockingAttesters
   dsimp only [Id.run, pure, bind]
-  refine forIn_range_inv (fun b => MidKeeps st.s b.s) (MidKeeps.refl _) fun ti b hb => ?_
+  refine forIn_range_inv (fun b : Stepping => MidKeeps st.s b.s) (MidKeeps.refl _) fun ti b hb => ?_
   dsimp only [Id.run, pure, bind]
   generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
   obtain ⟨step, ok⟩ := q
@@ -273,7 +273,7 @@ theorem releaseBlockingAttesters_midKeeps (st : Stepping) : MidKeeps st.s (relea
   dsimp only [Id.run, pure, bind]
   split
   · exact MidKeeps.refl _
-  · refine ProgressSettle.forIn_holds (fun b => MidKeeps st.s b.s) (MidKeeps.refl _) fun w _ b hb => ?_
+  · refine ProgressSettle.forIn_holds (fun b : Stepping => MidKeeps st.s b.s) (MidKeeps.refl _) fun w _ b hb => ?_
     dsimp only [Id.run, pure, bind]
     split
     · exact hb
@@ -595,7 +595,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hb : X.beneath = [] := hbeS.symm.trans (hPost.beneath.symm.trans hNH.2.1)
   have hr : X.resting = [] := hreS.symm.trans (hPost.resting.symm.trans hNH.2.2.1)
   have hc : X.openChildren = [] := hocS.symm.trans (hPost.openChildren.symm.trans hNH.2.2.2.1)
-  -- what the last pass leaves of each task
+  -- what the return pass leaves of each task
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
         (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
@@ -644,7 +644,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
     exact (hlp j).2 ha
-  · -- the attesting task at `j` is the last pass's input's, and only it bears its id
+  · -- the attesting task at `j` is the return pass's input's, and only it bears its id
     have hjS : j < S.tasks.length := by
       refine Classical.byContradiction fun hj => ?_
       rw [show S.tasks.getD j default = default by

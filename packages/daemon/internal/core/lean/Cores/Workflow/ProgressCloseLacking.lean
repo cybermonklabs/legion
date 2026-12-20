@@ -61,7 +61,7 @@ theorem closeFact_eq (s : State) («at» : Core.Time) (mid post : List Act) :
   unfold closeFact
   simp only [step_settle, step_agentAvailable]
 
-/-! ## The state the last pass reads keeps the rows' contract -/
+/-! ## The state the return pass reads keeps the rows' contract -/
 
 /-- The release of the held retros keeps every task's id. -/
 theorem releaseHeldRetro_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -144,7 +144,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
     Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
 
-/-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
+/-- The state the settle's return pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
 theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     (settleInput s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ C5Frames.LinesFrom s (settleInput s «at»).s.tasks ∧
@@ -174,12 +174,12 @@ theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.m
     · rw [hl]; decide
     · rw [← hl]; exact hc.2.2 o ho
 
-/-- The rows' contract of the state the settle's last pass reads, from the input's. -/
+/-- The rows' contract of the state the settle's return pass reads, from the input's. -/
 theorem settleInput_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
     Rows.Contract (settleInput s «at»).s :=
   contract_of_lines hc (settleInput_keeps s «at» hc.1).1 (settleInput_keeps s «at» hc.1).2.1
 
-/-! ## The settle's last pass, task by task -/
+/-! ## The settle's return pass, task by task -/
 
 /-- `Rows.Contract` reads each task's id and line alone. -/
 theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length = a.tasks.length)
@@ -221,13 +221,13 @@ theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnrea
   · unfold rejoinsUnread at h
     simp [hi] at h
 
-/-- `Y` is `X` rejoined by the settle's last pass: where its first attesting place is on its line, back there, running,
+/-- `Y` is `X` rejoined by the settle's return pass: where its first attesting place is on its line, back there, running,
 waiting for the join of its next attempt (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = SettleAttest.Rejoined X) ∧
     ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- `Y` is `X` returned by the settle's last pass: at its last implementation step, running, waiting for nothing or for
+/-- `Y` is `X` returned by the settle's return pass: at its last implementation step, running, waiting for nothing or for
 its agent, its count of returns raised; every other field kept. -/
 def ReturnedBy (X Y : Task) : Prop :=
   ∃ w, (w = "" ∨ w = WaitAgent) ∧
@@ -318,7 +318,7 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
   intro p r
   rw [hT p r, hLr]
 
-/-- **The settle's last pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
+/-- **The settle's return pass**, task by task: each task it returns stands returned (`ReturnedBy`), each it rejoins
 stands rejoined (`RejoinedBy`), every other task is as it was; and the rows of each task it neither returns nor
 rejoins into a step stand (a rejoin clears the round of the step it enters, `clearRejoinedRound`, LEGION 2026-12-19
 11:30:16Z). -/
@@ -780,7 +780,7 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
     omega
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
-/-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
+/-- **The state the settle's return pass reads, from the settle's stepping** (`settleFix`): the run end and the release
 keep every task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
 the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
 stepping's. -/
