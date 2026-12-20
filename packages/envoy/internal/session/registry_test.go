@@ -27,9 +27,9 @@ import (
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
 // hands t, where no earlier test made a session bucket. Its connection is a fixture's
 // (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
-func setupNATS(t *testing.T) *bus.Client {
+func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}

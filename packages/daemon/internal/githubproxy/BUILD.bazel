@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubproxy",
+    srcs = [
+        "forwarder.go",
+        "grant.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/githubproxy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/cipher",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/paneuser",
+    ],
+)
+
+go_test(
+    name = "githubproxy_test",
+    srcs = [
+        "forwarder_test.go",
+        "grant_test.go",
+    ],
+    embed = [":githubproxy"],
+    deps = [
+        "//packages/daemon/internal/cipher",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+    ],
+)

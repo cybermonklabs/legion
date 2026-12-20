@@ -2857,6 +2857,16 @@
       },
       "requests": [
         {
+          "method": "GET",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
           "method": "POST",
           "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
           "headers": {

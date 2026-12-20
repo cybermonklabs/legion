@@ -40,6 +40,8 @@ import {
   DOCUMENT_TEXT_GLUE,
   docsGlueForm,
   documentTextGlue,
+  EDIT_PRECONDITION_GLUE,
+  editPreconditionGlue,
   FORK_COPY_GLUE,
   forkCopyGlue,
   glueForm,
@@ -245,12 +247,12 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The module declares what the ask-state, coverage and block-id glues read, which have no form for
-// a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests' parser is built from and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
-// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
-// (REPOSITORY_BUILD), which that build is stamped with.
+// The module declares what the ask-state, coverage, edit-precondition and block-id glues read,
+// which have no form for a package that declares none of it, so the selector chooses a form of
+// each and Go runs. The control is this repository's envoy module, which the tests' parser is
+// built from and which declares writeHandlerError with the request and the four names DOCS_NAMES
+// lists: built by the test, it names this repository's commit; built by Bazel
+// (:repository_parsers), Git's null id (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -259,7 +261,7 @@ test(
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc ValidateEditPrecondition(precondition model.EditPrecondition) error { return nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
@@ -2137,15 +2139,22 @@ test("the fork-copy glue selects buildable forms and refuses another signature",
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
 // refuses an element the held document stores and this build cannot write, here the task's issue,
-// so the anchor answers that refusal where Dispatch marks the quote. Negative control: the
-// fork-copy glue's declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling
-// Update(txn, fragment, live) in place of UpdateHolding(txn, fragment, live, live) fails this row at
-// its last assertion, which then reads the anchor's refusal.
+// so the anchor answers that refusal where Dispatch marks the quote. This build creates both size
+// and issue, so the parser installs its embedded schema as of the version below size's
+// creatable_since, the build before the raise, as Dispatch installs a store's schema
+// (pmdoc.Install). Negative control: the fork-copy glue's declaring form
+// (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live) in place of
+// UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which then reads
+// the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
-  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  const schema = JSON.parse(built.embeddedSchema());
+  schema.version =
+    schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
+      .creatable_since - 1;
+  const parser = built.under(caseBlockSchema(schema).staged);
   const plan = (attributes: string) =>
     `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
-  // Until the raise that creates a size, this build writes one as a version-16 build does, its
+  // Until the raise that creates a size, a build writes one as a version-16 build does, its
   // count followed by `m`, so a new document may hold one; it reads a task's issue and writes
   // none, so a document holds one only as a later build stored it, which the held text keeps.
   const held = ' size="90m" issue="dispatch://ACME-2"';
@@ -2325,4 +2334,93 @@ test("node-tree coverage is selected only for its exact declaration without an u
     )
   );
   expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
+});
+
+/** The docs package's check of a precondition's form, as a commit declares it, naming itself and
+ *  the document token it is given in its error: under the name every commit before
+ *  cybermonklabs/legion#10624 declares it, and under the exported name it takes from there on. */
+const UNEXPORTED_PRECONDITION_CHECK =
+  'func validateEditPrecondition(precondition model.EditPrecondition) error { return errors.New("validateEditPrecondition " + precondition.Document) }';
+const EXPORTED_PRECONDITION_CHECK =
+  'func ValidateEditPrecondition(precondition model.EditPrecondition) error { return errors.New("ValidateEditPrecondition " + precondition.Document) }';
+
+/** The declarations the edit-precondition glue reads, as a docs package may hold them: the check
+ *  under either name; under both; under neither; and under the older name with another
+ *  signature, which no form calls. */
+const EDIT_PRECONDITION_DECLARATIONS = {
+  unexported: [UNEXPORTED_PRECONDITION_CHECK],
+  exported: [EXPORTED_PRECONDITION_CHECK],
+  both: [UNEXPORTED_PRECONDITION_CHECK, EXPORTED_PRECONDITION_CHECK],
+  none: [],
+  other: [
+    'func validateEditPrecondition(precondition *model.EditPrecondition) error { return errors.New("validateEditPrecondition " + precondition.Document) }',
+  ],
+} as const;
+
+/** A planted module whose docs package holds the declarations `form` names
+ *  (EDIT_PRECONDITION_DECLARATIONS), beside a Probe that checks the precondition of the document
+ *  token "read" through the edit-precondition glue's form. */
+function editPreconditionModule(form: keyof typeof EDIT_PRECONDITION_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n)`,
+      "",
+      "var _ = errors.New",
+      "var _ model.EditPrecondition",
+      "",
+      ...EDIT_PRECONDITION_DECLARATIONS[form],
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import "${DISPATCH}/model"`,
+      "",
+      "func Probe() string {",
+      '\treturn skillScenariosValidatePrecondition(model.EditPrecondition{Document: "read"}).Error()',
+      "}",
+    ],
+  });
+}
+
+// Catches: the parser's check of a precondition's form calling one name of Dispatch's check at
+// every commit, so that it builds at the commit under test or at the served commits the replay
+// tests read (36267ca7f3, which declares validateEditPrecondition), but not at both; or a form
+// chosen for a package that declares the check under neither name, under both, or in another
+// signature. Each form calls the check its package declares; the control is the exported form
+// placed in a package that declares the older name, which Go refuses.
+test("the edit-precondition glue selects buildable forms and refuses another declaration", () => {
+  const commit = "8".repeat(40);
+  const { exported, unexported } = EDIT_PRECONDITION_GLUE.forms;
+  expect(editPreconditionGlue(ENVOY_MODULE, commit)).toBe(exported.source);
+  const current = editPreconditionModule("exported");
+  const older = editPreconditionModule("unexported");
+  expect([current, older].map((module) => editPreconditionGlue(module, commit))).toEqual([
+    exported.source,
+    unexported.source,
+  ]);
+  for (const [form, declared] of [
+    ["both", `${EXPORTED_PRECONDITION_CHECK}; ${UNEXPORTED_PRECONDITION_CHECK}`],
+    ["none", "it declares none"],
+    ["other", EDIT_PRECONDITION_DECLARATIONS.other[0]],
+  ] as const) {
+    const module = editPreconditionModule(form);
+    expect(() => editPreconditionGlue(module, commit)).toThrow(
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its edit-precondition glue matches what ${path.join(module, "internal", "dispatch", "docs")} declares of ValidateEditPrecondition, validateEditPrecondition: ${declared}`
+    );
+  }
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[EDIT_PRECONDITION_GLUE.placed, source]], "docs"));
+  for (const [module, answered] of [
+    [current, "ValidateEditPrecondition read"],
+    [older, "validateEditPrecondition read"],
+  ] as const) {
+    const called = probe(module, editPreconditionGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(editPreconditionModule("unexported"), exported.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: ValidateEditPrecondition");
 });

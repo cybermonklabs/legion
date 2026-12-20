@@ -1,0 +1,15 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.Hello-World.repository",
+      "payload_summary": "repository transferred: scrubbed-login-2/Hello-World",
+      "payload": {
+        "action": "transferred",
+        "kind": "repository",
+        "repo": "scrubbed-login-2/Hello-World",
+        "repository_id": "1000002"
+      }
+    }
+  ],
+  "ci_observations": []
+}

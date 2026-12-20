@@ -72,6 +72,9 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		}
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for the whole-process results proof")
 	}
 	const pulls = 12

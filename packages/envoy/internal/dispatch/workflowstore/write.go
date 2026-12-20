@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -312,8 +311,8 @@ type attribute struct {
 // its canonical spelling with the fields it states, in one order whatever order they were given
 // in. A text field that is empty states nothing; a ReturnedTo of 0 is place 0 and states it; a
 // rating and its reason are stated together, of a retro, or neither is; an experiment and its
-// variant are stated together, or neither is, and so are a pull request's repository and number.
-// An empty list of answers states a run whose agent made no call.
+// variant are stated together, or neither is. An empty list of answers states a run whose agent
+// made no call.
 func (write StepWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
@@ -458,11 +457,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.pullRequest()
-	if err != nil {
-		return "", nil, err
-	}
-	return id, slices.Concat(stated, rated, drawn, pulled), nil
+	return id, append(append(stated, rated...), drawn...), nil
 }
 
 // answersAttribute checks the models that answered a run's agent against the rules of a step
@@ -552,30 +547,6 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	return []attribute{
 		{AttributeExperiment, experiment, experiment},
 		{AttributeVariant, variant, variant},
-	}, nil
-}
-
-// pullRequest checks the pull request a write states, and answers its two attributes, the
-// repository and the number, or none where the write states no pull request. Both are stated, the
-// number counts from 1, and the repository is an owner/name GitHub allows, by the one rule the
-// server holds a repository to (refs.SplitGitHubRepo). The repository is kept as written.
-func (write StepWrite) pullRequest() ([]attribute, error) {
-	if write.PullRequest == nil {
-		return nil, nil
-	}
-	repo, number := write.PullRequest.Repo, write.PullRequest.Number
-	if number < 0 {
-		return nil, refusal(ErrStepInput, "pull_request %d is no pull request: a pull request's number counts from 1", number)
-	}
-	if repo == "" || number == 0 {
-		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
-	}
-	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
-	}
-	return []attribute{
-		{AttributeRepo, repo, repo},
-		{AttributePullRequest, int64(number), strconv.Itoa(number)},
 	}, nil
 }
 
@@ -716,14 +687,12 @@ type stepAttributes struct {
 	StartCommit  string        `json:"start_commit"`
 	EndCommit    string        `json:"end_commit"`
 	FixCheck     string        `json:"fix_check"`
-	Repo         string        `json:"repo"`
-	PullRequest  int           `json:"pull_request"`
 }
 
 // stepFrom reads one node row's attributes as the step they hold. A rating of 0 is a run that
-// holds none, since a write sets a rating and its reason together or neither, an experiment of
+// holds none, since a write sets a rating and its reason together or neither, and an experiment of
 // "" is a run that holds none, since a write sets an experiment and its variant together or
-// neither, and a repo of "" is a run that holds no pull request, for the same reason.
+// neither.
 func stepFrom(id string, attributes []byte) (Step, error) {
 	var held stepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
@@ -742,9 +711,6 @@ func stepFrom(id string, attributes []byte) (Step, error) {
 	}
 	if held.Experiment != "" {
 		step.Experiment = &StepExperiment{Experiment: held.Experiment, Variant: held.Variant}
-	}
-	if held.Repo != "" {
-		step.PullRequest = &StepPullRequest{Repo: held.Repo, Number: held.PullRequest}
 	}
 	return step, nil
 }

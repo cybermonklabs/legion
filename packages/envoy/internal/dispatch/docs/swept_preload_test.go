@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // offeredRendering takes weak pointers to what the preload stored for room on service holds of its
@@ -84,14 +83,16 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-reading:
-	case err := <-loaded:
-		t.Fatalf("the room's load returned (%v) without reading the store, so nothing here is tested", err)
-	case <-testwait.Context(t).Done():
-		t.Fatal("the room's load never read the store by the test's give-up, so nothing here is tested")
+	case <-time.After(roomWait(t)):
+		t.Fatal("the room's load never read the store, so nothing here is tested")
 	}
 
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	testwait.Receive(t, "the cold socket to offer its read while the room loads", offered)
+	select {
+	case <-offered:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the cold socket never offered its read while the room loaded, so nothing here is tested")
+	}
 	finish = func() *gws.Conn {
 		t.Helper()
 		letLoad()

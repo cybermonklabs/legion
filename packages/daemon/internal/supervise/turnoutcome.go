@@ -234,8 +234,8 @@ func (m *Machine) refusedTurnAfter(sequence uint64) bool {
 // a run is mostly refusals that can clear or carry no status, such as a team limit's 429, which
 // refuses every session of the team alike. A claim failed on a refusal that cannot clear resumes
 // too; if its session is refused again, it fails again at once. A claim a daemon before this one
-// failed on OpenAI's cyber-policy refusal resumes as well: no routing limit the pinned Oh My Pi
-// sets for that refusal outlasts the operation that got it (session/refusal-scope.ts), so only a
+// failed on OpenAI's cyber-policy refusal resumes as well: the pinned Oh My Pi keeps no routing
+// limit for that refusal past the request it answers (RefusalWalk in refusal-walk.ts), so only a
 // route cooldown recorded in the session's transcript (#restoreRecordedCooldowns) holds the
 // session off the refused model
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).

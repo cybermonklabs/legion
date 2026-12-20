@@ -29,7 +29,7 @@
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 //
-// Four steps a commit's docs package declares in more than one way are each a glue of its own,
+// Five steps a commit's docs package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
 // dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
@@ -54,7 +54,11 @@
 // alone), or dispatch-blocks-docs-with-node-coverage.go (the older three-argument node-tree
 // call); each defines skillScenariosCoverage and skillScenariosUnguarded, which skillScenariosEdit
 // calls. Selecting the node-tree coverage call does not adapt the rest of this file to commits
-// without batchTree: Go's compiler still judges those other calls.
+// without batchTree: Go's compiler still judges those other calls. The edit-precondition glue
+// holds checkEditPrecondition's refusal of a malformed precondition, by the name the checkout
+// declares it under: dispatch-blocks-docs-with-exported-precondition.go (ValidateEditPrecondition)
+// or dispatch-blocks-docs-with-unexported-precondition.go (validateEditPrecondition); each defines
+// skillScenariosValidatePrecondition, which skillScenariosPrecondition calls.
 //
 // A node's block id is read and written through the block-id glue's form in the pmdoc package,
 // pmdoc.SkillScenariosBlockID, as the checkout's pmdoc package declares its attributes
@@ -288,11 +292,12 @@ func refuseWrittenText(prior, tree *pmdoc.Node, before, after string) error {
 }
 
 // skillScenariosPrecondition is checkEditPrecondition over tokens, the stand-in's own: a
-// malformed precondition refused as validateEditPrecondition refuses it, then each token it names
+// malformed precondition refused as the checkout's check of a precondition's form refuses it (the
+// edit-precondition glue's form's skillScenariosValidatePrecondition), then each token it names
 // that is not the one tokens give its document or its block refused as ErrPreconditionFailed,
 // whose route renders the refusal (editPreconditionBody).
 func skillScenariosPrecondition(precondition model.EditPrecondition, tokens SkillScenariosTokens) error {
-	if err := validateEditPrecondition(precondition); err != nil {
+	if err := skillScenariosValidatePrecondition(precondition); err != nil {
 		return err
 	}
 	current := tokens.Document
