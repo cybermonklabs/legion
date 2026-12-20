@@ -11,8 +11,9 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // `e2e/run-server.sh` passes the server the root of The Spec from `DISPATCH_E2E_SPEC_ROOTS`, read
 // before the script removes every inherited `DISPATCH_*` variable, as it reads
-// `DISPATCH_E2E_SERVER_BIN`. A stand-in server binary prints what it got. Every run here is handed
-// one App key through `DISPATCH_E2E_APP_PEM_FILE`, so none of them generates a key of its own.
+// `DISPATCH_E2E_SERVER_BIN`. A stand-in server binary prints what it got. Every run here but the
+// "generated key" case is handed one App key through `DISPATCH_E2E_APP_PEM_FILE`, so only that run
+// generates a key of its own.
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 const directory = temporaryDirectory("run-server-spec-roots");
 const binary = join(directory, "envoy-dispatch");
@@ -34,8 +35,8 @@ beforeAll(() => {
   writeFileSync(appPemFile, privateKey);
 });
 
-/** `label` names the case in the run's line, since cases differ in variables `named` does not
- *  print (`DISPATCH_E2E_CASE`). */
+/** `label` is the run's `DISPATCH_E2E_CASE`, which `named` prints: the cases differ in variables
+ *  it does not print. */
 async function serverGot(label: string, env: Record<string, string>): Promise<string> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: ["bash", runServer],

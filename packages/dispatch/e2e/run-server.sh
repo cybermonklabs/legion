@@ -82,10 +82,10 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
 #
 # App key: the server takes a fresh 2048-bit RSA key from `openssl genrsa` on each run, unless
-# DISPATCH_E2E_APP_PEM_FILE names a file that holds one in PEM form. Generating the key is the
-# largest step of a run whose server is already built, so a caller that starts this script many
-# times without a real server (e2e/__tests__/run-server-spec-roots.test.ts) makes one key for all
-# of its runs.
+# DISPATCH_E2E_APP_PEM_FILE names a readable regular file that holds one in PEM form; any other
+# name, or an empty file, is refused. Generating the key is the largest step of a run whose server
+# is already built, so a caller that starts this script many times without a real server
+# (e2e/__tests__/run-server-spec-roots.test.ts) makes one key for all of its runs.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -597,8 +597,8 @@ fi
 
 # The App key's file, read before the sweep below (see the header).
 app_pem_file="${DISPATCH_E2E_APP_PEM_FILE:-}"
-if [ -n "$app_pem_file" ] && [ ! -r "$app_pem_file" ]; then
-  echo "run-server.sh: DISPATCH_E2E_APP_PEM_FILE=$app_pem_file is not a readable file" >&2
+if [ -n "$app_pem_file" ] && { [ ! -f "$app_pem_file" ] || [ ! -r "$app_pem_file" ]; }; then
+  echo "run-server.sh: DISPATCH_E2E_APP_PEM_FILE=$app_pem_file is not a readable regular file" >&2
   exit 2
 fi
 
@@ -628,7 +628,14 @@ done
 # also refuses a DATABASE_URL whose host is not loopback or a unix socket, and
 # any DISPATCH_SIGNIN_* setting.
 if [ -n "$app_pem_file" ]; then
-  app_pem="$(<"$app_pem_file")"
+  if ! app_pem="$(cat -- "$app_pem_file")"; then
+    echo "run-server.sh: DISPATCH_E2E_APP_PEM_FILE=$app_pem_file could not be read" >&2
+    exit 2
+  fi
+  if [ -z "$app_pem" ]; then
+    echo "run-server.sh: DISPATCH_E2E_APP_PEM_FILE=$app_pem_file holds no key" >&2
+    exit 2
+  fi
 else
   app_pem="$(openssl genrsa 2048 2>/dev/null)"
 fi
