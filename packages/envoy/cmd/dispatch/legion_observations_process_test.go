@@ -92,7 +92,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	commit := defectsCheckoutCommit(t)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit, serverTag)
 	dsn := databaseURLOf(t, database)
 	process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary})
 	process.waitHealthy(t)

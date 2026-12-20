@@ -931,6 +931,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_CI_OVERDUE_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_OVERDUE_AFTER"
+		if boot := resolveWith(t, nil); boot.CIOverdueAfter != 0 {
+			t.Errorf("%s unset: CIOverdueAfter = %v, want 0 (production's waits)", name, boot.CIOverdueAfter)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"}); boot.CIOverdueAfter != 2*time.Second {
+			t.Errorf("%s=2s: CIOverdueAfter = %v, want 2s", name, boot.CIOverdueAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_DISCOVERY_RETRY"
 		t.Run("unset", func(t *testing.T) {

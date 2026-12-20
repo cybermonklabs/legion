@@ -268,7 +268,7 @@ SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NO
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
   SELECT l.*, EXISTS (SELECT 1 FROM applied_deliveries a WHERE a.delivery_id = l.delivery
-      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_job_ack' WHEN 'check_run' THEN 'ci_check_run' END
+      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_workflow_job' WHEN 'check_run' THEN 'ci_check_run' END
       AND NOT EXISTS (SELECT 1 FROM ci_event_held h WHERE h.delivery_id = a.delivery_id AND h.effect = a.effect))
     OR EXISTS (SELECT 1 FROM ci_event_parked p WHERE p.delivery = l.delivery) AS done
   FROM live_sends l

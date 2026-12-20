@@ -213,6 +213,8 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
+		"SuiteCheckRunsPageJSON": true, "StatusContextJSON": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }

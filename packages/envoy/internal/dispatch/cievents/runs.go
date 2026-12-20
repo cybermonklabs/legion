@@ -23,7 +23,7 @@ const checkRunEffect = "ci_check_run"
 
 func init() { Register(CheckRunHandler()) }
 
-// CheckRunHandler is the handler of check_run messages, version 1, effect ci_check_run: a GitHub
+// CheckRunHandler is the handler of check_run messages, version 2, effect ci_check_run: a GitHub
 // delivery of a check run, a marker standing for one whose body the lane left out, or a repair or
 // backfill answer of one run. It keeps one ci_check_runs row a run, keyed by GitHub's check-run id
 // (plan D3, D4, D6, D7, D8):
@@ -42,6 +42,11 @@ func init() { Register(CheckRunHandler()) }
 //   - Every message writes the run's facts: first_stored_at on insert, last_message_at, a GitHub
 //     delivery's first and last delivery times, and a repair answer's read time, status and phase.
 //     GitHub's 404 or 410 to the run's own read marks it gone; a delivery or a 200 answer clears it.
+//   - A read answer with no body (a failed read, or one past the hub's payload) about a run the
+//     record lacks leaves a stub row of its read facts, so the repair waits before it reads the run
+//     again; a delivery, a marker or an answer with a body replaces a stub whole, with no order
+//     against it. A suite's runs listing writes the attempt it listed (listed_attempt), which
+//     places the run in that attempt for the suite's count.
 //
 // The row's stream position (stream_epoch, stream_seq) is where the run's state was last observed:
 // the newest delivery that gave or confirmed it (a replay keeps the parked message's own position,
@@ -49,8 +54,11 @@ func init() { Register(CheckRunHandler()) }
 // body_omitted, never before the marker's. delivery is the claim of the message that set it. The
 // read point (read_boundary, read_boundary_epoch, read_boundary_at) is the newest read answer that
 // took the state or found it equal.
+//
+// Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
+// repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 1, Apply: applyCheckRun, Lock: lockCheckRuns}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
 }
 
 // lockCheckRuns locks, for update, the held row of each check run msgs name, in check_run_id order
@@ -124,7 +132,9 @@ type runState struct {
 	OutputSummary string
 }
 
-// runRow is a ci_check_runs row.
+// runRow is a ci_check_runs row. A stub (Stub) holds no state of its run, only the read facts of
+// a repair answer about a run the record lacked: its state's columns are null in the table and
+// empty here.
 type runRow struct {
 	ID, RepositoryID int64
 	Repo, HeadSHA    string
@@ -142,20 +152,30 @@ type runRow struct {
 	ReadBoundaryAt                  *time.Time
 	StreamSeq, StreamEpoch          int64
 	Delivery                        string
+	Stub                            bool
+	ListedAttempt                   *int16
 }
 
-// runColumns are ci_check_runs's columns in runRow's order (scan, values).
+// runColumns are ci_check_runs's columns in runRow's order (values).
 const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
 	conclusion, started_at, completed_at, html_url, output_title, output_summary, unresolved, unresolved_at,
 	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
-	read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery`
+	read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery,
+	stub, listed_attempt`
+
+// runSelect reads runColumns into runRow's order (scanTargets), a stub's null state as empty.
+const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coalesce(name, ''), coalesce(app_id, 0),
+	coalesce(app_slug, ''), coalesce(check_suite_id, 0), coalesce(status, ''), conclusion, started_at, completed_at,
+	coalesce(html_url, ''), output_title, output_summary, unresolved, unresolved_at, body_omitted, gone,
+	first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase,
+	read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery, stub, listed_attempt`
 
 // upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
 // from, for update: only then does a held row take the write, so a row another transaction inserted
 // after the read is never overwritten by a state computed without it.
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
@@ -167,29 +187,38 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		last_message_at = excluded.last_message_at, read_at = excluded.read_at, read_status = excluded.read_status,
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
 		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
-		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $33::boolean`
+		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
+		stub = excluded.stub, listed_attempt = excluded.listed_attempt
+	where $35::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
-		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
+		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt}
 }
 
+// values are the row's columns in runColumns' order; a stub's state columns are null.
 func (r *runRow) values() []any {
-	return []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
+	values := []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
-		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
+		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt}
+	if r.Stub {
+		// repository_id, name, app_id, app_slug, check_suite_id, status and html_url.
+		for _, i := range []int{1, 4, 5, 6, 7, 8, 12} {
+			values[i] = nil
+		}
+	}
+	return values
 }
 
 // lockRun reads run id's row for update, and whether the record holds one.
 func lockRun(ctx context.Context, tx pgx.Tx, id int64) (runRow, bool, error) {
 	var r runRow
-	err := tx.QueryRow(ctx, `select `+runColumns+` from ci_check_runs where check_run_id = $1 for update`, id).Scan(r.scanTargets()...)
+	err := tx.QueryRow(ctx, `select `+runSelect+` from ci_check_runs where check_run_id = $1 for update`, id).Scan(r.scanTargets()...)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return runRow{}, false, nil
@@ -250,6 +279,7 @@ type incoming struct {
 	readAt     time.Time
 	readStatus int32
 	readPhase  string
+	listed     int16 // the attempt a suite's runs listing placed the run in, 0 for any other message
 
 	epoch       int64
 	seq         int64
@@ -312,6 +342,10 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 	if err := json.Unmarshal(r.Body, &body); err != nil {
 		return incoming{}, fmt.Errorf("decode GitHub's answer: %w", err)
 	}
+	if r.Attempt > 0 && r.Attempt <= math.MaxInt16 {
+		// Of the run reads, only a suite's runs listing names an attempt: the newest it counted.
+		in.listed = int16(r.Attempt)
+	}
 	return in.withRun(body, r.ObjectID)
 }
 
@@ -348,16 +382,20 @@ func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 }
 
 // onto is the row the message leaves of held (found false: no row), and whether a reader's view
-// of the run changed; nil where the message has nothing to store on a run the record lacks (a
-// read answer with no body: W2-E4's stub rows record those).
+// of the run changed. A read answer with no body about a run the record lacks leaves a stub, which
+// holds its read facts alone; a delivery, a marker or an answer with a body replaces a stub whole.
 func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
-	if !found && in.fields == nil && !in.marker {
-		return nil, false
-	}
 	next := held
 	if !found {
 		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, FirstStoredAt: in.publishedAt,
 			LastMessageAt: in.publishedAt}
+		if in.fields == nil && !in.marker {
+			next.Stub = true
+			in.observe(&next, true)
+		}
+	}
+	if in.fields != nil || in.marker {
+		next.Stub = false
 	}
 	if next.RepositoryID == 0 {
 		next.RepositoryID = in.repoID
@@ -366,6 +404,9 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 		next.HeadSHA = in.sha
 	}
 	next.LastMessageAt = latest(next.LastMessageAt, in.publishedAt)
+	if in.listed > 0 && (next.ListedAttempt == nil || *next.ListedAttempt < in.listed) {
+		next.ListedAttempt = new(in.listed)
+	}
 	if in.delivery {
 		next.FirstDeliveryAt = earliestOf(next.FirstDeliveryAt, in.publishedAt)
 		next.LastDeliveryAt = latestOf(next.LastDeliveryAt, in.publishedAt)

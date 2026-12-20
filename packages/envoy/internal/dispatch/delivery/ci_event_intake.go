@@ -568,6 +568,9 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	if len(result.Applied) > 0 && result.Outcome == cievents.Acknowledge {
 		c.metrics.applied.Inc([2]string{"kind", result.Kind})
 	}
+	if result.Outcome == cievents.Acknowledge {
+		cievents.CountRepairAnswer(c.metrics.repairAnswers, result)
+	}
 	switch result.Outcome {
 	case cievents.Hold:
 		c.open.settled(msg.StreamSeq, settledHeld)

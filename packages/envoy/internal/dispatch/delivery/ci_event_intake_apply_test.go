@@ -306,26 +306,31 @@ func TestAParkedRepairIsStoredUnderItsPayloadsKind(t *testing.T) {
 	})
 }
 
-// A workflow_job message is acknowledged by the build's no-op handler: it leaves no parked row and no
-// record row, and its claim (its delivery, effect ci_job_ack) is written as every applied message's
-// is (D6, "Parking"). It runs with the build's registry (cievents.Default).
+// A workflow_job message is applied by the build's workflow_job handler: it leaves no parked row,
+// writes its job's row, and its claim (its delivery, effect ci_workflow_job) is written as every
+// applied message's is (D6, "Parking"). It runs with the build's registry (cievents.Default).
 // Mutants: the handler not registered (the message is parked no_handler; fails); the handler applied
 // without its claim (no applied_deliveries row; fails).
-func TestAWorkflowJobMessageIsAcknowledgedNotParked(t *testing.T) {
+func TestAWorkflowJobMessageIsAppliedToItsJobRow(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	seq := r.publishDelivery(contracts.GithubWorkflowJob, "delivery-job", `{"action":"completed","workflow_job":{"id":9,"run_id":8}}`)
+	seq := r.publishDelivery(contracts.GithubWorkflowJob, "delivery-job", `{"action":"completed","workflow_job":{"id":9,`+
+		`"run_id":8,"run_attempt":1,"head_sha":"abc123","status":"completed","conclusion":"success",`+
+		`"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z"},`+
+		`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`)
 	r.start()
 	r.awaitAckFloor(seq)
 	r.awaitApplied(seq)
-	var runs, claims int
-	if err := r.pool.QueryRow(context.Background(), `select (select count(*) from ci_check_runs),
-		(select count(*) from applied_deliveries where delivery_id = 'delivery-job' and effect = 'ci_job_ack')`).Scan(&runs, &claims); err != nil {
+	var jobs, claims int
+	if err := r.pool.QueryRow(context.Background(), `select
+		(select count(*) from ci_workflow_jobs where job_id = 9 and run_id = 8 and status = 'completed'),
+		(select count(*) from applied_deliveries where delivery_id = 'delivery-job' and effect = 'ci_workflow_job')`).
+		Scan(&jobs, &claims); err != nil {
 		t.Fatal(err)
 	}
-	if parked := r.parkedCount(""); parked != 0 || runs != 0 || claims != 1 {
-		t.Errorf("a workflow_job message left %d parked rows, %d record rows and %d claims of ci_job_ack, want none, none and one",
-			parked, runs, claims)
+	if parked := r.parkedCount(""); parked != 0 || jobs != 1 || claims != 1 {
+		t.Errorf("a workflow_job message left %d parked rows, %d job rows and %d claims of ci_workflow_job, want none, one and one",
+			parked, jobs, claims)
 	}
 }
 
