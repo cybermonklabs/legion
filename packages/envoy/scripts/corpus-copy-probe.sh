@@ -16,9 +16,11 @@ set -euo pipefail
 pg_bin=$1 database_url=$2
 "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$database_url" <<'SQL'
 BEGIN;
-CREATE EXTENSION IF NOT EXISTS pg_textsearch;
+CREATE EXTENSION pg_textsearch;
 CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-ROLLBACK;
+DROP INDEX public.copy_run_probe_bm25;
+DROP EXTENSION pg_textsearch;
+COMMIT;
 SQL
