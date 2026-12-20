@@ -513,6 +513,16 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.requestDeadline = deadline }
 }
 
+// WithUserAgent sends agent as the User-Agent of every request the client sends: the installation
+// lookups and token mints its App JWT signs, the reads and queries its tokens make, and an
+// artifact's storage. Without it each request carries go-github's own. A fake GitHub that serves
+// several clients at once tells one client's requests from the others' by this mark, since the
+// caller kind (githubrate.WithCaller) lives in the request's context and never reaches the wire.
+// The client marks a copy of the HTTP client WithHTTPClient gives, never that client itself.
+func WithUserAgent(agent string) Option {
+	return func(c *Client) { c.userAgent = agent }
+}
+
 // Client calls the GitHub App API as the configured App. A nil *Client is the
 // valid "no app credentials yet" state: every method returns ErrNoAppKey.
 type Client struct {
@@ -552,6 +562,8 @@ type Client struct {
 	// client's own bounds (callTimeout, sharedFetchTimeout); its zero value, production's, keeps
 	// them.
 	requestDeadline clock.Deadline
+	// userAgent is the User-Agent every request carries (WithUserAgent), "" for go-github's own.
+	userAgent string
 
 	mu sync.Mutex
 	// tokens holds each installation's token in this process alone. GitHub budgets an
@@ -684,6 +696,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// call's context. A caller can set a shorter bound on the context it passes.
 		c.http = &http.Client{Transport: ownTransport()}
 	}
+	if c.userAgent != "" {
+		marked := *c.http
+		marked.Transport = userAgentTransport{agent: c.userAgent, base: marked.Transport}
+		c.http = &marked
+	}
 	if err := c.buildREST(); err != nil {
 		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -708,6 +725,25 @@ func ownTransport() http.RoundTripper {
 		return base.Clone()
 	}
 	return http.DefaultTransport
+}
+
+// userAgentTransport sends each request through base, or http.DefaultTransport where base is nil,
+// with agent as its User-Agent (WithUserAgent). It sits under every transport buildREST adds, so
+// the mark replaces go-github's on the wire, and it marks a copy of the request, which a
+// RoundTripper must leave as it was given.
+type userAgentTransport struct {
+	agent string
+	base  http.RoundTripper
+}
+
+func (t userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	marked := req.Clone(req.Context())
+	marked.Header.Set("User-Agent", t.agent)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(marked)
 }
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID
