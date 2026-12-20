@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -143,7 +144,8 @@ func (s stepStats) String() string {
 
 // steps runs prompt's turn on sid, whose model steps the mock model's rule answers, and measures
 // each step: from the end of one answer to the next request, the harness's own time, with the
-// tool's process time (tool_started to tool_result) apart.
+// start of the tool's process (tool_planned to tool_started) and its run (tool_started to
+// tool_result) apart. It reads only the turn's own events, from its input on.
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
 	t := r.t
 	t.Helper()
@@ -158,7 +160,10 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 		t.Fatalf("the model got %d requests of %s, want %d", len(reqs), rule, want)
 	}
 	slices.SortFunc(reqs, func(a, b modelRequest) int { return a.Step - b.Step })
-	evs := r.events(sid)
+	evs, err := r.log.Range(r.ctx, sid, end.InputSeq, math.MaxInt64)
+	if err != nil {
+		t.Fatal(err)
+	}
 	planned, started := map[string]time.Time{}, map[string]time.Time{}
 	for _, ev := range ofKind(evs, event.KindToolPlanned) {
 		planned[decode[event.ToolPlanned](t, ev).CallID] = ev.At
