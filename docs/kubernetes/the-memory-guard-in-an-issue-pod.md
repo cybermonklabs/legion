@@ -643,8 +643,9 @@ Each `census` line gives how long its census took, and the slowest census of the
 It shares the pod's CPU with the guard and the roles, and two things more with the guard.
 The guard's lines and the census's go through one log writer, the launcher's, which holds its lock while it writes a line, so a census line being written can make a guard line wait for that one write, as a role's output already can.
 And the classifier copies each role's running generation and the launcher's held processes under their locks at each census, as at each of the guard's scans, for as long as the copy takes.
-The census's own loop never waits for a line: it queues its lines for a writer of its own, and where 64 lines already wait it drops a role's line and counts it.
-When the launcher stops, the census waits at most 1 second for its writer to write what it queued; a writer still held in a write then is left to end with the launcher's process, so the launcher's return does not wait for it.
+The census queues its lines for a writer of its own, and its per-role rows never wait for room in that queue: where 64 lines already wait it drops a role's row and counts it.
+After a panic it waits up to 1 second to queue its off line, which is best-effort, and when the launcher stops it waits up to 1 second more for its writer to write what it queued, leaving a writer still held in a write to end with the launcher's process.
+Those waits bound the census's own join of its writer and nothing else: the guard and the launcher's other goroutines can still wait on the shared log writer, and a census in progress when the launcher stops is not cut short, so they give the launcher's stop no bound of 1 second.
 It knows each process's role, and whether the guard protects it, by the guard's classifier ("What it protects, and why", above).
 
 For each role it counts the role's processes, protected ones included, and finds the role's largest command tree.

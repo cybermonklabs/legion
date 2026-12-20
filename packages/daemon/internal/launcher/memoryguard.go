@@ -137,11 +137,14 @@ const maxWaitingMemoryKills = 32
 // writes, so a census line being written can make a guard line wait for that one write, as a
 // role's output already can; and the classifier, which copies each role's running generation
 // and the launcher's held processes under their locks at each census as at each of the guard's
-// scans. The census's own loop waits for no line: it queues them for a writer of its own, and at
-// ctx's end it waits for that writer at most a second, so the channel this answers closes though
-// a census write is held behind that lock; the held writer ends with the process. The guard's own
-// lines can still wait on that lock. The controller's pod and a microVM pod run none: the ceilings
-// its lines are to size are an issue pod's roles'.
+// scans. The census queues its lines for a writer of its own: its per-role rows never wait for
+// room in the queue, after a panic it waits up to a second to queue its off line, and at ctx's end
+// it waits up to a second more for its writer, leaving a writer still held in a write to end with
+// the process. That bounds the census's own join of its writer and nothing else: the channel this
+// answers closes only once every goroutine it started has returned, the guard's and each role's
+// sender of kill reports among them, and the guard and the launcher's other goroutines can still
+// wait on the shared log writer's lock. The controller's pod and a microVM pod run none: the
+// ceilings its lines are to size are an issue pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""

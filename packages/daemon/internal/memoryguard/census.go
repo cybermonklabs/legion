@@ -58,16 +58,18 @@ type CensusConfig struct {
 // other line counts a command tree's processes, and the guard's processes lines count a role's
 // only at memory highs.
 //
-// It runs on a goroutine of its own beside the guard's loop (Run), never on it, and its loop never
-// waits for a line: it queues each line for a writer goroutine of its own (queueLine). Where the
-// queue is full it drops a role's censusLine and counts it, tries its unread line again at the
-// next failed listing, and waits up to censusWriterWait for room for its off line; both of those
-// are best-effort, and lost where the writer stays held. Two things are still shared with the
-// guard. The launcher gives both the same log writer, which holds its lock while it writes a line,
-// so a census line being written can make a guard line wait for that one write, as a role's
-// output already can. And the launcher's classifier takes, for each census as for each scan of the
-// guard's, the locks that guard each role's running generation and the launcher's held processes,
-// for as long as it takes to copy them.
+// It runs on a goroutine of its own beside the guard's loop (Run), never on it, and it queues each
+// line for a writer goroutine of its own (queueLine). A role's censusLine never waits for room in
+// the queue: where the queue is full the census drops it and counts it. It tries its unread line
+// again at the next failed listing, and waits up to censusWriterWait for room for its off line;
+// both of those are best-effort, and lost where the writer stays held. At its end it waits up to
+// censusWriterWait more for its writer (Run), which bounds its own join of the writer alone: the
+// guard and the launcher's other goroutines can still wait on the launcher's log writer. Two
+// things are still shared with the guard. The launcher gives both the same log writer, which holds
+// its lock while it writes a line, so a census line being written can make a guard line wait for
+// that one write, as a role's output already can. And the launcher's classifier takes, for each
+// census as for each scan of the guard's, the locks that guard each role's running generation and
+// the launcher's held processes, for as long as it takes to copy them.
 type Census struct {
 	proc     string
 	classify Classifier
