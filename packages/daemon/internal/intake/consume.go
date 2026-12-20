@@ -116,7 +116,8 @@ type ConsumerSpec struct {
 	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
 	// default-branch subject of each event of each entry, also for a repository it hears nothing
 	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
-	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
@@ -129,7 +130,7 @@ type ConsumerSpec struct {
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
-	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// makes the cancelled run quiet (watchedRunNote). None alerts every cancelled run, naming the
 	// read it did not make.
 	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
 	AckWait            time.Duration
@@ -789,8 +790,9 @@ const (
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
-	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
-	// a stalled one holds every event behind the message it is stuck on.
+	// before Lag calls it stalled: a healthy consumer handles a message in well under a second. A
+	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
+	// message it naks holds up none stored after it, which the consumer hands on as it reaches them.
 	consumerStallAfter = 60 * time.Second
 )
 
@@ -804,8 +806,10 @@ const (
 // message could not be read. LastHandledAt is when this daemon last handled a message of the
 // consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
-// when messages wait and none was handled
-// for consumerStallAfter, counted from the consumer's open while none has been.
+// when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
+// while none has been. OldestAt and OldestAge of a consumer whose oldest waiting message keeps
+// failing are that message's own: they say nothing of the messages stored after it, which the
+// consumer hands on meanwhile.
 //
 // Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
 // CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
@@ -1144,14 +1148,18 @@ const (
 	consumerLagEvery = time.Minute
 )
 
-// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling a
-// message JetStream stored more than consumerLagWarn before: how far behind the consumer is, how
-// many messages still wait behind that one, and how many times this one was delivered, since a
-// message retried after a failure keeps the time it was first stored. Every event a consumer has
-// not reached waits for it - a pull request's opened or synchronize, a Dispatch status change - so
-// the line is the operator's sign that the daemon acts on old news. Nothing else watches the GitHub
-// consumer's position; the Dispatch consumer's is watched only while admission holds roots for it.
-// JetStream's Consume calls its handler for one message at a time, so observe takes no lock.
+// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling the
+// first delivery of a message JetStream stored more than consumerLagWarn before: how far behind the
+// consumer is and how many messages still wait behind that one. Its `delivered` field is always 1;
+// the readers of the line parse it. Every event a consumer has not reached waits for it - a pull
+// request's opened or synchronize, a Dispatch status change - so the line is the operator's sign
+// that the daemon acts on old news. A message delivered again (after a nak, a lapsed acknowledgement
+// window or a reconnect) keeps the time it was first stored, so its age is its own and not the
+// consumer's: the consumer hands on the messages after it meanwhile. So lagWatch says nothing of it;
+// nakResolve's line of each of its failures names it with its delivery count. Nothing else watches
+// the GitHub consumer's position; the Dispatch consumer's is watched only while admission holds
+// roots for it. JetStream's Consume calls its handler for one message at a time, so observe takes
+// no lock.
 type lagWatch struct {
 	consumer string
 	logger   *slog.Logger
@@ -1160,9 +1168,9 @@ type lagWatch struct {
 }
 
 // observe reads metadata, the message's own, which consumeConsumer parsed; nil, metadata that did
-// not parse, says nothing.
+// not parse, and a message delivered again say nothing.
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
+	if metadata == nil || metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
@@ -1241,12 +1249,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
 	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
 	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
-	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
+	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
+	if watched && completed.Conclusion == "success" {
+		spec.watched.folds.end(completed, spec.Now)
+	}
+	if watched && completed.failed() {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
 			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()

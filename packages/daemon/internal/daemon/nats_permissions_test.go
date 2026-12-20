@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -62,9 +63,13 @@ func withoutEarlierDelete(lines []string) []string {
 // each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
 // daemon logs it at warn and starts. Each of the four durables has one message published to it,
 // a stored notice of the producer-written fixture on the fourth: each waits, Lag reads each one's
-// one message, and each is naked once, delivered again and acknowledged.
+// one message, and each is naked once, delivered again and acknowledged. Both rows open a database
+// of their own (grantWorkflow's isolatedOutboxPool) on the Postgres server
+// daemon_nats_grant_servers_test starts, and under Bazel fail without it rather than skip
+// (testdb.RequireUnderBazel).
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
+	testdb.RequireUnderBazel(t)
 	t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub, the listener's wake and a stored notice, and receives exceptions", func(t *testing.T) {
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
