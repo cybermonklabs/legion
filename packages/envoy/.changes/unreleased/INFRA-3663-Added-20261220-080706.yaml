@@ -2,7 +2,7 @@ kind: Added
 body: |-
   The secrets broker's airlock proxy keys every write an agent sends to GitHub's API, so a gh run
   again after a lost answer writes once. Each write is admitted by a row in the broker's own
-  Postgres (`github_write_keys`, migration 0065) before it is sent, keyed by the enrollment, the
+  Postgres (`github_write_keys`, migration 0066) before it is sent, keyed by the enrollment, the
   session, the account, the method, the target and the body. An identical write while an attempt
   is open joins it: it waits for an attempt being sent and gets its answer, and gets the kept answer
   of one whose answer never reached gh. An attempt whose outcome GitHub's answer does not say (a

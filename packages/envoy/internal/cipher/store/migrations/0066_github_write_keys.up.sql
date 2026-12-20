@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0065_github_write_keys.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0066_github_write_keys.up.sql
 -- github_write_keys: one row for each attempt of a GitHub write an agent's session sent through
 -- the airlock proxy (proxy's github_keyed.go). GitHub takes no idempotency key for a comment, a
 -- review, an issue, a rerun or a dispatch, and a write whose answer never reached gh cannot be told
