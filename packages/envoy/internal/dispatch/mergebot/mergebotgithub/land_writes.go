@@ -92,11 +92,16 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 }
 
 // notSent is whether err, a call's error, says the call never reached GitHub: the airlock proxy's
-// 407, which it answers inside the tunnel when the grant has ended, or a connection to GitHub or
-// to the proxy refused before the request was sent (a dial, or a proxy connect, that failed).
+// 407 or other refusal, at the CONNECT (the broker transport's *brokertokens.TunnelRefused) or
+// inside an open tunnel when the grant has ended, or a connection to GitHub or to the proxy refused
+// before the request was sent (a dial, or a proxy connect, that failed).
 func notSent(err error) bool {
 	var status *githubapp.StatusError
 	if errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired {
+		return true
+	}
+	var tunnel *brokertokens.TunnelRefused
+	if errors.As(err, &tunnel) {
 		return true
 	}
 	var op *net.OpError

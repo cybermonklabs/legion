@@ -67,7 +67,9 @@ var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock pro
 // HTTPClient is the client whose every call goes through the airlock proxy with the password of
 // the grant its context carries (WithGrant), and trusts the airlock authority alone: the proxy
 // answers each GitHub host with a certificate that authority signed, and no call of this client is
-// meant for any other host. A call whose context carries no grant is refused before it is sent.
+// meant for any other host. A call whose context carries no grant is refused before it is sent. A
+// CONNECT the proxy answers other than 200 opens no tunnel, so no request of the call leaves for
+// GitHub: the call answers a *TunnelRefused.
 // The transport speaks HTTP/1.1 alone and keeps its connections by the proxy's URL, password
 // included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
 // connection would be pooled by its target host, and taken before the proxy is chosen. Protocols
@@ -85,5 +87,27 @@ func (c *Client) HTTPClient() *http.Client {
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, answer *http.Response) error {
+		if answer.StatusCode == http.StatusOK {
+			return nil
+		}
+		return &TunnelRefused{Status: answer.StatusCode, Code: answer.Header.Get("Cipher-Proxy-Code")}
+	}
 	return &http.Client{Transport: transport}
+}
+
+// TunnelRefused is the airlock proxy's answer other than 200 to a CONNECT: it opened no tunnel,
+// so no request of the call left for the host the CONNECT names. Code is its Cipher-Proxy-Code,
+// such as GRANT_NOT_LIVE once the grant has ended.
+type TunnelRefused struct {
+	Status int
+	Code   string
+}
+
+func (e *TunnelRefused) Error() string {
+	text := "the airlock proxy refused the tunnel: " + http.StatusText(e.Status)
+	if e.Code != "" {
+		text += " (" + e.Code + ")"
+	}
+	return text
 }
