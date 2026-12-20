@@ -205,7 +205,12 @@ func credentialKind(req Request) string {
 
 // serviceGrant is entry's kind's grant, before it is held to the entry's projects. A listener's
 // grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
-// grant denies both lanes, as a listener's does. An edge listener's machine id and projects were
+// grant denies both lanes, as a listener's does. Dispatch's grant takes the writes of the
+// private-projects bucket (natsgrant.PrivateProjectsWrite), and a listener's and a webhook
+// listener's its reads (natsgrant.PrivateProjectsRead): this service alone grants them, so a hub
+// whose clients connect as static users refuses both, and Dispatch and the listeners each read
+// that refusal as no project being private. An edge listener's grant takes neither, since it
+// holds every session to its own projects already. An edge listener's machine id and projects were
 // read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
 // (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
 // refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the
@@ -232,11 +237,11 @@ func credentialKind(req Request) string {
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListener(entry.MachineID)
+		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
@@ -268,6 +273,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
+}
+
+// withPublish is grant with subjects after its publish allow list.
+func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permissions {
+	grant.Publish = append(grant.Publish, subjects...)
+	return grant
 }
 
 // operatorLife is the longest the operator's user lives from its decision, whatever its token's

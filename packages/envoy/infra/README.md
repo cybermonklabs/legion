@@ -6286,12 +6286,9 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
-`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each. The
-NATS auth service answers each connection it admits with a grant of the same table
-([The auth service](docs/nats-hub.md#the-auth-service)),
-so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
-`-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
+`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
+The NATS auth service answers each connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)), so a hub's static user and an admitted connection of the same kind hold the same lists, deny lists included, but for the private-projects bucket's calls, which the auth service alone adds (below).
+Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the merge-state purge is the base `HostPermissions` and
@@ -6591,6 +6588,14 @@ The listener, listener-host, webhook-listener, host, Dispatch, session and edge 
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
+
+The bucket `envoy_private_projects` holds one key for each private Dispatch project, the project's key, beside the completion marker `synced` that Dispatch's writer puts after each pass, which Dispatch creates and writes and every listener reads to hold each session to the projects its broker token names.
+No set here holds a call on it, and no hub renders one for a static user: the auth service alone adds them, to its answer to a `dispatch` entry the bucket's `natsgrant.KVWrite` calls (`natsgrant.PrivateProjectsWrite`), and to its answer to a `listener` or `webhook-listener` entry its five reads (`natsgrant.PrivateProjectsRead`): `$JS.API.STREAM.INFO.KV_envoy_private_projects`, `$JS.API.STREAM.MSG.GET.KV_envoy_private_projects`, `$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>`, `$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>` and `$JS.FC.KV_envoy_private_projects.>`.
+An `edge-listener` entry gets neither, since an edge listener holds every session to its own projects already.
+Every Dispatch process writes the bucket with no lease: a write reads the private projects again after its deletes, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write, and every write that deleted the key before that read, has ended (`envoybus.PrivateProjects.Sync`).
+On a hub whose clients connect as static users, Dispatch's write and a listener's read are both refused: a static listener reads no project as private, and Dispatch logs the refusal once at INFO, asks again after a one-minute backoff (`bus.PrivateProjectsNoGrantBackoff`) and serves on.
+Any other listener holds no list until a read lists the bucket holding the writer's completion marker, the key `synced`, which Dispatch's writer puts after each pass whose other writes have landed: a missing bucket, a refused read and a bucket the writer has not finished filling are failed reads, before that listing and after it, so a listener that starts before Dispatch's writer has filled the bucket, or before the auth service grants its read, acts for no project a token does not name, reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` until it has read the list; after a listing it acts on its last list for 30 seconds and then the same way.
+No component here deploys Dispatch, the auth service and the listeners together (`gcp:Dispatch` deploys Dispatch and its own listener, and the auth service runs in the secrets broker, which the deployment repository deploys), so on a new hub, and for the release that first ships the private projects, deploy the auth service and Dispatch before the listeners, as `deploy/README.md` (Private projects rollout) says.
 
 Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,

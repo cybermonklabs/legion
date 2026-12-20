@@ -739,6 +739,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -1399,6 +1400,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -1618,6 +1620,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
             - github.com/sjawhar/envoy/internal/dispatch/access$
+            - github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -1800,6 +1803,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -2046,6 +2050,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -2201,6 +2206,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/access$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/privateprojects$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
@@ -2291,6 +2297,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/privateprojects/**.go'
             - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
@@ -2688,6 +2695,7 @@ linters:
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/privateprojects/**.go'
             - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'
@@ -2874,6 +2882,7 @@ linters:
             - '**/packages/envoy/dispatchwire/priorities/**.go'
             - '**/packages/envoy/dispatchwire/events/priorities.go'
             - '**/packages/envoy/internal/dispatch/access/**.go'
+            - '**/packages/envoy/internal/dispatch/privateprojects/**.go'
             - '**/packages/envoy/internal/dispatch/model/projects_model.go'
             - '**/packages/envoy/dispatchwire/projects/**.go'
             - '**/packages/envoy/dispatchwire/events/projects.go'

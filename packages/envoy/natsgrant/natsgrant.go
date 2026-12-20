@@ -3,7 +3,8 @@
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
 // the same functions, so a hub's static user and a connection the auth service admits for the same
 // kind hold the same lists, built from the names internal/bus, internal/contracts and topology
-// export.
+// export, but for the private-projects bucket's calls (PrivateProjectsRead, PrivateProjectsWrite),
+// which the auth service alone adds.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
@@ -482,7 +483,8 @@ func edgeSelectionWrites(machineID string) []string {
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket.
+// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket, and
+// PrivateProjectsWrite for the private-projects bucket.
 // Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
 // seconds after it, raises a bucket found with fewer copies than the deployment's replica count
 // (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
@@ -647,6 +649,60 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // bucket.
 func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
+}
+
+// PrivateProjectsRead is the private-projects bucket's part of the auth service's answer to a
+// listener and to a webhook listener (internal/cipher/natscallout): the five subjects that the
+// calls of a listener that reads bus.PrivateProjectsBucket send, and no write. No static grant
+// holds them (Listener, ListenerHost, WebhookListener, WebhookListenerHost, Host, Dispatch, Edge),
+// so a hub with static users refuses the read, which the listener reads as no project being
+// private. An edge listener's answer holds none: it holds every session to its own projects
+// already. Each call is named by its function, paths being packages/envoy's:
+//
+//   - $JS.API.STREAM.INFO.KV_envoy_private_projects: the open of the bucket (internal/bus/kv.go,
+//     OpenKeyValue: nats.go's lookup, (*js).KeyValue, and the jetstream handle's open,
+//     wrapKeyValue), the read of its stream (KeyValue.ReadStreamState), and the reads
+//     KeyValue.HeldEntries makes before its watch (internal/bus/kv_stored_keys.go): the stream's
+//     state and each page of its key list (StoredKeys), a STREAM.INFO that asks for the stream's
+//     subjects.
+//   - $JS.API.STREAM.MSG.GET.KV_envoy_private_projects: HeldEntries' read of a key from the
+//     stream's leader (GetFromLeader), for a listed key its watch left out or delivered as a
+//     marker written after the list.
+//   - $JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>: the create of HeldEntries' watch
+//     (newestWatched, WatchKeys), an ordered consumer whose name and filter nats.go puts in the
+//     subject.
+//   - $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>: the delete of that consumer when the
+//     watch stops.
+//   - $JS.FC.KV_envoy_private_projects.>: the watch's flow-control replies.
+//
+// The watch's deliveries and every answer arrive on the reply inboxes listenerGrant subscribes.
+func PrivateProjectsRead() []string {
+	stream := kvStream + bus.PrivateProjectsBucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
+		jsAPI + "CONSUMER.CREATE." + stream + ".>",
+		jsAPI + "CONSUMER.DELETE." + stream + ".>",
+		jsFlow + stream + ".>",
+	}
+}
+
+// PrivateProjectsWrite is the private-projects bucket's part of the auth service's answer to
+// Dispatch: the calls nats.go's KV makes on bus.PrivateProjectsBucket (KVWrite), with which
+// Dispatch's writer (envoybus.PrivateProjects) creates the bucket and keeps a key in it for each
+// private project. They hold each call the writer makes: its open (bus.EnsureKeyValue: the
+// stream's info, create and update, the update being a raise to ENVOY_NATS_REPLICAS copies or
+// nats.go's update of a bucket another Dispatch process created first), its list of the keys
+// (KeyValue.HeldEntries, whose calls PrivateProjectsRead names) and its writes, a put and a
+// delete of a key (KeyValue.PutWithin, KeyValue.DeleteWithin), each a publish to
+// $KV.envoy_private_projects.<key>. The JetStream account info a create asks first, and the stream
+// names a write reads after a stream-not-found answer, are Dispatch's own grant's (listenerGrant).
+// Like PrivateProjectsRead it is in no static grant, so a hub with static users refuses Dispatch's
+// write as it refuses a listener's read. The listener beside envoy-dispatch, which connects as
+// Dispatch, reads the bucket through these calls, which hold every subject PrivateProjectsRead
+// names.
+func PrivateProjectsWrite() []string {
+	return KVWrite(bus.PrivateProjectsBucket)
 }
 
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it

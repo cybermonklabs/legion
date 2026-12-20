@@ -13,12 +13,13 @@ import (
 // recordWriters maps each method of SessionRegistry that writes a session's record to the case of
 // TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken that writes through it.
 var recordWriters = map[string]string{
-	"Put":                "registration",
-	"PutWithin":          "registration",
-	"PutClearingGap":     "role claim",
-	"RenewWithin":        "edge renewal",
-	"SetRepositoryGap":   "gap set",
-	"ClearRepositoryGap": "gap clear",
+	"Put":                   "registration",
+	"PutWithin":             "registration",
+	"PutClearingGap":        "role claim",
+	"ClaimCredentialWithin": "claim credential",
+	"RenewWithin":           "edge renewal",
+	"SetRepositoryGap":      "gap set",
+	"ClearRepositoryGap":    "gap clear",
 }
 
 // recordNonWriters are the other methods of SessionRegistry: each reads, deletes a record, or
@@ -28,7 +29,7 @@ var recordNonWriters = []string{
 	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
 	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
 	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
-	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",
+	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StopWithin", "StoredByWriter",
 	"TTL", "WaitForCacheReady", "WaitForCompleteRead", "WatchErr", "Windows",
 }
 
@@ -105,7 +106,13 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 		renews bool
 		write  func() error
 	}{
-		{"role claim", true, func() error { _, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true, nil); return err }},
+		{"role claim", true, func() error {
+			_, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true)
+			return err
+		}},
+		{"claim credential", false, func() error {
+			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
+		}},
 		{"edge renewal", true, func() error { return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }) }},
 		{"gap set", false, func() error { return reg.SetRepositoryGap(t.Context(), key, "owed") }},
 		{"gap clear", false, func() error {
@@ -141,7 +148,7 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			t.Errorf("SessionRegistry.%s writes a record through case %q, which this test does not run", method, written)
 		}
 	}
-	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true, nil); err != nil {
+	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true); err != nil {
 		t.Fatal(err)
 	}
 	bare, err := reg.Get("claim-without-admission")

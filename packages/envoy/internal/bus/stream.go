@@ -97,12 +97,18 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone. Each value is the bytes "private", which no reader reads: a listener reads
+	// the keys alone, to hold each session to the projects its token names. Dispatch alone writes
+	// it and creates it (EnsureKeyValue), on file storage, at ENVOY_NATS_REPLICAS copies, keeping
+	// one revision of each key and no TTL; no listener creates it, and it is no copied bucket
+	// (CopiedBuckets). It is in no list of the buckets a static grant reaches (ListenerBuckets):
+	// only the auth service grants its calls (natsgrant.PrivateProjectsWrite to Dispatch,
+	// natsgrant.PrivateProjectsRead to the listeners), so a hub whose clients connect as static
+	// users refuses both Dispatch's write and a listener's read. A listener reads that refusal,
+	// and a bucket that is missing, as no project being private; Dispatch logs the refusal and
+	// asks again.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 
