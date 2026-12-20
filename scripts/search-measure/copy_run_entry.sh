@@ -25,9 +25,8 @@ bootstrap() {
     trap 'status=$?; if (( status != 0 )); then bootstrap_error "$step" "$status" >&3; fi' EXIT
     exec >"$bootstrap_log" 2>&1
 
-    # The profile's image already has Go, PostgreSQL 18, pgvector and pg_textsearch.
-    # It runs as UID 1000; fsGroup makes its scratch volumes writable by that user.
-    local packages=(postgresql-18 postgresql-18-pgvector)
+    # The profile's image already has Go, PostgreSQL 18, pgvector and pg_textsearch, and runs as
+    # UID 1000; fsGroup makes its scratch volumes writable by that user. The Job installs nothing.
 
     step=run-plan
     plan=$1
@@ -55,7 +54,6 @@ bootstrap() {
     step=harness
     exec env HOME=/scratch/home USER=legion LOGNAME=legion TMPDIR=/scratch/tmp \
         GOPATH=/scratch/go GOCACHE=/scratch/go-cache GOTOOLCHAIN=auto \
-        COPY_RUN_PACKAGES="${packages[*]}" \
         python3 "$tree/scripts/search-measure/copy_run_job.py" "$plan" >&3 3>&-
 }
 

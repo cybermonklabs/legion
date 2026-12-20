@@ -416,6 +416,7 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 	}
 	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
 }
+
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
 // and one that two carry. A caller that names an operator's remedy reads a migration's statement

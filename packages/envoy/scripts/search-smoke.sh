@@ -94,7 +94,7 @@ case $waited in
     ;;
   *)
     printf 'no port was held for the server within %d seconds\n' "$port_file_seconds" >&2
-    if [[ "$no_snippets" == true ]]; then report_server_log; fi
+    report_server_log
     exit 1
     ;;
 esac
@@ -113,7 +113,7 @@ for _ in $(seq 1 300); do
   sleep 1
 done
 if ! curl -fsS "${base}/healthz" >/dev/null; then
-  if [[ "$no_snippets" == true ]]; then report_server_log; fi
+  report_server_log
   exit 1
 fi
 

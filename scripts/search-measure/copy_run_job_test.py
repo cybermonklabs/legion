@@ -31,16 +31,16 @@ class BootstrapTest(unittest.TestCase):
     def test_the_bash_error_frame_and_end_are_readable(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory, "bootstrap.log")
-            log.write_text("".join(f"apt line {n} " + "x" * 300 + "\n" for n in range(1, 31)), encoding="utf-8")
+            log.write_text("".join(f"git line {n} " + "x" * 300 + "\n" for n in range(1, 31)), encoding="utf-8")
             result = subprocess.run(
-                ["bash", "-c", 'source "$1"; bootstrap_log=$2; set -euo pipefail; bootstrap_error packages 17',
+                ["bash", "-c", 'source "$1"; bootstrap_log=$2; set -euo pipefail; bootstrap_error image 17',
                  "copy-run-test", str(HERE / "copy_run_entry.sh"), str(log)],
                 capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(result.stderr, "")
         self.assertTrue(all(len(line.encode()) <= MAX_LINE_BYTES for line in result.stdout.splitlines()))
         [record] = read_frames(result.stdout.splitlines())
         tail = base64.b64decode(record.pop("log_tail_b64")).decode().splitlines()
-        self.assertEqual(record, {"kind": "error", "message": "Bootstrap failed", "step": "packages",
+        self.assertEqual(record, {"kind": "error", "message": "Bootstrap failed", "step": "image",
                                   "exit_status": 17})
         # The last 20 lines, each cut to 200 characters.
         self.assertEqual([line.split()[2] for line in tail], [str(n) for n in range(11, 31)])

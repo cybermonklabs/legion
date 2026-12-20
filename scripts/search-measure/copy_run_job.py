@@ -42,6 +42,9 @@ from quality_set import item_key
 
 SCRATCH = Path("/scratch")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
+# The Debian packages whose versions the run record names. The worker image installs them; the
+# Job installs nothing. installed_versions reads them.
+COPY_RUN_PACKAGES = ("postgresql-18", "postgresql-18-pgvector")
 CGROUP = Path("/sys/fs/cgroup")
 TOOL_TREE = Path(__file__).resolve().parents[2]
 PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
@@ -119,7 +122,7 @@ class JobError(RuntimeError):
 
 def installed_versions(plan):
     versions = subprocess.check_output(
-        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *os.environ["COPY_RUN_PACKAGES"].split()], text=True)
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *COPY_RUN_PACKAGES], text=True)
     textsearch = "skipped"
     if plan["test"].get("no_textsearch") is not True:
         sharedir = subprocess.check_output([PG_BIN / "pg_config", "--sharedir"], text=True).strip()
