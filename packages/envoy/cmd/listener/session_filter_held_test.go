@@ -134,7 +134,7 @@ var heldRebuildCases = []heldRebuildCase{
 	{"repair of the session's consumer", "repair after registration", false, nil, func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
-		if err := rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration); err != nil {
+		if err := repairConsumer(t, rig, sessionID); err != nil {
 			t.Fatalf("repair %s's consumer: %v", sessionID, err)
 		}
 		return nil
@@ -558,7 +558,7 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 				pull.Stop()
 				t.Errorf("the restart of gone %s pulled, want nothing", sessionID)
 			}
-			_ = rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration)
+			_ = repairConsumer(t, rig, sessionID)
 			narrowFormerHolder(testwait.Context(t), rig.deps, rig.harness.config.logger, contracts.ControllerRoleToken("heldgone"), "ses_gone_claimant", sessionID)
 			consumers.SetInfoFault(nil)
 			consumers.SetCreateFault(nil)

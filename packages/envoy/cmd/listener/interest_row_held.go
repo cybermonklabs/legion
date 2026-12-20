@@ -69,7 +69,7 @@ func repairWriter(after string) string { return "repair after " + after }
 // each pair declared at 0 at start, so a rise over the first hold of each is seen.
 var (
 	interestRowHeldWriters = []string{filterAfterRestart, filterAfterUnsubscribe, filterAfterUnansweredRegistration,
-		filterAfterTakeover, repairWriter(repairAfterRegistration), repairWriter(repairAfterDelete)}
+		filterAfterTakeover, repairWriter(repairAfterRegistration), repairWriter(repairAfterDelete), repairWriter(repairAfterCreate)}
 	interestRowHeldCauses = []string{rowAbsent, rowUndecodable}
 )
 

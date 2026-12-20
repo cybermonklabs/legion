@@ -46,3 +46,11 @@ func recheckHeld(t *testing.T, rig *sessionConsumerRig) {
 	t.Helper()
 	rig.deps.consumers.recheckHeldRows(testwait.Context(t), rig.harness.registry, rig.harness.sessions)
 }
+
+// repairConsumer repairs sessionID's consumer as a registration's confirm does (repairRegistered),
+// and answers the repair's error.
+func repairConsumer(t *testing.T, rig *relayRig, sessionID string) error {
+	t.Helper()
+	_, err := rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration)
+	return err
+}

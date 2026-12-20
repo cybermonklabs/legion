@@ -1,0 +1,30 @@
+2026-12-18 10:00:00	app	5341305	dispatch	idle_caller		0	collected
+2026-12-18 10:00:00	app	5341305	dispatch	planted_caller		0	collected
+2026-12-18 10:00:00	app	5341305	legion-daemon	token_mint	core	1	incomplete
+2026-12-18 10:00:00	app	5341305	legion-daemon	workflow_reads		0	incomplete
+2026-12-18 10:00:00	installation	171974194	broker	airlock:default		0	collected
+2026-12-18 10:00:00	installation	171974194	broker	broker_mint		0	collected
+2026-12-18 10:00:00	installation	171974194	dispatch	idle_caller		0	collected
+2026-12-18 10:00:00	installation	171974194	dispatch	planted_caller		0	collected
+2026-12-18 10:00:00	installation	171974194	legion-daemon	token_mint		0	incomplete
+2026-12-18 10:00:00	installation	171974194	legion-daemon	workflow_reads	core	6	incomplete
+2026-12-18 11:00:00	app	5341305	dispatch	idle_caller		0	collected
+2026-12-18 11:00:00	app	5341305	dispatch	planted_caller		0	collected
+2026-12-18 11:00:00	app	5341305	legion-daemon	token_mint		\N	not collected
+2026-12-18 11:00:00	app	5341305	legion-daemon	workflow_reads		\N	not collected
+2026-12-18 11:00:00	installation	171974194	broker	airlock:default		\N	not collected
+2026-12-18 11:00:00	installation	171974194	broker	broker_mint		\N	not collected
+2026-12-18 11:00:00	installation	171974194	dispatch	idle_caller		0	collected
+2026-12-18 11:00:00	installation	171974194	dispatch	planted_caller		0	collected
+2026-12-18 11:00:00	installation	171974194	legion-daemon	token_mint		\N	not collected
+2026-12-18 11:00:00	installation	171974194	legion-daemon	workflow_reads		\N	not collected
+2026-12-18 12:00:00	app	5341305	dispatch	idle_caller		0	incomplete
+2026-12-18 12:00:00	app	5341305	dispatch	planted_caller		0	incomplete
+2026-12-18 12:00:00	app	5341305	legion-daemon	token_mint		\N	not collected
+2026-12-18 12:00:00	app	5341305	legion-daemon	workflow_reads		\N	not collected
+2026-12-18 12:00:00	installation	171974194	broker	airlock:default		0	incomplete
+2026-12-18 12:00:00	installation	171974194	broker	broker_mint		0	incomplete
+2026-12-18 12:00:00	installation	171974194	dispatch	idle_caller		0	incomplete
+2026-12-18 12:00:00	installation	171974194	dispatch	planted_caller		0	incomplete
+2026-12-18 12:00:00	installation	171974194	legion-daemon	token_mint		\N	not collected
+2026-12-18 12:00:00	installation	171974194	legion-daemon	workflow_reads		\N	not collected
