@@ -2,7 +2,6 @@
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
