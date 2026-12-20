@@ -885,11 +885,12 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 // request) and a member whose pull request is still open. The adoption parks each at done
 // (workflow's moveIntoTree), and the release's todo is a request for new work on each (D17):
 //
-//   - The merged member starts its next change (workflow's RouteRequest reads its merge snapshot,
-//     then StartRequestedChange), carrying the architect's request. The change keeps the merge as
-//     the issue's snapshot and follows it (Issue.NextChangeFollows). Its start deletes the merged
-//     pull request's row with the run it leaves (record.Store.ClearChangeGeneration), so the record
-//     holds no pull request row of the issue: the snapshot is the record of the merge.
+//   - The adoption deletes the merged pull request's row with the generation it leaves
+//     (moveIntoTree's ClearGeneration, which keeps the merge as the issue's snapshot), so from
+//     then on the record holds no pull request row of the issue: the snapshot is the record of
+//     the merge. The merged member then starts its next change (workflow's RouteRequest reads
+//     that snapshot, then StartRequestedChange), carrying the architect's request, and the change
+//     keeps the merge and follows it (Issue.NextChangeFollows).
 //   - The sibling never merged, so its todo reruns it as today (workflow's ReenterChild): no next
 //     change, no merge and no pull request row, since none was ever its own.
 //   - The open pull request stays, open, across both generations the release gives its issue.
@@ -976,7 +977,7 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("%s's next change follows %s#%d, want %s#%d", member, got.NextChangeFollowsRepo, got.NextChangeFollows, merge.Repo, mergedPR)
 	}
 	if n := pullRows(member); n != 0 {
-		t.Fatalf("%s holds %d pull request rows after its next change started, want none: the change's start deletes the run's merged row, and the snapshot keeps the merge", member, n)
+		t.Fatalf("%s holds %d pull request rows after the release, want none: the adoption's clear deletes the merged row, and the snapshot keeps the merge", member, n)
 	}
 	var request record.Defect
 	for _, defect := range defects(member) {
