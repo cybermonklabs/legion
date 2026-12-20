@@ -628,17 +628,20 @@ main): it moves it on (`moveOn`). A request for changes on its own pull request 
 theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s t) (hon : onMain t = true)
     (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
     (hj : joinedCurrent s.tasks t = true) : SettleAttest.MovesOn s x t := by
-  refine ⟨hws, fun ⟨-, h⟩ => ?_, fun _ h _ => by rw [hon] at h; exact absurd h (by decide)⟩
-  rcases h with h | ⟨-, hwr⟩
-  · rw [hj] at h; exact absurd h (by decide)
-  · rcases hwr with hwr | hwr
-    · unfold SettleAttest.WorkRejected at hwr
-      have e : rowRejects t (SettleAttest.stepRow s t) = ((SettleAttest.stepRow s t).verdict == VerdictFail) := by
-        simp [rowRejects, verdictOf, hon]
-      rw [e] at hwr
-      exact hv (beq_iff_eq.mp hwr.1)
-    · unfold SettleAttest.WorkUnreported at hwr
-      rw [hu] at hwr; exact absurd hwr (by decide)
+  refine ⟨hws, ?_, ?_⟩
+  · rintro ⟨-, h⟩
+    rcases h with h | ⟨-, hwr⟩
+    · rw [hj] at h; exact absurd h (by decide)
+    · rcases hwr with hwr | hwr
+      · unfold SettleAttest.WorkRejected at hwr
+        have e : rowRejects t (SettleAttest.stepRow s t) = ((SettleAttest.stepRow s t).verdict == VerdictFail) := by
+          simp [rowRejects, verdictOf, hon]
+        rw [e] at hwr
+        exact hv (beq_iff_eq.mp hwr.1)
+      · unfold SettleAttest.WorkUnreported at hwr
+        rw [hu] at hwr; exact absurd hwr (by decide)
+  · intro _ h _
+    rw [hon] at h; exact absurd h (by decide)
 
 /-- A task that runs and waits for its attestation stands at a step (`Carried`). -/
 theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.tasks) (hrun : v.state = TaskRunning)
