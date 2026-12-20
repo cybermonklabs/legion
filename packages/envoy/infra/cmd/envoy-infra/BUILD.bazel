@@ -38,14 +38,13 @@ go_test(
         "main_test.go",
     ],
     # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
-    # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
-    # module's every file, the sources of the Envoy packages roles imports (listed_go_srcs) and the
-    # workspace and module files (the go tool's //:go_work).
+    # with its module proxy in the tree of the files declared here (source_tree, testcheckout): the
+    # sources of roles and of the Envoy packages it imports (listed_go_srcs) and the workspace and
+    # module files (the go tool's //:go_work).
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
         ":listed_go_srcs",  # keep
-        "//packages/envoy/infra:tree",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":envoy-infra_lib"],

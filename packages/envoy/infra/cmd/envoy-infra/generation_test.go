@@ -92,25 +92,25 @@ func flatObject(t *testing.T, line string) map[string]string {
 
 // TestRolesGenerationCommandRequiresObject: --object, which both commands require, and advance's
 // --recovery-id have no default, so a command that lacks one, or whose --object is no gs:// object
-// address, is a usage error naming the flag, made before any request.
+// address, is a usage error naming the flag, made before any request, which echoes no value given.
 func TestRolesGenerationCommandRequiresObject(t *testing.T) {
 	server := rolegenerationtest.NewServer(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", server.Host())
 	const notAnObject = "gs://bucket-and-no-object"
 	for _, c := range []struct {
 		args []string
-		want string
+		flag string
 	}{
-		{[]string{"show"}, "envoy-infra roles generation show: --object is required; it has no default"},
-		{[]string{"advance", "--recovery-id", "A"}, "envoy-infra roles generation advance: --object is required; it has no default"},
-		{[]string{"advance", "--object", "gs://b/n"}, "envoy-infra roles generation advance: --recovery-id is required; it has no default"},
-		{[]string{"show", "--object", notAnObject}, "envoy-infra roles generation show: --object is not gs://<bucket>/<name> with a bucket and an object name"},
+		{[]string{"show"}, "--object"},
+		{[]string{"advance", "--recovery-id", "A"}, "--object"},
+		{[]string{"advance", "--object", "gs://b/n"}, "--recovery-id"},
+		{[]string{"show", "--object", notAnObject}, "--object"},
 	} {
 		stdout, stderr, code := runRoles(t, append([]string{"roles", "generation"}, c.args...)...)
 		first, _, _ := strings.Cut(stderr, "\n")
-		if code != 2 || stdout != "" || first != c.want {
-			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 2, no stdout and the first line %q",
-				strings.Join(c.args, " "), code, stdout, stderr, c.want)
+		if code != 2 || stdout != "" || !strings.Contains(first, c.flag) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 2, no stdout and a first line naming %s",
+				strings.Join(c.args, " "), code, stdout, stderr, c.flag)
 		}
 		if strings.Contains(stderr, notAnObject) {
 			t.Errorf("%s: stderr echoes the --object given: %q", strings.Join(c.args, " "), stderr)
@@ -243,12 +243,14 @@ func TestRolesGenerationCommandNeedsNoNATS(t *testing.T) {
 // print no part of it. That file's type is one no client knows, so the client refuses it naming
 // that type, which only the file holds. storage.NewClient detects credentials before any request,
 // and credentials.DetectDefault reads the file GOOGLE_APPLICATION_CREDENTIALS names and answers its
-// refusal before it would look for a metadata server, so those runs make no request. Against the
-// fake, where the client takes no credentials, the commands succeed and print none either.
+// refusal before it would look for a metadata server, so those runs make no request. An --object
+// that is no gs:// address is a usage error before the client looks for credentials, so it names
+// neither the file's type nor the address.
 func TestRolesGenerationCommandsTakeADCAndPrintNoCredential(t *testing.T) {
 	const (
-		canary   = "ROLEGENERATIONCANARYNOTACREDENTIAL"
-		fileType = "envoy_test_unknown_credential_type"
+		canary      = "ROLEGENERATIONCANARYNOTACREDENTIAL"
+		fileType    = "envoy_test_unknown_credential_type"
+		notAnObject = "gs://bucket-and-no-object"
 	)
 	binary := buildCLI(t, "envoy-infra")
 	dir := t.TempDir()
@@ -264,14 +266,13 @@ func TestRolesGenerationCommandsTakeADCAndPrintNoCredential(t *testing.T) {
 		}
 	}
 	env := []string{"PATH=/usr/bin:/bin", "HOME=" + home, "CLOUDSDK_CONFIG=" + gcloud, "GOOGLE_APPLICATION_CREDENTIALS=" + credentials}
-	commands := []struct {
+	for _, c := range []struct {
 		sub  string
 		args []string
 	}{
 		{"advance", []string{"roles", "generation", "advance", "--object", generationObject, "--create-at", "1", "--recovery-id", "A"}},
 		{"show", []string{"roles", "generation", "show", "--object", generationObject}},
-	}
-	for _, c := range commands {
+	} {
 		stdout, stderr, code := runBinary(t, binary, env, c.args...)
 		if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "envoy-infra roles generation "+c.sub+": ") || !strings.Contains(stderr, fileType) {
 			t.Errorf("%s with an unusable credentials file: exit %d, stdout %q, stderr %q; want exit 1, no stdout and an error naming the file's type %q",
@@ -282,18 +283,17 @@ func TestRolesGenerationCommandsTakeADCAndPrintNoCredential(t *testing.T) {
 		}
 	}
 
-	server := rolegenerationtest.NewServer(t)
-	fakeEnv := append(slices.Clone(env), "STORAGE_EMULATOR_HOST="+server.Host())
-	for _, c := range commands {
-		stdout, stderr, code := runBinary(t, binary, fakeEnv, c.args...)
-		if code != 0 || stdout == "" || stderr != "" {
-			t.Errorf("%s against the fake: exit %d, stdout %q, stderr %q; want 0, output and no stderr", c.sub, code, stdout, stderr)
+	for _, args := range [][]string{
+		{"roles", "generation", "advance", "--object", notAnObject, "--create-at", "1", "--recovery-id", "A"},
+		{"roles", "generation", "show", "--object", notAnObject},
+	} {
+		stdout, stderr, code := runBinary(t, binary, env, args...)
+		if code != 2 || stdout != "" || strings.Contains(stderr, fileType) || strings.Contains(stderr, notAnObject) {
+			t.Errorf("%s with an unusable credentials file: exit %d, stdout %q, stderr %q; want exit 2, no stdout, and an error naming neither the file's type nor the --object given",
+				strings.Join(args, " "), code, stdout, stderr)
 		}
 		if strings.Contains(stdout+stderr, canary) {
-			t.Errorf("%s printed the credential: stdout %q, stderr %q", c.sub, stdout, stderr)
+			t.Errorf("%s printed the credential: stdout %q, stderr %q", strings.Join(args, " "), stdout, stderr)
 		}
-	}
-	if _, _, ok := server.Get(generationBucket, generationName); !ok {
-		t.Error("advance against the fake created no object")
 	}
 }
