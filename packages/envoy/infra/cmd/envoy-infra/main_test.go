@@ -110,13 +110,16 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, topology, roles, streams, buckets or hold, or --version alone\n") {
+		t.Errorf("stderr %q does not say what the command takes", stderr.String())
+	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
 // TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
-// and the writer hold's update and census), buckets and hold commands' own usage.
+// and the writer hold's update and census), buckets, hold and roles commands' own usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -134,6 +137,8 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
+		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())

@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/topology",
@@ -45,6 +46,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",

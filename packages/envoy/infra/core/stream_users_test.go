@@ -231,11 +231,26 @@ func sinceRecord(t *testing.T, recorded []string, machineID string, selection, d
 	return append(publish, "dispatch.rooms.>")
 }
 
+// withoutStreamConfiguration is publish, a Host set of the record with what it gained since
+// (sinceRecord), less every stream's create and update ($JS.API.STREAM.CREATE.<stream> and
+// $JS.API.STREAM.UPDATE.<stream>), which natsgrant.Host holds for no stream on any hub, as
+// natsgrant's TestEachGrantMatchesTheSetItReplaces takes them off. It must hold some, so a set the
+// removal does not reach fails here rather than compare unchanged.
+func withoutStreamConfiguration(t *testing.T, publish []string) []string {
+	t.Helper()
+	kept := slices.DeleteFunc(slices.Clone(publish), func(entry string) bool {
+		return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.")
+	})
+	require.Less(t, len(kept), len(publish), "the record's Host set holds no stream's create or update to take off")
+	return kept
+}
+
 // Without a callout every static user's grant set is the one the hub rendered before this
-// package's narrowing existed, its stream creates and updates included, element for element, and
-// the static goldens render byte for byte: a hub with no auth service keeps its programs making
-// their own streams. The record is fixed, with only what main added to the sets since
-// (sinceRecord), so a narrowing written into natsgrant's sets themselves fails here, which a
+// package's narrowing existed, its stream creates and updates included but Host's, which
+// natsgrant.Host holds for no stream on any hub (withoutStreamConfiguration), element for
+// element, and the static goldens render byte for byte: a hub with no auth service keeps its
+// programs making their own streams. The record is fixed, with only what main added to the sets
+// since (sinceRecord), so a narrowing written into natsgrant's sets themselves fails here, which a
 // comparison with natsgrant's own functions could not see.
 //
 // A hub beside a callout whose streamsOperatorMade input is unset renders main's users byte for
@@ -255,14 +270,19 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 			want      recordedSet
 			selection bool
 			dispatch  bool
+			noStreams bool
 		}{
-			"ListenerPermissions":     {core.ListenerPermissions(id), base.Listener[id], true, false},
-			"ListenerHostPermissions": {core.ListenerHostPermissions(id), base.ListenerHost[id], true, false},
-			"DispatchPermissions":     {core.DispatchPermissions(id), base.Dispatch[id], false, true},
-			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false, false},
+			"ListenerPermissions":     {core.ListenerPermissions(id), base.Listener[id], true, false, false},
+			"ListenerHostPermissions": {core.ListenerHostPermissions(id), base.ListenerHost[id], true, false, false},
+			"DispatchPermissions":     {core.DispatchPermissions(id), base.Dispatch[id], false, true, false},
+			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false, false, true},
 		} {
 			require.NotEmpty(t, pair.want.Publish, "%s(%s): the record holds no set", name, id)
-			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.selection, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
+			publish := sinceRecord(t, pair.want.Publish, id, pair.selection, pair.dispatch)
+			if pair.noStreams {
+				publish = withoutStreamConfiguration(t, publish)
+			}
+			require.Equal(t, publish, pair.got.Publish.Allow, "%s(%s) publish", name, id)
 			subscribe := pair.want.Subscribe
 			if pair.dispatch {
 				subscribe = slices.Concat(subscribe, []string{"dispatch.rooms.>"})

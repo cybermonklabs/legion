@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -47,9 +48,9 @@ type ConsumerShape struct {
 	// outside the family. A shape's JSON, the form a selection record takes, leaves it out: only the
 	// declared set builds a family.
 	Family func(name string) (filter string, member bool) `json:"-"`
-	// Ordered is a KV watcher's ordered consumer, which the server names: unnamed of its own, it
-	// acknowledges nothing, delivers to a reply inbox, filters within its bucket's subjects and is
-	// removed by the server once it is inactive.
+	// Ordered is a KV watcher's ordered consumer, or an object store reader's, which the server
+	// names: unnamed of its own, it acknowledges nothing, delivers to a reply inbox, filters within
+	// its bucket's subjects and is removed by the server once it is inactive.
 	Ordered bool
 	// FilterSubjects are the consumer's filter subjects, in any order.
 	FilterSubjects []string
@@ -108,8 +109,10 @@ type ConsumerSet struct {
 // acknowledgement over the build's ClickHouse filters; each proof-frontier durable
 // (natsgrant.ProofFrontierProject), a pull consumer with explicit acknowledgement and its
 // project's one filter (natsgrant.ProofFrontierFilter); the topology table's declared consumers,
-// including Dispatch's CI revisions pull durable; set's daemons'; and on each declared bucket, its
-// watchers' ordered consumers, delivering under _INBOX or any listener machine's edge prefix. A
+// including Dispatch's CI revisions pull durable; the intake's two route durables on its
+// delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
+// daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
+// or any listener machine's edge prefix. A
 // push consumer under any of the OSS Verify, ClickHouse or proof-frontier names takes no shape: a
 // deliver subject is its creator's choosing, so it is removed.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
@@ -149,6 +152,19 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 				Stream: store.Name(), Name: config.Durable, FilterSubjects: filterSubjects(config),
 				Push: config.DeliverSubject != "", DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 			})
+		}
+	}
+	for _, store := range stores.Declared(stores.Copies) {
+		switch {
+		case store.Stream != nil:
+			for _, config := range store.Consumers {
+				shapes = append(shapes, ConsumerShape{
+					Stream: store.Stream.Name, Name: config.Durable, FilterSubjects: filterSubjects(config),
+					Push: config.DeliverSubject != "", DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
+				})
+			}
+		case store.Object != nil:
+			shapes = append(shapes, ConsumerShape{Stream: "OBJ_" + store.Object.Bucket, Ordered: true})
 		}
 	}
 	return append(shapes, set.Daemons...)
@@ -367,16 +383,35 @@ func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []str
 }
 
 // keptStream is the declared stream named name, or a protected stream with no configuration of
-// the build's: the records bucket, which the writer hold's create-bucket step makes, or the
-// retained task stream. An active declaration always takes precedence.
+// the build's: the records bucket, which the writer hold's create-bucket step makes, the retained
+// task stream, or one of the intake's stores (intakeStreams), which its provisioning makes, not
+// streams update. An active declaration always takes precedence.
 func keptStream(declared []streamset.Stream, name string) (streamset.Stream, bool) {
 	if stream, ok := streamset.Find(declared, name); ok {
 		return stream, true
 	}
-	if name == recordsStream || name == retainedTaskStream {
+	if name == recordsStream || name == retainedTaskStream || slices.Contains(intakeStreams(), name) {
 		return streamset.Stream{Name: name, Protected: true}, true
 	}
 	return streamset.Stream{}, false
+}
+
+// intakeStreams are the streams of the intake's stores (stores.Declared): its delivery stream and
+// the OBJ_ stream of its body store. A census that removed them would take every delivery and body
+// the receiver acknowledged.
+func intakeStreams() []string {
+	var names []string
+	for _, store := range stores.Declared(stores.Copies) {
+		switch {
+		case store.Stream != nil:
+			names = append(names, store.Stream.Name)
+		case store.KeyValue != nil:
+			names = append(names, "KV_"+store.KeyValue.Bucket)
+		case store.Object != nil:
+			names = append(names, "OBJ_"+store.Object.Bucket)
+		}
+	}
+	return names
 }
 
 // requireConverted refuses a census, naming convert, until every family in.Families names has a
@@ -528,13 +563,18 @@ func inboxRest(subject string, inboxes []string) (string, bool) {
 	return "", false
 }
 
-// orderedWatcher reports whether config is a KV watcher's ordered consumer on stream, a bucket's:
-// no durable name, no acknowledgement, delivery under nats.go's _INBOX or one of inboxes (a
-// listener's edge prefix), every filter within the bucket's subjects, and an inactive threshold,
-// past which the server removes it.
+// orderedWatcher reports whether config is an ordered consumer on stream, a KV bucket's (a
+// watcher's) or an object store's (a reader's): no durable name, no acknowledgement, delivery under
+// nats.go's _INBOX or one of inboxes (a listener's edge prefix), every filter within the bucket's
+// subjects, and an inactive threshold, past which the server removes it.
 func orderedWatcher(stream string, config nats.ConsumerConfig, inboxes []string) bool {
-	bucket, isBucket := strings.CutPrefix(stream, "KV_")
-	if !isBucket || config.Durable != "" || config.AckPolicy != nats.AckNonePolicy || config.InactiveThreshold <= 0 {
+	subjects := ""
+	if bucket, isBucket := strings.CutPrefix(stream, "KV_"); isBucket {
+		subjects = "$KV." + bucket + "."
+	} else if bucket, isObjects := strings.CutPrefix(stream, "OBJ_"); isObjects {
+		subjects = "$O." + bucket + "."
+	}
+	if subjects == "" || config.Durable != "" || config.AckPolicy != nats.AckNonePolicy || config.InactiveThreshold <= 0 {
 		return false
 	}
 	if _, inbox := inboxRest(config.DeliverSubject, inboxes); !inbox {
@@ -542,7 +582,7 @@ func orderedWatcher(stream string, config nats.ConsumerConfig, inboxes []string)
 	}
 	filters := filterSubjects(config)
 	return len(filters) > 0 && !slices.ContainsFunc(filters, func(filter string) bool {
-		return !strings.HasPrefix(filter, "$KV."+bucket+".")
+		return !strings.HasPrefix(filter, subjects)
 	})
 }
 

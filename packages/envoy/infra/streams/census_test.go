@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -309,6 +310,69 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 	require.Len(t, remaining, 2)
 	require.Equal(t, "revision two", string(remaining[0].Data))
 	require.Equal(t, "revision three", string(remaining[1].Data))
+}
+
+// The census keeps the intake's stores (stores.Declared), which its provisioning makes and no
+// streams update declares: the delivery stream with its two route durables, and the body store
+// with a reader's ordered consumer. A census that removed them would take every delivery and body
+// the receiver acknowledged. Two censuses change nothing, and every store, durable and body stays.
+func TestTheCensusKeepsTheIntakeStores(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	durables := map[string][]string{}
+	var bodiesStream string
+	var body natsgo.ObjectStore
+	for _, store := range stores.Declared(1) {
+		switch {
+		case store.Stream != nil:
+			config := *store.Stream
+			// The census hub holds no stream of the declared size, and the census reads no limit
+			// of a store it keeps.
+			config.MaxBytes = 1 << 20
+			_, err := c.js.AddStream(&config, natsgo.Context(ctx))
+			require.NoError(t, err)
+			for _, durable := range store.Consumers {
+				_, err := c.js.AddConsumer(config.Name, &durable, natsgo.Context(ctx))
+				require.NoError(t, err)
+				durables[config.Name] = append(durables[config.Name], durable.Durable)
+			}
+		case store.Object != nil:
+			config := *store.Object
+			config.MaxBytes = 1 << 20
+			var err error
+			body, err = c.js.CreateObjectStore(&config)
+			require.NoError(t, err)
+			_, err = body.PutBytes("body", []byte("a stored body"))
+			require.NoError(t, err)
+			bodiesStream = "OBJ_" + config.Bucket
+		}
+	}
+	require.Len(t, durables, 1, "stores.Declared names no delivery stream with durables")
+	require.NotEmpty(t, bodiesStream, "stores.Declared names no body store")
+	watcher, err := body.Watch()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, watcher.Stop()) })
+	readers := c.consumers(t, bodiesStream)
+	require.NotEmpty(t, readers, "the body store's watcher made no ordered consumer")
+
+	conn := c.connect(t, operatorInbox, nil)
+	for range 2 {
+		report, err := streams.Census(ctx, conn, c.input())
+		require.NoError(t, err)
+		require.Equal(t, []string{"CLEAN"}, report.Lines())
+	}
+	for stream, names := range durables {
+		left := c.consumers(t, stream)
+		for _, name := range names {
+			require.Contains(t, left, name, "the census removed the intake's durable %s", name)
+		}
+	}
+	require.ElementsMatch(t, readers, c.consumers(t, bodiesStream), "the census removed the body store's reader")
+	got, err := body.GetBytes("body")
+	require.NoError(t, err, "the census removed the intake's body store")
+	require.Equal(t, "a stored body", string(got))
 }
 
 // Removing the task bucket from the active declarations must not turn its existing physical

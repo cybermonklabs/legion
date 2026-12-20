@@ -65,7 +65,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, n, config, nil)
+	cluster := noFileStoreLimit.startCluster(t, "", n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -77,7 +77,7 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 // password are letters and digits alone: each is written into the route URLs as it is.
 func StartClusterRouteAuth(t testing.TB, n int, user, password, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, n, config, newRouteAuth(t, user, password))
+	cluster := noFileStoreLimit.startCluster(t, "", n, config, newRouteAuth(t, user, password))
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -152,7 +152,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, n, config, nil)
+	cluster := l.startCluster(t, "", n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -174,10 +174,10 @@ func (l FileStoreLimit) require(t testing.TB) {
 }
 
 // startCluster starts the n members StartClusterConfig describes, each taking l as its file store
-// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
-// its own (testport.ListenLoopback), with route authorization when auth is not nil, and returns
-// without waiting for JetStream.
-func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster {
+// limit, or none for noFileStoreLimit, each member's directory made in parent as startIn makes it,
+// and each member's relay listening on a loopback address of its own (testport.ListenLoopback),
+// with route authorization when auth is not nil, and returns without waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string, auth *routeAuth) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -211,7 +211,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string, auth *r
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l, auth)+config, []string{"-js"})
+		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l, auth)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
