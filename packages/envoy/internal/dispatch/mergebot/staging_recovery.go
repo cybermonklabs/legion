@@ -117,8 +117,6 @@ var stagingSetupSteps = [...]string{
 	"Keep the restored rollback build apart from the previous release",
 	"Download this run's selection",
 	"Read what this leg's part needs",
-	"Run ./.github/actions/install-changie",
-	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
 	"Run ./.github/actions/install-elan",
 	"Run ./.github/actions/install-helm",

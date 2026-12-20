@@ -1767,7 +1767,7 @@ case "$command" in
     # one refusal naming it: rendering without it would report each fragment
     # refused, with `changie: command not found` inside the message.
     command -v changie >/dev/null ||
-      fail_error "changie is not on PATH, and this command renders every fragment with it; .github/actions/install-changie installs the version the packages' .changie.yaml files are written for"
+      fail_error "changie is not on PATH, and this command renders every fragment with it; the Bazel target //.github/scripts:release_push_fold_check declares it (bazel/tools/defs.bzl's changie tool), and .github/actions/install-changie installs it in a workflow, at the version the packages' .changie.yaml files are written for"
     check_package_dirs "$@"
     refused=() unconfigured=()
     for dir in "$@"; do

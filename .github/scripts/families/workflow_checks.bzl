@@ -91,19 +91,22 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml, over the
-    # checkout: the declared actionlint and the ShellCheck it hands each `run:` body, each the
-    # release .github/ci-tools.yaml's row pins (1.7.12 and 0.11.0, the releases the actionlint image
-    # of .github/ci-images.yaml carries), first on PATH. actionlint skips a linter it cannot find
-    # without a word, so the step names the ShellCheck it found and fails where it found none, and
-    # turns pyflakes off, which no tool declares and which no `shell: python` step of a workflow
-    # needs, rather than run whatever pyflakes the host has (the image runs pyflakes, so
-    # .github/workflows/workflow-files.yaml's run of it would read a `shell: python` step this one
-    # does not). actionlint runs ShellCheck with -x, which reads each file a `run:` body sources from
-    # the checkout (.github/scripts/gh-read.sh, ci-tools.sh), so the scripts of this package are
-    # data too. It reads no network and no host program: the declared files and tools are its
-    # whole input, so its result is cached on them (cacheable lifts the external no-sandbox would
-    # add) and a change to a tool's row reruns it.
+    # Job test-arm64: actionlint over every workflow file, with .github/actionlint.yaml: the declared
+    # actionlint and the ShellCheck it hands each `run:` body, each the release
+    # .github/ci-tools.yaml's row pins (1.7.12 and 0.11.0, the releases the actionlint image of
+    # .github/ci-images.yaml carries), first on PATH, run by the runner's bash, whose bytes CI keys
+    # (LEGION_RUNNER_TOOLS). It runs in the sandbox, from the tree of its declared files made a git
+    # repository (source_tree_git; actionlint finds its project by .git), so a file it does not
+    # declare is absent there and Bazel reuses its result on its declared inputs alone. A local
+    # reusable workflow it cannot read fails it; a local action it cannot read it skips, as it does
+    # in a checkout without that action, and ShellCheck skips a sourced file it cannot read
+    # (actionlint excludes SC1091). actionlint skips a linter it cannot find without a word, so the
+    # step names the ShellCheck it found and fails where it found none, and turns pyflakes off,
+    # which no tool declares and which no `shell: python` step of a workflow needs (the image runs
+    # pyflakes, so .github/workflows/workflow-files.yaml's run of it would read a `shell: python`
+    # step this one does not). actionlint runs ShellCheck with -x, which reads each file a `run:`
+    # body sources (.github/scripts/gh-read.sh, ci-tools.sh), so the scripts of this package are
+    # data too.
     tool_step_test(
         name = "actionlint",
         command = [
@@ -120,10 +123,9 @@ def workflow_checks_targets():
             "//:github_workflows",
             "//.github/actions:tree",
         ],
-        cacheable = True,
-        tags = ["no-sandbox"],
         tools = [
             "actionlint",
             "shellcheck",
+            "source_tree_git",
         ],
     )

@@ -160,7 +160,7 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // censusPrograms are host programs that cached tests run and no declared tool supplies, each
 // beside a test that runs it: wrapper.sh's tee, database-skips.sh's awk, comm, wc and paste,
 // repocache_test's stat, red_at_base_test's ls, wc, cat, env and sleep, harness_pool_test's stat,
-// main_bypass_check_test's yq, release_push_test's changie and ssh, go_cache_working_set_test's go,
+// main_bypass_check_test's yq, release_push_test's ssh, go_cache_working_set_test's go,
 // workspace_test's codegraph, bun_test_harness's psql, test-fixtures'
 // echo, Bazel's own test-setup.sh's whoami (every test), the wrapped Go tests' file, the dispatch
 // e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's df; and every

@@ -552,20 +552,16 @@ jobs:
         uses: ./.github/actions/setup-bun
       # The host tools the arm64 class's tests run, each from its pinned install action. Those on
       # PATH install in every leg that runs a test, since the runner's identity hashes each program
-      # on PATH into every test's key. Claude Code and Codex are declared tools of the tests that
-      # run them (bazel/tools/defs.bzl), which Bazel fetches, so no leg of either class installs
-      # them; uv and the docker plugin, which a test reads from a variable, install only where a
-      # test of the part declares that variable (ci-leg.sh restores' uv and docker-plugin).
+      # on PATH into every test's key. Claude Code, Codex, crane and changie are declared tools of
+      # the tests that run them (bazel/tools/defs.bzl), which Bazel fetches, so no leg of either
+      # class installs them; uv and the docker plugin, which a test reads from a variable, install
+      # only where a test of the part declares that variable (ci-leg.sh restores' uv and
+      # docker-plugin).
       - &install-jj
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-zsh
-      - &install-changie
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-changie
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-crane
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
       - if: steps.restores.outputs.empty != 'true'
@@ -858,7 +854,6 @@ jobs:
         uses: ./.github/actions/install-tmux
       - if: steps.restores.outputs.uv == 'true'
         uses: ./.github/actions/install-uv
-      - *install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-helm
       - if: steps.restores.outputs.empty != 'true'
