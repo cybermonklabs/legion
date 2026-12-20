@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,9 +36,9 @@ func TestAWriteSpellsATreeOnceInOneFormAndRoom(t *testing.T) {
 		spelled              int
 	}{
 		{"the same tree again, copied", paragraph, copySeeded(paragraph), Form{}, Form{}, 1},
-		{"the same tree in the same room", paragraph, paragraph, Form{}.Within(unbound.UnboundBytes - 1), Form{}.Within(unbound.UnboundBytes - 1), 1},
+		{"the same tree in the same room", paragraph, paragraph, Form{}.Within(len(unbound.Markdown) - 1), Form{}.Within(len(unbound.Markdown) - 1), 1},
 		{"a changed tree", paragraph, changed, Form{}, Form{}, 2},
-		{"the same tree in another room", paragraph, copySeeded(paragraph), Form{}, Form{}.Within(unbound.UnboundBytes - 1), 2},
+		{"the same tree in another room", paragraph, copySeeded(paragraph), Form{}, Form{}.Within(len(unbound.Markdown) - 1), 2},
 		{"the same tree with no seeds", seeded, cloneNode(seeded), Form{}, Form{}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -69,11 +70,11 @@ func TestAWriteSpellsATreeOnceInOneFormAndRoom(t *testing.T) {
 	}
 }
 
-// requireSpellingAsRendered fails unless Spell of tree within room, and within one byte, which no
-// rendering fits, are what a write that spells a tree once takes them for
-// (DocumentSpelling.TookFallback): UnboundBytes is the length of tree's render; a spelling that
-// took no fallback writes that render, its offsets included, and is the spelling with no room; and
-// one that took one fits.
+// requireSpellingAsRendered fails unless Spell of tree within room, within one byte less than its
+// render and within one byte, which no rendering fits, are what a write that spells a tree once
+// takes them for (DocumentSpelling.Fitted): a spelling is Fitted exactly where the render passes
+// the room and the spelling fits it, and then keeps that render, its offsets included, as
+// Unbound; and one that is not writes that render and is the spelling with no room.
 func requireSpellingAsRendered(t *testing.T, tree *Node, room int) {
 	t.Helper()
 	markdown, offsets, err := RenderWithBlockOffsets(tree)
@@ -84,7 +85,7 @@ func requireSpellingAsRendered(t *testing.T, tree *Node, room int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, room := range []int{room, 1} {
+	for _, room := range []int{room, len(markdown) - 1, 1} {
 		spelling, err := Form{}.Within(room).Spell(tree)
 		if err != nil {
 			t.Fatal(err)
@@ -92,25 +93,51 @@ func requireSpellingAsRendered(t *testing.T, tree *Node, room int) {
 		if !spelling.Rendered {
 			return
 		}
-		if spelling.UnboundBytes != len(markdown) {
-			t.Errorf("Spell() within %d bytes names %d unbound bytes, want the render's %d", room, spelling.UnboundBytes, len(markdown))
+		if fitted := spelling.Fits && len(markdown) > room; spelling.Fitted != fitted {
+			t.Errorf("Spell() within %d bytes of a %d-byte render, fits %v, is fitted %v, want %v", room, len(markdown), spelling.Fits, spelling.Fitted, fitted)
 		}
-		if spelling.TookFallback() {
-			if !spelling.Fits || spelling.UnboundBytes <= room {
-				t.Errorf("Spell() within %d bytes took a fallback, fits %v, with %d unbound bytes, want it to fit what did not", room, spelling.Fits, spelling.UnboundBytes)
+		if spelling.Fitted {
+			if spelling.Unbound != markdown || !reflect.DeepEqual(spelling.UnboundOffsets, offsets) {
+				t.Errorf("Spell() within %d bytes is fitted and keeps %q unbound, want the render's %q", room, spelling.Unbound, markdown)
 			}
 			continue
 		}
 		if spelling.Markdown != markdown || !reflect.DeepEqual(spelling.Offsets, offsets) {
-			t.Errorf("Spell() within %d bytes took no fallback and writes %q, want the render's %q", room, spelling.Markdown, markdown)
+			t.Errorf("Spell() within %d bytes is not fitted and writes %q, want the render's %q", room, spelling.Markdown, markdown)
 		}
 		spelling.Fits = unbound.Fits
 		requireSameSpelling(t, spelling, unbound)
 	}
 }
 
-// requireSameSpelling fails unless got is want: its tree, losses, rendering, offsets, fit, unbound
-// bytes and read-back.
+// A spelling the fit brings within its room by writing titles raw again, which loses nothing, is
+// Fitted: the render passes the room, and the spelling writes other bytes. Each title here is
+// seeded at its references by the parse, and written raw it is four bytes shorter.
+func TestASpellingItsTitlesBringWithinItsRoomIsFitted(t *testing.T) {
+	t.Parallel()
+	tree, err := ParseForWrite(strings.Repeat("see [x](https://u.test \"a&#10;b\")\n\n", 1_000), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, err := RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := len(markdown) - 2
+	spelling, err := Form{}.Within(room).Spell(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !spelling.Fits || len(spelling.Losses) != 0 || len(spelling.Markdown) > room {
+		t.Fatalf("Spell() within %d bytes fits %v in %d bytes, losing %v, want the titles raw again within it, losing nothing", room, spelling.Fits, len(spelling.Markdown), spelling.Losses)
+	}
+	if !spelling.Fitted || spelling.Unbound != markdown {
+		t.Fatalf("Spell() within %d bytes is fitted %v, keeping %d unbound bytes, want it fitted, keeping the render's %d", room, spelling.Fitted, len(spelling.Unbound), len(markdown))
+	}
+}
+
+// requireSameSpelling fails unless got is want: its tree, losses, rendering, offsets, fit, its
+// rendering with no room and read-back.
 func requireSameSpelling(t *testing.T, got, want DocumentSpelling) {
 	t.Helper()
 	if differ := spellingDifferences(got, want); len(differ) > 0 {
@@ -133,7 +160,7 @@ func spellingDifferences(got, want DocumentSpelling) []string {
 		{"markdown", got.Markdown == want.Markdown},
 		{"offsets", reflect.DeepEqual(got.Offsets, want.Offsets)},
 		{"fits", got.Fits == want.Fits},
-		{"unbound bytes", got.UnboundBytes == want.UnboundBytes},
+		{"unbound", got.Fitted == want.Fitted && got.Unbound == want.Unbound && reflect.DeepEqual(got.UnboundOffsets, want.UnboundOffsets)},
 		{"read-back", got.ReadBack.Markdown == want.ReadBack.Markdown && got.ReadBack.Tree.Equal(want.ReadBack.Tree)},
 	} {
 		if !part.same {

@@ -98,16 +98,21 @@ func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error)
 	return spelling, err
 }
 
-// rendering is tree's markdown and block offsets as renderTreeWithOffsets renders them, taken from
-// this settlement's spelling of tree (spelling) where that spelling took no fallback of the byte
-// bound, which then writes what a render with no bound writes. A tree holding no candidate, a
-// spelling that took a fallback and a tree that does not spell are rendered.
+// rendering is tree's markdown and block offsets as renderTreeWithOffsets renders them, from this
+// settlement's spelling of tree (spelling): its rendering, or, where the bound brought it within
+// (pmdoc.DocumentSpelling.Fitted), the rendering with no bound it keeps (Unbound). A tree holding
+// no candidate and a tree that does not spell are rendered.
 func (st *settlement) rendering(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	if spelling, err := st.spelling(tree); err == nil && spelling.Rendered && !spelling.TookFallback() {
-		countDocumentRender(spelling.Markdown)
-		return spelling.Markdown, spelling.Offsets, nil
+	spelling, err := st.spelling(tree)
+	if err != nil || !spelling.Rendered {
+		return renderTreeWithOffsets(tree)
 	}
-	return renderTreeWithOffsets(tree)
+	markdown, offsets := spelling.Markdown, spelling.Offsets
+	if spelling.Fitted {
+		markdown, offsets = spelling.Unbound, spelling.UnboundOffsets
+	}
+	countDocumentRender(markdown)
+	return markdown, offsets, nil
 }
 
 // cappedSpelling is what a settlement versions of tree, the read it versions with no repair because

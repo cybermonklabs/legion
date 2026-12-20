@@ -1,6 +1,9 @@
 package pmdoc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The five writers of the renderer that write their text as it stands: a front-matter node's text,
 // an inline HTML node's value, a code block's language, a link's or an image's title (and a linked
@@ -45,32 +48,24 @@ type Loss struct {
 // that rendering read back (ReadBack, ParseRendering's), which a write that reads its rendering
 // again shares. Rendered is false where the tree holds no candidate (holdsCandidate): nothing was
 // rendered, and the caller renders the tree as it always does. Fits is whether the rendering is
-// within the room Spell was given. UnboundBytes is the length of the rendering before the room
-// took any fallback, which is the tree's rendering with no room (TookFallback).
+// within the room Spell was given. Fitted is whether the room brought the rendering within it: the
+// rendering with no room passed the room, and the fit (documentSpeller.fit) brought it within, by
+// titles written raw again, by fallbacks, or both; Unbound and UnboundOffsets are then that
+// rendering with no room and its offsets, which a render of the tree writes
+// (RenderWithBlockOffsets). A spelling that is not Fitted is the spelling with no room: its
+// rendering, offsets and losses are that spelling's, and its rendering is the render's.
 type DocumentSpelling struct {
-	Tree         *Node
-	Losses       []Loss
-	Rendered     bool
-	Markdown     string
-	Offsets      []BlockOffset
-	Layout       *Layout
-	Fits         bool
-	UnboundBytes int
-	ReadBack     WrittenReadBack
-}
-
-// TookFallback reports whether the room took a fallback (a loss whose cause names the bound). A
-// spelling that took none is the spelling of its tree with no room: its rendering, offsets and
-// losses are that spelling's, and the rendering a render of the tree writes (RenderWithBlockOffsets).
-// One that took one was spelled within a room that its rendering with no room, UnboundBytes long,
-// passes.
-func (s DocumentSpelling) TookFallback() bool {
-	for _, loss := range s.Losses {
-		if loss.Cause == CauseBound || loss.Cause == CauseBoundAndDecodeCap {
-			return true
-		}
-	}
-	return false
+	Tree           *Node
+	Losses         []Loss
+	Rendered       bool
+	Markdown       string
+	Offsets        []BlockOffset
+	Layout         *Layout
+	Fits           bool
+	Fitted         bool
+	Unbound        string
+	UnboundOffsets []BlockOffset
+	ReadBack       WrittenReadBack
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
@@ -98,22 +93,26 @@ func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
 		return DocumentSpelling{}, err
 	}
 	spelling, _, err = s.spelling()
-	spelling.UnboundBytes = s.unbound
+	if s.fits && s.unbound != nil {
+		spelling.Fitted, spelling.Unbound, spelling.UnboundOffsets = true, s.unbound.markdown, s.unbound.offsets
+	}
 	return spelling, err
 }
 
 // spellWithinRoom is the documentSpeller of tree spelled within room, with fits set on its
-// spelling's speller and unbound on it the length of its rendering before the room took any
-// fallback: where every fallback still does not fit, its nodes stand where they did before the
-// bound took any.
+// spelling's speller and, where its rendering with no room passes room, that rendering on it
+// (unbound) before the fit: where the fit still does not bring it within room, its nodes stand
+// where they did before the fit.
 func spellWithinRoom(tree *Node, room int) (*documentSpeller, error) {
 	s := newDocumentSpeller(tree, maxSpanCells, true)
 	if err := s.settle(); err != nil {
 		return nil, err
 	}
-	s.unbound = s.r.b.Len()
-	s.fits = room <= 0 || s.unbound <= room
+	s.fits = room <= 0 || s.r.b.Len() <= room
 	if !s.fits {
+		markdown := s.r.b.String()
+		spellCopyWork.Add(uint64(len(markdown)))
+		s.unbound = &unboundRendering{markdown: markdown, offsets: slices.Clone(s.r.blockOffsets)}
 		faithful := s.save()
 		fits, err := s.fit(room)
 		if err != nil {
@@ -124,6 +123,13 @@ func spellWithinRoom(tree *Node, room int) (*documentSpeller, error) {
 		}
 	}
 	return s, nil
+}
+
+// unboundRendering is a document's rendering with no room, kept where its fit runs
+// (DocumentSpelling.Unbound).
+type unboundRendering struct {
+	markdown string
+	offsets  []BlockOffset
 }
 
 // NearestLosses is what a render of doc writes otherwise than doc holds (Spell's losses): a tree a

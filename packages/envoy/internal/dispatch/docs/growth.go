@@ -172,23 +172,14 @@ func (r rendering) size() pmdoc.DocumentSize {
 // pmdoc.MaxDocumentBytes, heavier than before past pmdoc.MaxDocumentElements. A rendering refused by
 // its bytes is not parsed, and before is measured only when a refusal turns on its elements.
 func weigh(before, after rendering) error {
-	if err := bytesRefusal(before.bytes, after.bytes); err != nil {
-		return err
+	if after.bytes > pmdoc.MaxDocumentBytes && after.bytes > before.bytes {
+		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
+			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
 	}
 	size := after.size()
 	if size.TooHeavy() && heavier(before.size(), size) {
 		return fmt.Errorf("%w: this change would make the document's markdown make %s elements, past the %d one document may hold (it made %s); shorten the change, or split the document",
 			ErrDocumentTooLarge, elements(size), pmdoc.MaxDocumentElements, elements(before.size()))
-	}
-	return nil
-}
-
-// bytesRefusal is weigh's refusal of a rendering after bytes long against one before bytes long,
-// by bytes alone: after is refused when it is longer than before past pmdoc.MaxDocumentBytes.
-func bytesRefusal(before, after int) error {
-	if after > pmdoc.MaxDocumentBytes && after > before {
-		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
-			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after, before)
 	}
 	return nil
 }

@@ -1165,10 +1165,9 @@ func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenRead
 // refuses runs again in those forms (formRetry). SeedText and a rebuild from a caller's markdown
 // (RebuildDocument) weigh a seed so.
 //
-// The seed is spelled once, within the bound, for both of this build's forms: where the bound took
-// no fallback that spelling is the spelling with no bound, and where it took one, the spelling
-// with no bound is UnboundBytes long, past the bound, and its bytes alone refuse it
-// (pmdoc.DocumentSpelling.TookFallback, bytesRefusal).
+// The seed is spelled once, within the bound, for both of this build's forms: where the bound did
+// not bring it within (pmdoc.DocumentSpelling.Fitted) that spelling is the spelling with no bound,
+// and where it did, the spelling keeps the rendering with no bound (Unbound), which is weighed.
 func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error) {
 	form := pmdoc.Form{}
 	within := form.Within(pmdoc.MaxDocumentBytes)
@@ -1176,10 +1175,12 @@ func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error
 	if err != nil {
 		return renderedTree{}, form, nil, err
 	}
-	var refusal error
-	if spelling.TookFallback() {
-		refusal = bytesRefusal(0, spelling.UnboundBytes)
-	} else if refusal = weighRendering("", seeded.markdown); refusal == nil {
+	plain := seeded.markdown
+	if spelling.Fitted {
+		plain = spelling.Unbound
+	}
+	refusal := weighRendering("", plain)
+	if refusal == nil {
 		return seeded, form, spelling.Losses, nil
 	}
 	base, err := pmdoc.BaseBytes(tree)
@@ -1190,8 +1191,8 @@ func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error
 		return renderedTree{}, form, nil, err
 	}
 	form = within
-	// A spelling that took no fallback is the one just refused.
-	if spelling.TookFallback() && weighRendering("", seeded.markdown) == nil {
+	// A spelling the bound did not bring within is the one just refused.
+	if spelling.Fitted && weighRendering("", seeded.markdown) == nil {
 		return seeded, form, spelling.Losses, nil
 	}
 	if !pmdoc.BaseFormDiffers(tree) {
@@ -3464,12 +3465,12 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 
 // versionRendering is tree, a version's tree of the room that no write of its transaction spelled
 // (captureLiveTextAndAuthors), rendered as the version stores it, from one spelling within the
-// document byte bound (settlementSpelling): where the bound took no fallback, the rendering a
-// render of tree writes (pmdoc.DocumentSpelling.TookFallback); where it took one, the rendering
-// the fallbacks bring within the bound, the tree unchanged, as the base versions the room in its
-// own bytes, which fit, with the losses of that spelling. A tree holding no candidate is rendered,
-// and one whose spelling fails is answered by its render, or, where that render passes the bound,
-// by the spelling's failure.
+// document byte bound (settlementSpelling): where the bound did not bring it within
+// (pmdoc.DocumentSpelling.Fitted), the rendering a render of tree writes; where it did, the
+// rendering the fit brings within the bound, the tree unchanged, as the base versions the room in
+// its own bytes, which fit, with the losses of that spelling. A tree holding no candidate is
+// rendered, and one whose spelling fails is answered by its render, or, where that render passes
+// the bound, by the spelling's failure.
 func versionRendering(tree *pmdoc.Node) (renderedTree, error) {
 	spelling, err := settlementSpelling(tree)
 	if err != nil || !spelling.Rendered {
@@ -3482,7 +3483,7 @@ func versionRendering(tree *pmdoc.Node) (renderedTree, error) {
 	countDocumentSpelling(spelling.Markdown)
 	countDocumentRender(spelling.Markdown)
 	rendered := renderedTree{tree: tree, markdown: spelling.Markdown, offsets: spelling.Offsets}
-	if spelling.TookFallback() {
+	if spelling.Fitted {
 		rendered.losses = spelling.Losses
 	}
 	return rendered, nil

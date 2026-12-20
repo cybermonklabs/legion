@@ -22,7 +22,7 @@ type documentSpeller struct {
 	contextParts []boundBlock
 	browserOnly  bool
 	fits         bool
-	unbound      int
+	unbound      *unboundRendering
 	memo         *spellMemo
 }
 
