@@ -19,9 +19,13 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, and returns its id.
 	Create(ctx context.Context, s SessionSpec) (uuid.UUID, error)
-	// AppendInput appends an input, a cancel request or a compaction request, unfenced. One whose
-	// delivery id the session already holds appends nothing: it answers dup and the first one's seq.
-	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (seq int64, dup bool, err error)
+	// Children are the children of parent that its close reaches: those not started detached, in
+	// the order they were created.
+	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
+	// request), unfenced. One whose delivery id the session already holds appends nothing: it
+	// answers dup and the first one's seq, before any check of opts.
+	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
@@ -31,6 +35,9 @@ type Log interface {
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
+	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
+	// by epoch as Write is; a chunk already stored under (call, n) stays.
+	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
 	// Acquire takes the session's lease for owner under a new epoch. ErrHeld while another lease is
 	// live.
 	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
@@ -44,6 +51,8 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
+	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields each session whose log gained an event, as NOTIFY reports it, and each session
 	// with unfinished work and no live lease, until ctx ends. It redials the listening connection
 	// when it drops, and sweeps for unfinished work after each dial, since a notification sent while
@@ -51,16 +60,35 @@ type Log interface {
 	// once: notifications may have been lost, so a reader that streams sessions reads each again
 	// from the last seq it saw.
 	Wake(ctx context.Context) (<-chan uuid.UUID, error)
-	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
-	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
+	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
+	// redials, and after each redial it yields one Notice whose Session is uuid.Nil.
+	Follow(ctx context.Context) (<-chan Notice, error)
+	// PutAgentDefinition stores an agent definition's body under its digest ("sha256:<hex>") and
+	// answers the digest; a body stored before keeps its row.
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
+	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// RegisterExecutor records where an executor serves and the hash of the token it accepts,
+	// replacing an earlier record of its id.
+	RegisterExecutor(ctx context.Context, e Executor) error
+	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
+	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+}
+
+// AppendOpts are AppendInput's conditions. IfIdle refuses the input with ErrBusy while a turn is
+// open or a wake input waits for a turn. WakeWhenAllOf makes an input wake the session only when
+// every listed delivery id, its own counting as present, is already in the session; otherwise it
+// is kept quiet.
+type AppendOpts struct {
+	IfIdle        bool
+	WakeWhenAllOf []string
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
 // (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
-// not cancelled when their parent closes. Key, which needs a Parent, names a child uniquely among
-// its parent's children: Create with a key the parent already holds creates nothing and answers
-// that child, so a driver that sets it to the task call's id makes one child however often it
-// retries.
+// not cancelled when their parent closes. Key names a session uniquely among its parent's children,
+// or among roots: Create with a key already taken there creates nothing and answers that session,
+// so a caller that sets it to a delivery or call id makes one session however often it retries.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
@@ -68,17 +96,18 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
-	Workspace   *WorkspaceRef
+	Workspace   *event.WorkspaceRef
 	Depth       int
 	Tools       []string
 	Env         map[string]string
 }
 
-// WorkspaceRef names the workspace a session's tools run in: the executor beside it and the
-// directory there. A session with no workspace has none.
-type WorkspaceRef struct {
-	Executor string `json:"executor"`
-	Path     string `json:"path"`
+// Executor is an executor's record: where it serves, and the hash of the bearer token it accepts
+// (HashToken).
+type Executor struct {
+	ID        string
+	URL       string
+	TokenHash string
 }
 
 // State is a session's state on its head row.
@@ -127,8 +156,14 @@ var (
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
+	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
+	ErrBusy = errors.New("sessionlog: the session is busy")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
+	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
+	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
+	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.
+	ErrNoExecutor = errors.New("sessionlog: no such executor")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
 	// ErrNotPlanned is a start or a result for a call the session never planned.

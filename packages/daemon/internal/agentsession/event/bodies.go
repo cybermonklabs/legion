@@ -31,19 +31,21 @@ type TurnStarted struct {
 	InputSeqs []int64 `json:"input_seqs"`
 }
 
-// ModelReply is the body of KindModelReply: one complete reply. Its raw provider output is the
+// ModelReply is the body of KindModelReply: one complete reply. Model is the model the driver
+// asked for, ServedModel the one the provider says served it. Its raw provider output is the
 // event's Raw, replayed only to the same API kind and model.
 type ModelReply struct {
-	Turn       int    `json:"turn"`
-	Step       int    `json:"step"`
-	Provider   string `json:"provider"`
-	API        string `json:"api"`
-	Model      string `json:"model"`
-	APIVersion string `json:"api_version"`
-	Items      []Item `json:"items"`
-	Usage      Usage  `json:"usage"`
-	Finish     string `json:"finish"`
-	Fault      *Fault `json:"fault,omitempty"`
+	Turn        int    `json:"turn"`
+	Step        int    `json:"step"`
+	Provider    string `json:"provider"`
+	API         string `json:"api"`
+	Model       string `json:"model"`
+	ServedModel string `json:"served_model"`
+	APIVersion  string `json:"api_version"`
+	Items       []Item `json:"items"`
+	Usage       Usage  `json:"usage"`
+	Finish      string `json:"finish"`
+	Fault       *Fault `json:"fault,omitempty"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
@@ -65,7 +67,7 @@ type Fault struct {
 }
 
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
-// runs.
+// runs. EndsTurn marks a call whose result ends the turn once every result of its step is in.
 type ToolPlanned struct {
 	Turn       int             `json:"turn"`
 	CallID     string          `json:"call_id"`
@@ -73,6 +75,7 @@ type ToolPlanned struct {
 	Args       json.RawMessage `json:"args"`
 	Placement  Placement       `json:"placement"`
 	DeadlineMS int64           `json:"deadline_ms"`
+	EndsTurn   bool            `json:"ends_turn,omitempty"`
 }
 
 // Placement is where a tool runs.
@@ -138,6 +141,36 @@ type CompactRequested struct {
 	Method     Method `json:"method"`
 }
 
+// CloseRequested is the body of KindCloseRequested: a client, or a closing parent's driver, asks
+// the session to end. Like an input, it is kept once per delivery id.
+type CloseRequested struct {
+	DeliveryID string `json:"delivery_id"`
+	Reason     string `json:"reason"`
+}
+
+// WorkspaceSet is the body of KindWorkspaceSet: the session's workspace from now on, nil for none.
+// Like an input, it is kept once per delivery id.
+type WorkspaceSet struct {
+	DeliveryID string          `json:"delivery_id"`
+	Workspace  *WorkspaceRef   `json:"workspace"`
+	Reason     WorkspaceReason `json:"reason"`
+}
+
+// WorkspaceReason is why a session's workspace changed.
+type WorkspaceReason string
+
+const (
+	WorkspaceRelease WorkspaceReason = "release"
+	WorkspacePause   WorkspaceReason = "pause"
+)
+
+// WorkspaceRef names the workspace a session's tools run in: the executor beside it and the
+// directory there. A session with no workspace gets only driver-placed tools.
+type WorkspaceRef struct {
+	ExecutorID string `json:"executor_id"`
+	Dir        string `json:"dir"`
+}
+
 // CancelApplied is the body of KindCancelApplied.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
@@ -145,13 +178,15 @@ type CancelApplied struct {
 }
 
 // TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
-// turn_started and those that joined it.
+// turn_started and those that joined it. EndedBy is the call whose result ended the turn, if one
+// did.
 type TurnEnded struct {
 	Turn      int      `json:"turn"`
 	Code      TurnCode `json:"code"`
 	Model     string   `json:"model"`
 	Usage     Usage    `json:"usage"`
 	InputSeqs []int64  `json:"input_seqs"`
+	EndedBy   string   `json:"ended_by,omitempty"`
 }
 
 // TurnCode is how a turn ended.
@@ -169,19 +204,51 @@ const (
 )
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
-// State at CoversToSeq, and WindowItems are the items that open the next context window.
+// State at CoversToSeq, WindowItems are the items that open the next context window, and
+// WindowHead is the system prompt and tools that window's requests start with, fixed for the
+// window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
+// names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method          Method `json:"method"`
-	CoversToSeq     int64  `json:"covers_to_seq"`
-	CoreState       []byte `json:"core_state"`
-	WindowItems     []Item `json:"window_items"`
-	ProviderItemSeq int64  `json:"provider_item_seq"`
+	Method      Method       `json:"method"`
+	CoversToSeq int64        `json:"covers_to_seq"`
+	CoreState   []byte       `json:"core_state"`
+	WindowHead  *WindowHead  `json:"window_head,omitempty"`
+	WindowItems []Item       `json:"window_items"`
+	Provider    *ProviderRef `json:"provider,omitempty"`
 }
 
-// Method is the compaction method that wrote a checkpoint.
+// WindowHead is the head of a context window's requests: its system prompt, its tools, and the
+// hex SHA-256 of the JSON of both, which reqctx computes.
+type WindowHead struct {
+	SystemPrompt string     `json:"system_prompt"`
+	Tools        []ToolSpec `json:"tools"`
+	Digest       string     `json:"digest"`
+}
+
+// ToolSpec is one tool as a model request names it.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema"`
+}
+
+// ProviderRef is the provider call a remote compaction came from, so its item is replayed only
+// to the same API kind and model.
+type ProviderRef struct {
+	Provider    string   `json:"provider"`
+	API         string   `json:"api"`
+	ModelID     string   `json:"model_id"`
+	ServedModel string   `json:"served_model"`
+	APIVersion  string   `json:"api_version"`
+	Betas       []string `json:"betas"`
+}
+
+// Method is how a checkpoint was written: MethodOpen once at a session's start (covering seq 0),
+// else the compaction method that wrote it.
 type Method string
 
 const (
+	MethodOpen        Method = "open"
 	MethodShake       Method = "shake"
 	MethodSoft        Method = "soft"
 	MethodRemote      Method = "remote"
