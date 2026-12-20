@@ -27,6 +27,12 @@
 // server's access-log line carries as user_agent (accesslog.Handler): the line holds the path and
 // never the query, so that is how the db-ms step ties each line to its read.
 //
+// Each read the db-ms step compares is made three times in a row (timedReads), and the step
+// compares the least db_ms of each: a connection's first run of a statement it has not run
+// before plans it, which costs the render of an after read several times running it, and Dispatch
+// runs each read many times on each of its pooled connections. Every read's line is printed, the
+// first of each three among them.
+//
 // The steps, in this order; the first that fails prints `FAIL <step>: <why>` and exits 1, and a
 // failure of the setup exits 2 naming what failed:
 //   - setup: the person makes the project ANS and its issue ANS-1 and routes it to the session
@@ -34,7 +40,8 @@
 //     second, writes the older comment and seeds 400 comments of their own on it, so a full read
 //     renders 402 items and costs measurably more database time than an after read;
 //   - full-read: once the outbox has published every person's event, the read with no max_chars
-//     answers 200 with a cursor, and lists exactly the 402 items, total 402;
+//     answers 200 with a cursor, and lists exactly the 402 items, total 402, as each of the two
+//     full reads after it does;
 //   - answer: the person answers the first ask; the read after the full read's cursor names that
 //     answer alone, changed, deep-equal to the item a full read then renders for it, and nothing
 //     removed;
@@ -49,8 +56,11 @@
 //   - stale-cursor: that cursor's event id with a created_at one microsecond later answers 409
 //     ANSWERS_CURSOR_STALE;
 //   - after-with-max-chars: after beside max_chars answers 400 INVALID_QUERY;
-//   - db-ms: the access-log line of every after read that answered 200 shows db_ms under the
-//     full-read step's line's; each pair is printed.
+//   - db-ms: the least db_ms of the after reads of each step that answered 200 is under the least
+//     of the full-read step's three reads; each pair is printed.
+//
+// Each step's after read is read twice more with the same cursor once its change shows, and must
+// name the same change each time: what changed since a cursor does not change with the reading.
 import { devSignIn, dispatchCall, issuePath, type Json, note, psql } from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, serverLog] = process.argv.slice(2);
@@ -82,6 +92,9 @@ const changeWaitMs = 30_000;
  *  when the handler returns, before the last of the answer reaches the client. */
 const logWaitMs = 5_000;
 const pollMs = 250;
+/** How many times in a row each read the db-ms step compares is made: one first run of each of the
+ *  read's statements on its connection, and runs of statements the connection has planned. */
+const timedReads = 3;
 /** The prefix of every answers read's User-Agent, and so of its access-log line's user_agent. */
 const agentPrefix = "answers-cursor-e2e/";
 /** The route the access-log line of an answers read names. */
@@ -122,11 +135,13 @@ interface Changes {
   readonly session_id: string;
 }
 
-/** One answers read the run made: what it read, the User-Agent it sent, and its answer. */
+/** One answers read the run made: what it read, the User-Agent it sent, its answer, and the group
+ *  of reads made the same way that the db-ms step takes the least db_ms of. */
 interface Read {
   readonly after: boolean;
   readonly agent: string;
   readonly body: unknown;
+  readonly group: string;
   readonly label: string;
   readonly status: number;
   readonly text: string;
@@ -150,8 +165,9 @@ function asPerson(method: string, path: string, body: Json): Promise<unknown> {
 }
 
 /** One read of the session's answers with the agent token, as an agent host reads them, `query`
- *  being "" or a leading "?…". Its User-Agent is `answers-cursor-e2e/<n>-<label>`, unique to it. */
-async function readAnswers(label: string, query = ""): Promise<Read> {
+ *  being "" or a leading "?…", in `group` (its label unless named). Its User-Agent is
+ *  `answers-cursor-e2e/<n>-<label>`, unique to it. */
+async function readAnswers(label: string, query = "", group = label): Promise<Read> {
   const agent = `${agentPrefix}${String(reads.length + 1).padStart(2, "0")}-${label}`;
   const path = `/api/v1/agents/${encodeURIComponent(session)}/answers${query}`;
   const response = await fetch(new URL(path, dispatchUrl), {
@@ -164,7 +180,7 @@ async function readAnswers(label: string, query = ""): Promise<Read> {
   } catch {
     body = undefined;
   }
-  const read = { after: query.includes("after="), agent, body, label, status: response.status, text };
+  const read = { after: query.includes("after="), agent, body, group, label, status: response.status, text };
   reads.push(read);
   return read;
 }
@@ -223,24 +239,39 @@ async function awaitOutbox(what: string): Promise<void> {
   }
 }
 
-/** Reads after `cursor` with the same cursor until the answer names a change, bounded, and
- *  answers that read's changes. Each read must answer 200 with the four members of an after read. */
+/** Reads after `cursor` with the same cursor until the answer names a change, bounded, then reads
+ *  it again until `timedReads` reads have named it, each naming the same change, and answers that
+ *  change. Each read must answer 200 with the four members of an after read; all are in the group
+ *  `label`. */
 async function changesAfter(cursor: string, label: string, what: string): Promise<Changes> {
-  const started = Date.now();
-  for (let attempt = 1; ; attempt++) {
-    const read = await readAnswers(`${label}-${attempt}`, `?after=${encodeURIComponent(cursor)}`);
-    if (read.status !== 200) {
-      throw new Error(`the read after ${cursor} answered ${read.status}: ${read.text}`);
+  const query = `?after=${encodeURIComponent(cursor)}`;
+  const read = async (name: string): Promise<Changes> => {
+    const answered = await readAnswers(name, query, label);
+    if (answered.status !== 200) {
+      throw new Error(`the read after ${cursor} answered ${answered.status}: ${answered.text}`);
     }
-    const members = membersOf(read.body);
+    const members = membersOf(answered.body);
     if (members !== "changed, cursor, removed, session_id") {
       throw new Error(`the read after ${cursor} answers the members ${members}, want changed, cursor, removed, session_id`);
     }
-    const changes = read.body as Changes;
+    return answered.body as Changes;
+  };
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    const changes = await read(`${label}-${attempt}`);
     if (changes.changed.length + changes.removed.length > 0) {
       note(
-        `read ${attempt} after ${cursor} (${read.agent}) names ${changes.changed.length} changed and ${changes.removed.length} removed, next cursor ${changes.cursor}`
+        `read ${attempt} after ${cursor} names ${changes.changed.length} changed and ${changes.removed.length} removed, next cursor ${changes.cursor}`
       );
+      for (let again = 2; again <= timedReads; again++) {
+        const repeated = await read(`${label}-again-${again}`);
+        if (!Bun.deepEquals(repeated.changed, changes.changed, true) || !Bun.deepEquals(repeated.removed, changes.removed, true)) {
+          throw new Error(
+            `read ${again} of the same cursor ${cursor} names changed ${JSON.stringify(repeated.changed)} and removed ${JSON.stringify(repeated.removed)}, want the first read's change`
+          );
+        }
+      }
+      note(`${timedReads - 1} more reads after ${cursor} name the same change`);
       return changes;
     }
     if (Date.now() - started >= changeWaitMs) {
@@ -470,15 +501,12 @@ console.log("ok setup");
 
 /** The cursor the next after read names: the full read's, then each step's next. */
 let cursor = "";
-/** The User-Agent of the full-read step's read, whose access-log line the db-ms step compares. */
-let fullReadAgent = "";
 
 await step("full-read", async () => {
   await awaitOutbox("the setup");
   const read = await readAnswers("full-read");
   if (read.status !== 200) throw new Error(`the full read answered ${read.status}: ${read.text}`);
   const full = read.body as FullRead;
-  fullReadAgent = read.agent;
   note(
     `the full read (${read.agent}) answers the members ${membersOf(full)}: ${full.items?.length} items, total ${full.total}, cursor ${JSON.stringify(full.cursor)}`
   );
@@ -497,6 +525,15 @@ await step("full-read", async () => {
     );
   }
   note(`it lists exactly the answer to ${secondAsk}, the older comment and the ${seeded.length} seeded comments`);
+  for (let again = 2; again <= timedReads; again++) {
+    const repeated = await readAnswers(`full-read-again-${again}`, "", "full-read");
+    const items = (repeated.body as FullRead | undefined)?.items ?? [];
+    const same = items.length === want.size && items.every((item) => want.has(`${item.kind} ${item.id}`));
+    if (repeated.status !== 200 || !same) {
+      throw new Error(`full read ${again} answered ${repeated.status} with ${items.length} items, want 200 with the same ${want.size}`);
+    }
+  }
+  note(`${timedReads - 1} more full reads list the same ${want.size} items`);
   cursor = full.cursor;
 });
 
@@ -554,14 +591,19 @@ await step("retraction", async () => {
 
 await step("nothing-new", async () => {
   await awaitOutbox("the retraction's read");
-  const read = await readAnswers("after-nothing-new", `?after=${encodeURIComponent(cursor)}`);
-  if (read.status !== 200) throw new Error(`the read after ${cursor} answered ${read.status}: ${read.text}`);
-  const changes = read.body as Changes;
-  note(`the read after ${cursor} (${read.agent}) answers ${read.text}`);
-  if (changes.changed.length !== 0 || changes.removed.length !== 0) {
-    throw new Error(`the read with nothing new names changed ${JSON.stringify(changes.changed)} and removed ${JSON.stringify(changes.removed)}, want nothing`);
+  let next = "";
+  for (let read = 1; read <= timedReads; read++) {
+    const answered = await readAnswers(`after-nothing-new-${read}`, `?after=${encodeURIComponent(cursor)}`, "after-nothing-new");
+    if (answered.status !== 200) throw new Error(`the read after ${cursor} answered ${answered.status}: ${answered.text}`);
+    const changes = answered.body as Changes;
+    if (read === 1) note(`the read after ${cursor} (${answered.agent}) answers ${answered.text}`);
+    if (changes.changed.length !== 0 || changes.removed.length !== 0) {
+      throw new Error(`read ${read} with nothing new names changed ${JSON.stringify(changes.changed)} and removed ${JSON.stringify(changes.removed)}, want nothing`);
+    }
+    next = changes.cursor;
   }
-  cursor = changes.cursor;
+  note(`${timedReads - 1} more reads after ${cursor} name nothing`);
+  cursor = next;
 });
 
 await step("stale-cursor", async () => {
@@ -593,28 +635,32 @@ await step("db-ms", async () => {
     const fields = lines.get(agent) as Map<string, string>;
     return `status ${fields.get("status")}, db_ms ${fields.get("db_ms")}, db_calls ${fields.get("db_calls")}, elapsed_ms ${fields.get("elapsed_ms")}`;
   };
-  const fullMs = Number(lines.get(fullReadAgent)?.get("db_ms"));
-  if (!Number.isFinite(fullMs)) throw new Error(`the full read's line (${fullReadAgent}) carries no db_ms`);
-  note(`full read ${fullReadAgent}: ${timing(fullReadAgent)}`);
-  const over: string[] = [];
-  let compared = 0;
-  for (const read of reads) {
-    if (read.agent === fullReadAgent) continue;
-    const ms = Number(lines.get(read.agent)?.get("db_ms"));
-    if (!read.after || read.status !== 200) {
-      note(`${read.agent}: ${timing(read.agent)}`);
-      continue;
+  for (const read of reads) note(`${read.agent}: ${timing(read.agent)}`);
+  /** The least db_ms of the reads of `group` that answered 200, and how many there were. */
+  const least = (group: string): { count: number; ms: number } => {
+    const values = reads
+      .filter((read) => read.group === group && read.status === 200)
+      .map((read) => Number(lines.get(read.agent)?.get("db_ms")));
+    if (values.length === 0 || values.some((ms) => !Number.isFinite(ms))) {
+      throw new Error(`the reads of ${group} answered no 200 whose line carries db_ms`);
     }
-    compared++;
-    const under = Number.isFinite(ms) && ms < fullMs;
-    note(`after read ${read.agent}: ${timing(read.agent)}; db_ms ${ms} ${under ? "<" : "is not under"} the full read's ${fullMs}`);
-    if (!under) over.push(`${read.agent} db_ms ${ms}`);
+    return { count: values.length, ms: Math.min(...values) };
+  };
+  const full = least("full-read");
+  note(`the full read: the least db_ms of its ${full.count} reads is ${full.ms}`);
+  const groups = [...new Set(reads.filter((read) => read.after && read.status === 200).map((read) => read.group))];
+  if (groups.length === 0) throw new Error("the run made no after read that answered 200, so it compared nothing");
+  const over: string[] = [];
+  for (const group of groups) {
+    const after = least(group);
+    const under = after.ms < full.ms;
+    note(`${group}: the least db_ms of its ${after.count} reads is ${after.ms}, ${under ? "under" : "not under"} the full read's ${full.ms}`);
+    if (!under) over.push(`${group} ${after.ms}`);
   }
-  if (compared === 0) throw new Error("the run made no after read that answered 200, so it compared nothing");
   if (over.length > 0) {
-    throw new Error(`${over.length} of ${compared} after reads did not spend less database time than the full read's ${fullMs} ms: ${over.join(", ")}`);
+    throw new Error(`${over.length} of ${groups.length} after steps did not read in less database time than the full read's ${full.ms} ms: ${over.join(", ")}`);
   }
-  note(`each of the ${compared} after reads that answered 200 spent less database time than the full read's ${fullMs} ms`);
+  note(`each of the ${groups.length} after steps read in less database time than the full read's ${full.ms} ms`);
 });
 
 process.exit(0);

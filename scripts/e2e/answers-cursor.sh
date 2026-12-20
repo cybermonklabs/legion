@@ -20,12 +20,16 @@
 # answer (below), and the read after the edit's cursor names that answer removed and nothing
 # changed; nothing-new, a read after the retraction's cursor names nothing; stale-cursor, a cursor
 # with the right event id and another time answers 409 ANSWERS_CURSOR_STALE; after-with-max-chars,
-# after beside max_chars answers 400 INVALID_QUERY; and db-ms, the server's access-log line of each
-# after read that answered 200 shows db_ms under the full read's, every pair printed. The outbox
-# publishes asynchronously, so before each read after a write the driver waits until the outbox has
-# published every person's event, then reads with the same cursor until the change shows, for 30 s
-# at most, and then requires the answer to be exactly that change. Each step prints `== <step>`,
-# what it read, and `ok <step>` or `FAIL <step>: <why>`; the first FAIL ends the run, exit 1.
+# after beside max_chars answers 400 INVALID_QUERY; and db-ms, for each step's after reads that
+# answered 200, the least db_ms of the server's access-log lines is under the least of the
+# full-read step's, every line printed. The full read and each step's after read are made three
+# times in a row, each naming the same items or the same change: a connection's first run of a
+# statement it has not run before plans it, and Dispatch runs each read many times on each pooled
+# connection. The outbox publishes asynchronously, so before each read after a write the driver
+# waits until the outbox has published every person's event, then reads with the same cursor until
+# the change shows, for 30 s at most, and then requires the answer to be exactly that change. Each
+# step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <why>`; the first FAIL
+# ends the run, exit 1.
 #
 # The retraction is the one write that goes through no route. No route of this build takes an
 # answer back: a resolve, retraction or decline of an answered ask answers 409 ASK_ANSWERED, and a

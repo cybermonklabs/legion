@@ -10,7 +10,7 @@
   a read with nothing new names nothing;
   a cursor with the right event and another time answers 409 `ANSWERS_CURSOR_STALE`;
   `after` beside `max_chars` answers 400 `INVALID_QUERY`;
-  and the server's access-log line of each read after a cursor shows `db_ms` under the full read's.
+  and, for each step's reads after a cursor, the least `db_ms` of the server's access-log lines is under the least of the full read's.
   Run against a build without the cursor (`DISPATCH_BIN`), the run fails at its full read, which is the proof's negative control
 
 ```sh
@@ -51,11 +51,14 @@ Its setup makes the project `ANS` and its issue `ANS-1`, routed to `session:answ
 A change shows on a read after a cursor only once the outbox has recorded the session's topic on the event that reached it, and a cursor taken while a person's event was still unpublished names that event again on the next read, by design.
 So before each read after a write the driver waits, 60 s at most, until no person's event of the five types that carry a person's words is unpublished, which is the condition the server reads for that (`positionQuery` in `sessionanswers/changes.go`), then reads with the same cursor until the change shows, 30 s at most, and only then requires the answer to be exactly that change.
 
+The full read and each step's read after a cursor are made three times in a row, and each must name the same items or the same change: what changed since a cursor does not change with the reading.
+A connection's first run of a statement it has not run before plans it, which costs the render of a read after a cursor several times running it, and Dispatch runs each read many times on each of its pooled connections, so `db-ms` compares the least `db_ms` of each three.
+
 Each item below names a step and how it is driven, then what must hold for it to pass.
 
 - `full-read` — once the outbox has published every person's event, a read with no `max_chars`
 
-  200 with a `cursor`, listing exactly the answer to the second ask, the older comment and the 400 seeded comments, `total` 402
+  200 with a `cursor`, listing exactly the answer to the second ask, the older comment and the 400 seeded comments, `total` 402, and two more full reads listing the same items
 
 - `answer` — the person answers the first ask (`POST /api/v1/asks/{id}/answer`)
 
@@ -83,8 +86,8 @@ Each item below names a step and how it is driven, then what must hold for it to
 
 - `db-ms` — the server's access-log lines
 
-  every read after a cursor that answered 200 spent less database time than the full read of `full-read`: its line's `db_ms` is under that read's.
-  Every answers read sends a `User-Agent` of its own, `answers-cursor-e2e/<n>-<label>`, which its line carries as `user_agent`, since the line holds the path and never the query; the step prints each read's `status`, `db_ms`, `db_calls` and `elapsed_ms`, and each pair it compares
+  for each step whose reads after a cursor answered 200, the least `db_ms` of those reads' lines is under the least of the three full reads of `full-read`.
+  Every answers read sends a `User-Agent` of its own, `answers-cursor-e2e/<n>-<label>`, which its line carries as `user_agent`, since the line holds the path and never the query; the step prints each read's `status`, `db_ms`, `db_calls` and `elapsed_ms`, and each pair of least values it compares
 
 The retraction is the one write that goes through no route.
 No route of this build takes an answer back: a resolve, retraction or decline of an answered ask answers 409 `ASK_ANSWERED` (`transitionAskTx` in `api/ask_transitions.go`), a document's settlement retracts only an open ask (`docs/ask_blocks.go`), and `asks_answer_state_check` holds a row answered exactly when it carries an answer.
