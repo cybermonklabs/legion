@@ -330,17 +330,11 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // A promotion of a member at testing's tester+reviewer join, whose tester has reported and whose
 // runs a re-admission ended, starts the reviewer, the one running step, on the reviewer's own claim.
 // The tester's claim is still working its last turn, so judging the reviewer's step by the tester's
-// claim starts nothing.
+// claim starts nothing. The fault it also catches is a promotion that hands the core the reviewer's
+// start at step 4, where its task does not stand: the core makes nothing of it, so the reviewer
+// raises no entry and opens no run.
 func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
-	// The workflow core decides every start of a step, and it models one step at a
-	// task's place: under its input contract no task's place holds a join, since plan.Refusals
-	// refuses every join of steps, and the core's line has no Together. A start of a join's later
-	// step is handed to the core at a place its task does not stand at, and the core makes nothing
-	// of it, so this test of a joined plan the daemon cannot register is off until the change that
-	// turns joins back on gives the core's busy read LineStep.Together and Task.JoinReported (CHECK's
-	// S2 Go note, §1.4 (a)).
-	t.Skip("joins are outside the S2 core's input contract: plan.Refusals refuses every join (INFRA-3570 S2)")
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
