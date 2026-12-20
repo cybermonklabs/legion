@@ -243,8 +243,10 @@ func (in *Intake) Run(ctx context.Context) {
 // which a NATS user granted the lane can still put there (the listener's publish route refuses
 // GitHub's lane by name). The
 // payload is decoded once, into its fields, which the handler and the merge window share. An
-// empty payload is discarded before any GitHub call or write; the handlers read only a payload's
-// string fields, as the flat string map they take (flatPayload). settings is what the settings
+// empty payload is discarded before any GitHub call or write but the merge window's: an envelope
+// that carries GitHub's body and no payload goes to the window alone (applyWindow), since the
+// delivery handlers read only a payload's string fields, as the flat string map they take
+// (flatPayload). settings is what the settings
 // cache holds when the envelope arrives, nil while no delivery_settings row is saved: a pull
 // request is handed to its handler either way, since its head row reads no setting, and so is a
 // completed CI-results run of a repository a project defaults to, which the reader of CI-results
@@ -260,19 +262,18 @@ func (in *Intake) Run(ctx context.Context) {
 // with the handler's error. A payload that is not a JSON object, and a kind that is not a string,
 // are errMalformedPayload.
 //
-// Every envelope is then handed to the merge window (recordWindowFields), which records a pull
-// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos), with the approval check of the intake's Attributor
-// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
-// every other kind and repository. It comes after the handler, so the head row the window reads
-// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
-// group are answered not handled. A window write that fails is logged and changes neither answer,
-// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
-// facts within five minutes. After the facts, so a pass the journal's row wakes reads them, the
-// envelope's GitHub events are journalled (RecordWindowEvents), with the base branch the facts
-// held before the envelope's (windowFormerBase) and, for a queue move, GitHub's time of it read
-// through the intake's App client; a journal write or read that fails is logged the same way, and
-// nothing writes its rows again.
+// Every envelope is then handed to the merge window (applyWindow), which records a pull request's,
+// a push's, a review's, a checks settlement's, a merge group's and a merge_conflict's facts for its
+// repositories (windowRepos), from GitHub's body where the envelope carries one, with the approval
+// check of the intake's Attributor (WithApprovalCheck), whose run a settlement may ask the window's
+// reconcile to read, and ignores every other kind and repository. It comes after the handler, so
+// the head row the window reads is this event's. None of its facts is a delivery fact, so a review,
+// a settlement and a merge group are answered not handled. The window's facts, its journal's rows
+// (with the base branch the facts held before the envelope's, windowFormerBase, and, for a queue
+// move, GitHub's time of it read through the intake's App client first) and its stream position
+// are one transaction with the delivery's merge_window claim (applyWindowSource): a write that fails
+// is route's error, errWindowNotRecorded, beside any handler's, which deliver hands back, so the
+// envelope is acknowledged only after the window's write commits.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
@@ -305,7 +306,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	ctx = withDeliveryID(ctx, envelope.SourceEventID)
 	raw := envelope.Payload
 	if raw == "" {
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, nil, nil)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
@@ -333,7 +334,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
 	default:
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
 	if handle != nil {
 		var wrote bool
@@ -343,23 +344,14 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
-	if len(in.windowRepos) != 0 {
-		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
-			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
-				"kind", kind, "error", windowErr)
-		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
-			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
-		}
-	}
+	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
 	case kind == "merge_group" && len(in.cancels) != 0:
-		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
 		in.recordMergeGroupCancelRun(ctx, payload)
 	}
-	return handled, err
+	return handled, errors.Join(err, windowErr)
 }
 
 // handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
