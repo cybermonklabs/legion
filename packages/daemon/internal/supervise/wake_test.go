@@ -289,10 +289,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 
 // A parked wake runs at the turn its claim's view names, however far the clock moved between the
 // decision's read of it and the arm of the timer of the turn its place waits for (Clock.At). Here
-// the pacer's arm moves the clock a second, as the test goroutine of internal/daemon's
-// TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst moved the wave clock inside
-// another goroutine's park, which failed it with "timed out waiting for the launch of … at its
-// turn" (awaitLaunchAtItsTurn).
+// the pacer's arm of that turn, which its join makes (pacerMethod), moves the clock a second, as
+// the test goroutine of internal/daemon's TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst
+// moved the wave clock inside another goroutine's park, which failed it with "timed out waiting
+// for the launch of … at its turn" (awaitLaunchAtItsTurn). The timer of the bound on the claim's
+// owed start (boundPlace) is armed too, and moves nothing.
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
 	t.Parallel()
 	const moved = time.Second
@@ -300,7 +301,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) {
+			if at.After(clock.Now()) && pacerMethod() == "(*Pacer).join" {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)

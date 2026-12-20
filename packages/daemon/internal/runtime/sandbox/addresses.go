@@ -493,7 +493,7 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
 // replace for a generation told of none.
 func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	if !r.exchangeIn(podKindFor(role)) {
+	if !r.exchangeIn() {
 		return movedAddress{}, false
 	}
 	broker := r.agentSecrets
@@ -649,8 +649,9 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	return facets
 }
 
-// movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
-// appauth.GitHubDirs) that role's gh volume of the pod projects none of; ok is whether it lacks
+// movedGhDirs is the owner directories of the pod's own repository (for the controller, of the
+// project's live repositories) that a pod created now would project (r.gitHubDirs,
+// appauth.GitHubDirs) and role's gh volume of the pod projects none of; ok is whether it lacks
 // any. That volume is one Secret projection whose items are fixed when the pod is created
 // (volumes), one pair of keys per directory of the launch, while the role Secret those keys come
 // from gains a directory's pair the moment the daemon serves it (refreshGitHubCredentials). So a
@@ -667,20 +668,20 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 // is then replaced once, which is right.
 //
 // That record is read for the Apps this pod runs and no others: the roles of the kind the role
-// belongs to (podKindFor), mapped through appauth.AppRoleFor. An issue pod projects what both
-// Apps' bundles hold, so a directory either App is refused is in no projection of it; the
-// project controller's pod holds the review App's bundle alone, and an owner the implement
-// App's installation does not reach is one its own `gh` reaches all the same, so a controller
-// pod without that owner's directory has drifted and is replaced by its next launch.
+// belongs to (podKindFor), mapped through appauth.AppRoleFor. Each role of an issue pod projects
+// its own bundle, and the set every role of it is read against is the one both Apps' bundles
+// hold, so a directory either App is refused is never asked of it; the project controller's pod
+// holds the review App's bundle alone, and an owner the implement App's installation does not
+// reach is one its own `gh` reaches all the same, so a controller pod without that owner's
+// directory has drifted and is replaced by its next launch.
 //
 // Owner directories alone are compared, on both sides (ghOwnerDirs). A bundle this daemon
-// builds holds none but owner directories: a lease reaches every repository its installation
-// holds, so there is nothing narrower for a directory to stand for (appauth.GitHubCredential,
-// INFRA-2543). A pod holding a `<owner>/<repo>` directory was launched before that change and
-// has drifted on that alone — the names ghOwnerDirs drops are the second reason below, which
-// names the directory — since its gh holds a token that reaches one repository where the
-// bundle of a pod created now holds its owner's, which reaches every repository of that
-// installation.
+// builds holds none but owner directories: a directory is an owner account, whose lease names
+// the bundle's repositories of that owner (appauth.GitHubCredential, INFRA-2543). A pod holding a
+// `<owner>/<repo>` directory was launched before that change and has drifted on that alone — the
+// names ghOwnerDirs drops are the second reason below, which names the directory — since its gh
+// holds a token of that one repository where the bundle of a pod created now holds its owner's
+// directory, whose lease names each of the claim's repositories of that owner.
 // An owner's own directory is the first reason: a pod without it holds no token of that owner
 // at all.
 //
@@ -731,8 +732,8 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	owned := ghOwnerDirs(held)
 	// A `<owner>/<repo>` directory is no bundle of this daemon's: the pod was launched by one
 	// that still cut a directory per repository, and its token reaches that repository where
-	// the owner's own directory of a bundle built now reaches every repository of the
-	// installation. The names ghOwnerDirs drops are exactly those.
+	// the owner's own directory of a bundle built now names each of the claim's repositories of
+	// that owner. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
 			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
@@ -823,13 +824,12 @@ func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth
 }
 
 // PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
-// deployed: both Apps for a workflow role, whose issue pod projects the directories every role's
-// bundle holds and no more (gitHubBundles, volumes), and the review App alone for the project
-// controller; an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each
-// acting as its App. A role's container holds only the directories of that projection, so a
-// caller that says which owners a role's token reaches in a pod of this runtime reads them for
-// these Apps together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs).
-// A role of the pod that acts as no App is AppRoleFor's error.
+// deployed: both Apps for a workflow role, whose issue pod runs roles of both, each projecting
+// its own bundle (gitHubBundles, volumes), and the review App alone for the project controller;
+// an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each acting as its
+// App. A caller that says which owners a role's token reaches in a pod of this runtime reads them
+// for these Apps together (internal/daemon's plan.appOwners), as the drift check does
+// (movedGhDirs). A role of the pod that acts as no App is AppRoleFor's error.
 func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
 	return podAppRoles(deployed, podKindFor(role).roles(issueRolesOf(deployed)))
 }
