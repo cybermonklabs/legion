@@ -79,7 +79,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   have hjX : j < X.tasks.length := hd.1 ▸ hj
   have hg : Y.tasks.getD j default = Y.tasks[j] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  rcases hd.2.2 j with h | h
+  rcases hd.2.2 j with h | ⟨-, h⟩
   · rw [hg] at h
     rw [h] at hl ⊢
     exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩

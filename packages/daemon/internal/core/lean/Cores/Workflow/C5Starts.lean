@@ -1124,7 +1124,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
       (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
         (KeepsStarts.releaseVerifying (KeepsStarts.refl _)))))))
-      (by rw [releaseVerifying_waiters]) (by rw [releaseVerifying_issue])
+      (by rfl) (by rfl)
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
