@@ -175,7 +175,6 @@ function Bar({
         trigger={{
           children: () => <p>The fields.</p>,
           count: on.length,
-          label: "Filter",
           onOpenChange: setFilterOpen,
           open: filterOpen,
           stacked: true,
@@ -804,7 +803,6 @@ test("below 640 px Clear filters is drawn at no count", () => {
           trigger={{
             children: () => null,
             count,
-            label: "Filter",
             onOpenChange: () => undefined,
             open: false,
           }}
@@ -1162,7 +1160,6 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
       narrowings={["Alpha", "Beta", "Gamma"]}
       trigger={{
         children: () => <button type="button">First field</button>,
-        label: "Filter",
         onOpenChange: () => undefined,
         open: true,
         stacked: true,
@@ -1392,7 +1389,6 @@ function ChipsBar({ held, names }: { held?: () => Promise<void>; names: readonly
         trigger={{
           children: () => null,
           count: on.length,
-          label: "Filter",
           onOpenChange: () => undefined,
           open: false,
         }}
@@ -1509,7 +1505,6 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
         trigger={{
           children: () => null,
           count: 1,
-          label: "Filter",
           onOpenChange: () => undefined,
           open: false,
         }}
@@ -1957,7 +1952,6 @@ function SelfRemovingActions({ names }: { names: readonly string[] }) {
       trigger={{
         children: () => null,
         count: 0,
-        label: "Filter",
         onOpenChange: () => undefined,
         open: false,
       }}
@@ -2007,7 +2001,6 @@ test("a control of the bar that takes itself away hands the focus past the searc
               ? {
                   children: () => null,
                   count: 0,
-                  label: "Filter",
                   onOpenChange: () => undefined,
                   open: false,
                 }
@@ -2043,7 +2036,6 @@ function LivePage({ names }: { names: readonly string[] }) {
         trigger={{
           children: () => null,
           count: 0,
-          label: "Filter",
           onOpenChange: () => undefined,
           open: false,
         }}
@@ -2101,7 +2093,6 @@ function PanelInBar() {
       trigger={{
         children: () => null,
         count: 0,
-        label: "Filter",
         onOpenChange: () => undefined,
         open: false,
       }}
@@ -2277,7 +2268,6 @@ function PhoneRow({
       trigger={{
         children: () => <button type="button">Project</button>,
         count: on.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
       }}
@@ -2435,5 +2425,27 @@ test("on a phone the main action follows Options in the bar, filled and drawn as
   } finally {
     view.unmount();
     restoreLayout();
+  }
+});
+
+// Every page's panel trigger says Filter and names its panel Filter. The row writes the word
+// itself, so no page can name it another way: the fresh readings of #10136's shots found "Filter"
+// on the Inbox beside "Filters" on the List and the Board.
+test("the panel trigger says Filter and names its panel Filter, though the page passes no word", () => {
+  const view = render(
+    <ControlRow
+      trigger={{
+        children: () => <p>The fields.</p>,
+        count: 0,
+        onOpenChange: () => undefined,
+        open: true,
+      }}
+    />
+  );
+  try {
+    expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeDefined();
+  } finally {
+    view.unmount();
   }
 });

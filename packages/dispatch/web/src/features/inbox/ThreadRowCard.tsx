@@ -1,6 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
@@ -18,8 +18,10 @@ import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, rowPriority, rowType } from "./list-row";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
+import { dismissThreadRow } from "./useInboxDismiss";
 
 /** A card's **Open**: the page its row names, which `o` follows on the card
  *  (`data-inbox-owner`). */
@@ -40,10 +42,12 @@ export function CardOpenLink({ to }: { to: string }): ReactNode {
  * the **Dismiss** that takes the row out of the Inbox - **Move to Inbox** in Done - which the
  * list it is drawn in provides (`DismissControl`). Mark read is held while its write is out
  * (`heldPress`). A thread's card draws them (`ThreadRowCard`), and so does Done's card of an
- * answered ask whose thread the reader dismissed (`AnsweredCard`).
+ * answered ask whose thread the reader dismissed (`AnsweredCard`). A card the list holds after
+ * its row left the view (`RowsLeftContext`) draws Open alone.
  */
 export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
+  const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
   // that press marked.
@@ -76,13 +80,15 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
         <CardOpenLink to={thread.ref} />
-        <button
-          className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
-          {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
-          type="button"
-        >
-          {markRead.isPending ? "Marking read…" : "Mark read"}
-        </button>
+        {left ? null : (
+          <button
+            className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
+            {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
+            type="button"
+          >
+            {markRead.isPending ? "Marking read…" : "Mark read"}
+          </button>
+        )}
         <DismissControl shown thread={thread} />
       </div>
       {markRead.isError ? (

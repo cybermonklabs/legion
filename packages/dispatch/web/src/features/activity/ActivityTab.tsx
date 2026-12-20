@@ -87,6 +87,11 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
+  // The row whose paint is the tab's first screen (`lib/first-load.ts`): the newest event's.
+  const firstRow = items.find(
+    (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
+  )?.id;
+
   // The stream prepends each published event to the front of page 0 (`prependEventToLog`) and
   // this list is newest first, so an arrival pushes every row below it down. The anchor holds
   // the row the reader is on - each row carries its own `data-event-seq` - where it was.
@@ -108,7 +113,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
               // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
               <li
                 aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
+                className={`my-2 flex items-center gap-3 text-xs font-semibold ${
                   item.kind === "unread-divider" ? linkText : textMutedOnCanvas
                 }`}
                 key={item.id}
@@ -140,7 +145,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
                 <span aria-hidden="true">·</span>
                 <Timestamp at={item.at} />
               </span>
-              <span className="min-w-48 flex-1 break-words">
+              <span
+                className="min-w-48 flex-1 break-words"
+                {...{ elementtiming: item.id === firstRow ? "issue-panel-content" : undefined }}
+              >
                 <ActivityLine
                   description={item.description}
                   event={item.event}
@@ -158,7 +166,11 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
           );
         })}
       </ol>
-      {items.length === 0 ? <p className={textMutedOnCanvas}>No activity yet.</p> : null}
+      {items.length === 0 ? (
+        <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
+          No activity yet.
+        </p>
+      ) : null}
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
           <button

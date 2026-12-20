@@ -123,7 +123,6 @@ function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode 
       trigger={{
         children: () => <p>The fields.</p>,
         count: on.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,

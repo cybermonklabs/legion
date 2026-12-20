@@ -103,9 +103,9 @@ const SHORT_FORM_UNDER = {
 export interface TimestampProps {
   at: string;
   className?: string;
-  /** The Element Timing name of the `<time>` (`lib/browser-timings.ts`), where a host's first
-   *  content is the age: the Inbox's short row. */
-  elementTiming?: string;
+  /** The Element Timing name of the `<time>` when its paint is a view's first screen
+   *  (`components/turn-first-screen.ts`), including the Inbox's short row. */
+  elementTiming?: string | undefined;
   /** Inside `NoTooltips`, draws the instant itself in brackets after the relative age, for a
    *  time whose clock time a reader weighs (a claim's age decides whether it is stale). Where a
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the

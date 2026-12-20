@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { spyOnTimingMarks } from "../__tests__/first-screen-timing";
 
 import { nextFrame } from "../__tests__/frames";
 import { buildIssuePath } from "../features/refs/page-routes";
@@ -18,7 +19,7 @@ import * as rum from "./rum";
 // when content scrolls away.
 test("a named answer whose completion the page scrolls away after it draws keeps its mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -95,7 +96,7 @@ test("a named answer whose completion the page scrolls away after it draws keeps
 // The control: a completion that never reaches the screen is no result the person saw.
 test("a named answer whose completion never draws on screen gives no mark", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");

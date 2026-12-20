@@ -34,7 +34,16 @@ import { PriorityControl } from "./priority";
  * last group that does not fit to the next line whole. Which cards' labels the reader opened is
  * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
  */
-export function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }): ReactNode {
+export function IssueCard({
+  firstScreen,
+  issue,
+  unread,
+}: {
+  /** The first card in its column marks the Board's first screen. */
+  firstScreen: boolean;
+  issue: IssueSummary;
+  unread: boolean;
+}): ReactNode {
   const {
     attributes,
     isDragging,
@@ -87,7 +96,10 @@ export function IssueCard({ issue, unread }: { issue: IssueSummary; unread: bool
         to={buildIssuePath({ key: issue.key, kind: "issue" })}
         {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
       >
-        <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+        <span
+          className="max-w-full self-start font-semibold [overflow-wrap:anywhere]"
+          {...{ elementtiming: firstScreen ? "board-card" : undefined }}
+        >
           {issue.key}
         </span>
         <span

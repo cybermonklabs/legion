@@ -48,6 +48,7 @@ go_test(
         "branch_test.go",
         "cancel_client_test.go",
         "check_run_test.go",
+        "client_catalog_fresh_test.go",
         "client_statuses_test.go",
         "client_test.go",
         "close_token_test.go",

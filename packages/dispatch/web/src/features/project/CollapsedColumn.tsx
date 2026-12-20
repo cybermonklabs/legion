@@ -49,7 +49,7 @@ export function CollapsedColumn({
         data-testid="board-column-rail"
       >
         <Pill>{column.issues.length}</Pill>
-        <StatusRail status={column.status} />
+        <StatusRail elementTiming="board-empty" status={column.status} />
       </div>
     </section>
   );
