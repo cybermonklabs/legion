@@ -27,25 +27,35 @@ type copyTableRule struct {
 	// EventIDCols are columns referencing events.id. TestEveryEventIDColumnIsKeyedAgainByTheCopy
 	// reads which columns hold event ids from the schema and from what the server stores.
 	EventIDCols []string
+	// NoEventIDCols are the int8 columns that hold no event's id, each with what it holds, where
+	// neither a serial of the column's own nor a foreign key to another table shows it.
+	// TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot fails naming each int8 column of a
+	// replicate table that none of these classify.
+	NoEventIDCols map[string]string
 	// TextCols are text-bearing columns holding private/project text that step 3 replaces for
 	// private projects and author-visibility rows, and step 4 remaps references in.
 	TextCols []string
 	// MetaTextCols are text-bearing columns that hold structural/enum/non-prose metadata (status,
 	// kind, visibility, actor JSON, digests, trigger-maintained tsvector/lexemes) or binary state
 	// rebuilt structurally (such as Yjs doc_updates/doc_snapshots/doc_checkpoints, which step 3/4
-	// delete and reseed via docs.CopySeedUpdate). Every text-bearing column on a replicate table
-	// must appear in TextCols, KeyCols, IDCols, MetaTextCols or RepoCols so no column escapes
-	// classification.
+	// delete and reseed via docs.CopySeedUpdate). Each text-bearing, uuid and key-named column of a
+	// replicate table is in one of these lists, PKCols aside, and each pgvector column the copy
+	// writes is in VectorCols (TestEveryTableOfTheSchemaHasACopyRule); each text-bearing column of
+	// a kept table a project owns, replicate or global, is in TextCols or a list that holds no
+	// prose (censusOfPrivateText). The copy empties an omit or cache table, whose columns need no
+	// class.
 	MetaTextCols []string
 	// RepoCols are columns that hold a repository's name, or a GitHub URL naming one, and no
-	// other text. The copy gives each private project's repository one made-up name in every
-	// column of every table it keeps (scrubPrivateRepositories), reading each column's content,
-	// so a repository column no rule names is replaced too.
+	// other text. A table whose rule names its rows' project or issue (ProjectKeyCol,
+	// IssueKeyCol) makes each repository its private rows' RepoCols name private, unless a public
+	// row names it too. The copy gives each private repository one made-up name in every column
+	// of every table it keeps (scrubPrivateRepositories), reading each column's content, so a
+	// repository column no rule names is replaced too.
 	RepoCols []string
 	// ValueTuplesOf names the node table of a tuple table: a tuple whose to_kind is 'value' holds
 	// an attribute's value itself in to_id, a block's text among them (migration
-	// 20261109013400), which the copy replaces where the tuple's node is private
-	// (scrubPrivateValueTuples).
+	// 20261109013400), whose prose the copy replaces where the tuple's node is private, keeping
+	// each value a reader parses (scrubPrivateValueTuples).
 	ValueTuplesOf string
 	// VectorCols are pgvector columns whose replica holds the source vector plus a small noise
 	// the replica's number seeds, normalised again (loadtest_copy.vec): each meaning index of the
@@ -597,6 +607,14 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
 	},
+	"merge_window_reconcile_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window reconcile's last attempt and first turn of each configured repo (delivery/window_reconcile.go), which orders the repos its lease turns to; kept once beside merge_window_passes, since a replica holds no repo of its own",
+	},
+	"merge_window_mergeable_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "the last refused mergeability read of each pull request by repo and number at its head (delivery/window_mergeable.go), which ranks the stale heads it reads next; a replica holds no pull request of its own",
+	},
 	"merge_window_post_attempts": {
 		Table: copyRuleGlobal,
 		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
@@ -624,6 +642,10 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_window_files": {
 		Table: copyRuleGlobal,
 		Why:   "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
+	},
+	"merge_window_file_failures": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's failed reads of each pull request's changed files by repo and number at a head and base, which order its next pass's reads (delivery/window_code_owners.go) and go with pull_request_window_files; a replica holds no pull request of its own",
 	},
 	"merge_window_stack_lending": {
 		Table: copyRuleGlobal,
@@ -830,11 +852,12 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:       "search_coverage_issues_rows",
 	},
 	"comment_watermarks": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"artifact_id"},
-		KeptBy:      "comments_watermark",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"artifact_id"},
+		KeptBy:        "comments_watermark",
+		NoEventIDCols: map[string]string{"seq": "the comment list's own write counter, which only rises and which no event names"},
 	},
 	// priority_members holds the stored advances projection, kept by the three deferred constraint
 	// triggers on issues and priority_tuples (migrations 20261203101732 and 20261203101733). The
@@ -874,6 +897,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"status", "rank"},
 		PKCols:        []string{"priority_id", "issue_key"},
 		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
+		NoEventIDCols: map[string]string{"last_event_at_seq": "issues.last_event_at_seq of the member issue, an issue's event seq, which the triggers copy from the issue"},
 	},
 	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
 	// earliest created_at, kept by the deferred constraint triggers on events (migration
@@ -937,18 +961,21 @@ var copyRules = map[string]copyTableRule{
 		KeptBy: "artifact_versions_question_revisions_written, asks_question_revisions_written, " +
 			"document_blocks_question_revisions_inserted, graph_nodes_question_revisions_inserted, " +
 			"graph_tuples_question_revisions_inserted",
+		NoEventIDCols: map[string]string{"weight": "one write's share of the key's revision, which sums its rows' weights"},
 	},
 	"question_owner_revisions": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"artifact_id"},
-		KeptBy:      "artifacts_question_revisions_inserted, graph_nodes_question_revisions_inserted",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"artifact_id"},
+		KeptBy:        "artifacts_question_revisions_inserted, graph_nodes_question_revisions_inserted",
+		NoEventIDCols: map[string]string{"weight": "one write's share of the key's revision, which sums its rows' weights"},
 	},
 	"question_version_revisions": {
-		Table:    copyRuleReplicate,
-		UUIDCols: []string{"artifact_id"},
-		KeptBy:   "artifact_versions_question_revisions_written",
+		Table:         copyRuleReplicate,
+		UUIDCols:      []string{"artifact_id"},
+		KeptBy:        "artifact_versions_question_revisions_written",
+		NoEventIDCols: map[string]string{"weight": "one write's share of the key's revision, which sums its rows' weights"},
 	},
 	"question_project_revisions": {
 		Table:         copyRuleGlobal,
@@ -967,6 +994,7 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"login", "kind"},
 		PKCols:        []string{"login", "thread_id"},
 		Why:           "kept by the user_threads_* triggers; the copy writes each replica's rows over the trigger's so read state matches the source",
+		NoEventIDCols: map[string]string{"version": "the row's own write counter, which a dismissal compares"},
 	},
 	"embedding_issue_sources": {
 		Table:       copyRuleReplicate,
@@ -1053,6 +1081,7 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or exists (
 			select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.key and gn.visibility = 'author'
 		))`,
+		NoEventIDCols: map[string]string{"last_event_at_seq": "the seq of the issue's newest event (events.seq, beside last_seq), which each replica's events keep as their source's"},
 	},
 	"issue_links": {
 		Table:        copyRuleReplicate,
@@ -1148,6 +1177,10 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
 			)
 		)`,
+		NoEventIDCols: map[string]string{
+			"doc_update_version": "the version of the document room's own update log (doc_updates.version) the version was written at",
+			"head_version":       "the head of the document room's own update log the markdown was rendered at (docs' render stamp)",
+		},
 	},
 	"artifact_reviews": {
 		Table:        copyRuleReplicate,
@@ -1163,27 +1196,31 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
 			)
 		)`,
+		NoEventIDCols: map[string]string{"event_seq": "the seq of the review's event on its owner (events.seq), which each replica's events keep as their source's"},
 	},
 	"doc_updates": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		MetaTextCols: []string{"update"},
-		PKCols:       []string{"artifact_id", "version"},
-		Why:          "Yjs state deleted and rebuilt via docs.CopySeedUpdate for scrubbed/remapped documents",
+		Table:         copyRuleReplicate,
+		UUIDCols:      []string{"artifact_id"},
+		MetaTextCols:  []string{"update"},
+		PKCols:        []string{"artifact_id", "version"},
+		Why:           "Yjs state deleted and rebuilt via docs.CopySeedUpdate for scrubbed/remapped documents",
+		NoEventIDCols: map[string]string{"version": "the version of one update in the document room's own log (ygo's versioned persistence)"},
 	},
 	"doc_snapshots": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		MetaTextCols: []string{"name", "state"},
-		PKCols:       []string{"artifact_id", "name"},
-		Why:          "Yjs snapshots deleted for scrubbed/remapped documents",
+		Table:         copyRuleReplicate,
+		UUIDCols:      []string{"artifact_id"},
+		MetaTextCols:  []string{"name", "state"},
+		PKCols:        []string{"artifact_id", "name"},
+		Why:           "Yjs snapshots deleted for scrubbed/remapped documents",
+		NoEventIDCols: map[string]string{"version": "the version of the document room's own update log the snapshot was taken at"},
 	},
 	"doc_checkpoints": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		MetaTextCols: []string{"state"},
-		PKCols:       []string{"artifact_id"},
-		Why:          "Yjs checkpoints deleted for scrubbed/remapped documents",
+		Table:         copyRuleReplicate,
+		UUIDCols:      []string{"artifact_id"},
+		MetaTextCols:  []string{"state"},
+		PKCols:        []string{"artifact_id"},
+		Why:           "Yjs checkpoints deleted for scrubbed/remapped documents",
+		NoEventIDCols: map[string]string{"ceiling": "the version of the document room's own update log the checkpoint folds the updates through"},
 	},
 	"doc_ask_block_authors": {
 		Table:        copyRuleReplicate,
@@ -1487,6 +1524,7 @@ var copyRules = map[string]copyTableRule{
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
+		NoEventIDCols: map[string]string{"check_states_serial": "the issue's check_state_serials.serial when the handoff was written, a count of its check.state_changed events"},
 	},
 	"events": {
 		Table:         copyRuleReplicate,
@@ -1526,6 +1564,7 @@ var copyRules = map[string]copyTableRule{
 			exists (select 1 from issues i where i.key in (t.issue_key, t.check_issue_key) and i.project_key = any($1::text[]))
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id in (t.issue_key, t.check_issue_key) and gn.visibility = 'author')
 		)`,
+		NoEventIDCols: map[string]string{"event_seq": "the seq of the result.recorded event on the check's issue (events.seq), which each replica's events keep as their source's"},
 	},
 	"check_result_retractions": {
 		Table:        copyRuleReplicate,
@@ -1541,6 +1580,7 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')
 			)
 		)`,
+		NoEventIDCols: map[string]string{"event_seq": "the seq of the retraction's event on the check's issue (events.seq), which each replica's events keep as their source's"},
 	},
 	"spec_check_results": {
 		Table:         copyRuleReplicate,
@@ -1552,6 +1592,10 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:      []string{"repository"},
 		MetaTextCols:  []string{"commit_sha", "procedure_digest", "verdict"},
 		PKCols:        []string{"id"},
+		NoEventIDCols: map[string]string{
+			"check_run_id": "GitHub's id of the check run the result was read from",
+			"run_id":       "GitHub's id of the workflow run the result was read from",
+		},
 	},
 	"spec_check_run_reads": {
 		Table:         copyRuleGlobal,
@@ -1730,11 +1774,12 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"login", "artifact_id"},
 	},
 	"user_issue_state": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		MetaTextCols: []string{"login", "dismissed"},
-		PKCols:       []string{"login", "issue_key"},
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		MetaTextCols:  []string{"login", "dismissed"},
+		PKCols:        []string{"login", "issue_key"},
+		NoEventIDCols: map[string]string{"seq": "the row's own write counter, the precondition of the viewer's next write (api/state.go)"},
 	},
 	"near_copy_checks": {
 		Table:         copyRuleReplicate,
@@ -1791,6 +1836,10 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"hours_by_phase", "waiting_reason", "bars", "idle_by_role", "growth", "written_build"},
 		RepoCols:      []string{"repo"},
 		PKCols:        []string{"project_key", "issue_key"},
+		NoEventIDCols: map[string]string{
+			"plan_tuples": "how many workflow tuples the issue's plans held when the row was computed, a count",
+			"run_tuples":  "how many workflow tuples the issue's runs held when the row was computed, a count",
+		},
 	},
 	"issue_filings": {
 		Table:         copyRuleReplicate,
@@ -1830,22 +1879,24 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"message_id"},
 	},
 	"artifact_deletions": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
-		MetaTextCols: []string{"deleted_by"},
-		PKCols:       []string{"artifact_id"},
-		Why:          "a document's deletion, keyed by the document, which each replica of the document holds as its source does",
+		Table:         copyRuleReplicate,
+		UUIDCols:      []string{"artifact_id"},
+		MetaTextCols:  []string{"deleted_by"},
+		PKCols:        []string{"artifact_id"},
+		Why:           "a document's deletion, keyed by the document, which each replica of the document holds as its source does",
+		NoEventIDCols: map[string]string{"delete_count": "how many times the document was deleted, a count"},
 	},
 	// The comment lists' deferred watermark triggers write a mark of each comment they raise a list
 	// for, at its write's commit, as they write comment_watermarks (above); its guard refuses every
 	// other write. The copy writes each replica's comments with triggers on, so the triggers mark the
 	// replica's comments, and the copy writes none of these rows itself.
 	"comment_list_marks": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"artifact_id", "comment_id"},
-		KeptBy:      "comments_watermark, comment_mentions_watermark, comment_deliveries_watermark",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"artifact_id", "comment_id"},
+		KeptBy:        "comments_watermark, comment_mentions_watermark, comment_deliveries_watermark",
+		NoEventIDCols: map[string]string{"seq": "the comment list's watermark (comment_watermarks.seq) the comment's newest write raised it to"},
 	},
 	// session names the clone's session, as issue_sessions keeps it (its comment, above): the
 	// replica's events name the clone's sessions.
@@ -2000,33 +2051,36 @@ var copyRules = map[string]copyTableRule{
 		Why:   "credentials: the browser sign-in binding of each address, whose run every principal cookie carries; the copy signs in by header identity and carries no production sign-in",
 	},
 	"check_state_serials": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		PKCols:      []string{"issue_key"},
-		Why:         "each issue's count of check.state_changed events; a replica holds its source issue's events, so it holds its count",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		PKCols:        []string{"issue_key"},
+		Why:           "each issue's count of check.state_changed events; a replica holds its source issue's events, so it holds its count",
+		NoEventIDCols: map[string]string{"serial": "how many check.state_changed events the issue holds, the serial the newest carries, a count"},
 	},
 	"check_state_sets": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"check_artifact_id"},
-		IDCols:       []string{"checks"},
-		MetaTextCols: []string{"head_sha"},
-		RepoCols:     []string{"repo"},
-		PKCols:       []string{"issue_key", "repo", "head_sha"},
-		Why:          "the checks and pull requests the last check.state_changed event named at each head of an issue; the settler compares its next states with them, so each replica keeps its source issue's",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"check_artifact_id"},
+		IDCols:        []string{"checks"},
+		MetaTextCols:  []string{"head_sha"},
+		RepoCols:      []string{"repo"},
+		PKCols:        []string{"issue_key", "repo", "head_sha"},
+		Why:           "the checks and pull requests the last check.state_changed event named at each head of an issue; the settler compares its next states with them, so each replica keeps its source issue's",
+		NoEventIDCols: map[string]string{"event_seq": "the seq of the check.state_changed event that carried the set on its issue (events.seq), 0 for none, which each replica's events keep as their source's"},
 	},
 	"check_states": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"check_artifact_id"},
-		IDCols:       []string{"check_block_id"},
-		MetaTextCols: []string{"head_sha", "state", "reason", "roles", "ci_case"},
-		RepoCols:     []string{"repo"},
-		PKCols:       []string{"issue_key", "repo", "head_sha", "check_block_id"},
-		Why:          "the state the settler last published for each check of an issue at each head; each replica keeps its source issue's, as it keeps the event that published it",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		UUIDCols:      []string{"check_artifact_id"},
+		IDCols:        []string{"check_block_id"},
+		MetaTextCols:  []string{"head_sha", "state", "reason", "roles", "ci_case"},
+		RepoCols:      []string{"repo"},
+		PKCols:        []string{"issue_key", "repo", "head_sha", "check_block_id"},
+		Why:           "the state the settler last published for each check of an issue at each head; each replica keeps its source issue's, as it keeps the event that published it",
+		NoEventIDCols: map[string]string{"event_seq": "the seq of the check.state_changed event that carried the state on its issue (events.seq), 0 for none, which each replica's events keep as their source's"},
 	},
 	"check_states_owed": {
 		Table: copyRuleOmit,
@@ -2037,11 +2091,12 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the CI runs of each merged pull request's final head, by repo and head; a replica holds no pull request of its own",
 	},
 	"delivery_rank_issue_revisions": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		PKCols:      []string{"issue_key"},
-		Why:         "each issue's delivery-rank input revision, which the load's rank reads key on; each replica starts at its source issue's",
+		Table:         copyRuleReplicate,
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		PKCols:        []string{"issue_key"},
+		Why:           "each issue's delivery-rank input revision, which the load's rank reads key on; each replica starts at its source issue's",
+		NoEventIDCols: map[string]string{"revision": "the revision of the issue's delivery-rank inputs, a counter of its own"},
 	},
 	"delivery_rank_project_revisions": {
 		Table:         copyRuleGlobal,

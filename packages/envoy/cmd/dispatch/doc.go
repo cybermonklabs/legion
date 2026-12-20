@@ -314,7 +314,7 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
-// It also serves the four series of the load test and production's reads of the server
+// It also serves the five series of the load test and production's reads of the server
 // (docs/site/src/content/docs/dispatch/server/load-test-series.md).
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
@@ -349,8 +349,9 @@
 // or other for any other; route is the mounted pattern the request's line names, or unmatched or
 // refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
 // its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
-// the request as its handler left it, so they reach a reply, and a response that streams keeps the
-// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// the request as its handler left it, so they reach a reply and an attachment, which is observed
+// once its handler returns; an upgrade and an event stream, observed as their first byte is sent,
+// keep the class they had then. The buckets are metrics.LimitBuckets: 26 bounds
 // from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
 // and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
 // The probes, /metrics and the web app's pages and files write no request line, so they and a

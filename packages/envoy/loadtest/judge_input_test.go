@@ -68,7 +68,9 @@ func judgeInputFixture(t *testing.T) string {
 		Statements: []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950}}, StatementsPartial: true,
 		LockWaits: make([]pgLockWaitGroup, 3),
 	})
-	write(podRestartsFile, podRestartsFileJSON{Restarts: 0})
+	listing := json.RawMessage(`{"items":[{"metadata":{"name":"dispatch-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":2}]}}]}`)
+	write(podsWindowStartFile, listing)
+	write(podsWindowEndFile, listing)
 
 	leaks := 0.0
 	limit := 0.0
@@ -126,8 +128,8 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.CPUMinutesExpected != 30 {
 		t.Errorf("cpu_minutes_expected = %d, want 30 for a 30-minute window", j.CPUMinutesExpected)
 	}
-	if j.PodRestarts != 0 {
-		t.Errorf("pod_restarts = %d, want 0", j.PodRestarts)
+	if j.Restarts == nil || j.Restarts.Restarts != 0 {
+		t.Errorf("restarts = %+v, want 0 from two listings of the same restart count", j.Restarts)
 	}
 	if len(j.Probe) != 1 || j.Probe[0].ID != "probe.events.leaks" {
 		t.Errorf("probe = %+v, want the one probe line", j.Probe)
@@ -138,8 +140,8 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.OutboxOldestUnsentMax == nil || *j.OutboxOldestUnsentMax != 3 {
 		t.Errorf("outbox_oldest_unsent_max = %v, want 3", j.OutboxOldestUnsentMax)
 	}
-	if j.LockWaits != 3 {
-		t.Errorf("lock_waits = %d, want the 3 groups the file held", j.LockWaits)
+	if j.LockWaits == nil || *j.LockWaits != 3 {
+		t.Errorf("lock_waits = %v, want the 3 groups the file held", shown(j.LockWaits))
 	}
 	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
@@ -355,8 +357,15 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		{Minute: start.Add(time.Minute), Requests: 40, FiveXX: 3, Resets: 2, Aborted: 1},
 	}})
 	write(standInsFileName, stepStandIns{
-		MergeWindow: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the merge-window worker's request lines", Answers: 1204, P50Seconds: 0.84, P95Seconds: 2.1},
-		Embed:       &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "no record of production's embedding calls holds the day"},
+		MergeWindow: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the merge-window worker's request lines", Answers: 1204, P50Seconds: 0.84, P95Seconds: 2.1,
+			Served: &standInServed{Alive: true, Answered: 310}},
+		Identity: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "Dispatch's /auth/callback request lines", Answers: 37, P50Seconds: 0.31, P95Seconds: 0.62,
+			Served: &standInServed{Alive: true, Answered: 37}},
+		Embed: &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "no record of production's embedding calls holds the day",
+			Served: &standInServed{Alive: true, Answered: 40, Refused: 2}},
+		SecretsBroker: &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the broker's log holds no line of the day",
+			Served: &standInServed{Alive: false}},
+		Chat: &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the answerer's log holds no line of the day"},
 	})
 
 	readAssembledInput(t, dir)
@@ -385,10 +394,13 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |"},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
-		"Stand-ins": {"| merge window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-12-01, from the merge-window worker's request lines |",
-			"| chat | not run | — |",
-			"| model gateway | not run | — |",
-			"| embed | the fallback, 300ms | no record of production's embedding calls holds the day |"},
+		"Stand-ins": {"| merge window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-12-01, from the merge-window worker's request lines | 310 answers, no refusal |",
+			"| chat | the fallback, 1s | the answerer's log holds no line of the day | unmeasured: the step read nothing it served |",
+			"| model gateway | not run | — | — |",
+			"| Google sign-in | drawn from a sample: p50 0.31 s, p95 0.62 s | 37 answers of 2026-12-01, from Dispatch's /auth/callback request lines | 37 answers, no refusal |",
+			"| embed | the fallback, 300ms | no record of production's embedding calls holds the day | unmeasured: it refused 2 requests, beside 40 answers |",
+			"| secrets broker | the fallback, 1s | the broker's log holds no line of the day | unmeasured: the stand-in did not answer at the window's start or end |",
+			"| Legion daemons | not run | — | — |"},
 	} {
 		got := section(md, heading)
 		for _, row := range rows {

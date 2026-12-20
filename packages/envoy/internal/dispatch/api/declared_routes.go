@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -15,6 +16,28 @@ type MountedRoute struct {
 	Method  string
 	Pattern string
 }
+
+// TestHook is whether the route is a test hook's mount, at its /api/v1 path or its /api/v2/_test
+// path (testHookRoutes): a route its declaration marks routeDecl.TestHook, which only a server
+// with Deps.TestHooksEnabled mounts and no deployment serves.
+func (route MountedRoute) TestHook() bool {
+	return testHookMounts()[route]
+}
+
+// testHookMounts are the mounts of every declaration marked TestHook.
+var testHookMounts = sync.OnceValue(func() map[MountedRoute]bool {
+	served := &server{deps: Deps{TestHooksEnabled: true}}
+	out := map[MountedRoute]bool{}
+	for _, declaration := range routeRegistry {
+		if !declaration.TestHook {
+			continue
+		}
+		for _, route := range testHookRoutes(served, declaration) {
+			out[MountedRoute{Method: route.Method, Pattern: route.Pattern}] = true
+		}
+	}
+	return out
+})
 
 // DeclaredRoutes is every (method, pattern) a Dispatch process mounts, sorted by pattern and then
 // method, each once. The route table is read from what register mounts it from (routes()) with

@@ -1,26 +1,30 @@
 package main
 
 // loadgen background counts the owed work of each background loop of Dispatch that R20 of
-// dispatch://INFRA-7159 covers, from the copy's database and its NATS: before the pre-window phase
-// (-phase before, its step 0), with the worker stopped before the phase's writes (-phase held, its
-// step 2), and at the window's start and end (-phase start, end), which judge-input carries into
-// the report's Background work section. At the start it first raises each re-mark loop.
+// dispatch://INFRA-7159 covers, from the copy's database and its NATS, at each point of the
+// pre-window phase that cluster.sh replay-mix --background-multiple runs: before it (-phase
+// before, its step 0), after its step 1 drained each loop it feeds (-phase drain), with the worker
+// stopped before its writes (-phase held, its step 2), and at the window's start and end (-phase
+// start, end), which judge-input carries into the report's Background work section. At the start,
+// given the step 0 and step 2 counts, it first raises each re-mark loop.
 //
 // backgroundLoops and backgroundOutLoops are the inventory of the loops the server starts, each in
-// one class; background_inventory_test.go derives the loops from the server's code and fails on
-// one the inventory does not class. A covered loop's owed work is work stored for it (rows, the
-// events past a cursor, a consumer's messages, a bucket's keys) that writes, requests or published
-// messages add, so it grows with the copy's data or the load. It reaches the multiple one of two
-// ways. A re-mark loop's raise marks done work owed again, M × max(B, R) − R units, where doing
-// the work again repeats no side effect. The pre-window phase drains a phase loop in its step 1
-// and feeds it with its writes at the multiple, with the worker stopped; loadgen background only
-// counts it. A loop out of R20 says why, with the code it rests on.
+// one class (backgroundClass); background_inventory_test.go derives the loops from the server's
+// code and fails on one the inventory does not class. A covered loop's owed work is work stored
+// for it (rows, the events past a cursor, a consumer's messages, a bucket's keys) that writes,
+// requests or published messages add, so it grows with the copy's data or the load. A re-mark
+// loop's raise marks done work owed again, by M × max(B, R) − R units to M × max(B, R), where
+// doing the work again repeats no side effect. The phase's step 1 drains each phase loop and its
+// step 3 feeds it with writes at the multiple, with the worker stopped; loadgen background only
+// counts it. A loop whose ratio is not gated is drained and fed the same way, and its class says
+// why no run shows it at the multiple. A loop out of R20 says why, with the code it rests on.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,14 +56,19 @@ const (
 const backgroundNATSWait = 30 * time.Second
 
 // backgroundFile is one phase's file: the phase it was counted at, the multiple the run asked for,
-// when it was counted, each counted loop's owed work then, and each loop out of R20 that is not
-// counted, with its reason.
+// when it was counted, each counted loop's owed work then, each loop out of R20 that is not
+// counted, with its reason, and the embedding queue's pending and embedded rows then; at the
+// start, also those rows before the raise (the pre-window phase's step 5), and in step 1's file
+// each phase loop's drain.
 type backgroundFile struct {
-	Phase    string           `json:"phase"`
-	Multiple float64          `json:"multiple"`
-	At       time.Time        `json:"at"`
-	Loops    []backgroundLoop `json:"loops"`
-	Out      []backgroundOut  `json:"out,omitempty"`
+	Phase            string               `json:"phase"`
+	Multiple         float64              `json:"multiple"`
+	At               time.Time            `json:"at"`
+	Loops            []backgroundLoop     `json:"loops"`
+	Out              []backgroundOut      `json:"out,omitempty"`
+	Embedding        *backgroundEmbedding `json:"embedding,omitempty"`
+	EmbeddingAtRaise *backgroundEmbedding `json:"embedding_at_raise,omitempty"`
+	Drained          []backgroundDrained  `json:"drained,omitempty"`
 }
 
 // backgroundLoop is one loop's owed work in units of unit, and how what the count reads was made:
@@ -69,6 +78,7 @@ type backgroundLoop struct {
 	Loop       string `json:"loop"`
 	Owed       int64  `json:"owed"`
 	Unit       string `json:"unit"`
+	Class      string `json:"class,omitempty"`
 	How        string `json:"how"`
 	Unmeasured string `json:"unmeasured,omitempty"`
 }
@@ -79,22 +89,61 @@ type backgroundOut struct {
 	Reason string `json:"reason"`
 }
 
+// backgroundClass is a loop's class in R20's inventory.
+type backgroundClass int
+
+const (
+	// classReMark is covered, raised by loadgen background marking done work owed again (raise).
+	classReMark backgroundClass = iota + 1
+	// classPhase is covered, drained by the pre-window phase's step 1 and fed by its step 3.
+	classPhase
+	// classUngated is covered and drained and fed as a phase loop is, with its ratio not gated:
+	// what it owes at a start does not grow with the multiple, for the reason its why gives, so no
+	// run shows R20's "at a chosen multiple of today's" for it.
+	classUngated
+	// classOut is out of R20, for the reason its why gives, with the code it rests on.
+	classOut
+)
+
+// String is the class as the files and the report name it.
+func (c backgroundClass) String() string {
+	switch c {
+	case classReMark:
+		return "covered, re-marked"
+	case classPhase:
+		return "covered, by the pre-window phase"
+	case classUngated:
+		return "covered, ratio not gated"
+	case classOut:
+		return "out of R20"
+	}
+	return ""
+}
+
+// covered is whether R20 covers a loop of the class.
+func (c backgroundClass) covered() bool {
+	return c == classReMark || c == classPhase || c == classUngated
+}
+
+// drained is whether the pre-window phase drains and feeds a loop of the class.
+func (c backgroundClass) drained() bool { return c == classPhase || c == classUngated }
+
 // backgroundLoopDef is one counted loop: its name, the unit of its owed work, where its count
 // reads (tables of the database and count, durable consumers of bus.Stream, or keys of a bucket),
-// and its class: raise for a re-mark loop, phase for one the pre-window phase raises (what drains
-// and feeds it), or out for one out of R20 (why). uncounted names each part of its owed work the
-// count leaves out, with why: a part the phase neither drains nor feeds would break the multiple.
-// unmeasuredWhen answers true in a state whose owed work count does not measure, and unmeasuredWhy
-// says why.
+// its class and why: for a phase loop what drains and feeds it, for one whose ratio is not gated
+// and one out of R20 the reason. A re-mark loop's raise marks its done work owed again.
+// uncounted names each part of its owed work the count leaves out, with why: a part the phase
+// neither drains nor feeds would break the multiple. unmeasuredWhen answers true in a state whose
+// owed work count does not measure, and unmeasuredWhy says why.
 type backgroundLoopDef struct {
 	name, unit     string
 	tables         []string
 	count          string
 	consumers      []string
 	keys           *backgroundKeys
+	class          backgroundClass
+	why            string
 	raise          func(ctx context.Context, tx pgx.Tx, extra int64) (raised int64, how string, err error)
-	phase          string
-	out            string
 	uncounted      string
 	unmeasuredWhen string
 	unmeasuredWhy  string
@@ -113,18 +162,18 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
 		// embedqueue's pending rows, as its scan and nextPendingDue read them.
 		count: `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`,
-		raise: raiseEmbeddings,
+		class: classReMark, raise: raiseEmbeddings,
 	},
 	{
 		name: "keyword fill", unit: "events", tables: []string{"events", "search_text_versions", "search_text_versions_fill", "search_text_versions_spec"},
 		// textversions' fill reads every event above its cursor.
 		count: `select count(*) from events where id > coalesce((select event_id from search_text_versions_fill where id = 1), 0)`,
-		raise: raiseKeywordFill,
+		class: classReMark, raise: raiseKeywordFill,
 	},
 	{
 		name: "search items worker", unit: "queued items", tables: []string{"search_items", "search_items_queue"},
 		count: `select count(*) from search_items_queue`,
-		raise: raiseSearchItems,
+		class: classReMark, raise: raiseSearchItems,
 	},
 	{
 		name: "reference excerpt reconciliation", unit: "mentions", tables: []string{"refs", "artifact_retirements"},
@@ -132,17 +181,17 @@ var backgroundLoops = []backgroundLoopDef{
 		// apart, which the reconciliation never lists.
 		count: `select count(*) from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
 			and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)`,
-		raise: raiseReferenceExcerpts,
+		class: classReMark, raise: raiseReferenceExcerpts,
 	},
 	{
 		name: "check states settler", unit: "issues", tables: []string{"check_states_owed", "check_state_sets"},
 		count: `select count(distinct issue_key) from check_states_owed`,
-		raise: raiseCheckStates,
+		class: classReMark, raise: raiseCheckStates,
 	},
 	{
 		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},
 		count: `select count(*) from events where id > coalesce((select event_id from suggestion_outcome_cursor), 0)`,
-		raise: raiseSuggestionSweep,
+		class: classReMark, raise: raiseSuggestionSweep,
 		// The copy keeps the cursor row with a null cursor, which only a serving process's first pass
 		// sets; the pre-window phase reads B once Dispatch serves the copy.
 		unmeasuredWhen: `select coalesce((select event_id is null from suggestion_outcome_cursor), true)`,
@@ -153,51 +202,55 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "outbox publisher", unit: "events", tables: []string{"events"},
 		// outbox's owed events, as readOldestUnsentSQL reads them.
 		count: `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
-		phase: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
+		class: classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
 			"(events.Broker.QueueAppendWithLogins), and marking a published event unpublished would send it again",
 	},
 	{
 		name: "compaction sweep", unit: "documents", tables: []string{"doc_compaction_owed"},
 		count: `select count(*) from doc_compaction_owed`,
-		phase: "step 1 reads each owed document once, which queues its room on the reading process " +
+		class: classPhase, why: "step 1 reads each owed document once, which queues its room on the reading process " +
 			"(docs/persistence.go:107-110); step 3's edits owe each edited document a compaction " +
 			"(docs/append_writes.go:315-318), and step 4's stop of every api and rooms pod leaves each pod's queued rooms owed",
 	},
 	{
 		name: "edit notices", unit: "notices", tables: []string{"document_edit_notices"},
 		count: `select count(*) from document_edit_notices`,
-		phase: "step 1 waits for every due notice to go; step 3's versions that credit a person owe their " +
+		class: classPhase, why: "step 1 waits for every due notice to go; step 3's versions that credit a person owe their " +
 			"document a notice (docs/edit_notices.go:79-110), and a notice made again would message its followers of no edit",
 	},
 	{
 		name: "settlement resumption", unit: "documents", tables: []string{"doc_settlements_pending"},
 		count: `select count(*) from doc_settlements_pending`,
-		phase: "step 1 waits for every pending settlement to run; step 3's edits owe their documents settlements " +
-			"(docs/pending_authors.go:589-613), which step 4's stop leaves to the resumption",
+		class: classUngated, why: "a pod's graceful stop settles each document it holds within its drain (docs.ShutdownDrainBudget, " +
+			"internal/dispatch/docs/service.go:1518-1529), so what the resumption owes at a start is what that drain could not finish, " +
+			"near 0 and not M times anything: the report gives its count in both runs with this reason, and no run of c-copy-background " +
+			"shows R20's \"at a chosen multiple of today's\" for it. Step 1 drains it as a phase loop, and step 3's edits owe their " +
+			"documents settlements (internal/dispatch/docs/pending_authors.go:589-613)",
 	},
 	{
 		name: "term statistics refresh", unit: "queued changes", tables: []string{"search_term_queue"},
 		count: `select count(*) from search_term_queue`,
-		phase: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
+		class: classPhase, why: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
 			"changes through the server's triggers, and a change queued again would take its old text out twice",
 	},
 	{
 		name: "Legion facts", unit: "events", tables: []string{"events", "issue_facts_cursor"},
 		// legionfacts' events feed reads every event above its cursor.
 		count: `select count(*) from events where id > coalesce((select position from issue_facts_cursor where name = 'events'), 0)`,
-		phase: "step 1 waits for the consumer to read to the newest event; step 3's writes append the events " +
+		class: classPhase, why: "step 1 waits for the consumer to read to the newest event; step 3's writes append the events " +
 			"it reads; no test shows that a second read of its events repeats nothing, so it is not re-marked",
 	},
 	{
 		name: "deploy fan-out", unit: "deploys", tables: []string{"deploys"},
 		count: `select count(*) from deploys where fanned_out_at is null`,
-		phase: "step 1 waits for every recorded deploy to fan out; step 3's deploy runs record deploys, and " +
+		class: classPhase, why: "step 1 waits for every recorded deploy to fan out; step 3's deploy runs record deploys, and " +
 			"a deploy marked owed again would append its deploy.recorded events to each issue again (delivery/deploy_fan_out.go)",
 	},
 	{
 		name: "merge-group cancel", unit: "events", tables: []string{"merge_group_cancel_events"},
 		count: `select count(*) from merge_group_cancel_events where decided_at is null`,
-		phase: "step 1 waits for every open event to be decided; step 3's merge group events open them " +
+		class: classPhase, why: "step 1 waits for every open event to be decided; step 3's merge_group deliveries from the webhook " +
+			"sender (loadgen webhooks) open them in each repository the copy's DISPATCH_MERGE_GROUP_CANCELS names " +
 			"(mergewindow/cancel's RecordEvent), and an event opened again would call GitHub's cancel again",
 	},
 	{
@@ -205,7 +258,7 @@ var backgroundLoops = []backgroundLoopDef{
 		count: `select (select count(*) from pull_request_link_reads where due_at < 'infinity')
 			+ (select count(*) from pull_request_window_facts where queue_request is not null)
 			+ (select count(*) from pull_request_window_facts where approval_check_asked_at is not null)`,
-		phase: "step 1 waits for the reconcile to read them; step 3's issue writes that change a pull request's " +
+		class: classPhase, why: "step 1 waits for the reconcile to read them; step 3's issue writes that change a pull request's " +
 			"link owe a read (pull_request_link_reads), and its queue moves and check settlements owe queue " +
 			"and approval check reads (delivery/window_reconcile.go's Refresh)",
 	},
@@ -213,20 +266,20 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "merge window", unit: "changes and events", tables: []string{"merge_window_dispatch_changes", "merge_window_events"},
 		count: `select (select count(*) from merge_window_dispatch_changes)
 			+ (select count(*) from merge_window_events where decided_at is null)`,
-		phase: "step 1 waits for the evaluator to journal and decide them; step 3's issue writes add Dispatch " +
+		class: classPhase, why: "step 1 waits for the evaluator to journal and decide them; step 3's issue writes add Dispatch " +
 			"changes through their trigger, and GitHub's events add journal rows (mergewindow/decisions.go); " +
 			"a row undecided again would post its verdict again",
 	},
 	{
 		name: "search coverage counts", unit: "delta rows", tables: []string{"search_coverage_deltas"},
 		count: `select count(*) from search_coverage_deltas`,
-		phase: "step 1 waits for a fold to take every delta row; step 3's writes to counted tables add delta " +
+		class: classPhase, why: "step 1 waits for a fold to take every delta row; step 3's writes to counted tables add delta " +
 			"rows through their triggers (embedqueue/counts.go), which no fold can give back",
 	},
 	{
 		name: "maintenance sweep", unit: "rows", tables: []string{"dpop_proofs", "meaning_vectors_owner_repairs"},
 		count: `select (select count(*) from meaning_vectors_owner_repairs) + (select count(*) from dpop_proofs where expires_at <= now())`,
-		phase: "step 1 waits for a pass to sweep them; step 3's embedding writes queue meaning vector owner " +
+		class: classPhase, why: "step 1 waits for a pass to sweep them; step 3's embedding writes queue meaning vector owner " +
 			"repairs, and its DPoP requests spend proofs whose records expire about two minutes later " +
 			"(internal/ciphertoken's ProofClockSkew and ProofLifespan, dpopreplay's jtiRetentionMargin); nothing swept can be owed again",
 		uncounted: "request keys, owed only 24 hours after their write (contracts.IdempotencyKeyTTL); command bar runs, " +
@@ -236,19 +289,19 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "delivery intakes", unit: "messages", consumers: []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable},
-		phase: "step 1 waits for both consumers to hold no message; step 3's GitHub fake and merges driver " +
-			"publish GitHub's notifications at the multiple while the worker is stopped, and a message " +
-			"acknowledged cannot be owed again",
+		class: classPhase, why: "step 1 waits for both consumers to hold no message; step 3's webhook sender (loadgen webhooks), " +
+			"through the listener, and the merges driver publish GitHub's notifications at the multiple while the worker is " +
+			"stopped, and a message acknowledged cannot be owed again",
 	},
 	{
 		name: "Legion state intake", unit: "messages", consumers: []string{bus.DispatchLegionStateDurable},
-		phase: "step 1 waits for its consumer to hold no message; step 3's Legion state events " +
-			"(notifications.legion.*.state) are published at the multiple while the worker is stopped",
+		class: classPhase, why: "step 1 waits for its consumer to hold no message; Legion's daemons publish its events " +
+			"(notifications.legion.*.state), and the copy runs none, so step 3 feeds it nothing",
 	},
 	{
 		name: "CI verify", unit: "requests", keys: &backgroundKeys{bucket: bus.CIStateBucket, filters: []string{"verify.*.*.*.*", "read.*.*.*.*"}},
-		phase: "step 1 waits for every verify and read request to be answered; step 3's CI events from the " +
-			"GitHub fake make the listeners write requests (internal/cistore's verify and read requests), " +
+		class: classPhase, why: "step 1 waits for every verify and read request to be answered; step 3's CI deliveries from the " +
+			"webhook sender (loadgen webhooks) make the listener write requests (internal/cistore's verify and read requests), " +
 			"and an answered request is deleted",
 	},
 	{
@@ -257,7 +310,7 @@ var backgroundLoops = []backgroundLoopDef{
 		count: `select (select count(*) from refs_forms_owed) + (select count(*) from refs_decisions_forms_owed)
 			+ (select count(*) from refs_decisions_forms_seed_owed) + (select count(*) from refs_store_forms_owed)
 			+ (select count(*) from refs_result_forms_owed)`,
-		out: "only an older build's index writes these queues, of texts it indexed without the forms this build " +
+		class: classOut, why: "only an older build's index writes these queues, of texts it indexed without the forms this build " +
 			"reads (cmd/dispatch/startup_store_loops.go:231-241); the copy's load adds none, and the copy runs no older build",
 	},
 }
@@ -314,19 +367,28 @@ func runBackground(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	natsURL := fs.String("nats", "", "the copy's NATS URL, whose consumers and CI bucket hold the NATS loops' owed work; without it those loops are written unmeasured, with no count")
-	phase := fs.String("phase", "", "before (the pre-window phase's step 0), held (its step 2), start (the window's start, which raises each re-mark loop first) or end (the window's end) (required)")
+	phase := fs.String("phase", "", "before (the pre-window phase's step 0), drain (its step 1), held (its step 2), start (the window's start, which raises each re-mark loop first) or end (the window's end) (required)")
 	multiple := fs.Float64("multiple", 1, "the run's multiple M, at least 1; -phase start raises each re-mark loop by M × max(B, R) − R, and every phase records it")
 	beforePath := fs.String("before", "", "with -phase start: the -phase before file, which holds each loop's count B")
 	heldPath := fs.String("held", "", "with -phase start: the -phase held file, which holds each loop's count R")
+	embedPending := fs.Int64("embed-pending", 0, "with -phase before: first wait until the embedding queue holds at most this many pending rows, the stated backlog B is read at")
+	embedFloor := fs.Int64("embed-floor", 1000, "with -embed-pending: the fewest pending rows the queue may hold when B is read; fewer stops the count, naming the embedding queue")
+	embedWait := fs.Duration("embed-wait", 30*time.Minute, "with -embed-pending: the most it waits for the queue to come down to its target")
+	dispatchURL := fs.String("url", "", "with -phase drain: the copy's Dispatch, through which each document the compaction sweep owes is read")
+	var token, tokenFile string
+	fs.StringVar(&tokenFile, "token-file", "", "with -phase drain: file holding the copy's Dispatch agent token, with which each owed document is read")
 	out := fs.String("out", "", "where the file is written, <step>/background-<phase>.json (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|held|start|end [-multiple <m>] [-before <file> -held <file>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen background -phase before|drain|held|start|end [-multiple <m>] [-embed-pending <n>] [-url <dispatch> -token-file <path>] [-before <file> -held <file>] (-pg <postgres url> | -pg-file <path>) [-nats <url>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Counts the owed work of each background loop R20 covers, from the copy's database and NATS, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured"}],"out":[{"loop","reason"}]}. With -phase start,`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"phase","multiple","at","loops":[{"loop","owed","unit","how","unmeasured"}],"out":[{"loop","reason"}],"embedding":{"pending","embedded"},"embedding_at_raise"}. With -phase start,`)
 		_, _ = fmt.Fprintln(fs.Output(), "-before and -held it first raises each re-mark loop by M × max(B, R) − R, by marking done work owed")
 		_, _ = fmt.Fprintln(fs.Output(), "again, and stops naming a loop whose done work is too little. It raises no other loop: how says what")
-		_, _ = fmt.Fprintln(fs.Output(), "raises it, or why it is out of R20.")
-		_, _ = fmt.Fprintln(fs.Output(), "Loops: "+backgroundLoopNames()+".")
+		_, _ = fmt.Fprintln(fs.Output(), "raises it, or why it is out of R20. -phase before -embed-pending first waits for the embedding queue to come")
+		_, _ = fmt.Fprintln(fs.Output(), "down to its target. -phase drain drains each loop the pre-window phase feeds, each by the server's own path")
+		_, _ = fmt.Fprintln(fs.Output(), `within its bound, and writes {"phase","multiple","at","drained":[{"loop","how","bound_seconds","waited_seconds","owed_at_start","left","read","read_failed"}]};`)
+		_, _ = fmt.Fprintln(fs.Output(), "it exits non-zero naming each loop that still owed work at its bound.")
+		_, _ = fmt.Fprintln(fs.Output(), "Loops: "+backgroundLoopNames()+". Drained by -phase drain: "+strings.Join(phaseLoops(), ", ")+".")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -335,14 +397,14 @@ func runBackground(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
+	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}, credentialFile{"-token", "-token-file", tokenFile, &token}); err != nil {
 		return err
 	}
 	switch {
 	case pg == "":
 		return errors.New("-pg or -pg-file is required: the copy's dispatch database")
 	case !backgroundPhase(*phase):
-		return fmt.Errorf("-phase must be %s, %s, %s or %s, not %q", backgroundPhaseBefore, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd, *phase)
+		return fmt.Errorf("-phase must be %s, %s, %s, %s or %s, not %q", backgroundPhaseBefore, backgroundPhaseDrain, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd, *phase)
 	case math.IsNaN(*multiple) || math.IsInf(*multiple, 0) || *multiple < 1:
 		return fmt.Errorf("-multiple must be a number of at least 1, not %g", *multiple)
 	case (*beforePath != "" || *heldPath != "") && *phase != backgroundPhaseStart:
@@ -351,6 +413,14 @@ func runBackground(args []string) error {
 		return errors.New("-before and -held come together: the raise M × max(B, R) − R needs both counts")
 	case *phase == backgroundPhaseStart && *multiple != 1 && *beforePath == "":
 		return errors.New("-multiple above 1 at -phase start needs -before and -held: each re-mark loop is raised by M × max(B, R) − R, from its count B before the pre-window phase and R after its step 2")
+	case *embedPending != 0 && *phase != backgroundPhaseBefore:
+		return fmt.Errorf("-embed-pending belongs to -phase %s, the pre-window phase's step 0", backgroundPhaseBefore)
+	case *embedPending < 0 || (*embedPending > 0 && *embedPending < *embedFloor):
+		return fmt.Errorf("-embed-pending %d is below -embed-floor %d: the queue's target must be at least its floor", *embedPending, *embedFloor)
+	case (*dispatchURL != "" || token != "") && *phase != backgroundPhaseDrain:
+		return fmt.Errorf("-url and -token-file belong to -phase %s, which reads each owed document through Dispatch", backgroundPhaseDrain)
+	case *phase == backgroundPhaseDrain && (*dispatchURL == "" || token == ""):
+		return errors.New("-phase drain needs -url and -token-file: the compaction sweep's documents are each read through the copy's Dispatch")
 	case *out == "":
 		return errors.New("-out is required: where the file is written")
 	}
@@ -384,9 +454,25 @@ func runBackground(args []string) error {
 			return fmt.Errorf("jetstream: %w", err)
 		}
 	}
-	file, err := countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now)
-	if err != nil {
-		return err
+	var file backgroundFile
+	var drainErr error
+	switch {
+	case *phase == backgroundPhaseDrain:
+		read := httpDocumentReader(&http.Client{Timeout: time.Minute}, *dispatchURL, token)
+		file = backgroundFile{Phase: *phase, Multiple: *multiple, At: time.Now().UTC()}
+		file.Drained, drainErr = drainPhaseLoops(ctx, conn, js, phaseDrains, phaseDrainPoll, read, sleepFor)
+		if file.Drained == nil {
+			return drainErr
+		}
+	default:
+		if *embedPending > 0 {
+			if _, err := waitEmbeddingPending(ctx, conn, *embedPending, *embedFloor, *embedWait, sleepFor); err != nil {
+				return err
+			}
+		}
+		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now); err != nil {
+			return err
+		}
 	}
 	if dir := filepath.Dir(*out); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -397,6 +483,12 @@ func runBackground(args []string) error {
 		return err
 	}
 	lg := newLogger("background")
+	for _, d := range file.Drained {
+		lg.Printf("%s: %d owed at the drain's start, %d left after %.0f s of its %.0f s bound (%s)", d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How)
+	}
+	if drainErr != nil {
+		return drainErr
+	}
 	for _, l := range file.Loops {
 		if l.Unmeasured != "" {
 			lg.Printf("%s: unmeasured: %s", l.Loop, l.Unmeasured)
@@ -404,13 +496,13 @@ func runBackground(args []string) error {
 		}
 		lg.Printf("%s: %d %s owed (%s)", l.Loop, l.Owed, l.Unit, l.How)
 	}
-	lg.Printf("wrote %s: %d loops counted and %d out of R20, at phase %s, multiple %g", *out, len(file.Loops), len(file.Out), *phase, *multiple)
+	lg.Printf("wrote %s: %d loops counted, %d drained and %d out of R20, at phase %s, multiple %g", *out, len(file.Loops), len(file.Drained), len(file.Out), *phase, *multiple)
 	return nil
 }
 
 func backgroundPhase(phase string) bool {
 	switch phase {
-	case backgroundPhaseBefore, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd:
+	case backgroundPhaseBefore, backgroundPhaseDrain, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd:
 		return true
 	}
 	return false
@@ -441,7 +533,8 @@ func backgroundLoopNames() string {
 // with the counts before and held, first raises each re-mark loop by multiple × max(B, R) − R,
 // each loop in a transaction of its own. A loop whose tables, consumer or bucket the copy does not
 // hold is counted 0, named so. With no js, each NATS loop is unmeasured. now stamps the file at
-// the counts.
+// the counts. The file holds the embedding queue's pending and embedded rows at the counts and,
+// where the start raises, before the raise.
 func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, phase string, multiple float64, before, held *backgroundFile, now func() time.Time) (backgroundFile, error) {
 	missing := make([]string, len(backgroundLoops))
 	for i, def := range backgroundLoops {
@@ -456,35 +549,27 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			}
 		}
 	}
-	hows := make([]string, len(backgroundLoops))
-	for i, def := range backgroundLoops {
-		switch {
-		case missing[i] != "":
-		case phase == backgroundPhaseBefore:
-			hows[i] = "counted before the pre-window phase moved anything (its step 0)"
-		case phase == backgroundPhaseHeld:
-			hows[i] = "counted with the worker stopped, before the phase's writes (its step 2)"
-		case phase == backgroundPhaseEnd:
-			hows[i] = "counted at the window's end"
-		case def.out != "":
-			hows[i] = "out of R20, left at its count: " + def.out
-		case def.phase != "" && before == nil:
-			hows[i] = "counted at the window's start, with no counts of a pre-window phase (-before, -held), and loadgen background raises none of it: the phase raises it: " + def.phase
-		case def.phase != "":
-			hows[i] = "loadgen background raised none of it: the pre-window phase raises it: " + def.phase
-		case before == nil:
-			hows[i] = "counted at the window's start, with no counts of a pre-window phase (-before, -held), so nothing raised it"
-		default:
-			how, err := raiseBackgroundLoop(ctx, conn, def, multiple, before, held)
-			if err != nil {
-				return backgroundFile{}, err
-			}
-			hows[i] = how
+	var atRaise *backgroundEmbedding
+	queue := embeddingQueueIndex()
+	if missing[queue] == "" && phase == backgroundPhaseStart && before != nil {
+		var err error
+		if atRaise, err = countEmbedding(ctx, conn); err != nil {
+			return backgroundFile{}, err
 		}
 	}
-	file := backgroundFile{Phase: phase, Multiple: multiple, At: now().UTC(), Out: backgroundOutLoops}
+	hows, err := backgroundHows(ctx, conn, phase, multiple, before, held, missing)
+	if err != nil {
+		return backgroundFile{}, err
+	}
+	file := backgroundFile{Phase: phase, Multiple: multiple, At: now().UTC(), Out: backgroundOutLoops, EmbeddingAtRaise: atRaise}
+	if missing[queue] == "" {
+		var err error
+		if file.Embedding, err = countEmbedding(ctx, conn); err != nil {
+			return backgroundFile{}, err
+		}
+	}
 	for i, def := range backgroundLoops {
-		loop := backgroundLoop{Loop: def.name, Unit: def.unit, How: hows[i]}
+		loop := backgroundLoop{Loop: def.name, Unit: def.unit, Class: def.class.String(), How: hows[i]}
 		switch {
 		case missing[i] != "":
 			loop.How = missing[i]
@@ -521,10 +606,66 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	return file, nil
 }
 
+// backgroundHows says how each loop's count at phase was made, the loops missing names skipped.
+// At the start with the counts before and held, it first raises every re-mark loop by
+// multiple × max(B, R) − R, all in one transaction: a raise the copy holds too little done work
+// for is an error naming its loop, and no loop is raised.
+func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple float64, before, held *backgroundFile, missing []string) ([]string, error) {
+	hows := make([]string, len(backgroundLoops))
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback(context.Background())
+		}
+	}()
+	for i, def := range backgroundLoops {
+		switch {
+		case missing[i] != "":
+		case phase == backgroundPhaseBefore:
+			hows[i] = "counted before the pre-window phase moved anything (its step 0)"
+		case phase == backgroundPhaseHeld:
+			hows[i] = "counted with the worker stopped, before the phase's writes (its step 2)"
+		case phase == backgroundPhaseEnd:
+			hows[i] = "counted at the window's end"
+		case def.class == classOut:
+			hows[i] = "out of R20, left at its count: " + def.why
+		case def.class == classUngated && before == nil:
+			hows[i] = "covered, ratio not gated, counted at the window's start with no pre-window phase run (-before, -held): " + def.why
+		case def.class == classUngated:
+			hows[i] = "covered, ratio not gated, drained and fed by the pre-window phase: " + def.why
+		case def.class == classPhase && before == nil:
+			hows[i] = "counted at the window's start with no pre-window phase run (-before, -held), so nothing raised it; the phase would: " + def.why
+		case def.class == classPhase:
+			hows[i] = "loadgen background raised none of it: the pre-window phase raised it: " + def.why
+		case before == nil:
+			hows[i] = "counted at the window's start with no pre-window phase run (-before, -held), so nothing raised it"
+		default:
+			if tx == nil {
+				var err error
+				if tx, err = conn.Begin(ctx); err != nil {
+					return nil, fmt.Errorf("begin the raises: %w", err)
+				}
+			}
+			how, err := raiseBackgroundLoop(ctx, tx, def, multiple, before, held)
+			if err != nil {
+				return nil, fmt.Errorf("%w; no loop was raised", err)
+			}
+			hows[i] = how
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("commit the raises: %w", err)
+		}
+		tx = nil
+	}
+	return hows, nil
+}
+
 // raiseBackgroundLoop raises def by multiple × max(B, R) − R, B and R its counts in before and
-// held, in one transaction, and says what it did. A copy that holds too little done work for the
-// raise is an error naming the loop, and the transaction raises nothing.
-func raiseBackgroundLoop(ctx context.Context, conn *pgx.Conn, def backgroundLoopDef, multiple float64, before, held *backgroundFile) (string, error) {
+// held, in tx, and says what it did. A copy that holds too little done work for the raise is an
+// error naming the loop.
+func raiseBackgroundLoop(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, multiple float64, before, held *backgroundFile) (string, error) {
 	b, err := before.owed(def.name)
 	if err != nil {
 		return "", fmt.Errorf("-before: %w", err)
@@ -538,11 +679,6 @@ func raiseBackgroundLoop(ctx context.Context, conn *pgx.Conn, def backgroundLoop
 	if extra <= 0 {
 		return "counted at the window's start: " + formula + ", so nothing was raised", nil
 	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", def.name, err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
 	var owed int64
 	if err := tx.QueryRow(ctx, def.count).Scan(&owed); err != nil {
 		return "", fmt.Errorf("%s: count its owed %s: %w", def.name, def.unit, err)
@@ -553,9 +689,6 @@ func raiseBackgroundLoop(ctx context.Context, conn *pgx.Conn, def backgroundLoop
 	}
 	if raised < extra {
 		return "", fmt.Errorf("%s: the raise %s needs %d done %s to mark owed again, and the copy holds %d", def.name, formula, extra, def.unit, raised)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", fmt.Errorf("%s: %w", def.name, err)
 	}
 	return fmt.Sprintf("%s: from %d %s owed to %d, %s", how, owed, def.unit, owed+raised, formula), nil
 }

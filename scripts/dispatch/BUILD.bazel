@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What the census scripts import beside their directory: envoy-client's Dispatch client and its
 # test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
@@ -71,4 +72,16 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# Job test-x86_64: answers-check.sh against a fake dispatch on PATH that the test writes (no
+# Dispatch); both scripts read JSON with the declared jq.
+# keep
+tool_harness_test(
+    name = "answers_check_test",
+    src = "answers-check.test.sh",
+    data = ["answers-check.sh"],
+    deadline = 900,
+    tags = ["x86_64"],
+    tools = ["jq"],
 )

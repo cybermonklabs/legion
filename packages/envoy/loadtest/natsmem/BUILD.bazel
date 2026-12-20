@@ -28,6 +28,7 @@ go_binary(
 go_test(
     name = "natsmem_test",
     srcs = [
+        "help_test.go",
         "natsmem_test.go",
         "parallel_rule_test.go",
     ],

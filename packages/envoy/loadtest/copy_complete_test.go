@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -18,7 +19,7 @@ func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "DONE", 3)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -37,7 +38,7 @@ func TestCheckCompleteRefusesACopyStoppedPartWay(t *testing.T) {
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "stopped-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40,
+		CopyID: "stopped-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40, RecoveryPoint: time.Now().UTC(),
 	}); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the stopped copy ended with %v, want errCopyStopped", err)
 	}
@@ -74,7 +75,7 @@ func TestCheckCompleteRefusesAForeignCopyID(t *testing.T) {
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "OWNED", 3)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "owned-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "owned-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -190,22 +188,27 @@ var scrubStructuralJSONFields = map[string]bool{
 	"visibility": true, "slug": true, "urgency": true, "verdict": true, "surface": true, "mime": true,
 }
 
-// scrubIssueKeyRE is a whole issue key.
-var scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
+var (
+	// scrubIssueKeyRE is a whole issue key.
+	scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
+	// scrubDigestRE is a whole SHA-1 or SHA-256 digest in hex, a commit's or a text sum's.
+	scrubDigestRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// scrubNumberRE is a whole number written as text.
+	scrubNumberRE = regexp.MustCompile(`^-?[0-9]+$`)
+)
 
-// keepJSONString preserves pure structural values (UUIDs, issue keys, RFC3339 timestamps, empty
-// strings) that never carry arbitrary user prose or markers.
+// keepJSONString preserves pure structural values that never carry arbitrary user prose or
+// markers, each a form a reader parses: empty strings, UUIDs, issue keys, RFC3339 timestamps,
+// SHA-1 and SHA-256 digests, whole numbers and the two bools.
 func keepJSONString(s string) bool {
-	if s == "" {
+	switch {
+	case s == "", s == "true", s == "false":
+		return true
+	case scrubUUIDRE.MatchString(s), scrubIssueKeyRE.MatchString(s), scrubDigestRE.MatchString(s), scrubNumberRE.MatchString(s):
 		return true
 	}
-	if scrubUUIDRE.MatchString(s) || scrubIssueKeyRE.MatchString(s) {
-		return true
-	}
-	if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return true
-	}
-	return false
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil
 }
 
 // resolvePrivateProjects returns the sorted union of explicit private project keys and projects
@@ -244,25 +247,31 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 // scrubPrivateData executes Part B step 3 using copyRules:
 //  1. Resolves private projects (projects.visibility = 'private' union -private-projects).
 //  2. Replaces every TextCols column of private-project and author-visibility rows with synthetic
-//     text of the same byte length, line count, and dispatch:// link count, and the value of each
-//     value tuple of a private node (scrubPrivateValueTuples).
+//     text of the same byte length, line count, and dispatch:// link count, and the prose of each
+//     value tuple and each node row of a private node (scrubPrivateValueTuples).
 //  3. Gives each private project's repository a made-up name in every column that holds it
 //     (scrubPrivateRepositories).
-//  4. Replaces private/author embeddings rows' vectors with deterministic seeded vectors.
-//  5. Deletes Yjs rows (doc_updates, doc_snapshots, doc_checkpoints) for every private/author doc
+//  4. Replaces each private word of the private rows' id, key and meta-text columns, and renames
+//     each private project's key (scrubPrivateIDs); the steps after it name the private projects
+//     by their new keys and recompute what they derive from the replaced text over its words.
+//  5. Replaces private/author embeddings rows' vectors with deterministic seeded vectors.
+//  6. Deletes Yjs rows (doc_updates, doc_snapshots, doc_checkpoints) for every private/author doc
 //     and reseeds doc_updates from its replaced newest markdown via docs.CopySeedUpdate +
 //     PgVersioned.AppendUpdateTx, aligning artifact_versions.doc_update_version in the same tx.
-//  6. Empties every omit and cache table (including text_trees, search_term_stats, request_keys)
+//  7. Empties every omit and cache table (including text_trees, search_term_stats, request_keys)
 //     so no cached private text survives.
-func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivate []string, seedBase uint64) ([]string, error) {
+//
+// It answers the private projects by their source keys and the id rule, whose renameRecord gives
+// the copy's record the names the database now holds.
+func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivate []string, seedBase uint64) ([]string, *copyPrivateIDs, error) {
 	privateProjects, err := resolvePrivateProjects(ctx, database.Pool, explicitPrivate)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	colTypes, err := loadColumnTypes(ctx, database.Pool)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Scrub artifact_versions before issues so the issues.search trigger sees scrubbed spec markdown
@@ -275,38 +284,49 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 			continue
 		}
 		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase); err != nil {
-			return nil, fmt.Errorf("scrub table %s: %w", table, err)
+			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
 	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if err := scrubPrivateRepositories(ctx, database.Pool, privateProjects, seedBase); err != nil {
-		return nil, fmt.Errorf("replace private repositories: %w", err)
+	repoNames, err := scrubPrivateRepositories(ctx, database, privateProjects, seedBase)
+	if err != nil {
+		return nil, nil, fmt.Errorf("replace private repositories: %w", err)
 	}
+	// A cache table's foreign key may name a private project's key (search_term_stats), which the
+	// id rule renames and no rule of the cache table follows, so the cache is emptied first.
+	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
+		return nil, nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
+	}
+	ids, err := scrubPrivateIDs(ctx, database, privateProjects, repoNames, seedBase)
+	if err != nil {
+		return nil, nil, fmt.Errorf("replace the private words of id, key and meta-text columns: %w", err)
+	}
+	renamed := ids.renamedKeys(privateProjects)
 
 	// Recompute search_text_versions.search for private/author rows after body and artifact_versions
 	// markdown have been replaced, since search_text_versions has no trigger maintaining search.
-	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, privateProjects); err != nil {
-		return nil, fmt.Errorf("recompute private search_text_versions.search: %w", err)
+	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, renamed); err != nil {
+		return nil, nil, fmt.Errorf("recompute private search_text_versions.search: %w", err)
 	}
 
 	// Replace embeddings vectors with fixed-seed deterministic vectors and updated hashes.
-	if err := scrubPrivateEmbeddings(ctx, database.Pool, privateProjects, seedBase); err != nil {
-		return nil, fmt.Errorf("scrub private embeddings: %w", err)
+	if err := scrubPrivateEmbeddings(ctx, database.Pool, renamed, seedBase); err != nil {
+		return nil, nil, fmt.Errorf("scrub private embeddings: %w", err)
 	}
 
 	// Rebuild Yjs rooms of every private or author-visibility document from its scrubbed markdown.
-	if err := reseedPrivateDocuments(ctx, database, privateProjects); err != nil {
-		return nil, fmt.Errorf("reseed private document rooms: %w", err)
+	if err := reseedPrivateDocuments(ctx, database, renamed); err != nil {
+		return nil, nil, fmt.Errorf("reseed private document rooms: %w", err)
 	}
 
 	// Empty all omit, derived, and cache tables (including text_trees and search projections).
 	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
-		return nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
+		return nil, nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
 
-	return privateProjects, nil
+	return privateProjects, ids, nil
 }
 
 type colTypeInfo struct {
@@ -798,15 +818,14 @@ func sendCopyBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 	return err
 }
 
+// copyDocumentRoomTables are the tables that hold a document room's Yjs state, keyed by its
+// artifact: a reseed deletes them and writes one update from the document's markdown.
+var copyDocumentRoomTables = []string{"doc_updates", "doc_snapshots", "doc_checkpoints"}
+
 func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVersioned, artifactID string, seedUpdate []byte) error {
 	deletes := &pgx.Batch{}
-	for _, stmt := range []string{
-		`delete from doc_updates where artifact_id = $1`,
-		`delete from doc_snapshots where artifact_id = $1`,
-		`delete from doc_checkpoints where artifact_id = $1`,
-		`delete from doc_settlements_pending where artifact_id = $1`,
-	} {
-		deletes.Queue(stmt, artifactID)
+	for _, table := range append(slices.Clone(copyDocumentRoomTables), "doc_settlements_pending") {
+		deletes.Queue(`delete from `+quoteIdent(table)+` where artifact_id = $1`, artifactID)
 	}
 	if err := sendCopyBatch(ctx, tx, deletes); err != nil {
 		return err
@@ -840,245 +859,4 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	slices.Sort(tables)
 	_, err := pool.Exec(ctx, "truncate table "+strings.Join(tables, ", "))
 	return err
-}
-
-// scrubPrivateValueTuples replaces to_id of each value tuple (to_kind 'value') whose node is
-// private, in every tuple table a rule names the node table of (ValueTuplesOf): such a tuple
-// holds an attribute's value itself, which the node's attributes, replaced as TextCols, hold too.
-// A node is private where its project is private or its visibility is 'author'; a node table
-// with no project_key column names visibility alone. A base attribute's tuple stays
-// (graphstore.BaseAttributeValues): it states the node's own visibility, state, project or
-// parties, which the node's columns keep as they are, and an as-of read takes them from it.
-func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
-	var tables []string
-	for table, rule := range copyRules {
-		if rule.ValueTuplesOf != "" {
-			tables = append(tables, table)
-		}
-	}
-	slices.Sort(tables)
-	base := `select a.kind from (values ` + graphstore.BaseAttributeValues() + `) as a(bit, ordinal, kind)`
-	for _, table := range tables {
-		rule := copyRules[table]
-		// Every selection of private rows reads $1, so a node table with no project names it too.
-		private := `($1::text[] is not null and n.visibility = 'author')`
-		if _, ok := types[rule.ValueTuplesOf]["project_key"]; ok {
-			private = `(n.project_key = any($1::text[]) or n.visibility = 'author')`
-		}
-		values := copyTableRule{
-			TextCols: []string{"to_id"},
-			PKCols:   rule.PKCols,
-			PrivateScrubWhere: fmt.Sprintf(`(t.to_kind = 'value' and t.kind not in (%s) and exists (
-				select 1 from %s n where n.kind = t.from_kind and n.id = t.from_id and %s))`, base, quoteIdent(rule.ValueTuplesOf), private),
-		}
-		if err := scrubTableTextCols(ctx, pool, table, values, types[table], privateProjects, seedBase); err != nil {
-			return fmt.Errorf("replace the private values of %s: %w", table, err)
-		}
-	}
-	return nil
-}
-
-// privateRepositoriesSQL answers each repository of a private project ($1), lower-cased: one that
-// only owners of a private project name - its repositories, specification and architecture
-// sources and default repository, and the repository of an issue it owns or whose node is
-// author-only and of a pull request attributed to such an issue - with the forks its pull requests
-// come from. A repository a public owner names as well stays public.
-const privateRepositoriesSQL = `
-with private_issues as (
-	select i.key from issues i
-	where i.project_key = any($1::text[])
-	   or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')
-),
-owners(repo, private) as (
-	select repo, project = any($1::text[]) from repo_projects
-	union all select renamed_to, project = any($1::text[]) from repo_projects where renamed_to is not null
-	union all select default_repo, key = any($1::text[]) from projects where default_repo is not null
-	union all select repo, project_key = any($1::text[]) from spec_sources
-	union all select repo, project_key = any($1::text[]) from architecture_sources
-	union all select i.repo, p.key is not null from issues i left join private_issues p on p.key = i.key where i.repo is not null
-	union all select h.repo, p.key is not null from pull_request_heads h left join private_issues p on p.key = h.issue_key where h.issue_key is not null
-	union all select d.repo, p.key is not null from delivery_pull_requests d left join private_issues p on p.key = d.issue_key where d.issue_key is not null
-),
-named as (
-	select lower(repo) as repo, bool_and(private) as private from owners where repo <> '' group by 1
-),
-forks as (
-	select lower(x.head_repo) as repo from pull_request_texts x join named n on n.repo = lower(x.repo) and n.private where x.head_repo <> ''
-	union select lower(d.attribution_head_repo) from delivery_pull_requests d join named n on n.repo = lower(d.repo) and n.private where d.attribution_head_repo <> ''
-)
-select repo from named where private
-union
-select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
-order by 1`
-
-// copyRepoFunctionsSQL are the repository rule's two functions, in the session's own schema: each
-// writes, over a value, each private repository's made-up name (pg_temp.loadtest_repo_map): over
-// a text that is the repository's name, and over the repository a GitHub URL or remote in a text
-// or a JSON value names, and over a JSON string that is the name. A text longer than any name or
-// URL is left as it is: it is prose, which TextCols replace, and its length is read without
-// reading the value.
-const copyRepoFunctionsSQL = `
-create function pg_temp.loadtest_repo(v text) returns text language plpgsql stable as $f$
-declare
-	m record;
-	o text := v;
-begin
-	if v is null or octet_length(v) > 2048 then
-		return v;
-	end if;
-	for m in select old, new, pattern from pg_temp.loadtest_repo_map loop
-		if lower(o) = m.old then
-			return m.new;
-		end if;
-		if strpos(lower(o), m.old) > 0 then
-			o := regexp_replace(o, '(github\.com[/:](?:repos/)?)' || m.pattern || '(?=$|[/.#?])', '\1' || m.new, 'gi');
-		end if;
-	end loop;
-	return o;
-end
-$f$;
-create function pg_temp.loadtest_repo_json(v jsonb) returns jsonb language plpgsql stable as $f$
-declare
-	m record;
-	o text := v::text;
-begin
-	if v is null then
-		return v;
-	end if;
-	for m in select old, new, pattern from pg_temp.loadtest_repo_map loop
-		if strpos(lower(o), m.old) > 0 then
-			o := regexp_replace(o, '"' || m.pattern || '"', '"' || m.new || '"', 'gi');
-			o := regexp_replace(o, '(github\.com[/:](?:repos/)?)' || m.pattern || '(?=[/.#?"])', '\1' || m.new, 'gi');
-		end if;
-	end loop;
-	return o::jsonb;
-end
-$f$;`
-
-// scrubPrivateRepositories is the copy's one rule for every repository of a private project
-// (privateRepositoriesSQL). It gives each a made-up name and writes that name, in every table the
-// copy keeps, over each value that names the repository (copyRepoFunctionsSQL), in every text,
-// text array and JSON column: it reads each column's content rather than a list of repository
-// columns, so a repository a rule calls an identifier is replaced as one it calls text is. One
-// name in every column keeps the joins and foreign keys between them, and every table that holds
-// a private repository is updated in one statement, so a foreign key that does not cascade is
-// checked once every table holds the new name.
-func scrubPrivateRepositories(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
-	rows, err := pool.Query(ctx, privateRepositoriesSQL, privateProjects)
-	if err != nil {
-		return fmt.Errorf("read the private repositories: %w", err)
-	}
-	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read the private repositories: %w", err)
-	}
-	if len(repos) == 0 {
-		return nil
-	}
-	rows, err = pool.Query(ctx, `
-		select c.table_name, c.column_name, c.udt_name
-		from information_schema.columns c
-		join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
-		where c.table_schema = 'public' and t.table_type = 'BASE TABLE' and c.is_generated = 'NEVER'
-		  and c.udt_name in ('text', 'varchar', '_text', '_varchar', 'json', 'jsonb')
-		order by 1, 2`)
-	if err != nil {
-		return fmt.Errorf("read the text columns: %w", err)
-	}
-	type column struct{ table, name, udt string }
-	byTable := map[string][]column{}
-	var c column
-	if _, err := pgx.ForEachRow(rows, []any{&c.table, &c.name, &c.udt}, func() error {
-		if rule, ok := copyRules[c.table]; ok && (rule.Table == copyRuleReplicate || rule.Table == copyRuleGlobal) {
-			byTable[c.table] = append(byTable[c.table], c)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the text columns: %w", err)
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `create temp table loadtest_repo_map (old text primary key, new text not null, pattern text not null) on commit drop`); err != nil {
-		return err
-	}
-	likes := make([]string, len(repos))
-	for i, repo := range repos {
-		sum := sha256.Sum256([]byte(strconv.FormatUint(seedBase, 10) + ":" + repo))
-		name := "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
-		if _, err := tx.Exec(ctx, `insert into pg_temp.loadtest_repo_map (old, new, pattern) values ($1, $2, $3)`, repo, name, regexp.QuoteMeta(repo)); err != nil {
-			return err
-		}
-		likes[i] = "%" + repo + "%"
-	}
-	if _, err := tx.Exec(ctx, copyRepoFunctionsSQL); err != nil {
-		return fmt.Errorf("make the repository rule's functions: %w", err)
-	}
-	// value is c with each private repository replaced, and the test that a row's c changes.
-	value := func(c column) (set, changed string) {
-		col := quoteIdent(c.name)
-		var held, before, after string
-		switch c.udt {
-		case "_text", "_varchar":
-			set = fmt.Sprintf("array(select pg_temp.loadtest_repo(x) from unnest(%s) with ordinality u(x, o) order by o)::%s[]", col, strings.TrimPrefix(c.udt, "_"))
-			held = fmt.Sprintf("exists (select 1 from unnest(%s) x where octet_length(x) <= 2048 and lower(x) like any($1::text[]))", col)
-			before, after = col, set
-		case "json":
-			set = fmt.Sprintf("pg_temp.loadtest_repo_json(%s::jsonb)::json", col)
-			held = fmt.Sprintf("lower(%s::text) like any($1::text[])", col)
-			before, after = col+"::jsonb", fmt.Sprintf("pg_temp.loadtest_repo_json(%s::jsonb)", col)
-		case "jsonb":
-			set = fmt.Sprintf("pg_temp.loadtest_repo_json(%s)", col)
-			held = fmt.Sprintf("lower(%s::text) like any($1::text[])", col)
-			before, after = col, set
-		default:
-			set = fmt.Sprintf("pg_temp.loadtest_repo(%s)", col)
-			held = fmt.Sprintf("octet_length(%s) <= 2048 and lower(%s) like any($1::text[])", col, col)
-			before, after = col, set
-		}
-		return set, fmt.Sprintf("(%s and %s is distinct from %s)", held, after, before)
-	}
-	var updates []string
-	for _, table := range slices.Sorted(maps.Keys(byTable)) {
-		cols := byTable[table]
-		helds := make([]string, len(cols))
-		for i, c := range cols {
-			_, helds[i] = value(c)
-		}
-		holds := make([]bool, len(cols))
-		dest := make([]any, len(cols))
-		for i := range holds {
-			dest[i] = &holds[i]
-		}
-		probe := make([]string, len(cols))
-		for i, held := range helds {
-			probe[i] = "coalesce(bool_or(" + held + "), false)"
-		}
-		if err := tx.QueryRow(ctx, fmt.Sprintf("select %s from %s where %s", strings.Join(probe, ", "), quoteIdent(table), strings.Join(helds, " or ")), likes).Scan(dest...); err != nil {
-			return fmt.Errorf("find the private repositories %s holds: %w", table, err)
-		}
-		var sets, where []string
-		for i, c := range cols {
-			if holds[i] {
-				set, held := value(c)
-				sets = append(sets, fmt.Sprintf("%s = %s", quoteIdent(c.name), set))
-				where = append(where, held)
-			}
-		}
-		if len(sets) > 0 {
-			updates = append(updates, fmt.Sprintf("u%d as (update %s set %s where %s returning 1)", len(updates), quoteIdent(table), strings.Join(sets, ", "), strings.Join(where, " or ")))
-		}
-	}
-	if len(updates) > 0 {
-		if _, err := tx.Exec(ctx, "with "+strings.Join(updates, ",\n")+"\nselect 1", likes); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(ctx, `drop function pg_temp.loadtest_repo(text); drop function pg_temp.loadtest_repo_json(jsonb)`); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }

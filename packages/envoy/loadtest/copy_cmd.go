@@ -13,7 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 // copyOptions configures copyDatabase.
@@ -181,13 +184,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
-		if opts.OutDir != "" {
-			censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
-			if err != nil {
-				return nil, err
-			}
-			logger.Printf("wrote census markdown: %s", censusPath)
-		}
 	}
 	logCopyMultiple(logger, rec, runStart)
 
@@ -196,6 +192,13 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err := database.Migrate(ctx); err != nil {
 			return nil, fmt.Errorf("migrate target database to head: %w", err)
 		}
+	}
+	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if len(unruled) > 0 {
+		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
 	}
 
 	// Step 3: Replace private project text and author-visibility text, reseed their Yjs rooms
@@ -206,18 +209,28 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	if !scrubbed {
-		scrubbedProjects, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
+		scrubbedProjects, ids, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
 		if err != nil {
 			return nil, fmt.Errorf("scrub private text: %w", err)
 		}
 		rec.PrivateProjects = scrubbedProjects
+		ids.renameRecord(rec)
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
 		if err := progress.mark(ctx, database.Pool, copyStepScrub, "", 0, nil); err != nil {
 			return nil, err
 		}
-		logger.Printf("scrubbed private text for projects=%v", scrubbedProjects)
+		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
+	}
+	// The census names the private projects and their statuses as the scrub left them, so it is
+	// written once the scrub has run.
+	if opts.OutDir != "" {
+		censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
+		if err != nil {
+			return nil, err
+		}
+		logger.Printf("wrote census markdown: %s", censusPath)
 	}
 
 	// Step 4: multiply within each project, then rebuild what the server derives.
@@ -237,6 +250,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	rec.MultipleRule.CopyCounts = copySourceCounts(rec, func(k copyKindCount) int64 { return k.Copy }, openChecks)
 	logger.Printf("multiplied the clone by %d", rec.Multiple)
 	logCopyMultiple(logger, rec, runStart)
+	if err := checkCopyFloors(rec.MultipleRule); err != nil {
+		return nil, err
+	}
 
 	// Steps 6 and 7 (probe projects, largest-issue rankings) run as their own commands
 	// (-probe-projects and -rank), each updating copy.json; this core writes the record they build on.
@@ -255,12 +271,45 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
+// copyOwnTables are the tables the copy makes in public itself, which no migration makes and so no
+// rule names.
+var copyOwnTables = []string{"loadtest_copy_progress"}
+
+// copyTablesWithNoRule answers each base table of public that no copy rule names, sorted. A
+// partition the server makes at run time (a project's partition of meaning_vectors) takes the rule
+// of the partitioned table it is part of.
+func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `
+		select c.relname::text, coalesce(root.relname::text, '')
+		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		left join pg_class root on c.relispartition and root.oid = pg_partition_root(c.oid)
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> all($1::text[])
+		order by 1`, copyOwnTables)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables of public: %w", err)
+	}
+	var unruled []string
+	var table, root string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &root}, func() error {
+		_, own := copyRules[table]
+		_, inherited := copyRules[root]
+		if !own && !inherited {
+			unruled = append(unruled, table)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the tables of public: %w", err)
+	}
+	return unruled, nil
+}
+
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
 	rec, err := loadOrNewCopyRecord(opts.OutDir)
 	if err != nil {
 		return nil, err
 	}
-	header, client, err := copyServer(opts)
+	header, client, err := copyServer(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +328,7 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	if err != nil {
 		return nil, err
 	}
-	header, client, err := copyServer(opts)
+	header, client, err := copyServer(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +373,10 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	return rec, nil
 }
 
-func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
+// copyServiceHeader is the credential the probe and rank commands read -server at serverURL with:
+// the bearer of tokenFile, else the person serviceUser (setPerson), with the server's origin, since
+// the probe projects' writes carry it.
+func copyServiceHeader(ctx context.Context, tokenFile, serviceUser, serverURL string) (http.Header, error) {
 	h := http.Header{}
 	if strings.TrimSpace(tokenFile) != "" {
 		raw, err := os.ReadFile(strings.TrimSpace(tokenFile))
@@ -342,14 +394,13 @@ func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
 	if user == "" {
 		user = copyDefaultServiceUser
 	}
-	h.Set("X-Dispatch-User", user)
-	return h, nil
+	return personHeader(ctx, serverURL, user)
 }
 
 // copyServer is the service header and HTTP client the probe and rank commands read -server with:
 // the credential copyServiceHeader builds and opts.HTTPClient, or a 60s default.
-func copyServer(opts copyOptions) (http.Header, *http.Client, error) {
-	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+func copyServer(ctx context.Context, opts copyOptions) (http.Header, *http.Client, error) {
+	header, err := copyServiceHeader(ctx, opts.TokenFile, opts.ServiceUser, opts.ServerURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -471,7 +522,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 
 The source is the dump loadgen restore loaded into the target, whose snapshot must be at most
 24 hours before -run-start; a target no restore loaded is a seed, or a database outside the pod
-for -target cloudsql, whose snapshot is -recovery-point.
+for -target cloudsql, whose snapshot -recovery-point gives (required there). The copy refuses a
+table no copy rule names, and a copy whose chosen multiple leaves a kind below its floor.
 
 Use -dsn-file for the database credential. The in-cluster guard uses the
 KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT environment variables.
@@ -495,7 +547,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
-	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (default: now); a restored dump's own snapshot otherwise")
+	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.runStart, "run-start", "", "the run's start, RFC3339 UTC (default: now); a restored dump whose snapshot is more than 24 hours before it is refused")
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
@@ -509,7 +561,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
 	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
-	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "X-Dispatch-User value for -server when -token-file is empty")
+	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	return fs
 }
 

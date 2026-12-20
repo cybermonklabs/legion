@@ -22,13 +22,6 @@ const (
 	standInsFileName = "stand-ins.json"
 )
 
-// The two kinds of a stand-in's answer time: drawn from a sample of production's answers on a
-// named day, or the stated fallback where no record of production's answers holds that day.
-const (
-	standInSample   = "sample"
-	standInFallback = "fallback"
-)
-
 // The layouts cluster.sh up --layout names: one Deployment of every role, or the roles apart.
 const (
 	layoutAll   = "all"
@@ -104,27 +97,17 @@ func readStepRollout(step string) (*stepRollout, error) {
 }
 
 // stepStandIns is stand-ins.json: the answer time of each stand-in the copy runs in place of a
-// service production calls, so the report shows what each answered at; nil for a stand-in the run
-// did not start.
+// service production calls, and what it served in the window, so the report shows what each
+// answered at; nil for a stand-in the run did not start.
 type stepStandIns struct {
-	MergeWindow  *standIn `json:"merge_window,omitempty"`
-	Chat         *standIn `json:"chat,omitempty"`
-	ModelGateway *standIn `json:"model_gateway,omitempty"`
-	Embed        *standIn `json:"embed,omitempty"`
-}
-
-// standIn is one stand-in's answer time. A sample's delays are drawn from Answers of production's
-// answers on Day, read from Source, whose p50 and p95 the run computed; the fallback answers after
-// Latency, for the reason Why.
-type standIn struct {
-	AnswerTime string  `json:"answer_time"`
-	Day        string  `json:"day,omitempty"`
-	Source     string  `json:"source,omitempty"`
-	Answers    int     `json:"answers,omitempty"`
-	P50Seconds float64 `json:"p50_seconds,omitempty"`
-	P95Seconds float64 `json:"p95_seconds,omitempty"`
-	Latency    string  `json:"latency,omitempty"`
-	Why        string  `json:"why,omitempty"`
+	MergeWindow   *standIn `json:"merge_window,omitempty"`
+	Chat          *standIn `json:"chat,omitempty"`
+	ModelGateway  *standIn `json:"model_gateway,omitempty"`
+	Identity      *standIn `json:"identity,omitempty"`
+	Embed         *standIn `json:"embed,omitempty"`
+	SecretsBroker *standIn `json:"secrets_broker,omitempty"`
+	Legion        *standIn `json:"legion,omitempty"`
+	FileStore     *standIn `json:"file_store,omitempty"`
 }
 
 // namedStandIn is a stand-in of stand-ins.json with its key there and its name in the report.
@@ -136,7 +119,10 @@ type namedStandIn struct {
 // inOrder is each stand-in of s, in the report's order.
 func (s stepStandIns) inOrder() []namedStandIn {
 	return []namedStandIn{{"merge_window", "merge window", s.MergeWindow}, {"chat", "chat", s.Chat},
-		{"model_gateway", "model gateway", s.ModelGateway}, {"embed", "embed", s.Embed}}
+		{"model_gateway", "model gateway", s.ModelGateway}, {"identity", "Google sign-in", s.Identity}, {"embed", "embed", s.Embed},
+		{"secrets_broker", "secrets broker", s.SecretsBroker},
+		{"legion", "Legion daemons", s.Legion},
+		{"file_store", "file store", s.FileStore}}
 }
 
 // readStepStandIns reads stand-ins.json, nil for a step without it. It refuses a stand-in whose
@@ -159,58 +145,51 @@ func readStepStandIns(step string) (*stepStandIns, error) {
 	return &s, nil
 }
 
-// refusal is why in states no answer time a run applied, or "" for one that does.
-func (in *standIn) refusal() string {
-	switch in.AnswerTime {
-	case standInSample:
-		if _, err := time.Parse(time.DateOnly, in.Day); err != nil {
-			return fmt.Sprintf("names the day %q, which is no date", in.Day)
-		}
-		if in.Source == "" || in.Answers <= 0 || in.P50Seconds <= 0 || in.P95Seconds < in.P50Seconds {
-			return fmt.Sprintf("is a sample without its source, its answers and a p50 at or below its p95 (source %q, %d answers, p50 %g s, p95 %g s)", in.Source, in.Answers, in.P50Seconds, in.P95Seconds)
-		}
-	case standInFallback:
-		if d, err := time.ParseDuration(in.Latency); err != nil || d <= 0 {
-			return fmt.Sprintf("is a fallback whose latency %q is no positive duration", in.Latency)
-		}
-		if in.Why == "" {
-			return "is a fallback that gives no reason"
-		}
-	default:
-		return fmt.Sprintf("has the answer time %q, neither %s nor %s", in.AnswerTime, standInSample, standInFallback)
-	}
-	return ""
-}
-
 // renderStandInsMarkdown appends the Stand-ins section: each stand-in's answer time and where it
-// came from, "not run" for one the file leaves out; or the reason there is none.
+// came from, and what it served in the window, "not run" for one the file leaves out; or the reason
+// there is none. A stand-in that refused a request, or was not alive at the window's start and end,
+// is unmeasured: the routes that called it were not timed against the service it stands for.
 func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns) {
 	fmt.Fprint(b, "\n## Stand-ins\n\n")
 	if s == nil {
 		fmt.Fprintf(b, "Skipped: the step holds no %s, so the run states no stand-in's answer time.\n", standInsFileName)
 		return
 	}
-	fmt.Fprintln(b, "| stand-in | answer time | from |")
-	fmt.Fprintln(b, "| --- | --- | --- |")
+	fmt.Fprintln(b, "| stand-in | answer time | from | served in the window |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- |")
 	for _, named := range s.inOrder() {
 		in := named.in
-		switch {
-		case in == nil:
-			fmt.Fprintf(b, "| %s | not run | — |\n", named.name)
-		case in.AnswerTime == standInSample:
-			fmt.Fprintf(b, "| %s | drawn from a sample: p50 %g s, p95 %g s | %d answers of %s, from %s |\n",
-				named.name, in.P50Seconds, in.P95Seconds, in.Answers, in.Day, strings.ReplaceAll(in.Source, "|", "\\|"))
-		default:
-			fmt.Fprintf(b, "| %s | the fallback, %s | %s |\n", named.name, in.Latency, strings.ReplaceAll(in.Why, "|", "\\|"))
+		if in == nil {
+			fmt.Fprintf(b, "| %s | not run | — | — |\n", named.name)
+			continue
 		}
+		answer, from := fmt.Sprintf("the fallback, %s", in.Latency), in.Why
+		if in.AnswerTime == standInSample {
+			answer = fmt.Sprintf("drawn from a sample: p50 %g s, p95 %g s", in.P50Seconds, in.P95Seconds)
+			from = fmt.Sprintf("%d answers of %s, from %s", in.Answers, in.Day, in.Source)
+		}
+		served := "unmeasured: the step read nothing it served"
+		switch count := in.Served; {
+		case count == nil:
+		case !count.Alive:
+			served = "unmeasured: the stand-in did not answer at the window's start or end"
+		case count.Refused > 0:
+			served = fmt.Sprintf("unmeasured: it refused %d requests, beside %d answers", count.Refused, count.Answered)
+		default:
+			served = fmt.Sprintf("%d answers, no refusal", count.Answered)
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", named.name, answer, strings.ReplaceAll(from, "|", "\\|"), served)
 	}
 }
 
 // reportBackground is the report's background work: the loops' owed work at the window's start
-// and at its end, either nil where the run wrote no such file.
+// and at its end, either nil where the run wrote no such file; the pre-window phase, nil for a run
+// with none; and the window's webhook sender's record, nil for a run without one.
 type reportBackground struct {
-	Start *backgroundFile `json:"start"`
-	End   *backgroundFile `json:"end"`
+	Start     *backgroundFile  `json:"start"`
+	End       *backgroundFile  `json:"end"`
+	Prewindow *reportPrewindow `json:"prewindow,omitempty"`
+	Webhooks  *webhooksSummary `json:"webhooks,omitempty"`
 }
 
 // renderLayoutMarkdown appends the Layout section: the layout, each Deployment's roles, replicas,
@@ -252,15 +231,17 @@ func poolSettingsText(pools map[string]string) string {
 }
 
 // renderBackgroundMarkdown appends the Background work section: the multiple, and each loop's owed
-// work at the window's start and at its end with how the start's count was made; or the reason
-// there is none. A loop a file holds unmeasured shows "unmeasured" in place of its count, which the
-// file holds as 0, so that no reader takes the loop for one that owed nothing.
+// work at the window's start and at its end with how the start's count was made, then the
+// pre-window phase (renderPrewindowMarkdown); or the reason there is none. A loop a file holds
+// unmeasured shows "unmeasured" in place of its count, which the file holds as 0, so that no reader
+// takes the loop for one that owed nothing.
 func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
 		fmt.Fprintf(b, "Skipped: the step holds neither %s nor %s, so the run counted no background work.\n", backgroundStartFile, backgroundEndFile)
 		return
 	}
+	defer renderPrewindowMarkdown(b, bg)
 	type row struct {
 		unit, how, start, end string
 	}

@@ -425,7 +425,7 @@ func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
 		want string
 	}{
 		{[]string{"-nats", nats, "-phase", "start", "-out", out}, "-pg or -pg-file is required"},
-		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "middle", "-out", out}, "-phase must be before, held, start or end"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "middle", "-out", out}, "-phase must be before, drain, held, start or end"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "0.5", "-out", out}, "-multiple must be a number of at least 1"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-out", out}, "-multiple above 1 at -phase start needs -before and -held"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", out, "-out", out}, "-before and -held come together"},

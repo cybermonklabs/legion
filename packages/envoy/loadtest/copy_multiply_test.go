@@ -176,7 +176,7 @@ func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "NXT", 3)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestAFlattenedCopyFailsTheSizeCheck(t *testing.T) {
 // copiedFixtureTemplateKey is the storetest template of the shared fixture copied at
 // copyTestMultiple, built once per test binary as a file copy of the seeded fixture's template
 // (copyFixtureTemplateKey), so the binary seeds once, and cloned by every test that reads a copy.
-const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.05-copied-m3"
+const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001-copied-m3"
 
 // copyIssueFacts are one clone issue's sizes as the fixture holds them before the copy.
 type copyIssueFacts struct {
@@ -726,7 +726,7 @@ func TestAReplicaDocumentOpensWithItsVersionsText(t *testing.T) {
 // writeResumeCopySource writes a small but complete copy source through an in-process server that
 // stops before the test copies (newCopyTestServer shuts its workers down on cleanup), so no server
 // writes while the copy runs. It is the fixture of TestCopyResumesWhereItStopped and
-// TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt, standing in for the scale-0.05 seed
+// TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt, standing in for the shared seeded fixture
 // (openCopyFixture) so each runs in seconds: a project with four issues, each carrying a spec
 // document and its version, a comment, an ask and a message, a check result recorded against a
 // verification document, and two stored sessions, so every kind of R1 (copyTestKinds) and every
@@ -787,7 +787,7 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	for _, kind := range copyTestKinds {
 		before[kind] = countTable(t, ctx, database.Pool, kind)
 	}
-	opts := copyOptions{CopyID: "resume-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40}
+	opts := copyOptions{CopyID: "resume-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40, RecoveryPoint: time.Now().UTC()}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
 	}
@@ -822,11 +822,6 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 }
 
-// copyTestHNSWIndexes are the HNSW indexes of embeddings the migrations build: embeddings_cosine
-// (0072), which holds every kind's vectors, and the partial index of the issue, ask and message
-// windows' vectors alone (20261206023335 to 20261206023337).
-var copyTestHNSWIndexes = []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"}
-
 // embeddingsHNSWIndexes reads every HNSW index of embeddings from the catalog, by its access
 // method, each name to its definition (pg_get_indexdef).
 func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
@@ -848,15 +843,14 @@ func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) 
 	return indexes
 }
 
-// migratedHNSWIndexes reads the HNSW indexes of embeddings before a copy and requires each of
-// copyTestHNSWIndexes among them.
+// migratedHNSWIndexes reads the HNSW indexes of embeddings the migrated database holds before a
+// copy, whatever the migrations and the store's retired indexes (store.RetiredIndexes) leave, and
+// requires one at least, so the copy has an index to rebuild.
 func migratedHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	indexes := embeddingsHNSWIndexes(t, ctx, pool)
-	for _, name := range copyTestHNSWIndexes {
-		if _, ok := indexes[name]; !ok {
-			t.Fatalf("the migrated database holds no HNSW index %s on embeddings; it holds %v", name, slices.Sorted(maps.Keys(indexes)))
-		}
+	if len(indexes) == 0 {
+		t.Fatal("the migrated database holds no HNSW index on embeddings, so the copy rebuilds none")
 	}
 	return indexes
 }
@@ -883,11 +877,10 @@ func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Po
 }
 
 // TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds every HNSW index of
-// embeddings the migrated database held before the copy - embeddings_cosine and the partial
-// indexes of the issue, ask and message windows - present after it with the same definition, and
-// checkCopyComplete refusing a copy whose buildindex step is missing. A check constraint refuses
-// timestamp updates and replica writes while any HNSW index remains live, so the copy must drop
-// every index before the shift, not merely before writing replicas.
+// embeddings the migrated database held before the copy present after it with the same
+// definition, and checkCopyComplete refusing a copy whose buildindex step is missing. A check
+// constraint refuses timestamp updates and replica writes while any HNSW index remains live, so the
+// copy must drop every index before the shift, not merely before writing replicas.
 func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -945,7 +938,7 @@ func TestCopyResumedAfterTheIndexDropRebuildsEveryHNSWIndex(t *testing.T) {
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "HNSW", 2)
 	before := migratedHNSWIndexes(t, ctx, database.Pool)
-	opts := copyOptions{CopyID: "hnsw-resume", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1}
+	opts := copyOptions{CopyID: "hnsw-resume", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 1, RecoveryPoint: time.Now().UTC()}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the first run of the copy ended with %v, want errCopyStopped", err)
 	}
@@ -1013,6 +1006,7 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 		Multiple:        copyTestMultiple,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -1115,6 +1109,7 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 		Multiple:        copyTestMultiple,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -1235,6 +1230,7 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 			Multiple:        copyTestMultiple,
 			PrivateProjects: []string{},
 			SkipMigrate:     true,
+			RecoveryPoint:   time.Now().UTC(),
 		}); err != nil {
 			t.Fatalf("copyDatabase: %v", err)
 		}

@@ -824,7 +824,7 @@ func TestTheFakeDelaysByItsSample(t *testing.T) {
 	}
 	t.Run("-latency 0", func(t *testing.T) {
 		t.Parallel()
-		command, err := githubfake.ParseCommand([]string{"-latency", "0", "-repos", "acme/widgets"})
+		command, err := githubfake.ParseCommand(t.Context(), []string{"-latency", "0", "-repos", "acme/widgets"})
 		if err != nil {
 			t.Fatalf("ParseCommand: %v", err)
 		}
@@ -1083,23 +1083,16 @@ func TestTheHeadsCheckRunsAreTheRunsTheFakeAnswers(t *testing.T) {
 }
 
 // `loadgen github-fake` is ParseCommand then Serve: it serves the fake on -listen, names the
-// address it took in its first log line, lists the open heads of -heads as each repository's open
-// pull requests, and stops serving when its context ends.
+// address it took in its first log line, serves an installation for each owner of -repos, and
+// stops serving when its context ends. It refuses an argument line it cannot serve.
 func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	seeded := filepath.Join(t.TempDir(), "seeded-heads.json")
-	if err := os.WriteFile(seeded, []byte(`{"multiple":1,"written":0,"heads":[
-		{"repo":"acme/widgets","number":3,"sha":"x","state":"open","check_runs":0,"seeded":false},
-		{"repo":"acme/widgets","number":4,"sha":"y","state":"merged","check_runs":0,"seeded":false},
-		{"repo":"globex/plant","number":5,"sha":"z","state":"open","check_runs":0,"seeded":false}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		command, err := githubfake.ParseCommand([]string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant", "-heads", seeded})
+		command, err := githubfake.ParseCommand(ctx, []string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant"})
 		if err == nil {
 			err = githubfake.Serve(ctx, command, writer)
 		}
@@ -1121,24 +1114,6 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	if len(counts.Installations) != 2 {
 		t.Errorf("the command's fake serves the installations %v; want one for each owner of -repos", counts.Installations)
 	}
-	_, body := call(t, http.MethodPost, served+"/graphql", "", map[string]string{
-		"query": `{ repository(owner: "acme", name: "widgets") { pullRequests(states: OPEN, first: 100) { nodes { number headRefOid } } } }`,
-	}, nil)
-	open := decode[struct {
-		Data struct {
-			Repository struct {
-				PullRequests struct {
-					Nodes []struct {
-						Number int    `json:"number"`
-						Head   string `json:"headRefOid"`
-					} `json:"nodes"`
-				} `json:"pullRequests"`
-			} `json:"repository"`
-		} `json:"data"`
-	}](t, body).Data.Repository.PullRequests.Nodes
-	if len(open) != 1 || open[0].Number != 3 || open[0].Head != githubfake.HeadSHA("acme/widgets", 3) {
-		t.Errorf("acme/widgets lists the open pull requests %+v; want #3, its one open head of -heads, at its HeadSHA", open)
-	}
 	cancel()
 	select {
 	case err := <-done:
@@ -1148,16 +1123,16 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve still serves 10s after its context ended")
 	}
-	broken := filepath.Join(t.TempDir(), "broken.json")
-	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
 		{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"},
-		{"-repos", "acme/widgets", "-heads", filepath.Join(t.TempDir(), "absent.json")}, {"-repos", "acme/widgets", "-heads", broken},
+		{"-repos", "acme/widgets", "-pg-file", filepath.Join(t.TempDir(), "absent")}, {"-repos", "acme/widgets", "-pg-file", empty},
 	} {
-		if _, err := githubfake.ParseCommand(args); err == nil {
-			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -heads it cannot read", args)
+		if _, err := githubfake.ParseCommand(t.Context(), args); err == nil {
+			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -pg-file it cannot read", args)
 		}
 	}
 }

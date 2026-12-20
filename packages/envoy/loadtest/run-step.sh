@@ -33,6 +33,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--before-window <script>]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -52,6 +53,11 @@
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
 # the window. It is off by default, since Dispatch writes that profile itself, so the read is
 # charged to the CPU the step measures. Without it the heap columns of the tables show -.
+#
+# --before-window <script>, in either form, runs <script>, which must be an executable file, with
+# the step directory as its one argument, after the reset and before `loadgen run`. Where it exits
+# non-zero, the step stops Dispatch and is refused before its window, naming the script and its exit
+# status, and leaves the not-run record below.
 #
 # A --replay step replays the LINUX bundle (`loadgen run -h`, `stack.sh --help`) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit

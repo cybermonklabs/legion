@@ -47,22 +47,18 @@ package main
 import (
 	"bytes"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"hash/fnv"
 	"io"
 	"log"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -71,9 +67,13 @@ const (
 	// stubChatRoute is the route agentloop's openai-chat provider appends to the endpoint.
 	stubChatRoute = "/chat/completions"
 	// stubChatStepsMessage is the answerer's line of a run's steps (answerSteps.log), and
-	// stubChatModelStep the name it gives a model call.
+	// stubChatModelStep the name it gives a model call; stubChatSearchStep and stubChatPacerStep
+	// name its own first search and a wait of its pacer, which are no tool call either
+	// (going/answer_steps.go's step names).
 	stubChatStepsMessage = "going: the short answer's steps"
 	stubChatModelStep    = "model"
+	stubChatSearchStep   = "search"
+	stubChatPacerStep    = "pacer"
 	// stubChatAnswer is every answer's text. Its full-answer sentence passes the check of words
 	// that ask about the blocks between issues (going's linksClaim), which an answer that writes
 	// none of it would be asked again for, so no question makes the copy ask once more than
@@ -117,8 +117,6 @@ const (
 	stubGatewayRefine  = "refine"
 )
 
-var stubChatDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
-
 // stubChatCall is one model call of a sampled run: how long it took, the tokens it spent, the
 // reads the run called after it, by tool name, in order, and whether the run asked the model again
 // after its answer.
@@ -136,11 +134,13 @@ type stubChatRuns [][]stubChatCall
 // name and its start and end in milliseconds ("model 0-2100 drew 5400 spent 5100", "search_dispatch
 // 2100-2160"), a model call that left no reply marked "no reply", and the call that asks again
 // after the check refused a reply marked "asked again". It keeps the model calls that spent
-// tokens, each with the reads that followed it before the next model call, and marks the call
-// whose answer the run asked again after.
+// tokens, each with the tool calls that followed it before the next model call, and marks the call
+// whose answer the run asked again after. A model call that left no reply adds its time to the
+// next call that left one, as production's run waited it before that reply.
 func stubChatSteps(steps string) ([]stubChatCall, error) {
 	var calls []stubChatCall
 	following := false
+	var unanswered time.Duration
 	for _, step := range strings.Split(steps, "; ") {
 		fields := strings.Fields(step)
 		if len(fields) < 2 {
@@ -152,7 +152,11 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 		if !ok || startErr != nil || endErr != nil || end < start {
 			return nil, fmt.Errorf("step %q has no start-end in milliseconds", step)
 		}
-		if fields[0] != stubChatModelStep {
+		switch fields[0] {
+		case stubChatModelStep:
+		case stubChatSearchStep, stubChatPacerStep:
+			continue
+		default:
 			if following {
 				calls[len(calls)-1].tools = append(calls[len(calls)-1].tools, fields[0])
 			}
@@ -162,6 +166,11 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 		if strings.Contains(step, " asked again") && len(calls) > 0 {
 			calls[len(calls)-1].askedAgain = true
 		}
+		took := time.Duration(end-start) * time.Millisecond
+		if strings.HasSuffix(step, " no reply") {
+			unanswered += took
+			continue
+		}
 		for i := 2; i+1 < len(fields); i++ {
 			if fields[i] != "spent" {
 				continue
@@ -170,8 +179,8 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 			if err != nil || spent < 0 {
 				return nil, fmt.Errorf("step %q spent no whole number of tokens", step)
 			}
-			calls = append(calls, stubChatCall{took: time.Duration(end-start) * time.Millisecond, spent: spent})
-			following = true
+			calls = append(calls, stubChatCall{took: unanswered + took, spent: spent})
+			unanswered, following = 0, true
 		}
 	}
 	return calls, nil
@@ -180,32 +189,32 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 // stubChatSample reads the answerer's runs from sample: every line must be the answerer's line
 // of a run's steps, as its text handler wrote it, of the sample's day. A run whose model calls
 // left no reply adds no run; the sample must hold one call with a reply at least.
-func stubChatSample(sample stubSample) (stubChatRuns, stubAnswerTime, error) {
+func stubChatSample(sample stubSample) (stubChatRuns, standIn, error) {
 	var runs stubChatRuns
 	var took []time.Duration
 	for i, raw := range sample.Lines {
 		var text string
 		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d is no text line of the answerer's log: %w", i+1, err)
+			return nil, standIn{}, fmt.Errorf("line %d is no text line of the answerer's log: %w", i+1, err)
 		}
 		fields, err := parseLineFields(text)
 		if err != nil {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
 		}
 		values := map[string]string{}
 		for _, field := range fields {
 			values[field.Key] = field.Value
 		}
 		if values["msg"] != stubChatStepsMessage {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d says %q, which is not the answerer's line of a run's steps", i+1, values["msg"])
+			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the answerer's line of a run's steps", i+1, values["msg"])
 		}
 		at, _ := time.Parse(time.RFC3339Nano, values["time"])
 		if err := sample.onDay(i, at); err != nil {
-			return nil, stubAnswerTime{}, err
+			return nil, standIn{}, err
 		}
 		calls, err := stubChatSteps(values["steps"])
 		if err != nil {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
 		}
 		if len(calls) == 0 {
 			continue
@@ -216,9 +225,10 @@ func stubChatSample(sample stubSample) (stubChatRuns, stubAnswerTime, error) {
 		}
 	}
 	if len(runs) == 0 {
-		return nil, stubAnswerTime{}, errors.New("no line holds a model call that left a reply")
+		return nil, standIn{}, errors.New("no line holds a model call that left a reply")
 	}
-	return runs, stubSampleAnswerTime(sample, took), nil
+	answerTime, err := standInSampled(sample, took)
+	return runs, answerTime, err
 }
 
 // stubGatewayTime is one call's answer time: when its first text is sent and when it ends.
@@ -226,57 +236,47 @@ type stubGatewayTime struct {
 	first, whole time.Duration
 }
 
-// stubGatewayTimes are a gateway sample's answer times by kind of call, which a call draws from.
-type stubGatewayTimes struct {
-	byCall map[string][]stubGatewayTime
-	all    []stubGatewayTime
-
-	mu    sync.Mutex
-	draws *rand.Rand
-}
-
 // stubGatewaySample reads the answer times of Rewrite and Define from sample: every line must be
 // the line a run of either logs as it ends, as the server's text handler wrote it, of the sample's
 // day, with whole milliseconds, its first text no later than its whole answer and a refine after
 // it. A run that stored no words (whole_ms 0) holds no answer time; the sample must hold one run
 // that did at least.
-func stubGatewaySample(sample stubSample) (*stubGatewayTimes, stubAnswerTime, error) {
-	times := &stubGatewayTimes{byCall: map[string][]stubGatewayTime{}, draws: rand.New(rand.NewPCG(stubSampleDraws, stubSampleDraws))}
+func stubGatewaySample(sample stubSample) (*stubDraws[stubGatewayTime], standIn, error) {
+	times := newStubDraws[stubGatewayTime]()
 	var wholes []time.Duration
 	add := func(call string, at stubGatewayTime) {
-		times.byCall[call] = append(times.byCall[call], at)
-		times.all = append(times.all, at)
+		times.add(call, at)
 		wholes = append(wholes, at.whole)
 	}
 	for i, raw := range sample.Lines {
 		var text string
 		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d is no text line of Dispatch's log: %w", i+1, err)
+			return nil, standIn{}, fmt.Errorf("line %d is no text line of Dispatch's log: %w", i+1, err)
 		}
 		fields, err := parseLineFields(text)
 		if err != nil {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
 		}
 		values := map[string]string{}
 		for _, field := range fields {
 			values[field.Key] = field.Value
 		}
 		if values["msg"] != stubGatewayRunMessage {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d says %q, which is not the line a run of Rewrite or Define logs as it ends", i+1, values["msg"])
+			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the line a run of Rewrite or Define logs as it ends", i+1, values["msg"])
 		}
 		at, _ := time.Parse(time.RFC3339Nano, values["time"])
 		if err := sample.onDay(i, at); err != nil {
-			return nil, stubAnswerTime{}, err
+			return nil, standIn{}, err
 		}
 		aid := values["aid"]
 		if aid != stubGatewayRewrite && aid != stubGatewayDefine {
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d is a run of aid %q, which calls no model through the gateway: the stand-in serves the runs of aid rewrite and define", i+1, aid)
+			return nil, standIn{}, fmt.Errorf("line %d is a run of aid %q, which calls no model through the gateway: the stand-in serves the runs of aid rewrite and define", i+1, aid)
 		}
 		took := map[string]time.Duration{}
 		for _, key := range []string{"first_text_ms", "whole_ms", "refined_ms"} {
 			ms, err := strconv.ParseInt(values[key], 10, 64)
 			if err != nil || ms < 0 {
-				return nil, stubAnswerTime{}, fmt.Errorf("line %d: %s=%q is no whole number of milliseconds", i+1, key, values[key])
+				return nil, standIn{}, fmt.Errorf("line %d: %s=%q is no whole number of milliseconds", i+1, key, values[key])
 			}
 			took[key] = time.Duration(ms) * time.Millisecond
 		}
@@ -285,9 +285,9 @@ func stubGatewaySample(sample stubSample) (*stubGatewayTimes, stubAnswerTime, er
 		case whole == 0:
 			continue
 		case first > whole:
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d: its first text (first_text_ms) comes after its whole answer (whole_ms)", i+1)
+			return nil, standIn{}, fmt.Errorf("line %d: its first text (first_text_ms) comes after its whole answer (whole_ms)", i+1)
 		case refined > 0 && refined <= whole:
-			return nil, stubAnswerTime{}, fmt.Errorf("line %d: its refine (refined_ms) is not stored after its whole answer (whole_ms)", i+1)
+			return nil, standIn{}, fmt.Errorf("line %d: its refine (refined_ms) is not stored after its whole answer (whole_ms)", i+1)
 		}
 		add(aid, stubGatewayTime{first: first, whole: whole})
 		if refined > 0 {
@@ -295,21 +295,10 @@ func stubGatewaySample(sample stubSample) (*stubGatewayTimes, stubAnswerTime, er
 		}
 	}
 	if len(times.all) == 0 {
-		return nil, stubAnswerTime{}, errors.New("no line holds a run that stored its words (whole_ms above 0)")
+		return nil, standIn{}, errors.New("no line holds a run that stored its words (whole_ms above 0)")
 	}
-	return times, stubSampleAnswerTime(sample, wholes), nil
-}
-
-// draw is the answer time of one call of its kind: one of its kind's times, or of every time where
-// the sample holds none of its kind.
-func (t *stubGatewayTimes) draw(call string) stubGatewayTime {
-	from := t.byCall[call]
-	if len(from) == 0 {
-		from = t.all
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return from[t.draws.IntN(len(from))]
+	answerTime, err := standInSampled(sample, wholes)
+	return times, answerTime, err
 }
 
 // The Chat Completions shapes the stand-in reads and writes, declared here because the load test
@@ -388,7 +377,7 @@ type stubChat struct {
 	latency        time.Duration
 	runs           stubChatRuns
 	gatewayLatency time.Duration
-	gatewayTimes   *stubGatewayTimes
+	gatewayTimes   *stubDraws[stubGatewayTime]
 	lg             *log.Logger
 }
 
@@ -843,10 +832,10 @@ type stubChatOptions struct {
 	hosts                  []string
 	latency                time.Duration
 	runs                   stubChatRuns
-	answerTime             stubAnswerTime
+	answerTime             standIn
 	gatewayLatency         time.Duration
-	gatewayTimes           *stubGatewayTimes
-	gatewayAnswerTime      stubAnswerTime
+	gatewayTimes           *stubDraws[stubGatewayTime]
+	gatewayAnswerTime      standIn
 	describe               bool
 	lg                     *log.Logger
 }
@@ -854,8 +843,8 @@ type stubChatOptions struct {
 // stubChatDescription is what -describe prints: each route's answer time, under the key
 // stand-ins.json names its stand-in by.
 type stubChatDescription struct {
-	Chat         stubAnswerTime `json:"chat"`
-	ModelGateway stubAnswerTime `json:"model_gateway"`
+	Chat         standIn `json:"chat"`
+	ModelGateway standIn `json:"model_gateway"`
 }
 
 func (o stubChatOptions) description() stubChatDescription {
@@ -872,15 +861,15 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	tokenFile := fs.String("token-file", "", "file holding the token every call must carry, as its bearer or its x-api-key: the one DISPATCH_CHAT_TOKEN_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold (required, but with -describe)")
 	tokenGiven.register(fs, "token", "-token-file")
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, which Dispatch trusts (default $LOADTEST_ROOT/stub-chat.pem)")
-	var hosts stubEmbedHosts
+	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
-	sampleFile := fs.String("sample", "", "a sample of production's answerer runs on one day, which each call's answer time, tokens and reads come from: JSON {day, source, lines}, each line the textPayload of the answerer's \"going: the short answer's steps\" line")
-	latency := fs.Duration("latency", stubChatLatencyDefault, "the fallback: how long each call waits where no -sample is given, answering at once; the default is chosen, a short model call")
-	gatewaySampleFile := fs.String("gateway-sample", "", "a sample of production's runs of Rewrite and Define on one day, which each Messages call's answer time is drawn from: JSON {day, source, lines}, each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define")
-	gatewayLatency := fs.Duration("gateway-latency", stubGatewayLatencyDefault, "the fallback: how long each Messages call waits where no -gateway-sample is given; the default is chosen, about one reply of a few hundred words from a model that does not think first")
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of the answerer's \"going: the short answer's steps\" line, whose model calls also give each call's tokens and the reads that followed it",
+		stubChatLatencyDefault, "the default is chosen, a short model call")
+	gateway := addStandInAnswerFlags(fs, "gateway-", "each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define",
+		stubGatewayLatencyDefault, "the default is chosen, about one reply of a few hundred words from a model that does not think first")
 	describe := fs.Bool("describe", false, "print each route's answer time, under the key stand-ins.json names it by, and exit")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-chat -token-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-sample <file> | -latency <duration>] [-gateway-sample <file> | -gateway-latency <duration>] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-chat -token-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-sample <file> | [-no-record <why>] [-latency <duration>]] [-gateway-sample <file> | [-gateway-no-record <why>] [-gateway-latency <duration>]] [-describe]")
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over https, with a certificate it generates, the chat completions route Dispatch's answerer")
 		_, _ = fmt.Fprintln(fs.Output(), "calls, each call after the time and with the reads of a run of -sample, or answered at once after")
 		_, _ = fmt.Fprintln(fs.Output(), "-latency with none, and the Messages route Rewrite and Define call, each call after a time drawn from")
@@ -895,8 +884,6 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	if err := readCredentials(credentialFile{"-token", "-token-file", *tokenFile, &token}); err != nil {
 		return stubChatOptions{}, err
 	}
-	set := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	switch {
 	case fs.NArg() > 0:
 		return stubChatOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -904,42 +891,48 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 		return stubChatOptions{}, errors.New("-token-file is required: the token Dispatch's DISPATCH_CHAT_TOKEN_FILE and DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE hold")
 	case *listen == "":
 		return stubChatOptions{}, errors.New("-listen is required")
-	case *latency < 0:
-		return stubChatOptions{}, fmt.Errorf("-latency must be 0 or more, not %s", *latency)
-	case *sampleFile != "" && set["latency"]:
-		return stubChatOptions{}, errors.New("-latency is the fallback for a stand-in given no -sample, and both were given")
-	case *gatewayLatency < 0:
-		return stubChatOptions{}, fmt.Errorf("-gateway-latency must be 0 or more, not %s", *gatewayLatency)
-	case *gatewaySampleFile != "" && set["gateway-latency"]:
-		return stubChatOptions{}, errors.New("-gateway-latency is the fallback for a stand-in given no -gateway-sample, and both were given")
 	}
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-chat.pem")
 	}
-	opts := stubChatOptions{listen: *listen, certOut: *certOut, token: token, hosts: hosts, latency: *latency, gatewayLatency: *gatewayLatency, describe: *describe}
-	if *sampleFile == "" {
-		opts.answerTime = stubFallbackAnswerTime(*latency, "no sample of production's answerer runs was given (-sample), so each model call answers at once, with no read, after the stated -latency")
-	} else {
-		sample, err := readStubSample(*sampleFile)
-		if err != nil {
-			return stubChatOptions{}, fmt.Errorf("-sample: %w", err)
-		}
-		if opts.runs, opts.answerTime, err = stubChatSample(sample); err != nil {
-			return stubChatOptions{}, fmt.Errorf("-sample %s: %w", *sampleFile, err)
-		}
-	}
-	if *gatewaySampleFile == "" {
-		opts.gatewayAnswerTime = stubFallbackAnswerTime(*gatewayLatency, "no sample of production's runs of Rewrite and Define was given (-gateway-sample), so each Messages call answers after the stated -gateway-latency")
-		return opts, nil
-	}
-	sample, err := readStubSample(*gatewaySampleFile)
+	opts := stubChatOptions{listen: *listen, certOut: *certOut, token: token, hosts: hosts, latency: *answer.latency, gatewayLatency: *gateway.latency, describe: *describe}
+	var err error
+	opts.answerTime, err = answer.resolve(fs, "no sample of production's answerer runs was given (-sample), so each model call answers at once, with no read, after the stated -latency",
+		func(sample stubSample) (standIn, error) {
+			var in standIn
+			var err error
+			opts.runs, in, err = stubChatSample(sample)
+			return in, err
+		})
 	if err != nil {
-		return stubChatOptions{}, fmt.Errorf("-gateway-sample: %w", err)
+		return stubChatOptions{}, err
 	}
-	if opts.gatewayTimes, opts.gatewayAnswerTime, err = stubGatewaySample(sample); err != nil {
-		return stubChatOptions{}, fmt.Errorf("-gateway-sample %s: %w", *gatewaySampleFile, err)
+	opts.gatewayAnswerTime, err = gateway.resolve(fs, "no sample of production's runs of Rewrite and Define was given (-gateway-sample), so each Messages call answers after the stated -gateway-latency",
+		func(sample stubSample) (standIn, error) {
+			var in standIn
+			var err error
+			opts.gatewayTimes, in, err = stubGatewaySample(sample)
+			return in, err
+		})
+	if err != nil {
+		return stubChatOptions{}, err
 	}
 	return opts, nil
+}
+
+// The keys stand-ins.json names stub-chat's two stand-ins by: the answerer's model, and the model
+// gateway Rewrite and Define call.
+const (
+	stubChatKey    = "chat"
+	stubGatewayKey = "model_gateway"
+)
+
+// stubChatKeyOf is the stand-in a request of stub-chat's is served by.
+func stubChatKeyOf(r *http.Request) string {
+	if strings.HasSuffix(r.URL.Path, stubGatewayRoute) {
+		return stubGatewayKey
+	}
+	return stubChatKey
 }
 
 // stubChatServer is the stand-in's https server and its listener.
@@ -948,30 +941,17 @@ type stubChatServer struct {
 	ln     net.Listener
 }
 
-// newStubChatServer generates the certificate, writes it to opts.certOut and takes the port.
+// newStubChatServer takes the port and then writes the certificate to opts.certOut
+// (listenStandInTLS), so a certificate on disk means a stand-in that serves.
 func newStubChatServer(opts stubChatOptions) (*stubChatServer, error) {
-	hosts := opts.hosts
-	if len(hosts) == 0 {
-		hosts = stubChatDefaultHosts
-	}
-	certificate, certPEM, err := stubEmbedCertificate(hosts, time.Now())
+	ln, config, _, err := listenStandInTLS(opts.listen, opts.hosts, opts.certOut)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(opts.certOut), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(opts.certOut, certPEM, 0o644); err != nil {
-		return nil, fmt.Errorf("write %s: %w", opts.certOut, err)
-	}
-	ln, err := net.Listen("tcp", opts.listen)
-	if err != nil {
-		return nil, err
-	}
+	chat := &stubChat{token: opts.token, latency: opts.latency, runs: opts.runs, gatewayLatency: opts.gatewayLatency, gatewayTimes: opts.gatewayTimes, lg: opts.lg}
 	return &stubChatServer{ln: ln, server: &http.Server{
-		Handler: &stubChat{token: opts.token, latency: opts.latency, runs: opts.runs, gatewayLatency: opts.gatewayLatency, gatewayTimes: opts.gatewayTimes,
-			lg: opts.lg},
-		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
+		Handler:           countStandIn(chat, opts.lg, stubChatKeyOf, stubChatKey, stubGatewayKey),
+		TLSConfig:         config,
 		ReadHeaderTimeout: 10 * time.Second,
 	}}, nil
 }

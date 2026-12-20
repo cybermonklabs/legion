@@ -28,6 +28,9 @@ type lockWait struct {
 	relOID                 uint32 // database, with its relation oid, is what resolveRelations names)
 	query                  string
 	blockerQuery           string
+	// waitedS is how long the waiter had waited when the sample read it, from pg_locks.waitstart
+	// on the database's clock; 0 where Postgres had not yet set it.
+	waitedS float64
 }
 
 // deployLockTarget is the target of a wait on a deploy write's lock.
@@ -75,7 +78,7 @@ const ungrantedLockInterval = time.Second
 const ungrantedLocksQuery = `
 with l as materialized (
   select locktype, mode, pid, granted, database, relation, page, tuple, virtualxid, transactionid,
-         classid, objid, objsubid
+         classid, objid, objsubid, waitstart
   from pg_locks
 ),
 w as (
@@ -105,7 +108,8 @@ select coalesce(w.pid, 0), w.locktype, w.mode,
   end,
   coalesce(d.datname, ''), coalesce(w.relation, 0),
   coalesce(left(regexp_replace(a.query, '\s+', ' ', 'g'), 80), ''),
-  coalesce(left(regexp_replace(b.query, '\s+', ' ', 'g'), 80), '')
+  coalesce(left(regexp_replace(b.query, '\s+', ' ', 'g'), 80), ''),
+  coalesce(extract(epoch from (clock_timestamp() - w.waitstart)), 0)::float8
 from w
 left join pg_database d on d.oid = w.database
 left join pg_stat_activity a on a.pid = w.pid
@@ -127,7 +131,7 @@ func (p *lockSampler) sample(ctx context.Context, conn *pgx.Conn) error {
 	var s ungrantedSample
 	for rows.Next() {
 		var w lockWait
-		if err := rows.Scan(&w.pid, &w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery); err != nil {
+		if err := rows.Scan(&w.pid, &w.locktype, &w.mode, &w.target, &w.relDB, &w.relOID, &w.query, &w.blockerQuery, &w.waitedS); err != nil {
 			return err
 		}
 		s.waits = append(s.waits, w)
@@ -204,10 +208,11 @@ type ungrantedSummary struct {
 	// ShareWithAny is the share of samples that saw at least one ungranted lock.
 	ShareWithAny float64          `json:"share_of_samples_with_any_ungranted"`
 	Groups       []ungrantedGroup `json:"groups"`
-	// DeployLockLongestWaitS is the longest run of consecutive samples in which one backend waited
-	// on a deploy lock (deployLockTarget), in seconds, a run of n samples being n intervals: a
-	// once-a-second sample misses a wait under 1 s, so it bounds each wait of 1 s or more. 0 when
-	// no sample saw such a wait.
+	// DeployLockLongestWaitS is the longest wait on a deploy lock (deployLockTarget) any sample
+	// read, in seconds: the age of its pg_locks.waitstart, which a sample reads at most one
+	// interval before the wait ends, and no less than the longest run of consecutive samples that
+	// name one backend on it, a run of n samples being n intervals. 0 when no sample saw such a
+	// wait.
 	DeployLockLongestWaitS float64 `json:"deploy_lock_longest_wait_s"`
 }
 
@@ -290,7 +295,7 @@ func summarizeUngranted(samples []ungrantedSample, failedReads int) ungrantedSum
 		})
 	}
 	out.ShareWithAny = float64(anyWaiter) / float64(len(samples))
-	out.DeployLockLongestWaitS = float64(longestDeployLockRun(samples)) * ungrantedLockInterval.Seconds()
+	out.DeployLockLongestWaitS = max(float64(longestDeployLockRun(samples))*ungrantedLockInterval.Seconds(), longestDeployLockWait(samples))
 	return out
 }
 
@@ -309,6 +314,19 @@ func longestDeployLockRun(samples []ungrantedSample) int {
 			longest = max(longest, next[w.pid])
 		}
 		runs = next
+	}
+	return longest
+}
+
+// longestDeployLockWait is the longest wait on a deploy lock any sample read from its waitstart.
+func longestDeployLockWait(samples []ungrantedSample) float64 {
+	longest := 0.0
+	for _, s := range samples {
+		for _, w := range s.waits {
+			if w.target == deployLockTarget {
+				longest = max(longest, w.waitedS)
+			}
+		}
 	}
 	return longest
 }

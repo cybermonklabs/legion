@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -149,79 +150,110 @@ func TestACommitHookRunsNothingForATransactionThatDoesNotCommit(t *testing.T) {
 	}
 }
 
-// A savepoint rolled back takes off the values added since it was set and keeps the earlier
-// ones; one released keeps them all. The savepoints are pgx's nested transactions, one set before
-// the transaction's first value, savepoints a pipeline sets and rolls back as a document
-// settlement does (docs.Service.lockSettlementCursor), and a roll back by name to an outer one.
-func TestASavepointRolledBackTakesOffTheValuesAddedSinceIt(t *testing.T) {
+// A savepoint rolled back keeps the values added since it was set: the hook runs over every value
+// its transaction added, as events' ids, which no other event takes, need nothing more.
+func TestASavepointRolledBackKeepsItsValues(t *testing.T) {
 	t.Parallel()
-	for _, savepoints := range []struct {
-		name string
-		add  func(t *testing.T, tx pgx.Tx, add func(string))
-		want []string
-	}{
-		{"nested transactions", func(t *testing.T, tx pgx.Tx, add func(string)) {
-			add("a")
-			rolledBack := beginNested(t, tx)
-			add("b")
-			if err := rolledBack.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back the nested transaction: %v", err)
+	conn := acquiredConn(t, openEmptyTestStore(t))
+	hook, runs := recordedHook("stamps")
+	tx := beginOn(t, conn)
+	hook.Add(conn.Conn(), "a")
+	nested := beginNested(t, tx)
+	hook.Add(conn.Conn(), "b")
+	if err := nested.Rollback(context.Background()); err != nil {
+		t.Fatalf("roll back the nested transaction: %v", err)
+	}
+	execOn(t, tx, "savepoint named")
+	hook.Add(conn.Conn(), "c")
+	execOn(t, tx, "rollback to savepoint named")
+	hook.Add(conn.Conn(), "d")
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if want := []string{"a", "b", "c", "d"}; !slices.EqualFunc(runs.values, [][]string{want}, slices.Equal) {
+		t.Fatalf("the hook ran %v, want once over %v", runs.values, want)
+	}
+}
+
+// Values a hook cannot run are logged as lost, naming the hook: on a connection whose tracer runs
+// no commit hook, once for the connection however many of its transactions add values, and for a
+// transaction a pipeline commits, with how many values each hook lost. A pipeline that rolls its
+// transaction back loses nothing, and logs nothing.
+func TestACommitHookLogsTheValuesItCannotRun(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records it reads.
+	ctx := context.Background()
+	database := openEmptyTestStore(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	lost := func(reason string) map[string]int64 {
+		t.Helper()
+		found := map[string]int64{}
+		for _, record := range records.Records() {
+			if !strings.Contains(record.Message, reason) {
+				continue
 			}
-			add("c")
-			released := beginNested(t, tx)
-			add("d")
-			if err := released.Commit(context.Background()); err != nil {
-				t.Fatalf("release the nested transaction: %v", err)
-			}
-		}, []string{"a", "c", "d"}},
-		{"set before the first value", func(t *testing.T, tx pgx.Tx, add func(string)) {
-			rolledBack := beginNested(t, tx)
-			add("x")
-			if err := rolledBack.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll back the nested transaction: %v", err)
-			}
-			add("y")
-		}, []string{"y"}},
-		{"in a pipeline", func(t *testing.T, tx pgx.Tx, add func(string)) {
-			add("a")
-			set := &pgx.Batch{}
-			set.Queue("savepoint piped")
-			set.Queue("select 1")
-			if err := tx.SendBatch(context.Background(), set).Close(); err != nil {
-				t.Fatalf("set the savepoint in a pipeline: %v", err)
-			}
-			add("b")
-			undo := &pgx.Batch{}
-			undo.Queue("rollback to savepoint piped")
-			undo.Queue("release savepoint piped")
-			if err := tx.SendBatch(context.Background(), undo).Close(); err != nil {
-				t.Fatalf("roll back the savepoint in a pipeline: %v", err)
-			}
-			add("c")
-		}, []string{"a", "c"}},
-		{"rolled back by name to an outer one", func(t *testing.T, tx pgx.Tx, add func(string)) {
-			add("a")
-			execOn(t, tx, "savepoint Before_B")
-			add("b")
-			execOn(t, tx, "savepoint before_c")
-			add("c")
-			execOn(t, tx, "rollback to savepoint before_b")
-			add("d")
-		}, []string{"a", "d"}},
-	} {
-		t.Run(savepoints.name, func(t *testing.T) {
-			t.Parallel()
-			conn := acquiredConn(t, openEmptyTestStore(t))
-			hook, runs := recordedHook("stamps")
-			tx := beginOn(t, conn)
-			savepoints.add(t, tx, func(value string) { hook.Add(conn.Conn(), value) })
-			if err := tx.Commit(context.Background()); err != nil {
-				t.Fatalf("commit: %v", err)
-			}
-			if !slices.EqualFunc(runs.values, [][]string{savepoints.want}, slices.Equal) {
-				t.Fatalf("the hook ran %v, want once over %v", runs.values, savepoints.want)
-			}
-		})
+			hook, values := "", int64(-1)
+			record.Attrs(func(attr slog.Attr) bool {
+				switch attr.Key {
+				case "hook":
+					hook = attr.Value.String()
+				case "values":
+					values = attr.Value.Int64()
+				}
+				return true
+			})
+			found[hook] += values
+		}
+		return found
+	}
+
+	config := database.Pool.Config()
+	config.ConnConfig.Tracer = nil
+	config.MaxConns = 1
+	untraced, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool whose tracer runs no commit hook: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "the connection of the untraced pool to come back, so the pool closes", untraced.Close)
+	})
+	hook, runs := recordedHook("untraced stamps")
+	conn := acquiredFrom(t, untraced)
+	for _, value := range []string{"first", "second"} {
+		tx := beginOn(t, conn)
+		hook.Add(conn.Conn(), value)
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+	conn.Release()
+	if len(runs.values) != 0 {
+		t.Fatalf("a hook ran %v on a connection whose tracer runs none", runs.values)
+	}
+	if got := lost("the connection's tracer runs no commit hook"); len(got) != 1 || got["untraced stamps"] != -1 {
+		t.Fatalf("the log names the hooks lost on an untraced connection %v, want untraced stamps once", got)
+	}
+
+	piped, pipedRuns := recordedHook("piped stamps")
+	traced := acquiredConn(t, database)
+	for _, ending := range []string{"rollback", "commit"} {
+		if _, err := traced.Exec(ctx, "begin"); err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		piped.Add(traced.Conn(), ending+" 1")
+		piped.Add(traced.Conn(), ending+" 2")
+		batch := &pgx.Batch{}
+		batch.Queue("select 1")
+		batch.Queue(ending)
+		if err := traced.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatalf("a pipeline that ends with %s: %v", ending, err)
+		}
+	}
+	if len(pipedRuns.values) != 0 {
+		t.Fatalf("a hook ran %v for a transaction a pipeline ended", pipedRuns.values)
+	}
+	if got := lost("committed inside a pipeline"); len(got) != 1 || got["piped stamps"] != 2 {
+		t.Fatalf("the log names the hooks a pipeline's commit lost %v, want piped stamps' 2 values, and nothing of the one it rolled back", got)
 	}
 }
 
@@ -348,7 +380,12 @@ func BenchmarkAfterCommitTracer(b *testing.B) {
 		b.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store benchmarks")
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		b.Fatalf("parse the database URL: %v", err)
+	}
+	config.Tracer = withCommitHooks(nil)
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		b.Fatalf("connect: %v", err)
 	}

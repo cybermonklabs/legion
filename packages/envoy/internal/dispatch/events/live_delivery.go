@@ -21,6 +21,13 @@ import (
 // the event's publish acknowledged by Envoy's bus.
 const LiveDeliveryMetric = "envoy_dispatch_live_delivery_seconds"
 
+// LiveDeliveryBeforeStartMetric counts, by path, the deliveries LiveDeliveryMetric observes from
+// their event's created_at rather than its commit time: of an event committed before this
+// process's stamp listener first listened (HearFrom), whose stamp was sent before the process could
+// hear it and has not come within StampWait. Each is also in LiveDeliveryMetric; this count is a
+// diagnostic beside it.
+const LiveDeliveryBeforeStartMetric = "envoy_dispatch_live_delivery_before_start_total"
+
 // DeliveryPath is where LiveDeliveryMetric observes a delivery.
 type DeliveryPath string
 
@@ -31,6 +38,9 @@ const (
 	// DeliveredBus is an event whose publish Envoy's bus acknowledged, once, after its retries.
 	DeliveredBus DeliveryPath = "bus"
 )
+
+// DeliveryPaths is every path LiveDeliveryMetric observes a delivery on, each its own series.
+var DeliveryPaths = []DeliveryPath{DeliveredSocket, DeliveredBus}
 
 const (
 	// stampKeep and stampKeepEvents bound the commit times a process keeps: an hour of them, or
@@ -59,30 +69,41 @@ const UnstampedMessage = "dispatch: live delivery unstamped"
 // past the histogram's last bound, 60 s, so it lands in +Inf and keeps the sum finite.
 var unstampedSeconds = math.Nextafter(StampWait.Seconds(), math.Inf(1))
 
+// newestEventSQL is the newest committed event's id, 0 for none (HearFrom).
+const newestEventSQL = `select coalesce(max(id), 0) from public.events`
+
 // LiveDelivery times every live delivery this process makes, from the commit time of its event,
 // which the committing process stamps as the event's COMMIT is answered (stampCommit) and sends to
 // every process on store.CommitsChannel, so an event committed on one process is timed on
 // each process that frames or publishes it, on the framing process's clock less the committing
-// process's: the pods' clocks are assumed to agree. A delivery made before its stamp arrives waits
-// for it, by event id, so a late notification changes nothing; one whose stamp has not come within
-// StampWait is observed in the top bucket and counted in the UnstampedMessage line, written within
-// a second of each change and at most once a second. It keeps each stamp an hour, or the newest
-// stampKeepEvents of them.
+// process's clock: the pods' clocks are assumed to agree. A delivery made before its stamp arrives waits
+// for it, by event id, so a late notification changes nothing. One whose stamp has not come within
+// StampWait is observed from its event's created_at when its event was committed before the
+// process's stamp listener first listened (HearFrom) and the caller gave a created_at, and counted
+// in LiveDeliveryBeforeStartMetric: the event row's created_at is written inside the transaction,
+// so the time is real and at most a little high, never low. Any other is observed in the top
+// bucket and counted in the UnstampedMessage line, written within a second of each change and at
+// most once a second. It keeps each stamp an hour, or the newest stampKeepEvents of them.
 //
 // Every method of a nil *LiveDelivery does nothing, so a Broker built without one times nothing.
 type LiveDelivery struct {
-	clock          clock.Clock
-	socket, bus    *metrics.HistogramSeries
-	mu             sync.Mutex
-	stamps         map[int64]time.Time
-	kept           []keptStamp
-	keptFrom       int
-	waiting        map[int64][]*waitingDelivery
-	order          []*waitingDelivery
-	orderFrom      int
-	expiry         clock.Timer
-	resolved       chan struct{}
-	unstamped      int64
+	clock       clock.Clock
+	paths       map[DeliveryPath]*metrics.HistogramSeries
+	beforeStart *metrics.Counter
+	mu          sync.Mutex
+	stamps      map[int64]time.Time
+	kept        []keptStamp
+	keptFrom    int
+	waiting     map[int64][]*waitingDelivery
+	order       []*waitingDelivery
+	orderFrom   int
+	expiry      clock.Timer
+	resolved    chan struct{}
+	unstamped   int64
+	// hearsFrom is the newest event committed once the stamp listener first listened, set once
+	// (hearing) by HearFrom.
+	hearsFrom      int64
+	hearing        bool
 	logged         int64
 	loggedAt       time.Time
 	logArmed       bool
@@ -98,15 +119,17 @@ type keptStamp struct {
 	arrived time.Time
 }
 
-// waitingDelivery is a delivery made before its event's commit time arrived.
+// waitingDelivery is a delivery made before its event's commit time arrived; created is its
+// event's created_at as its caller gave it, zero for none.
 type waitingDelivery struct {
-	id   int64
-	path DeliveryPath
-	at   time.Time
-	done bool
+	id      int64
+	path    DeliveryPath
+	created time.Time
+	at      time.Time
+	done    bool
 }
 
-// commitStamp is one commit of this process, its events and when its Commit returned.
+// commitStamp is one commit of this process, its events and when Postgres answered its COMMIT.
 type commitStamp struct {
 	at  time.Time
 	ids []int64
@@ -119,18 +142,56 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		c = clock.Real()
 	}
 	histogram := registry.NewHistogram(LiveDeliveryMetric,
-		"The time from an event's commit, on the process that committed it, to its delivery: a fresh frame of it written to a live socket (path socket), or its publish acknowledged by Envoy's bus (path bus). A delivery whose commit time did not arrive within 60 s is in the +Inf bucket.",
+		"The time from an event's commit, on the process that committed it, to its delivery: a fresh frame of it written to a live socket (path socket), or its publish acknowledged by Envoy's bus (path bus). A delivery whose commit time did not arrive within 60 s is in the +Inf bucket, unless its event was committed before this process's commit-time listener first listened: that one is timed from the event's created_at, no later than its commit, and counted in "+LiveDeliveryBeforeStartMetric+".",
 		metrics.LimitBuckets)
+	beforeStart := registry.NewCounter(LiveDeliveryBeforeStartMetric,
+		"Deliveries, by path, of events committed before this process's commit-time listener first listened, whose commit time did not arrive within 60 s: each is in "+LiveDeliveryMetric+", timed from the event's created_at.")
+	for _, path := range DeliveryPaths {
+		beforeStart.Declare([2]string{"path", string(path)})
+	}
 	return &LiveDelivery{
 		clock:          c,
-		socket:         histogram.Series([2]string{"path", string(DeliveredSocket)}),
-		bus:            histogram.Series([2]string{"path", string(DeliveredBus)}),
+		paths:          pathSeries(histogram),
+		beforeStart:    beforeStart,
 		stamps:         map[int64]time.Time{},
 		waiting:        map[int64][]*waitingDelivery{},
 		resolved:       make(chan struct{}),
 		outgoingSignal: make(chan struct{}, 1),
 		logger:         slog.Default,
 	}
+}
+
+// rowQuerier is what HearFrom reads the newest event on: a store.Pool.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// HearFrom reads on db the newest committed event, once the process's stamp listener's first
+// LISTEN has been answered: cmd/dispatch calls it from the listener's OnConnected. Every event
+// committed before that LISTEN is at or below it, so a delivery of an id at or below it whose stamp
+// has not come within StampWait was most likely stamped before the process could hear it, and is
+// timed from its event's created_at (giveUpLocked). Only the first read that succeeds counts: a
+// stamp lost while the listener later had no connection stays unstamped.
+func (d *LiveDelivery) HearFrom(ctx context.Context, db rowQuerier) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	hearing := d.hearing
+	d.mu.Unlock()
+	if hearing {
+		return nil
+	}
+	var newest int64
+	if err := db.QueryRow(ctx, newestEventSQL).Scan(&newest); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.hearing {
+		d.hearsFrom, d.hearing = newest, true
+	}
+	return nil
 }
 
 // Now is the delivery clock's moment: when a caller that observes later (Delivered) took its
@@ -212,10 +273,10 @@ func (d *LiveDelivery) committed(ids []int64) {
 	}
 }
 
-// Delivered observes the delivery of event id on path, made at at: from the event's commit when
-// its stamp is here, or once the stamp comes, or in the top bucket when none comes within
-// StampWait.
-func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, at time.Time) {
+// Delivered observes the delivery of event id, whose created_at is created (zero when the caller
+// has none), on path, made at at: from the event's commit when its stamp is here, or once the
+// stamp comes, or, when none comes within StampWait, as giveUpLocked says.
+func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.Time) {
 	if d == nil {
 		return
 	}
@@ -225,7 +286,7 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, at time.Time) {
 		d.observeLocked(path, at.Sub(commit))
 		return
 	}
-	waiting := &waitingDelivery{id: id, path: path, at: at}
+	waiting := &waitingDelivery{id: id, path: path, created: created, at: at}
 	d.waiting[id] = append(d.waiting[id], waiting)
 	d.order = append(d.order, waiting)
 	if d.expiry == nil {
@@ -235,10 +296,17 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, at time.Time) {
 
 // series is the histogram series path's deliveries are observed on.
 func (d *LiveDelivery) series(path DeliveryPath) *metrics.HistogramSeries {
-	if path == DeliveredBus {
-		return d.bus
+	return d.paths[path]
+}
+
+// pathSeries is one series of histogram for each of DeliveryPaths, so the paths the server
+// observes are the paths the list names.
+func pathSeries(histogram *metrics.Histogram) map[DeliveryPath]*metrics.HistogramSeries {
+	out := make(map[DeliveryPath]*metrics.HistogramSeries, len(DeliveryPaths))
+	for _, path := range DeliveryPaths {
+		out[path] = histogram.Series([2]string{"path", string(path)})
 	}
-	return d.socket
+	return out
 }
 
 // observeLocked observes one delivery that took took, a negative time (the two clocks a step
@@ -276,7 +344,7 @@ func (d *LiveDelivery) stampLocked(id int64, commit, arrived time.Time) {
 	d.resolved = make(chan struct{})
 }
 
-// expire observes in the top bucket every delivery that has waited StampWait for its stamp, and
+// expire gives up on every delivery that has waited StampWait for its stamp (giveUpLocked), and
 // arms the expiry of the next.
 func (d *LiveDelivery) expire() {
 	d.mu.Lock()
@@ -295,7 +363,10 @@ func (d *LiveDelivery) expire() {
 	d.compactOrderLocked()
 }
 
-// giveUpLocked observes delivery in the top bucket, unless its stamp came, and counts it.
+// giveUpLocked gives up on delivery, unless its stamp came. One of an event at or below hearsFrom,
+// committed before the stamp listener first listened, is observed from its event's created_at and
+// counted in LiveDeliveryBeforeStartMetric, when the caller gave a created_at; any other is
+// observed in the top bucket and counted unstamped.
 func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 	if delivery.done {
 		return
@@ -311,6 +382,11 @@ func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 		delete(d.waiting, delivery.id)
 	} else {
 		d.waiting[delivery.id] = remaining
+	}
+	if d.hearing && delivery.id <= d.hearsFrom && !delivery.created.IsZero() {
+		d.observeLocked(delivery.path, delivery.at.Sub(delivery.created))
+		d.beforeStart.Inc([2]string{"path", string(delivery.path)})
+		return
 	}
 	d.series(delivery.path).Observe(unstampedSeconds)
 	d.unstamped++
@@ -402,9 +478,9 @@ func (d *LiveDelivery) AwaitStamps(within time.Duration) bool {
 	}
 }
 
-// GiveUpWaiting observes in the top bucket every delivery still waiting for its stamp, counts each,
-// and writes the unstamped total at once when it moved: what the shutdown's final lines hold of a
-// frame whose stamp never came.
+// GiveUpWaiting gives up on every delivery still waiting for its stamp (giveUpLocked), and writes
+// the unstamped total at once when it moved: what the shutdown's final lines hold of a frame whose
+// stamp never came.
 func (d *LiveDelivery) GiveUpWaiting() {
 	if d == nil {
 		return

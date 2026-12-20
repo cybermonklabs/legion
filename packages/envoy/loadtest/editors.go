@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,12 +197,16 @@ type connectError struct {
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
 // dialEditor connects an editor to d's room at url, the document websocket's full address with
-// its schema_version, as login, and starts its reader. As @hocuspocus/provider does, it sends
-// the token (the dashboard's is its schema version) and then sync step 1; the room's sync step 2
-// makes it synced. The connection keeps the process its upgrade answer names.
+// its schema_version, as login (personHeader), and starts its reader. As @hocuspocus/provider
+// does, it sends the token (the dashboard's is its schema version) and then sync step 1; the
+// room's sync step 2 makes it synced. The connection keeps the process its upgrade answer names.
 func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
+	header, err := personHeader(ctx, url, login)
+	if err != nil {
+		return nil, &connectError{reason: "sign-in", err: err}
+	}
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
+	ws, resp, err := dialer.DialContext(ctx, url, header)
 	if err != nil {
 		reason := "dial"
 		if resp != nil {

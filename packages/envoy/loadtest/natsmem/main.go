@@ -49,7 +49,7 @@ func main() {
 // for flags it cannot run with, 1 for a run that failed, 0 otherwise. A run whose measurement
 // finished but whose deletes failed still writes its result, and exits 1.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	cfg, out, err := parseFlags(args, stderr)
+	cfg, out, err := parseFlags(flag.NewFlagSet("natsmem", flag.ContinueOnError), args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
@@ -71,9 +71,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// parseFlags reads the run's Config and the result's file ("" for stdout) from args.
-func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
-	flags := flag.NewFlagSet("natsmem", flag.ContinueOnError)
+// parseFlags defines natsmem's flags on flags and reads the run's Config and the result's file (""
+// for stdout) from args.
+func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) (Config, string, error) {
 	flags.SetOutput(stderr)
 	natsURL := flags.String("nats", "", "the cluster's client URLs, comma-separated")
 	monitors := flags.String("monitor", "", "each server's monitoring endpoint (http_port), comma-separated")

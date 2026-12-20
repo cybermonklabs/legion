@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,9 +23,12 @@ import (
 // The open checks the copy counts are the issues the deploy fan-out announces a deploy on, over
 // every repository and program. The fixture's results cover open and closed issues, production,
 // graph and other subjects, retracted results, and an issue as the recording issue and as the
-// check's owner, each issue in a repository of its own. One deploy of each repository and program
-// is recorded and fanned out (delivery.FanOutDeploys), and the issues of its deploy.recorded events
-// are the issues sqlOpenCheckIssues selects; each issue on one side alone fails by name.
+// check's owner, each issue in a repository of its own; an issue that resolves to no repository;
+// and a chain of issues below one repository's issue, whose issue refs.IssueDepthCap links down
+// resolves to that repository and whose issue one link further resolves to none. One deploy of
+// each repository and program is recorded and fanned out (delivery.FanOutDeploys), and the issues
+// of its deploy.recorded events are the issues sqlOpenCheckIssues selects; each issue on one side
+// alone fails by name.
 func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -37,26 +41,37 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 		}
 	}
 	// Each issue, whether it is closed, and whether the fan-out announces a deploy on it, which
-	// says which case of the results below it stands for.
-	issues := []struct {
+	// says which case of the results below it stands for; an issue of no repository holds none
+	// of its own, and one with a parent resolves its repository through it.
+	type openCheckIssue struct {
 		key               string
 		closed, announced bool
-	}{
-		{"OPEN-1", false, true},   // a live production result of no program
-		{"OPEN-2", false, true},   // a live graph result of one program
-		{"OPEN-3", true, false},   // closed
-		{"OPEN-4", false, false},  // a result of another subject
-		{"OPEN-5", false, false},  // a result of no subject
-		{"OPEN-6", false, false},  // a retracted result alone
-		{"OPEN-7", false, true},   // records a result OPEN-8 owns
-		{"OPEN-8", false, true},   // owns a result OPEN-7 records
-		{"OPEN-9", true, false},   // closed, records a result OPEN-10 owns
-		{"OPEN-10", false, true},  // owns a result a closed issue records
-		{"OPEN-11", false, true},  // records a result a closed issue owns
-		{"OPEN-12", true, false},  // closed, owns a result OPEN-11 records
-		{"OPEN-13", false, true},  // a retracted result beside a live one
-		{"OPEN-14", false, false}, // no result
+		noRepo            bool
+		parent            string
 	}
+	issues := []openCheckIssue{
+		{key: "OPEN-1", announced: true},  // a live production result of no program
+		{key: "OPEN-2", announced: true},  // a live graph result of one program
+		{key: "OPEN-3", closed: true},     // closed
+		{key: "OPEN-4"},                   // a result of another subject
+		{key: "OPEN-5"},                   // a result of no subject
+		{key: "OPEN-6"},                   // a retracted result alone
+		{key: "OPEN-7", announced: true},  // records a result OPEN-8 owns
+		{key: "OPEN-8", announced: true},  // owns a result OPEN-7 records
+		{key: "OPEN-9", closed: true},     // closed, records a result OPEN-10 owns
+		{key: "OPEN-10", announced: true}, // owns a result a closed issue records
+		{key: "OPEN-11", announced: true}, // records a result a closed issue owns
+		{key: "OPEN-12", closed: true},    // closed, owns a result OPEN-11 records
+		{key: "OPEN-13", announced: true}, // a retracted result beside a live one
+		{key: "OPEN-14"},                  // no result
+		{key: "OPEN-15", noRepo: true},    // a live production result, and no repository
+		{key: "OPEN-16"},                  // the repository's issue the chain below it resolves to
+	}
+	chainEnd := 17 + refs.IssueDepthCap
+	for n := 17; n <= chainEnd; n++ {
+		issues = append(issues, openCheckIssue{key: fmt.Sprintf("OPEN-%d", n), announced: n == chainEnd-1, noRepo: true, parent: fmt.Sprintf("OPEN-%d", n-1)})
+	}
+	atCap, pastCap := fmt.Sprintf("OPEN-%d", chainEnd-1), fmt.Sprintf("OPEN-%d", chainEnd)
 	results := []struct {
 		recorder, owner, subject, program string
 		retracted                         bool
@@ -72,16 +87,26 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 		{"OPEN-11", "OPEN-12", "production", "renderer", false},
 		{"OPEN-13", "OPEN-13", "graph", "", true},
 		{"OPEN-13", "OPEN-13", "production", "worker", false},
+		{"OPEN-15", "OPEN-15", "production", "", false},
+		{atCap, atCap, "production", "", false},
+		{pastCap, pastCap, "graph", "worker", false},
 	}
 	programs := []string{"renderer", "worker", "api"}
 
 	exec(`insert into projects (key, name, default_assignee) values ('OPEN', 'Open checks', 'alice')`)
 	var repos []string
 	for number, issue := range issues {
-		repo := "acme/" + strings.ToLower(issue.key)
-		repos = append(repos, repo)
-		exec(`insert into issues (key, project_key, number, title, status, created_by, rank, repo)
-			values ($1, 'OPEN', $2, $1, 'todo', $3::jsonb, $1, $4)`, issue.key, number+1, actor, repo)
+		var repo, parent *string
+		if !issue.noRepo {
+			r := "acme/" + strings.ToLower(issue.key)
+			repo = &r
+			repos = append(repos, r)
+		}
+		if issue.parent != "" {
+			parent = &issue.parent
+		}
+		exec(`insert into issues (key, project_key, number, title, status, created_by, rank, repo, parent_key)
+			values ($1, 'OPEN', $2, $1, 'todo', $3::jsonb, $1, $4, $5)`, issue.key, number+1, actor, repo, parent)
 		if issue.closed {
 			exec(`update issues set closed_at = now(), status = 'done' where key = $1`, issue.key)
 		}

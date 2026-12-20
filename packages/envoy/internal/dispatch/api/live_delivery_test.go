@@ -354,7 +354,7 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	})
 	framing := newDeliveryRig(t, testServerOptions{store: storetest.SecondProcess(t, committing.database)}, deliveryEpoch.Add(300*time.Millisecond))
 	framing.listenStamps(t)
-	framing.delivery.Delivered(events.DeliveredBus, -1, framing.delivery.Now())
+	framing.delivery.Delivered(events.DeliveredBus, -1, time.Time{}, framing.delivery.Now())
 	probe := []string{strconv.FormatInt(deliveryEpoch.UnixMicro(), 10) + ":-1"}
 	testwait.Until(t, "the second server to hear a probe stamp", func() (int, bool) {
 		if err := store.NotifyCommits(context.Background(), committing.database.Pool, probe); err != nil {

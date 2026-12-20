@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,12 +64,22 @@ func isKeyNamedColumn(name string) bool {
 	return n == "key" || strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_keys")
 }
 
+// isVectorType reports whether a column is one of pgvector's vector types.
+func isVectorType(udtName string) bool {
+	switch strings.ToLower(udtName) {
+	case "vector", "halfvec", "sparsevec":
+		return true
+	}
+	return false
+}
+
 // TestEveryTableOfTheSchemaHasACopyRule is the inventory test of Part B step 5: every base table
-// of the migrated public schema has a rule in copyRules; every rule names an existing table;
-// every omit rule states why; every replicate table with TextCols lets scrubWhereClause select its
-// private rows (it has PrivateScrubWhere, ProjectKeyCol, or IssueKeyCol); and every text-bearing
-// column, uuid column, and key-named
-// column of a replicate table is classified by its rule.
+// of the migrated public schema has a rule in copyRules; every rule names an existing table and
+// only columns its table holds; every omit rule states why; every replicate table with TextCols
+// lets scrubWhereClause select its private rows (it has PrivateScrubWhere, ProjectKeyCol, or
+// IssueKeyCol); every text-bearing column, uuid column, and key-named column of a replicate table
+// is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
+// and every pgvector column of a replicate table the copy writes is in VectorCols.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -133,33 +142,37 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		for _, c := range cols {
 			colSet[c.Name] = true
 		}
-
-		switch rule.Table {
-		case copyRuleReplicate:
-			classified := map[string]bool{}
-			addList := func(kind string, names []string) {
-				for _, n := range names {
-					if !colSet[n] {
-						failures = append(failures, fmt.Sprintf("table %q %s names unknown column %q", table, kind, n))
-					}
+		classified := map[string]bool{}
+		addList := func(kind string, names []string, classes bool) {
+			for _, n := range names {
+				if !colSet[n] {
+					failures = append(failures, fmt.Sprintf("table %q %s names unknown column %q", table, kind, n))
+				}
+				if classes {
 					classified[n] = true
 				}
 			}
-			if rule.ProjectKeyCol != "" {
-				addList("ProjectKeyCol", []string{rule.ProjectKeyCol})
+		}
+		for _, one := range []struct {
+			kind string
+			col  string
+		}{{"ProjectKeyCol", rule.ProjectKeyCol}, {"IssueKeyCol", rule.IssueKeyCol}} {
+			if one.col != "" {
+				addList(one.kind, []string{one.col}, true)
 			}
-			if rule.IssueKeyCol != "" {
-				addList("IssueKeyCol", []string{rule.IssueKeyCol})
-			}
-			addList("KeyCols", rule.KeyCols)
-			addList("UUIDCols", rule.UUIDCols)
-			addList("IDCols", rule.IDCols)
-			addList("EventIDCols", rule.EventIDCols)
-			addList("TextCols", rule.TextCols)
-			addList("MetaTextCols", rule.MetaTextCols)
-			addList("RepoCols", rule.RepoCols)
-			addList("PKCols", rule.PKCols)
+		}
+		addList("KeyCols", rule.KeyCols, true)
+		addList("UUIDCols", rule.UUIDCols, true)
+		addList("IDCols", rule.IDCols, true)
+		addList("EventIDCols", rule.EventIDCols, true)
+		addList("TextCols", rule.TextCols, true)
+		addList("MetaTextCols", rule.MetaTextCols, true)
+		addList("RepoCols", rule.RepoCols, true)
+		addList("VectorCols", rule.VectorCols, true)
+		addList("PKCols", rule.PKCols, false)
 
+		switch rule.Table {
+		case copyRuleReplicate:
 			for _, c := range cols {
 				if isTextBearingType(c.DataType, c.UDTName) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("replicate table %q text-bearing column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
@@ -169,6 +182,9 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 				}
 				if isKeyNamedColumn(c.Name) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("replicate table %q key-named column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
+				}
+				if rule.KeptBy == "" && isVectorType(c.UDTName) && !slices.Contains(rule.VectorCols, c.Name) {
+					failures = append(failures, fmt.Sprintf("replicate table %q vector column %q (%s) is not in VectorCols: each replica would repeat its source's vector", table, c.Name, c.UDTName))
 				}
 			}
 			if len(rule.TextCols) > 0 {
@@ -397,6 +413,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 		Multiple:        2,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -427,7 +444,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 // fill recorded done - as a production clone is - is copied; the copy empties search_items (its omit
 // rule) and resets its fill cursor (copy_multiply.go's numbers step), so the server's fill
 // (store.FillSearchItems) then writes one row per item of the copy, replicas included, and
-// seed-finish's wait (waitSearchItems) returns once that pass is done and the queue is drained.
+// seed-finish's boot work wait returns once that pass is done and the queue is drained.
 // Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
 // stays empty, which the per-kind counts below catch.
 func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
@@ -459,7 +476,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 		}
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "search-items-rebuild", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "search-items-rebuild", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -470,11 +487,8 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	if _, err := database.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
-	// seed-finish's wait returns once the fill is done and the queue is drained.
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
-		t.Fatalf("seed-finish's search-items wait: %v", err)
-	}
+	// seed-finish's wait ends once the copy owes neither the fill nor the queue.
+	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
 	after := searchItemsByKind(t, ctx, database.Pool)
 	for _, kind := range searchKinds {
 		if after[kind] != copyTestMultiple*before[kind] {
@@ -556,6 +570,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		Multiple:        multiple,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -620,10 +635,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	if _, err := database.FillPriorityMembers(ctx); err != nil {
 		t.Fatalf("FillPriorityMembers after copy: %v", err)
 	}
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitProjectionFill(ctx, database.Pool, seedProjectionFills[0]); err != nil {
-		t.Fatalf("seed-finish's priority-members wait: %v", err)
-	}
+	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
 }
 
 // searchItemsByKind counts search_items rows by kind.

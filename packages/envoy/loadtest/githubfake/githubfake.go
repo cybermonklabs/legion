@@ -14,9 +14,12 @@
 //
 // It stands in for GitHub's cost and time, not for its facts: each answer is the shape the server
 // decodes, built from the request alone. The heads are the exception that matters to the reads
-// the load measures: a pull request is open at the head the copy's seed writes for it (HeadSHA);
-// a repository's open pull requests are the open heads of that seed (Options.Heads), and a search
-// of its merged pull requests finds the merged heads of that seed (mergedSearch); a head's
+// the load measures: a pull request is open at the head the copy's heads list for it, or at
+// HeadSHA for one they do not list; a repository's open pull requests are the copy's open heads
+// (Options.Heads), and a search of its merged pull requests finds the copy's merged heads
+// (mergedSearch); a merge the fake is told of (MergesPath) closes its pull request as merged by
+// its author, moves the default branch to its merge commit (MergeCommitSHA), and is found by that
+// search; a comparison of two commits answers from where the heads put them (compare); a head's
 // check runs, and so its GraphQL rollup, are drawn from the sample's check-run counts with the
 // head's sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws them; and a
 // pull request's reviews are drawn from its head's sha (ReviewCount).
@@ -43,9 +46,12 @@ import (
 	"time"
 )
 
-// CountsPath is where the fake answers its counts (Counts) as JSON. GitHub has no such path, so
-// no request of the server's reaches it.
-const CountsPath = "/_githubfake/counts"
+// CountsPath is where the fake answers its counts (Counts) as JSON, and MergesPath where it is told
+// of a merge (Merge). GitHub has neither path, so no request of the server's reaches them.
+const (
+	CountsPath = "/_githubfake/counts"
+	MergesPath = "/_githubfake/merges"
+)
 
 // The token classes a request is counted under, one for each credential kind githubrate's
 // counter names a call's token (its native receipts' credential): a token the fake minted, an
@@ -102,17 +108,19 @@ type Options struct {
 	Sample *Sample
 	// Log takes a line for each unhandled request; nil discards them.
 	Log io.Writer
-	// Heads are the copy's pull request heads, as loadgen pr-heads lists them in
-	// seeded-heads.json: the fake lists each open one among its repository's open pull requests,
-	// and finds each merged one in a search of its repository's merged pull requests.
+	// Heads are the copy's open and merged pull request heads, as the copy's database holds them
+	// (ReadHeads): the fake lists each open one among its repository's open pull requests, finds
+	// each merged one in a search of its repository's merged pull requests, and answers each at
+	// its sha.
 	Heads []Head
 }
 
-// Head is one pull request head of the copy: its repository (owner/name), its number and its
-// state (open, closed or merged), as seeded-heads.json names them.
+// Head is one pull request head of the copy: its repository (owner/name), its number, its head
+// commit and its state (open, closed or merged), as pull_request_heads holds them.
 type Head struct {
 	Repository string `json:"repo"`
 	Number     int    `json:"number"`
+	SHA        string `json:"sha"`
 	State      string `json:"state"`
 }
 
@@ -126,10 +134,14 @@ type Fake struct {
 	// delays are the sample's times by endpoint class, nil when the fake answers at once.
 	delays    map[string][]time.Duration
 	checkRuns []int
-	// open and merged are the numbers of each repository's open and merged pull requests
-	// (Options.Heads), in order, by the repository's lower-cased name.
-	open   map[string][]int
-	merged map[string][]int
+	// types are the schema's types by name (graphQLTypes), found once.
+	typesOnce sync.Once
+	types     map[string]*graphQLObject
+	// heads is what the fake knows of each repository's pull requests, by the repository's
+	// lower-cased name (repositoryHeads). headsMu guards it, since a merge the fake is told of
+	// changes it while reads read it.
+	headsMu sync.RWMutex
+	heads   map[string]*repositoryHeads
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -139,6 +151,10 @@ type Fake struct {
 	created   int64
 	// users are the counters of each user a user access token acts for, by the user's login.
 	users map[string]budgets
+	// tokenApps is the App that minted each installation token, by the token: its JWT's issuer.
+	// apps counts each answered request by the App it is made as.
+	tokenApps map[string]string
+	apps      map[string]int
 }
 
 // budgets are one holder's counters by the resource GitHub names: an installation's, or a user's.
@@ -187,28 +203,15 @@ func New(options Options) (*Fake, error) {
 		byOwner:   map[string]*installation{},
 		byID:      map[int64]*installation{},
 		checkRuns: sample.checkRunCounts(),
-		open:      map[string][]int{},
-		merged:    map[string][]int{},
+		heads:     map[string]*repositoryHeads{},
 		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:    map[string]*installation{},
 		requests:  map[string]map[string]int{},
 		users:     map[string]budgets{},
+		tokenApps: map[string]string{},
+		apps:      map[string]int{},
 	}
-	for _, head := range options.Heads {
-		repository := strings.ToLower(head.Repository)
-		switch head.State {
-		case "open":
-			fake.open[repository] = append(fake.open[repository], head.Number)
-		case "merged":
-			fake.merged[repository] = append(fake.merged[repository], head.Number)
-		}
-	}
-	for _, numbers := range []map[string][]int{fake.open, fake.merged} {
-		for repository, of := range numbers {
-			slices.Sort(of)
-			numbers[repository] = slices.Compact(of)
-		}
-	}
+	fake.seedHeads(options.Heads)
 	if fake.log == nil {
 		fake.log = io.Discard
 	}
@@ -254,10 +257,14 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted; or answers the counts at CountsPath.
+// counted; or answers the counts at CountsPath, or takes a merge at MergesPath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == MergesPath {
+		writeAnswer(w, f.takeMerge(r))
 		return
 	}
 	matched, params, ok := match(r)
@@ -266,6 +273,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, held, spends := f.tokenOf(r)
+	app := f.appOf(r)
 	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held, budgets: spends})
 	if answer.unhandled != "" {
 		f.refuse(w, r, answer.unhandled)
@@ -297,6 +305,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.requests[matched.class] = map[string]int{}
 	}
 	f.requests[matched.class][token]++
+	if app != "" {
+		f.apps[app]++
+	}
 	f.mu.Unlock()
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
@@ -402,6 +413,10 @@ type Counts struct {
 	// Requests is each answered request by endpoint class (the route's method and path pattern,
 	// such as "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"), then by token class.
 	Requests map[string]map[string]int `json:"requests"`
+	// Apps is each answered request by the App it is made as, by the App's issuer in its JSON Web
+	// Token (the server's App or the merge-group cancel's, each by its client id): a request under
+	// the App's token, or under an installation token that token minted.
+	Apps map[string]int `json:"apps,omitempty"`
 	// Unhandled is each request the fake answered 501: one no route named, and a GraphQL query of
 	// a field the fake does not hold.
 	Unhandled int `json:"unhandled"`
@@ -437,7 +452,7 @@ func (f *Fake) Counts() Counts {
 	defer f.mu.Unlock()
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
-		Installations: make(map[string]InstallationCounts, len(f.installations)),
+		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
 	}
 	for class, byToken := range f.requests {
 		counts.Requests[class] = make(map[string]int, len(byToken))

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
@@ -54,6 +53,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		PrivateProjects: []string{},
 		OutDir:          outDir,
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatalf("copyDatabase multiply: %v", err)
@@ -92,10 +92,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			break
 		}
 	}
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
-		t.Fatalf("seed-finish's search-items wait: %v", err)
-	}
+	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
 
 	// Re-read copy.json from disk to verify K4 serialization.
 	diskRec, err := readCopyRecordFile(outDir)

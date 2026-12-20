@@ -1157,23 +1157,26 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 		selects = append(selects, col)
 		where = append(where, fmt.Sprintf("%s::text ~ $2", col))
 	}
-	key := meta.sourceKey() + "::text"
-	// Page the source rows in primary-key order and rewrite each page into loadtest_copy_remap, so a
-	// table ten times production's size never holds every rewritten text in memory before the first
-	// write. $3 is the key the previous page ended on, $4 the page size.
-	query := fmt.Sprintf("select %s %s where $1::integer > 0 and (%s) and %s > $3 order by %s limit $4",
-		strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(where, " or "), key, key)
+	// One pass over the source rows, through a cursor of the transaction fetched a page at a time:
+	// a table ten times production's size is read once and never held whole in memory, where a page
+	// that starts past the previous one's key would read the whole table again for every page.
+	declare := fmt.Sprintf("declare loadtest_copy_remap_rows no scroll cursor for select %s %s where $1::integer > 0 and (%s)",
+		strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(where, " or "))
+	if _, err := tx.Exec(ctx, declare, r, copyRemapCandidate); err != nil {
+		return nil, fmt.Errorf("read texts to remap: %w\n%s", err, declare)
+	}
+	fetch := fmt.Sprintf("fetch forward %d from loadtest_copy_remap_rows", copyRemapBatch)
 
 	created := false
-	cursor := ""
 	for {
-		rows, err := tx.Query(ctx, query, r, copyRemapCandidate, cursor, copyRemapBatch)
+		// Each table's cursor answers columns of its own, so the fetch is sent unprepared: a
+		// statement prepared for one table's columns would not fit the next's.
+		rows, err := tx.Query(ctx, fetch, pgx.QueryExecModeSimpleProtocol)
 		if err != nil {
-			return nil, fmt.Errorf("read texts to remap: %w\n%s", err, query)
+			return nil, fmt.Errorf("read texts to remap: %w\n%s", err, declare)
 		}
 		var changed [][]any
 		pageCount := 0
-		lastKey := cursor
 		for rows.Next() {
 			vals, err := rows.Values()
 			if err != nil {
@@ -1181,7 +1184,6 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 				return nil, err
 			}
 			pageCount++
-			lastKey, _ = vals[0].(string)
 			row := make([]any, len(textCols)+1)
 			row[0] = vals[0]
 			differs := false
@@ -1228,7 +1230,9 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 		if pageCount < copyRemapBatch {
 			break
 		}
-		cursor = lastKey
+	}
+	if _, err := tx.Exec(ctx, "close loadtest_copy_remap_rows"); err != nil {
+		return nil, err
 	}
 	if !created {
 		return nil, nil

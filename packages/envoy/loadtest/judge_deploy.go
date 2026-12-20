@@ -48,10 +48,12 @@ type deployLockReading struct {
 }
 
 // copyFacts are what the judge reads of the copy's copy.json (C2 of the load test's contracts):
-// the multiple it was made at, its source's kind and snapshot time, and each side's count of the
-// open issues with a live production or graph result. A count copy.json does not hold is nil.
+// the multiple it was made at and the rule that chose it, its source's kind and snapshot time, and
+// each side's count of the open issues with a live production or graph result. A count copy.json
+// does not hold is nil.
 type copyFacts struct {
 	Multiple         int        `json:"multiple"`
+	MultipleRule     string     `json:"multiple_rule,omitempty"`
 	SourceKind       string     `json:"source_kind,omitempty"`
 	SnapshotTime     *time.Time `json:"snapshot_time,omitempty"`
 	SourceOpenChecks *int64     `json:"source_open_checks,omitempty"`

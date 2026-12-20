@@ -214,7 +214,7 @@ func TestARouteHookOnAnUnmountedRouteStopsTheRegistration(t *testing.T) {
 	}
 }
 
-// DISPATCH_FINAL_METRICS_LOG=1 turns the shutdown's final step on, which writes the four series
+// DISPATCH_FINAL_METRICS_LOG=1 turns the shutdown's final step on, which writes the load test's series
 // line by line and the end line; unset it is off, and any other value refuses the start.
 func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	t.Parallel()
@@ -367,7 +367,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 func heardOn(t *testing.T, framing *events.LiveDelivery, pool *store.Pool) {
 	t.Helper()
 	const probe = -1
-	framing.Delivered(events.DeliveredBus, probe, framing.Now())
+	framing.Delivered(events.DeliveredBus, probe, time.Time{}, framing.Now())
 	testwait.Until(t, "the framing process to hear a probe stamp", func() (int, bool) {
 		if err := store.NotifyCommits(context.Background(), pool, []string{fmt.Sprintf("%d:%d", framing.Now().UnixMicro(), probe)}); err != nil {
 			t.Fatalf("send the probe stamp: %v", err)
@@ -397,7 +397,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	stamps, stopStamps := context.WithCancel(ctx)
 	t.Cleanup(stopStamps)
 	go commitStampListener(framing, other.Pool).Run(stamps)
-	go committing.SendCommits(stamps, sendCommitStamps(other.Pool))
+	go committing.SendCommits(stamps, (&commitStampSender{pool: other.Pool}).send)
 	heardOn(t, framing, other.Pool)
 
 	tx, err := other.Pool.Begin(ctx)
@@ -412,7 +412,7 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	framing.Delivered(events.DeliveredSocket, event.ID, framing.Now())
+	framing.Delivered(events.DeliveredSocket, event.ID, time.Time{}, framing.Now())
 	background := make(chan struct{})
 	rig := startStopRig(t, database, registry, framing, nil, func() { close(background) }, nil)
 	rig.cancel()
@@ -442,10 +442,10 @@ func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	outboxStopped := make(chan struct{})
 	rig := startStopRig(t, storetest.Open(t), registry, delivery, nil, func() {
 		deliveries.Advance(50 * time.Millisecond)
-		delivery.Delivered(events.DeliveredSocket, 1, delivery.Now())
+		delivery.Delivered(events.DeliveredSocket, 1, time.Time{}, delivery.Now())
 		go func() {
 			deliveries.Advance(25 * time.Millisecond)
-			delivery.Delivered(events.DeliveredBus, 2, delivery.Now())
+			delivery.Delivered(events.DeliveredBus, 2, time.Time{}, delivery.Now())
 			close(outboxStopped)
 		}()
 	}, outboxStopped)
@@ -500,7 +500,7 @@ func TestAFrameWaitingForItsStampAtShutdownIsTopBucketInTheFinalLine(t *testing.
 	deliveries := clocktest.New(at)
 	registry := metrics.New()
 	delivery := events.NewLiveDelivery(registry, deliveries)
-	delivery.Delivered(events.DeliveredSocket, 9, delivery.Now())
+	delivery.Delivered(events.DeliveredSocket, 9, time.Time{}, delivery.Now())
 	rig := startStopRig(t, storetest.Open(t), registry, delivery, nil, func() {}, nil)
 	rig.cancel()
 	deliveries.AwaitArmedAt(t, "the final lines' wait for the stamps", at.Add(finalStampWait))

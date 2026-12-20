@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,7 +118,7 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 // TestTheInClusterTargetMustBeTheCopysOwnPostgres proves that -target incluster refuses any DSN
 // whose host is not the copy's own namespace Postgres Service, any Service whose
 // dispatch-loadtest/run label does not match the dispatch-loadtest-lock ConfigMap, and any
-// database outside {dispatch, dispatch_seed, postgres, template0, template1}.
+// database outside {dispatch, dispatch_seed, dispatch_rank, postgres, template0, template1}.
 func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 	ctx := context.Background()
 
@@ -227,6 +228,50 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 			t.Fatalf("expected disallowed database refusal, got: %v", err)
 		}
 	})
+}
+
+// TestTheGuardAdmitsTheRankingCopyTheCopyMakes settles why each target's guard admits
+// dispatch_rank beside dispatch: it is the ranking copy, which loadgen copy -make-rank-copy makes
+// on the target's own server, from the target, once the guard on dispatch has passed
+// (rankCopyDatabase), and which cluster.sh copy guards again before the ranking Dispatch starts on
+// it. So the guard passes a server holding it, on dispatch and on the ranking copy itself, and
+// still refuses each other database beside them: a production instance's broker, and a database
+// named like the ranking copy that the copy does not make.
+func TestTheGuardAdmitsTheRankingCopyTheCopyMakes(t *testing.T) {
+	ctx := context.Background()
+	const addr = "198.51.100.20"
+	targets := []struct {
+		name   string
+		target copyTarget
+		held   []string
+	}{
+		{"cloudsql", cloudSQLCopyTarget{
+			DSN:      "postgres://dispatch:secret@" + addr + ":5432/dispatch?sslmode=disable",
+			Instance: "loadtest-clone-001", ProdAddress: "192.0.2.10", InstancePrefix: "loadtest-clone-",
+		}, []string{"cloudsqladmin", "dispatch", "postgres", "template0", "template1"}},
+		{"incluster", inClusterCopyTarget{
+			DSN:       "postgres://dispatch:secret@postgres.loadtest-ns.svc:5432/dispatch?sslmode=disable",
+			Namespace: "loadtest-ns", ServiceName: "postgres",
+			LookupRunLabels: func(context.Context, string, string) (inClusterRunLabels, error) {
+				return inClusterRunLabels{ServiceRun: "run-a", LockRun: "run-a"}, nil
+			},
+		}, []string{"dispatch", "postgres", "template0", "template1"}},
+	}
+	for _, tc := range targets {
+		ranked := append(slices.Clone(tc.held), copyRankDatabase)
+		for _, current := range []string{"dispatch", copyRankDatabase} {
+			probe := fakeCopyProbe{addr: addr, curDB: current, dbs: ranked, version: "18.7"}
+			if _, err := copyDatabase(ctx, tc.target, copyOptions{CheckTargetOnly: true, Probe: probe}); err != nil {
+				t.Errorf("%s: the guard on %s refuses a server that holds the ranking copy the copy makes: %v", tc.name, current, err)
+			}
+		}
+		for _, other := range []string{"broker", copyRankDatabase + "_old"} {
+			probe := fakeCopyProbe{addr: addr, curDB: copyRankDatabase, dbs: append(slices.Clone(ranked), other), version: "18.7"}
+			if _, err := copyDatabase(ctx, tc.target, copyOptions{CheckTargetOnly: true, Probe: probe}); err == nil || !strings.Contains(err.Error(), other) {
+				t.Errorf("%s: the guard on the ranking copy of a server that also holds %s answered %v, want a refusal naming %s", tc.name, other, err, other)
+			}
+		}
+	}
 }
 
 // TestNoFlagBuildsATestTarget proves that no command-line flag or -target value can construct a

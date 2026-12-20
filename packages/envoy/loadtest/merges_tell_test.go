@@ -1,0 +1,142 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
+)
+
+// The driver tells the fake of each merge before it publishes either of the merge's envelopes,
+// with the merge's head, author, labels and time; a merge the fake refuses is not published, and
+// its two envelopes count as unacknowledged, naming the refusal.
+func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T) {
+	var order []string
+	var told []githubfake.Merge
+	refuse := 2
+	tell := func(_ context.Context, m githubfake.Merge) error {
+		told = append(told, m)
+		if len(told) == refuse {
+			order = append(order, "refused "+strconv.Itoa(m.Number))
+			return errors.New("the fake refused it")
+		}
+		order = append(order, "told "+strconv.Itoa(m.Number))
+		return nil
+	}
+	msgs, captured := capturedPublishes()
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		_, payload := mergePayload(t, msg)
+		name := payload["number"]
+		if payload["kind"] == "workflow" {
+			name = payload["head_sha"]
+		}
+		order = append(order, "published "+payload["kind"]+" "+name)
+		return captured(msg)
+	}
+	authors := []string{"alice", "bob"}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: mergeTestHeads, authors: authors, tell: tell, publish: publish, ackWait: time.Second}
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	if rec.Merges < 4 || len(told) != rec.Merges {
+		t.Fatalf("%d merges told the fake %d times; want at least 4 merges, each told once", rec.Merges, len(told))
+	}
+	var want []string
+	for n, m := range told {
+		head := mergeTestHeads[n%len(mergeTestHeads)]
+		if m.Repository != head.Repo || m.Number != head.Number || m.Author != authors[n%len(authors)] || !slices.Equal(m.Labels, mergeLabels) || m.MergedAt.IsZero() {
+			t.Errorf("merge %d told the fake %+v; want %s#%d by %s with %v at its time", n, m, head.Repo, head.Number, authors[n%len(authors)], mergeLabels)
+		}
+		if n+1 == refuse {
+			want = append(want, "refused "+strconv.Itoa(m.Number))
+			continue
+		}
+		want = append(want, "told "+strconv.Itoa(m.Number), "published pr "+strconv.Itoa(m.Number), "published workflow "+githubfake.MergeCommitSHA(m.Repository, m.Number))
+	}
+	if !slices.Equal(order, want) {
+		t.Errorf("the driver told and published in the order %q; want each merge told before its two envelopes, and the refused one not published: %q", order, want)
+	}
+	if rec.Unacked != 2 || rec.FirstError != "the fake refused it" || len(*msgs) != 2*(rec.Merges-1) || rec.Envelopes != 2*rec.Merges {
+		t.Errorf("the record is %+v with %d publishes; want the refused merge's two envelopes unacknowledged, naming the refusal, and every other merge's published", rec, len(*msgs))
+	}
+}
+
+// A merge the driver publishes is one the server's intake completes: its pr envelope names an
+// author of the population (intake skips any other before it reads GitHub), and the server's read
+// of the pull request through the fake the driver told (delivery.FetchPullRequest) finds it merged
+// at the envelope's time and commit, by that author, and a member of the population by the
+// server's own rule (delivery.IsPopulationPR), which is what intake checks before it completes it.
+func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
+	const repo = "acme/widgets"
+	// More open heads than the minute's merges, so each merge closes a head of its own.
+	var open []prHead
+	var heads []githubfake.Head
+	for number := 101; number <= 400; number++ {
+		sha := githubfake.HeadSHA("production/"+repo, number)
+		open = append(open, prHead{Repo: repo, Number: number, SHA: sha, State: "open"})
+		heads = append(heads, githubfake.Head{Repository: repo, Number: number, SHA: sha, State: "open"})
+	}
+	fake, err := githubfake.New(githubfake.Options{Repositories: []string{repo}, Latency: githubfake.LatencyNone, Heads: heads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.merges", PEM: pemText}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := delivery.DeliverySettings{DeployRepo: repo, DeployWorkflowPath: ".github/workflows/deploy.yml", PopulationAuthors: []string{"alice", "bob"}}
+	msgs, publish := capturedPublishes()
+	driver := &mergesDriver{
+		perDay: 86_400, seed: 3, workflowPath: settings.DeployWorkflowPath, heads: open, authors: settings.PopulationAuthors,
+		tell: func(ctx context.Context, m githubfake.Merge) error {
+			return githubfake.TellMerge(ctx, server.Client(), server.URL, m)
+		},
+		publish: publish, ackWait: time.Second,
+	}
+	from := time.Now().Add(-time.Hour).Truncate(time.Second)
+	rec := driver.run(t.Context(), from, from.Add(time.Minute), func(context.Context, time.Time) bool { return true })
+	if rec.Merges == 0 || rec.Unacked != 0 {
+		t.Fatalf("the driver's record is %+v; want merges, every envelope acknowledged", rec)
+	}
+	for i := 0; i < len(*msgs); i += 2 {
+		_, payload := mergePayload(t, (*msgs)[i])
+		if !slices.Contains(settings.PopulationAuthors, payload["author"]) {
+			t.Errorf("merge %s#%s names the author %q, whom intake skips: want one of the population %v", payload["repo"], payload["number"], payload["author"], settings.PopulationAuthors)
+		}
+		number, err := strconv.Atoi(payload["number"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		fetched, err := delivery.FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", number)
+		if err != nil {
+			t.Fatalf("the server's read of #%d through the fake: %v", number, err)
+		}
+		mergedAt, err := time.Parse(time.RFC3339, payload["merged_at"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fetched.MergedAt == nil || !fetched.MergedAt.Equal(mergedAt) || fetched.MergeCommitSHA == nil || *fetched.MergeCommitSHA != payload["merge_commit_sha"] {
+			t.Errorf("the server read #%d merged at %v at %v; want merged at the envelope's %s at %s", number, fetched.MergedAt, fetched.MergeCommitSHA, mergedAt, payload["merge_commit_sha"])
+			continue
+		}
+		raw := delivery.RawPullRequest{Repo: repo, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
+		window := delivery.TimeWindow{Start: from.Add(-time.Hour), End: from.Add(time.Hour)}
+		if member, err := delivery.IsPopulationPR(raw, settings, window); err != nil || !member {
+			t.Errorf("the server's population rule read #%d by %q with labels %v as a member %t, %v; want a member", number, fetched.Author, fetched.Labels, member, err)
+		}
+	}
+}

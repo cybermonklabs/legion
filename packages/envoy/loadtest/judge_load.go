@@ -12,6 +12,7 @@ import (
 // tenfold` holds them to the root's ten-times load; without it they are reported and not gated.
 const (
 	measureRunDumpAge            = "run.dump_age_hours"
+	measureLoadRateMultiple      = "load.rate_multiple"
 	measureLoadPeakOffered       = "load.peak_offered_rps"
 	measureLoadSentOverOffered   = "load.sent_over_offered"
 	measureLoadDayRPS            = "load.day_rps"
@@ -27,21 +28,32 @@ const (
 	unitHours                    = "h"
 	unitPerSecond                = "requests/s"
 	unitSessions                 = "sessions"
+	unitMultiple                 = "multiple"
 	floorsReportedReason         = "reported; held to its limit under loadgen judge -floors tenfold"
 )
 
 // loadFacts are what the load lines are read from: the run's start, the requests the schedule
-// offered and the run sent in the measured window and its length, the kept mix's daily total and
-// the run's rate multiple, and the live sessions the run held beside those its schedule named.
+// offered and the run sent in the measured window and its length, the kept mix's daily total, the
+// run's rate multiple and -mix-hour, R2's rate multiple of the kept mix (tenfoldRateMultipleOf) with
+// the busiest hour it was read at and that hour's rate at multiple 1, and the live sessions the
+// listener held at the window's end beside those the run's schedule named.
 type loadFacts struct {
-	RunStart          time.Time `json:"run_start"`
-	Offered           int64     `json:"offered"`
-	Sent              int64     `json:"sent"`
-	WindowSeconds     float64   `json:"window_s"`
-	MixDailyTotal     float64   `json:"mix_daily_total"`
-	RateMultiple      float64   `json:"rate_multiple"`
-	SessionsHeld      int       `json:"sessions_held"`
-	SessionsScheduled int       `json:"sessions_scheduled"`
+	RunStart            time.Time `json:"run_start"`
+	Offered             int64     `json:"offered"`
+	Sent                int64     `json:"sent"`
+	WindowSeconds       float64   `json:"window_s"`
+	MixDailyTotal       float64   `json:"mix_daily_total"`
+	RateMultiple        float64   `json:"rate_multiple"`
+	MixHour             string    `json:"mix_hour,omitempty"`
+	TenfoldRateMultiple float64   `json:"tenfold_rate_multiple,omitempty"`
+	BusiestHour         int       `json:"busiest_hour"`
+	BusiestHourRPS      float64   `json:"busiest_hour_rps,omitempty"`
+	// SessionsHeld is the listener's envoy_active_sessions at the window's end, the count
+	// production's mix reads its live sessions from; nil where it was not read, and
+	// SessionsHeldReason says why.
+	SessionsHeld       *int64 `json:"sessions_held,omitempty"`
+	SessionsHeldReason string `json:"sessions_held_reason,omitempty"`
+	SessionsScheduled  int    `json:"sessions_scheduled"`
 }
 
 // loadMeasures are the load lines of a run that drove a saved mix, gated under floors tenfold
@@ -74,6 +86,7 @@ func loadMeasures(in judgeInput) []measure {
 	var out []measure
 	age, ageReason := dumpAgeHours(in.Copy, f.RunStart)
 	out = append(out, line(measureRunDumpAge, unitHours, compareAtMost, tenfoldDumpAgeHours, age, ageReason))
+	out = append(out, rateMultipleLine(f, line))
 	if f.WindowSeconds > 0 {
 		peak := float64(f.Offered) / f.WindowSeconds
 		out = append(out, line(measureLoadPeakOffered, unitPerSecond, compareAtLeast, tenfoldPeakOfferedRPS, &peak,
@@ -95,17 +108,35 @@ func loadMeasures(in judgeInput) []measure {
 	} else {
 		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, nil, "the run names no mix total or rate multiple"))
 	}
-	held := float64(f.SessionsHeld)
-	out = append(out, line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, &held,
-		fmt.Sprintf("the schedule named %d", f.SessionsScheduled)))
-	if f.SessionsScheduled > 0 {
-		share := held / float64(f.SessionsScheduled)
-		out = append(out, line(measureLoadSessionsScheduled, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, &share,
-			fmt.Sprintf("%d held of the %d the schedule named", f.SessionsHeld, f.SessionsScheduled)))
-	} else {
+	var held *float64
+	heldReason := f.SessionsHeldReason
+	if f.SessionsHeld != nil {
+		held = new(float64(*f.SessionsHeld))
+		heldReason = fmt.Sprintf("the listener's live sessions at the window's end; the schedule named %d", f.SessionsScheduled)
+	}
+	out = append(out, line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, held, heldReason))
+	switch {
+	case f.SessionsScheduled <= 0:
 		out = append(out, line(measureLoadSessionsScheduled, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, nil, "the schedule named no live session"))
+	case held == nil:
+		out = append(out, line(measureLoadSessionsScheduled, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, nil, heldReason))
+	default:
+		share := *held / float64(f.SessionsScheduled)
+		out = append(out, line(measureLoadSessionsScheduled, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, &share,
+			fmt.Sprintf("%.0f held of the %d the schedule named", *held, f.SessionsScheduled)))
 	}
 	return out
+}
+
+// rateMultipleLine is load.rate_multiple: the run's rate multiple held at least to R2's of the kept
+// mix, which its record states, or unmeasured where the record states none.
+func rateMultipleLine(f *loadFacts, line func(id, unit string, comparison measureComparison, limit float64, value *float64, reason string) measure) measure {
+	if f.TenfoldRateMultiple <= 0 {
+		return line(measureLoadRateMultiple, unitMultiple, compareAtLeast, 0, nil, "the run's record states no rate multiple of the kept mix")
+	}
+	return line(measureLoadRateMultiple, unitMultiple, compareAtLeast, f.TenfoldRateMultiple, new(f.RateMultiple),
+		fmt.Sprintf("R2's rate multiple of the kept mix: its busiest hour of the lines the replay offers, %02d:00Z, offers %.1f requests a second at multiple 1, and %d over that, rounded up to one decimal, is %g",
+			f.BusiestHour, f.BusiestHourRPS, tenfoldPeakOfferedRPS, f.TenfoldRateMultiple))
 }
 
 // dumpAgeHours is the run's start minus the snapshot time of the dump under the copy, in hours,

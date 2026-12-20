@@ -23,8 +23,9 @@ import (
 )
 
 // cloudSQLAllowedDatabases are the only databases a Cloud SQL target may hold once pre-copy
-// database cleanup has removed broker and legion_*: dispatch, the copy's own ranking copy of it
-// (copyRankDatabase), and the system databases.
+// database cleanup has removed broker and legion_*: dispatch, the system databases, and the
+// copy's own ranking copy of dispatch (copyRankDatabase), which -make-rank-copy makes on this
+// server after the guard on dispatch passes and which the guard on it then admits as well.
 var cloudSQLAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	copyRankDatabase: true,
@@ -34,7 +35,8 @@ var cloudSQLAllowedDatabases = map[string]bool{
 	"cloudsqladmin":  true,
 }
 
-// inClusterAllowedDatabases are the only databases an in-cluster Postgres copy pod may hold.
+// inClusterAllowedDatabases are the only databases an in-cluster Postgres copy pod may hold: the
+// run's dispatch, the seed's, the system databases and the ranking copy, as on Cloud SQL.
 var inClusterAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	"dispatch_seed":  true,
@@ -231,7 +233,7 @@ type inClusterRunLabels struct {
 // inClusterCopyTarget guards the cluster copy's own Postgres pod (-target incluster).
 // The DSN's host must be the Postgres Service of the copy's own namespace, whose
 // dispatch-loadtest/run label matches the copy's lock ConfigMap (dispatch-loadtest-lock), and the
-// server may hold only dispatch, dispatch_seed, postgres, template0 and template1.
+// server may hold only the databases inClusterAllowedDatabases names.
 type inClusterCopyTarget struct {
 	DSN         string
 	Namespace   string

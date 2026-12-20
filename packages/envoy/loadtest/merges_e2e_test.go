@@ -2,12 +2,14 @@
 
 package main
 
-// TestTheMergesDriverMovesTheHubsSeries is the live proof of the live hub's two series: it starts
-// envoy-dispatch built from this checkout on a database of its own, with a NATS of its own that
-// holds the notification stream, and this branch's GitHub fake as the server's GitHub under a
-// throwaway App; saves the delivery settings; opens three delivery views of the deploy repository
-// as the run's views do (openDeliveryViews); publishes five merges, each the driver's own messages
-// (mergeEnvelopes); and reads the server's /metrics.
+// TestTheMergesDriverMovesTheHubsSeries is the live proof of the live hub's two series and of
+// intake's completion of each merge: it starts envoy-dispatch built from this checkout on a
+// database of its own, with a NATS of its own that holds the notification stream, and this
+// branch's GitHub fake as the server's GitHub under a throwaway App; saves the delivery settings;
+// opens three delivery views of the deploy repository as the run's views do (openDeliveryViews);
+// publishes five merges, each told to the fake first and published as the driver's own messages
+// (mergeEnvelopes) by a population author; reads the server's /metrics; and finds each merge a
+// complete row of delivery_pull_requests, merged at its time and commit.
 //
 // It runs from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the Postgres server the test
 // makes its database on (storetest.Open):
@@ -40,11 +42,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The deploy repository and workflow of the test's delivery settings, and the views it opens and
-// the merges it publishes.
+// The deploy repository and workflow of the test's delivery settings, the population author whose
+// merges it publishes, and the views it opens and the merges it publishes.
 const (
 	mergesE2ERepo     = "acme/widgets"
 	mergesE2EWorkflow = ".github/workflows/deploy.yml"
+	mergesE2EAuthor   = "alice"
 	mergesE2EViews    = 3
 	mergesE2EMerges   = 5
 )
@@ -101,14 +104,14 @@ func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (
 	return base, process
 }
 
-// putMergesE2ESettings saves the delivery settings whose deploy repository and workflow the merges
-// name, as mergeActor.
+// putMergesE2ESettings saves the delivery settings whose deploy repository, workflow and
+// population author the merges name, as mergeActor.
 func putMergesE2ESettings(t *testing.T, base string) {
 	t.Helper()
 	settings, err := json.Marshal(map[string]any{
 		"deploy_repo": mergesE2ERepo, "deploy_workflow_path": mergesE2EWorkflow,
 		"production_job_names": []string{"release / release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-		"population_authors": []string{mergeActor},
+		"population_authors": []string{mergesE2EAuthor},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +184,11 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 			t.Fatalf("read /metrics before merge %d: %v", n, err)
 		}
 		head := prHead{Repo: mergesE2ERepo, Number: n + 1, SHA: githubfake.HeadSHA(mergesE2ERepo, n+1), State: "open"}
-		for _, m := range mergeEnvelopes(mergeOf{head: head, workflowPath: mergesE2EWorkflow, at: time.Now(), n: n, run: run}) {
+		merge := mergeOf{head: head, author: mergesE2EAuthor, workflowPath: mergesE2EWorkflow, at: time.Now(), n: n, run: run}
+		if err := githubfake.TellMerge(context.Background(), http.DefaultClient, github.URL, merge.told()); err != nil {
+			t.Fatalf("tell the fake of merge %d: %v", n, err)
+		}
+		for _, m := range mergeEnvelopes(merge) {
 			msg, err := m.natsMsg()
 			if err != nil {
 				t.Fatal(err)
@@ -226,4 +233,11 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 	if dirty < mergesE2EMerges || recompute < mergesE2EMerges {
 		t.Errorf("after %d merges /metrics counts %g dirty ages and %g recompute times, want at least %d each", mergesE2EMerges, dirty, recompute, mergesE2EMerges)
 	}
+	testwait.Eventually(t, fmt.Sprintf("delivery_pull_requests to hold each of the %d merges complete", mergesE2EMerges), func() bool {
+		var complete int
+		err := database.Pool.QueryRow(context.Background(), `select count(*) from delivery_pull_requests
+			where repo = $1 and number between 1 and $2 and not partial and author = $3 and merged_at is not null`,
+			mergesE2ERepo, mergesE2EMerges, mergesE2EAuthor).Scan(&complete)
+		return err == nil && complete == mergesE2EMerges
+	})
 }

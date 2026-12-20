@@ -24,13 +24,15 @@ import (
 )
 
 // The run of a saved mix's replay (mix_replay.go): its requests, open loop at the entries' rates,
-// each GET with its reader's last validator; its document sockets; the messages addressed to one
-// in twenty of its sessions; and its record in summary.json's mix.
+// each GET of a person with that person's last validator; its document sockets; the messages
+// addressed to one in twenty of its sessions; and its record in summary.json's mix.
 
-// mixTags are the validators of the replay's readers: per simulated reader and per path with its
-// query, the ETag of its last 2xx answer, which the next request of that reader and path sends in
-// If-None-Match. A 304 keeps the tag, a 2xx with another tag replaces it, and a 2xx with none
-// leaves the path unconditional.
+// mixTags are the validators of the replay's people: per simulated person and per path with its
+// query, the ETag of their last 2xx answer, which their next request of that path sends in
+// If-None-Match, as a browser's HTTP cache does. Agents send none: neither envoy-client's Dispatch
+// client nor the daemon's sets If-None-Match, so the replay's agent reads are unconditional (the
+// draw's conditional). A 304 keeps the tag, a 2xx with another tag replaces it, and a 2xx with
+// none leaves the path unconditional.
 type mixTags struct {
 	mu   sync.Mutex
 	tags map[[2]string]string
@@ -94,16 +96,19 @@ type mixRun struct {
 	counts      map[string]*mixEntryCounts
 	// numbers are the issue numbers the run's creates were answered with, by project, for
 	// effects.number_gaps.
-	numbers   *collector[effectsNumber]
-	writes    *collector[mixWrite]
-	remapped  atomic.Int64
-	docs      mixSocketCounts
-	docOpen   atomic.Int64
-	docReconn atomic.Int64
-	messages  mixMessageCounts
-	msgSent   atomic.Int64
-	msgOK     atomic.Int64
-	lg        *log.Logger
+	numbers  *collector[effectsNumber]
+	writes   *collector[mixWrite]
+	remapped atomic.Int64
+	// uploads and uploadBytes are the in-window uploads the run sent and their files' bytes.
+	uploads     atomic.Int64
+	uploadBytes atomic.Int64
+	docs        mixSocketCounts
+	docOpen     atomic.Int64
+	docReconn   atomic.Int64
+	messages    mixMessageCounts
+	msgSent     atomic.Int64
+	msgOK       atomic.Int64
+	lg          *log.Logger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -138,19 +143,20 @@ func (st *step) prepareMix(ctx context.Context) error {
 		return err
 	}
 	st.mix = newMixRun(planned, st.lg)
-	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues",
+	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of the mix's day (%d bytes)",
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
-		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources))
+		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), sumSizes(pools.uploadSizes))
 	return nil
 }
 
 // mixPoolLimit bounds the ids read of each table.
 const mixPoolLimit = 50000
 
-// loadMixPools reads the pools of s from the copy's database at pgURL.
+// loadMixPools reads the pools of s from the copy's database at pgURL: those a draw of s's
+// entries takes a value from, and those a read's query of its mix names.
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{},
-		handoffs: map[string][]string{}}
+		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
@@ -212,34 +218,59 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
 		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
 	}
-	if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
-		return p, fmt.Errorf("mix pools: document blocks: %w", err)
+	planned := map[mixCorrelation]bool{}
+	for _, e := range s.entries {
+		planned[e.correlation] = true
 	}
-	if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
-		return p, fmt.Errorf("mix pools: document versions: %w", err)
+	if planned[correlateBlock] {
+		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
+			return p, fmt.Errorf("mix pools: document blocks: %w", err)
+		}
 	}
-	repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
-	if err != nil {
-		return p, fmt.Errorf("mix pools: repositories: %w", err)
+	if planned[correlateVersion] {
+		if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
+			return p, fmt.Errorf("mix pools: document versions: %w", err)
+		}
 	}
-	for _, rp := range repoStrs {
-		if owner, name, ok := strings.Cut(rp, "/"); ok && owner != "" && name != "" {
-			p.repos = append(p.repos, [2]string{owner, name})
+	if planned[correlateRepo] || plannedQuery(s, drawRepo) {
+		repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
+		if err != nil {
+			return p, fmt.Errorf("mix pools: repositories: %w", err)
+		}
+		for _, rp := range repoStrs {
+			if owner, name, ok := strings.Cut(rp, "/"); ok && owner != "" && name != "" {
+				p.repos = append(p.repos, [2]string{owner, name})
+			}
+		}
+	}
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixUploads[e.Method+" "+e.Route] }) {
+		rows, err := conn.Query(ctx, `select size from public.artifact_versions where size is not null and markdown is null and created_at >= $1 and created_at < $2 limit $3`,
+			s.doc.Source.From, s.doc.Source.To, mixPoolLimit)
+		if err != nil {
+			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
+		}
+		if p.uploadSizes, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
+		}
+	}
+	for _, owned := range mixPlannedOwnedPools(s) {
+		if err := loadMixOwned(ctx, conn, &p, owned); err != nil {
+			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
 		}
 	}
 	// The handoffs, documents of two versions and deployed repositories a read's query names
-	// (correlate, modeledQuery), read only where a planned read names them.
-	if keys := queryKeys(s, "{handoff_ids}"); len(keys) > 0 {
+	// (correlate, modeledQuery), read only where a read names them.
+	if keys := queryKeys(s, drawHandoffIDs); len(keys) > 0 {
 		if err := loadMixHandoffs(ctx, conn, &p, keys); err != nil {
 			return p, fmt.Errorf("mix pools: handoffs: %w", err)
 		}
 	}
-	if plannedQuery(s, "{from_version}") {
+	if plannedQuery(s, drawFromVersion) {
 		if p.changePairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, max(number)::text from public.artifact_versions group by artifact_id having max(number) >= 2 order by md5(artifact_id::text) limit $1`); err != nil {
 			return p, fmt.Errorf("mix pools: documents of two versions: %w", err)
 		}
 	}
-	if plannedQuery(s, "{repo}") {
+	if plannedQuery(s, drawRepo) {
 		if p.deployRepos, err = strs(`select distinct repo from public.deploys order by repo limit $1`, mixDocPairLimit); err != nil {
 			return p, fmt.Errorf("mix pools: deployed repositories: %w", err)
 		}
@@ -250,8 +281,10 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 // mixDocPairLimit bounds the (artifact, block), (artifact, version) and repository rows read.
 const mixDocPairLimit = 20000
 
-// mixPlannedIDPools are the tables whose ids the planned entries' id holes and the document
-// sockets draw, each once, in mixIDPools' order.
+// mixPlannedIDPools are the tables whose ids a draw of the planned entries or the document sockets
+// takes from the copy, each once, in mixIDPools' order: an id hole drawn by its spread's rest, but
+// one correlate fills with an item of the copy, and the {id} of a row part of an issue, which
+// loadMixPools reads with that issue (mixPlannedOwnedPools).
 func mixPlannedIDPools(s *mixSetup) []mixIDTable {
 	named := map[string]bool{}
 	if s.docSockets > 0 {
@@ -260,9 +293,11 @@ func mixPlannedIDPools(s *mixSetup) []mixIDTable {
 	}
 	for _, e := range s.entries {
 		for _, hole := range routeHoles(e.Route) {
-			if res, table := holeResolver(e.Route, hole); res == resolveUUID {
-				named[table.pool()] = true
+			res, table := holeResolver(e.Route, hole)
+			if res != resolveUUID || e.correlation.fills(hole) || e.correlation == correlateOwned || spreadRest(holeSpread(e.source.Keys, hole)) == 0 {
+				continue
 			}
+			named[table.pool()] = true
 		}
 	}
 	var out []mixIDTable
@@ -274,30 +309,100 @@ func mixPlannedIDPools(s *mixSetup) []mixIDTable {
 	return out
 }
 
-// plannedQuery is whether a planned read's query template holds the draw named.
-func plannedQuery(s *mixSetup, draw string) bool {
-	for _, e := range s.entries {
-		if strings.Contains(mixReadQueries[e.Method+" "+e.Route].Query, draw) {
-			return true
-		}
-	}
-	return false
+// mixOwnedPool is a table whose rows are each part of one issue (mixIDTable.Issue) that planned
+// entries name an {id} of beside the issue, and the ids their spreads name as top, which
+// loadMixPools reads first.
+type mixOwnedPool struct {
+	table mixIDTable
+	top   []string
 }
 
-// queryKeys are the top {key} values of the planned reads whose query template holds the draw
-// named, so loadMixPools reads what those issues hold.
-func queryKeys(s *mixSetup, draw string) []string {
-	var keys []string
+// mixPlannedOwnedPools are the owned pools of the planned entries (correlateOwned), by pool name.
+func mixPlannedOwnedPools(s *mixSetup) []mixOwnedPool {
+	byPool := map[string]*mixOwnedPool{}
 	for _, e := range s.entries {
-		if !strings.Contains(mixReadQueries[e.Method+" "+e.Route].Query, draw) {
+		if e.correlation != correlateOwned {
 			continue
 		}
-		for _, k := range e.source.Keys {
-			if k.Hole == "key" {
-				for _, kw := range k.Top {
-					keys = append(keys, kw.Key)
-				}
-			}
+		_, table := holeResolver(e.Route, "id")
+		pool := byPool[table.pool()]
+		if pool == nil {
+			pool = &mixOwnedPool{table: table}
+			byPool[table.pool()] = pool
+		}
+		for _, kw := range holeSpread(e.source.Keys, "id").Top {
+			pool.top = append(pool.top, kw.Key)
+		}
+	}
+	var out []mixOwnedPool
+	for _, name := range sortedKeys(byPool) {
+		out = append(out, *byPool[name])
+	}
+	return out
+}
+
+// loadMixOwned reads up to mixPoolLimit rows of owned's table with the source key of each one's
+// issue, the ids its spreads name first.
+func loadMixOwned(ctx context.Context, conn *pgx.Conn, p *mixPools, owned mixOwnedPool) error {
+	t := owned.table
+	where := ""
+	if t.Where != "" {
+		where = " and " + t.Where
+	}
+	// The tables, columns, expressions and conditions are mixUUIDTables', never input.
+	rows, err := conn.Query(ctx, `select `+t.Column+`::text, `+t.Issue+` from public.`+t.Table+` where `+t.Issue+` is not null`+where+
+		` order by (`+t.Column+`::text = any($1)) desc, md5(`+t.Column+`::text) limit $2`, owned.top, mixPoolLimit)
+	if err != nil {
+		return err
+	}
+	pool := t.pool()
+	p.owned[pool] = map[string]string{}
+	var id, issue string
+	_, err = pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
+		p.ids[pool] = append(p.ids[pool], id)
+		p.owned[pool][id] = issue
+		return nil
+	})
+	return err
+}
+
+// mixQueryRead is a read whose query the step reads the pools of, and the spreads it draws its
+// holes by.
+type mixQueryRead struct {
+	query mixReadQuery
+	keys  []mixKeySpread
+}
+
+// mixQueryReads are every route of s's mix, which a plan made before the pools are read holds as
+// an entry whatever they lack, and every entry of s, a -mix-change target drawn by its source's
+// spreads among them.
+func mixQueryReads(s *mixSetup) []mixQueryRead {
+	var out []mixQueryRead
+	for i := range s.doc.Routes {
+		r := &s.doc.Routes[i]
+		out = append(out, mixQueryRead{query: mixReadQueries[r.Method+" "+r.Route], keys: r.Keys})
+	}
+	for _, e := range s.entries {
+		out = append(out, mixQueryRead{query: mixReadQueries[e.Method+" "+e.Route], keys: e.source.Keys})
+	}
+	return out
+}
+
+// plannedQuery is whether a read's query template holds draw (mixQueryReads).
+func plannedQuery(s *mixSetup, draw mixQueryDraw) bool {
+	return slices.ContainsFunc(mixQueryReads(s), func(read mixQueryRead) bool { return read.query.uses(draw) })
+}
+
+// queryKeys are the top {key} values of the reads whose query template holds draw
+// (mixQueryReads), so loadMixPools reads what those issues hold.
+func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
+	var keys []string
+	for _, read := range mixQueryReads(s) {
+		if !read.query.uses(draw) {
+			continue
+		}
+		for _, kw := range holeSpread(read.keys, "key").Top {
+			keys = append(keys, kw.Key)
 		}
 	}
 	return keys
@@ -438,7 +543,9 @@ func mixWords(texts []string) []string {
 
 // runMix sends the replay's requests open loop at the entries' rates together, each arrival
 // drawing its entry and its request from the population's request stream; done closes once every
-// request has returned. An arrival over the in-flight cap is dropped and counted.
+// request has returned. An arrival over the in-flight cap is dropped and counted. In the
+// pre-window phase (-phase-copies M) each arrival is a write sent M times at its offset, copy k to
+// replica k of its item (drawCopies), and an arrival is dropped whole.
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
@@ -448,25 +555,32 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		defer close(closed)
 		var wg sync.WaitGroup
 		defer wg.Wait()
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(mr.setup.totalPerSecond()), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(mr.setup.drawnPerSecond()), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
-			req := d.draw(r)
-			c := mr.counts[req.entry.Name]
-			if in {
-				c.offered.Add(1)
+			var reqs []mixRequest
+			if mr.setup.opt.phaseCopies > 0 {
+				reqs = d.drawCopies(r.Uint64())
+			} else {
+				reqs = []mixRequest{d.draw(r)}
 			}
-			if st.inflight.Load() >= mr.inflightCap {
+			c := mr.counts[reqs[0].entry.Name]
+			if in {
+				c.offered.Add(int64(len(reqs)))
+			}
+			if st.inflight.Load()+int64(len(reqs)) > mr.inflightCap {
 				if in {
-					c.dropped.Add(1)
-					load.dropped.Add(1)
+					c.dropped.Add(int64(len(reqs)))
+					load.dropped.Add(int64(len(reqs)))
 				}
 				return
 			}
-			st.inflight.Add(1)
-			wg.Go(func() {
-				defer st.inflight.Add(-1)
-				mr.send(ctx, a, req, in, load.recs)
-			})
+			for _, req := range reqs {
+				st.inflight.Add(1)
+				wg.Go(func() {
+					defer st.inflight.Add(-1)
+					mr.send(ctx, a, req, in, load.recs)
+				})
+			}
 		})
 	}()
 	return load, closed
@@ -479,7 +593,16 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
 	}
-	res := a.callMix(ctx, req.method, req.path, req.who, req.body, opts)
+	var res callResult
+	if contentType, payload, err := requestPayload(req.body); err != nil {
+		res = callResult{err: err}
+	} else {
+		res = a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
+	}
+	if up, ok := req.body.(mixUpload); ok && in {
+		mr.uploads.Add(1)
+		mr.uploadBytes.Add(int64(up.Size))
+	}
 	if req.conditional && res.err == nil {
 		mr.tags.observe(req.reader, req.path, res.status, res.etag)
 	}
@@ -682,10 +805,15 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
 	for i, room := range rooms {
 		url := base + "/ws/doc/" + room + "?schema_version=" + schema + "&schema_creatable=" + creatable
-		header := http.Header{"X-Dispatch-User": {fmt.Sprintf("person-doc-%d", i)}}
+		person := fmt.Sprintf("person-doc-%d", i)
 		wg.Go(func() {
 			opened := false
 			for ctx.Err() == nil {
+				header, err := personHeader(ctx, url, person)
+				if err != nil {
+					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
+					continue
+				}
 				conn, _, err := dialer.DialContext(ctx, url, header)
 				if err != nil {
 					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
@@ -829,6 +957,7 @@ type mixRecord struct {
 	CopySHA256      string           `json:"copy_sha256"`
 	MixHour         string           `json:"mix_hour"`
 	RateMultiple    float64          `json:"rate_multiple"`
+	Tenfold         mixTenfold       `json:"tenfold"`
 	SessionMultiple float64          `json:"session_multiple"`
 	CorpusMultiple  int              `json:"corpus_multiple"`
 	Changes         []mixChange      `json:"changes,omitempty"`
@@ -840,9 +969,12 @@ type mixRecord struct {
 	UnmeasuredEntries []string `json:"unmeasured_entries,omitempty"`
 	// Remapped counts the in-window requests' keys the copy does not hold, drawn again from their
 	// project.
-	Remapped       int64   `json:"remapped"`
-	Sessions       int     `json:"sessions"`
-	PollsPerSecond float64 `json:"polls_per_second"`
+	Remapped int64 `json:"remapped"`
+	// Uploads are the run's uploads beside the copy's uploads of the mix's day, whose sizes they
+	// were drawn from.
+	Uploads        mixUploadCounts `json:"uploads"`
+	Sessions       int             `json:"sessions"`
+	PollsPerSecond float64         `json:"polls_per_second"`
 	// LiveSockets are the browser sockets the run opened on /ws/live, the dashboard's own
 	// (startDashboard): registered, open at the window's end and reopened after an earlier socket
 	// ended; DocSockets the document sockets counted the same way.
@@ -901,10 +1033,12 @@ type mixEntryRecord struct {
 // record is the run's mixRecord from its in-window request records and the commit rows read.
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
-	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate,
+	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
+		Uploads: mixUploadCounts{Sent: mr.uploads.Load(), SentBytes: mr.uploadBytes.Load(), DayFrom: s.doc.Source.From, DayTo: s.doc.Source.To,
+			DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)},
 		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
@@ -981,4 +1115,25 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 	}
 	return out
+}
+
+// mixUploadCounts are a run's uploads: the in-window uploads it sent and their files' bytes, and the
+// copy's uploads of the mix's day, from DayFrom to DayTo, whose sizes it drew from, their count
+// and bytes, which a reader holds beside production's file store's writes and bytes of that day.
+type mixUploadCounts struct {
+	Sent      int64     `json:"sent"`
+	SentBytes int64     `json:"sent_bytes"`
+	DayFrom   time.Time `json:"day_from"`
+	DayTo     time.Time `json:"day_to"`
+	DayFiles  int       `json:"day_files"`
+	DayBytes  int64     `json:"day_bytes"`
+}
+
+// sumSizes is the sum of sizes.
+func sumSizes(sizes []int) int64 {
+	var sum int64
+	for _, n := range sizes {
+		sum += int64(n)
+	}
+	return sum
 }

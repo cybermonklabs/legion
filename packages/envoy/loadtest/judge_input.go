@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,10 @@ import (
 //                            identity (metaFile); the window's whole minutes are
 //                            cpu_minutes_expected.
 //   - summary.json           the run's record (summary); its mix block (mixRecord) gives the
-//                            replay's per-entry offered/sent/answered/dropped and the run's mix and
-//                            copy sha256 and its three multiples.
+//                            replay's per-entry offered/sent/answered/dropped, the entries it sent
+//                            short of their offer, and the run's mix and copy sha256 and its three
+//                            multiples, and its parts (summary.Parts) the parts the run ran, each
+//                            of whose files the step must hold or that part's lines are unmeasured.
 //   - envoy-processes.jsonl  one JSON object per Dispatch process the sampler saw, each line a
 //                            judgeProcessRecord: the process's address, its container start time
 //                            (zero when it was already up at the window's start), whether it ended
@@ -47,7 +50,9 @@ import (
 //                            and the routes of more than 1,000 requests a day in its source day.
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
 //                            (pgStatementsOut); the count of lock waits is lock_waits.
-//   - pod-restarts.json      {"restarts": N}: the pods that restarted in the window.
+//   - pods-window-start.json the run's pods as the Kubernetes API listed them at the window's start
+//     pods-window-end.json   and at its end, before a Dispatch process was stopped: the restarts
+//                            of each container in the window (podRestartsOf).
 //   - probe.json             the access probe's gated measures (Part E), a JSON array of measure;
 //                            absent for a run without -probe.
 //   - fleet.json             the run's fleet.peers (reportFleet), one entry per Dispatch process of
@@ -69,6 +74,12 @@ import (
 //   - background-start.json  loadgen background's counts of each background loop's owed work at
 //     background-end.json    the window's start and end (backgroundFile); each absent for a run
 //                            that counted none.
+//   - phase.json             the pre-window phase (prewindowRecord), with background-before.json,
+//     background-drain.json  -drain.json and -held.json, its counts at steps 0 to 2, phase/, its
+//     background-held.json   writes (meta.json, summary.json, merges.json, webhooks.json), and
+//     background-base.json   optionally the multiple-1 run's start counts (readStepPrewindow);
+//                            absent for a run with no phase.
+//   - webhooks.json          the window's webhook sender's record; absent for a run with none.
 //   - rollout.json           the rollout's migrate Job and each pod's build and times
 //                            (stepRollout); absent for a run that rolled no build.
 //   - stand-ins.json         each stand-in's answer time, drawn from a sample of production's
@@ -85,28 +96,23 @@ import (
 // The step files judge-input assembles from.
 const (
 	judgeProcessesFile = "envoy-processes.jsonl"
-	podRestartsFile    = "pod-restarts.json"
 	probeFile          = "probe.json"
 	fleetFile          = "fleet.json"
 	summaryFileName    = "summary.json"
 )
 
-// judgeProcessRecord is one Dispatch process in envoy-processes.jsonl: its address, its container
-// start time (zero when it was up before the window), whether it ended in the window, its last
-// unstamped total, the name of its final metrics log file (empty when it did not end whole), and
-// its scrapes over the window and the drain.
+// judgeProcessRecord is one Dispatch process in envoy-processes.jsonl: its address, its pod, its
+// container start time (zero when it was up before the window), whether it ended in the window,
+// its last unstamped total, the name of its final metrics log file (empty when it did not end
+// whole), and its scrapes over the window and the drain.
 type judgeProcessRecord struct {
 	Address   string          `json:"address"`
+	Pod       string          `json:"pod,omitempty"`
 	StartTime time.Time       `json:"start_time,omitempty"`
 	Ended     bool            `json:"ended,omitempty"`
 	Unstamped int64           `json:"unstamped,omitempty"`
 	FinalLog  string          `json:"final_log,omitempty"`
 	Scrapes   []processScrape `json:"scrapes"`
-}
-
-// podRestartsFileJSON is pod-restarts.json: the pods that restarted in the window.
-type podRestartsFileJSON struct {
-	Restarts int `json:"restarts"`
 }
 
 func runJudgeInput(args []string) error {
@@ -183,7 +189,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	restarts, err := readStepRestarts(step)
+	restarts, err := readStepPodRestarts(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	shorts, err := shortEntriesOf(sum.Mix)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -227,6 +237,14 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	prewindow, err := readStepPrewindow(step, procs, window, ws, we)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	windowWebhooks, err := readStepWebhooks(filepath.Join(step, webhooksFile))
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	rollout, err := readStepRollout(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -235,23 +253,27 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we)
+	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, restarts)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
 
+	unsent := outboxOldestUnsentOf(procs, ws, we)
 	j := judgeInputJSON{
 		Run:                   runIdentity(meta, sum, ws, we),
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
+		ShortEntries:          shorts,
 		CPUMinutesExpected:    int(we.Sub(ws) / cloudsqlAlignment),
-		PodRestarts:           restarts,
+		Restarts:              restarts,
 		Probe:                 probe,
 		Statements:            stmts,
 		Effects:               effects,
 		StatementsPartial:     partial,
-		OutboxOldestUnsentMax: outboxOldestUnsentMax(procs),
+		OutboxOldestUnsentMax: unsent.Max,
+		OutboxBeforeWindow:    unsent.BeforeWindow,
+		OutboxBeforeWindowMax: unsent.BeforeWindowMax,
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
@@ -260,7 +282,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Copy:                  copyFacts,
 		Load:                  loadFactsOf(meta, sum, mixDoc, ws, we),
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
@@ -276,7 +298,37 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if mergesFound {
 		j.Merges = &merges
 	}
+	for _, part := range sum.Parts {
+		missing := unwrittenFiles(step, part)
+		if len(missing) == 0 {
+			continue
+		}
+		reason := fmt.Sprintf("the run ran its %s part and the step holds no %s", part, strings.Join(missing, " and no "))
+		if part == partGitHubFake {
+			j.GitHubFake = &githubFakeWindow{Error: reason}
+			continue
+		}
+		j.Unwritten = append(j.Unwritten, unwrittenPartLines(part, reason)...)
+	}
 	return j, nil
+}
+
+// shortEntriesOf are the planned entries rec names as sent under mixUnmeasuredBelow of their offer
+// (mixRecord.UnmeasuredEntries), refused by name where one names no entry of the plan.
+func shortEntriesOf(rec *mixRecord) ([]shortEntry, error) {
+	if rec == nil {
+		return nil, nil
+	}
+	var out []shortEntry
+	for _, name := range rec.UnmeasuredEntries {
+		i := slices.IndexFunc(rec.Entries, func(e mixEntryRecord) bool { return e.Name == name })
+		if i < 0 {
+			return nil, fmt.Errorf("summary.json's mix names the unmeasured entry %q, which is no entry of its plan", name)
+		}
+		e := rec.Entries[i]
+		out = append(out, shortEntry{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent})
+	}
+	return out, nil
 }
 
 // readEnvoyProcesses reads envoy-processes.jsonl into the sampler's dispatchProcesses, each with
@@ -299,8 +351,13 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 			return nil, fmt.Errorf("%s record %d is not a process record: %w", path, rec, err)
 		}
 		// A counter that goes down at the same address is a container that restarted: the window
-		// reads it as one process per run of the counter, not one summed process.
+		// reads it as one process per run of the counter, not one summed process. A pod the sampler
+		// never scraped (it started and ended between two scrapes) is the one process its record
+		// and final log describe.
 		segments := groupByProcess(r.Address, r.Scrapes)
+		if len(segments) == 0 {
+			segments = []dispatchProcess{{Address: r.Address}}
+		}
 		var final *finalMetrics
 		unstamped := r.Unstamped
 		if r.FinalLog != "" {
@@ -316,10 +373,9 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 			}
 			final, unstamped = fm, un
 		}
-		pod := podOfFinalLog(r.FinalLog)
 		for i := range segments {
 			p := segments[i]
-			p.Pod = pod
+			p.Pod = r.Pod
 			if i == len(segments)-1 {
 				// The last process at the address is the one the record's edges describe: its
 				// container start, whether it ended, its final metrics log and unstamped total.
@@ -346,39 +402,41 @@ const (
 	finalLogSuffix = ".log"
 )
 
-// podOfFinalLog is the pod a final metrics log's name names, "" for a name of another shape.
-func podOfFinalLog(name string) string {
-	pod, ok := strings.CutPrefix(name, finalLogPrefix)
-	if !ok {
-		return ""
-	}
-	pod, ok = strings.CutSuffix(pod, finalLogSuffix)
-	if !ok {
-		return ""
-	}
-	return pod
+// oldestUnsentReadings are the window's envoy_dispatch_outbox_oldest_unsent_seconds readings, each
+// a reading v at scrape time t of an event committed at t − v: the greatest of those of an event
+// committed in the window, nil when none was, and the count and the greatest of those of an event
+// committed before it, which a run with owed outbox work at its start reads in its first minutes.
+type oldestUnsentReadings struct {
+	Max             *float64
+	BeforeWindow    int
+	BeforeWindowMax *float64
 }
 
-// outboxOldestUnsentMax is the greatest envoy_dispatch_outbox_oldest_unsent_seconds gauge any
-// scrape of any process reported, nil when no scrape held the gauge (no process held the outbox).
-func outboxOldestUnsentMax(procs []dispatchProcess) *float64 {
-	var max float64
-	seen := false
+// outboxOldestUnsentOf sorts every scrape's oldest-unsent reading in [ws, we] by whether its event
+// was committed before ws.
+func outboxOldestUnsentOf(procs []dispatchProcess, ws, we time.Time) oldestUnsentReadings {
+	var out oldestUnsentReadings
 	for _, p := range procs {
 		for _, s := range p.Scrapes {
+			if s.At.Before(ws) || s.At.After(we) {
+				continue
+			}
 			for key, v := range s.Series {
-				if name, _ := splitMetricKey(key); name == outbox.OldestUnsentMetric {
-					if !seen || v > max {
-						max, seen = v, true
+				if name, _ := splitMetricKey(key); name != outbox.OldestUnsentMetric {
+					continue
+				}
+				if s.At.Add(-time.Duration(v * float64(time.Second))).Before(ws) {
+					out.BeforeWindow++
+					if out.BeforeWindowMax == nil || v > *out.BeforeWindowMax {
+						out.BeforeWindowMax = new(v)
 					}
+				} else if out.Max == nil || v > *out.Max {
+					out.Max = new(v)
 				}
 			}
 		}
 	}
-	if !seen {
-		return nil
-	}
-	return &max
+	return out
 }
 
 // findMixFile is the mix document to read: -mix when given, else the step's one mix-<day>.json.
@@ -475,7 +533,7 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple}
+	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
@@ -490,16 +548,25 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 }
 
 // loadFactsOf is what the load lines read of a run that drove a saved mix: the run's start, the
-// window's offered and sent requests and its length, the kept mix's daily total and the run's rate
-// multiple, and the sessions the run held beside those its schedule named; nil for a run that
-// drove no saved mix.
+// window's offered and sent requests and its length, the kept mix's daily total, the run's rate
+// multiple and R2's of the kept mix, and the sessions the listener held at the window's end beside
+// those the run's schedule named; nil for a run that drove no saved mix.
 func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) *loadFacts {
 	if sum.Mix == nil {
 		return nil
 	}
 	f := &loadFacts{
 		RunStart: meta.Start, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple,
-		SessionsHeld: sum.Sessions.Registered, SessionsScheduled: sum.Mix.Sessions,
+		TenfoldRateMultiple: sum.Mix.Tenfold.RateMultiple, BusiestHour: sum.Mix.Tenfold.Hour, BusiestHourRPS: sum.Mix.Tenfold.PerSecond,
+		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions,
+	}
+	switch s := sum.Sessions; {
+	case s.ActiveAtWindowEnd != nil:
+		f.SessionsHeld = s.ActiveAtWindowEnd
+	case s.ActiveError != "":
+		f.SessionsHeldReason = "the listener's live sessions were not read at the window's end: " + s.ActiveError
+	default:
+		f.SessionsHeldReason = "summary.json holds no reading of the listener's live sessions at the window's end"
 	}
 	for _, e := range sum.Mix.Entries {
 		f.Offered += e.Offered
@@ -566,24 +633,15 @@ func readStepFile[T any](path, readNoun, parseNoun string, optional bool) (v T, 
 }
 
 // readStepStatements reads pg-statements.json's ranked statements, its statements_partial flag and
-// the count of lock waits it saw. An absent file is no statements and no lock waits: on a Cloud SQL
-// clone the step may take none (the judge marks the statements unmeasured).
-func readStepStatements(step string) ([]rankedStatement, bool, int, error) {
-	f, _, err := readStepFile[pgStatementsOut](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
-	if err != nil {
-		return nil, false, 0, err
+// the count of lock waits it saw, nil for a step that holds no such file: on a Cloud SQL clone the
+// step may take none, and for a run that ran its pg_statements part the judge's lines say the file
+// is missing (unwrittenPartLines).
+func readStepStatements(step string) ([]rankedStatement, bool, *int, error) {
+	f, found, err := readStepFile[pgStatementsOut](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
+	if err != nil || !found {
+		return nil, false, nil, err
 	}
-	return f.Statements, f.StatementsPartial, len(f.LockWaits), nil
-}
-
-// readStepRestarts reads pod-restarts.json's count. An absent file is no restart record, which
-// reads as 0: the plan's run records it, and a run that recorded none passes the restarts measure.
-func readStepRestarts(step string) (int, error) {
-	f, _, err := readStepFile[podRestartsFileJSON](filepath.Join(step, podRestartsFile), "pod restarts", "a pod-restarts file", true)
-	if err != nil {
-		return 0, err
-	}
-	return f.Restarts, nil
+	return f.Statements, f.StatementsPartial, new(len(f.LockWaits)), nil
 }
 
 // readStepProbe reads probe.json's gated measures. An absent file is a run without -probe, which

@@ -1836,6 +1836,7 @@ go_test(
         "results_test.go",
         "results_token_test.go",
         "retire_advice_test.go",
+        "retire_broker_test.go",
         "retire_close_test.go",
         "retire_document_test.go",
         "retire_prevention_race_test.go",

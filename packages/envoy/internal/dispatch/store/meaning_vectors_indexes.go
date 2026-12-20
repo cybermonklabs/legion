@@ -48,8 +48,14 @@ const meaningVectorIndexesPending = `select f.done and not f.paused,
 // It reads one statement without the fill's lease or the build lock, so a caller can poll it beside
 // a serving process.
 func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
+	return MeaningVectorWorkSettledIn(ctx, s.Pool)
+}
+
+// MeaningVectorWorkSettledIn is MeaningVectorWorkSettled read through q, a pool, a connection or
+// a transaction.
+func MeaningVectorWorkSettledIn(ctx context.Context, q Queryer) (bool, error) {
 	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
+	if err := q.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
 		return false, fmt.Errorf("read meaning vector work: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))

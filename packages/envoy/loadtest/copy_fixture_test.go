@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,12 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyFixtureScale is the plan's Part B Tests scale for cmd/dispatch-seed: 0.05 (1,000 issues).
-const copyFixtureScale = "0.05"
+// copyFixtureScale is the cmd/dispatch-seed scale of the shared fixture: the smallest of the
+// seed's scales whose data set holds every kind of R1 and a comment of one project naming another
+// project's issue (TestACrossProjectLinkStaysInItsReplica), which is what the copy tests read of
+// it; the seed keeps every figure at one at least, so each kind stays at any scale.
+const copyFixtureScale = "0.001"
 
 // copyFixtureTemplateKey identifies the storetest.OpenFrom template database built once per test
 // binary and cloned via file_copy for every Part B test that shares the fixture.
-const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-0.05"
+const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001"
+
+// copyFixturePlannedRE reads how many issues cmd/dispatch-seed planned from its report.
+var copyFixturePlannedRE = regexp.MustCompile(`(?m)^planned (\d+) issues`)
 
 // copyFixtureKinds lists every R1 kind the shared copy fixture must hold (> 0 rows each).
 var copyFixtureKinds = []string{
@@ -45,10 +53,10 @@ var copyFixtureKinds = []string{
 }
 
 // openCopyFixture returns a storetest-isolated database cloned from the shared Part B fixture:
-// migrated and populated by `cmd/dispatch-seed --scale 0.05` (built with go build via cmdtest),
-// augmented with check_results recorded through POST /api/v1/issues/{key}/results of a server
-// built at HEAD, plus stored sessions (session_titles, session_owners) so every kind of R1 is
-// present. The template is built once per test binary and cloned per test via storetest.OpenFrom.
+// migrated and populated by `cmd/dispatch-seed --scale copyFixtureScale` (built with go build via
+// cmdtest), augmented with check_results recorded through POST /api/v1/issues/{key}/results of a
+// server built at HEAD, plus stored sessions (session_titles, session_owners) so every kind of R1
+// is present. The template is built once per test binary and cloned per test via storetest.OpenFrom.
 func openCopyFixture(t testing.TB) *store.Store {
 	t.Helper()
 	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{
@@ -63,7 +71,7 @@ func openCopyFixture(t testing.TB) *store.Store {
 func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 	ctx := context.Background()
 
-	// 1. Run cmd/dispatch-seed --scale 0.05 (which migrates and fills the empty template DB).
+	// 1. Run cmd/dispatch-seed --scale copyFixtureScale (which migrates and fills the empty template DB).
 	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -80,6 +88,18 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 		return fmt.Errorf("open seeded fixture template: %w", err)
 	}
 	defer database.Pool.Close()
+
+	planned := copyFixturePlannedRE.FindStringSubmatch(out.String())
+	if planned == nil {
+		return fmt.Errorf("dispatch-seed --scale %s reported no planned issues:\n%s", copyFixtureScale, out.String())
+	}
+	var held int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&held); err != nil {
+		return err
+	}
+	if want, _ := strconv.ParseInt(planned[1], 10, 64); held != want {
+		return fmt.Errorf("the fixture holds %d issues, and dispatch-seed --scale %s planned %d", held, copyFixtureScale, want)
+	}
 
 	if err := addFixtureCheckResults(ctx, database); err != nil {
 		return fmt.Errorf("add fixture check results: %w", err)
@@ -251,10 +271,11 @@ func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]i
 	return counts, nil
 }
 
-// TestCopyFixtureHoldsEveryKind builds the shared Part B fixture (`cmd/dispatch-seed --scale 0.05`
-// plus check_results through POST /api/v1/issues/{key}/results and stored sessions), verifies
-// every kind of R1 is non-empty, and confirms verifyCopyFixtureKinds refuses a fixture missing a
-// kind of R1 (negative control).
+// TestCopyFixtureHoldsEveryKind builds the shared Part B fixture (`cmd/dispatch-seed --scale
+// copyFixtureScale`, which populate holds to the issues the seed planned, plus check_results
+// through POST /api/v1/issues/{key}/results and stored sessions), verifies every kind of R1 is
+// non-empty, and confirms verifyCopyFixtureKinds refuses a fixture missing a kind of R1 (negative
+// control).
 func TestCopyFixtureHoldsEveryKind(t *testing.T) {
 	started := time.Now()
 	database := openCopyFixture(t)
@@ -266,11 +287,6 @@ func TestCopyFixtureHoldsEveryKind(t *testing.T) {
 		t.Fatalf("shared copy fixture failed R1 check: %v", err)
 	}
 	t.Logf("fixture R1 counts: %v", counts)
-
-	// Confirm the scale 0.05 fixture holds 1,000 issues as cmd/dispatch-seed/sizes.go defines.
-	if counts[copyKindIssues] != 1000 {
-		t.Errorf("fixture issues count = %d, want 1000 at --scale 0.05", counts[copyKindIssues])
-	}
 
 	// Negative control: empty check_results and confirm verifyCopyFixtureKinds refuses the fixture
 	// naming check_results.

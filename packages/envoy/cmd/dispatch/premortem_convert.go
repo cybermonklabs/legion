@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -153,12 +154,14 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 }
 
 // convertPremortem runs api.ConvertPremortem on database in one transaction of its own, as the
-// server's own credential, and commits it: what the command runs once its map file is read.
+// server's own credential, and commits it: what the command runs once its map file is read. The
+// command starts no stamp sender, so its broker has no timer and its retirement's stamp goes on the
+// committing connection.
 func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
 	var report api.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
+		report, _, err = api.ConvertPremortem(ctx, tx, events.NewBroker(), api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err

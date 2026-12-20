@@ -1,19 +1,31 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"math/rand/v2"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // A mix of the given routes at requestsPerDay each, every one a session's, with sessions that poll.
@@ -193,6 +205,376 @@ func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
 	for _, m := range measures {
 		if strings.HasPrefix(m.ID, "route.GET /api/v1/issues/{key}/references.") || strings.HasPrefix(m.ID, "family."+string(familyReferences)+".") {
 			t.Errorf("the judge judges %s (%s), which the run sent nothing of", m.ID, m.State)
+		}
+	}
+}
+
+// copyWithIssues is a database a server at the head made, which takes the stack's shared agent
+// token (newAgentTestServer), holding the project ACME and n issues of it; the server; and the
+// issues' keys.
+func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) {
+	t.Helper()
+	database := storetest.Open(t)
+	handler := newAgentTestServer(t, database)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
+	var keys []string
+	for i := range n {
+		created := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":"Issue %d","spec":"# Spec %d\n\nText.\n"}`, i, i))
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(created, &issue); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, issue.Key)
+	}
+	for _, content := range []string{"# Charter\n\nOne.\n", "# Charter\n\nTwo.\n"} {
+		copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", fmt.Sprintf(`{"name":"charter.md","content":%q}`, content))
+	}
+	return database, handler, keys
+}
+
+// spreadOf is a hole's spread over values, each of one weight, with no rest.
+func spreadOf(hole string, values []string) mixKeySpread {
+	top := make([]mixKeyWeight, len(values))
+	for i, v := range values {
+		top[i] = mixKeyWeight{Key: v, Weight: 1 / float64(len(values))}
+	}
+	return mixKeySpread{Hole: hole, Top: top, Distinct: len(values)}
+}
+
+// planAsTheRunDoes plans doc on rec as loadgen run does: once with no pools of the copy, before
+// any connection, and again by the step over the pools it reads from database (prepareMix).
+func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) *mixSetup {
+	t.Helper()
+	ctx := context.Background()
+	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
+	if err != nil {
+		t.Fatalf("the run's first plan, made before the copy's pools are read, refuses: %v", err)
+	}
+	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
+	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
+	if err := st.prepareMix(ctx); err != nil {
+		t.Fatalf("the step's plan over the copy's pools refuses: %v", err)
+	}
+	return st.mix.setup
+}
+
+// readRoute is a mix route of a session's reads, at perDay a day, its holes spread over keys.
+func readRoute(method, route string, perDay float64, keys ...mixKeySpread) mixRoute {
+	class := classifyRoute(method, route)
+	return mixRoute{Method: method, Route: route, Family: class.Family, Kind: class.Kind, RequestsPerDay: perDay, Basis: mixBasisExact,
+		CallerKinds: map[string]float64{"session": perDay}, AnswerBytes: mixBytes{P50: 100, P95: 1000}, Keys: keys}
+}
+
+// The run's first plan, made before the copy's pools are read, keeps the reads whose pools decide
+// whether they can go out, the bodies of named handoffs and a document's changes, each above
+// mixRefuseAbove a day; the step reads their pools from the copy and sends each, naming the
+// handoffs the copy holds of the issue the path names and the two newest versions of a document
+// of two.
+func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
+	database, _, keys := copyWithIssues(t, 3)
+	ctx := context.Background()
+	handoffs := map[string][]string{}
+	for _, key := range keys[:2] {
+		rows, err := database.Pool.Query(ctx, `insert into handoffs (issue_key, phase, version, body, author)
+			values ($1, 'planner', 1, '{}', '{}'), ($1, 'implementer', 1, '{}', '{}') returning id::text`, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if handoffs[key], err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newest := map[string]int{}
+	rows, err := database.Pool.Query(ctx, `select artifact_id::text, max(number) from artifact_versions group by artifact_id having max(number) >= 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	var number int
+	if _, err := pgx.ForEachRow(rows, []any{&id, &number}, func() error { newest[id] = number; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(newest) == 0 {
+		t.Fatal("UNKNOWN: the copy holds no document of two versions")
+	}
+	const bodies, changes = "GET /api/v1/issues/{key}/handoffs/bodies", "GET /api/v1/artifacts/{id}/changes"
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		readRoute(http.MethodGet, "/api/v1/issues/{key}/handoffs/bodies", 2*mixRefuseAbove, spreadOf("key", keys)),
+		readRoute(http.MethodGet, "/api/v1/artifacts/{id}/changes", 2*mixRefuseAbove),
+	}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
+	s := planAsTheRunDoes(t, database, doc, rec)
+	for _, name := range []string{bodies, changes} {
+		if s.entry(name) == nil {
+			t.Fatalf("the step's plan sends no %s (left out: %q)", name, leftOutWhy(s, name))
+		}
+	}
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(3, 9))
+	sent := map[string]int{}
+	for range 400 {
+		req := d.draw(r)
+		path, rawQuery, _ := strings.Cut(req.path, "?")
+		query, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		segments := strings.Split(path, "/")
+		switch req.entry.Name {
+		case bodies:
+			key := segments[4]
+			for _, id := range strings.Split(query.Get("ids"), ",") {
+				if !slices.Contains(handoffs[key], id) {
+					t.Fatalf("%s names handoff %s, which the copy holds of no issue %s", req.path, id, key)
+				}
+			}
+		case changes:
+			to, ok := newest[segments[4]]
+			if !ok || query.Get("to") != fmt.Sprint(to) || query.Get("from") != fmt.Sprint(to-1) {
+				t.Fatalf("%s names no document of the copy and its two newest versions", req.path)
+			}
+		}
+		sent[req.entry.Name]++
+	}
+	for _, name := range []string{bodies, changes} {
+		if sent[name] == 0 {
+			t.Errorf("the replay sent no %s", name)
+		}
+	}
+}
+
+// A plan's or a step's write goes to the record under its own issue, and the server takes it: it
+// keeps plans and steps in workflow_nodes (workflowstore), which the copy keeps once, each node
+// part of one issue, so the replay sends the id production named with the key of the issue the
+// copy holds the node under, never a key drawn apart from it, which the server refuses for a plan
+// of another issue or makes a second record of; and as the issue's Legion daemon, the one writer
+// it takes them from, so each write the replay sends answers 2xx.
+func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
+	database, handler, keys := copyWithIssues(t, 3)
+	ctx := context.Background()
+	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME"}
+	project, source, task, role := "ACME", "default", "task", "planner"
+	generation := int64(1)
+	owner := map[string]string{}
+	var plans, steps, retros []string
+	for i, key := range keys {
+		plan := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+		step, retro := fmt.Sprintf("00000000-0000-4000-9000-%012d", i+1), fmt.Sprintf("00000000-0000-4000-a000-%012d", i+1)
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: plan, Issue: key, Project: &project, Source: &source, Generation: &generation,
+			Tasks: []workflowstore.PlanTask{{ID: task, Steps: []string{role}}}}, daemon, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []struct {
+			id, kind string
+			place    int
+		}{{step, workflowstore.StepKindStep, 1}, {retro, workflowstore.StepKindRetro, 0}} {
+			if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{ID: run.id, Issue: key, Project: &project, Task: &task, Kind: &run.kind,
+				Role: &role, Place: &run.place, Generation: &generation}, daemon, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		owner[plan], owner[step], owner[retro] = key, key, key
+		plans, steps, retros = append(plans, plan), append(steps, step), append(retros, retro)
+	}
+	// The mix's key spread is the issues in another order than the records', as production's
+	// request lines count each hole apart.
+	others := slices.Clone(keys)
+	slices.Reverse(others)
+	write := func(method, route string, ids []string) mixRoute {
+		r := readRoute(method, route, mixRefuseAbove, spreadOf("key", others), spreadOf("id", ids))
+		r.Kind = kindWrite
+		return r
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		write(http.MethodPut, "/api/v1/issues/{key}/plans/{id}", plans),
+		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}", steps),
+		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", retros),
+	}}
+	rec := copyRecord{Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
+	s := planAsTheRunDoes(t, database, doc, rec)
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(5, 11))
+	sent := map[string]int{}
+	for range 200 {
+		req := d.draw(r)
+		segments := strings.Split(req.path, "/")
+		if key, id := segments[4], segments[6]; owner[id] != key {
+			t.Fatalf("%s %s names record %s under %s, and the copy holds it under %q", req.method, req.path, id, key, owner[id])
+		}
+		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+			t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+		}
+		sent[req.entry.Name]++
+	}
+	for _, route := range doc.Routes {
+		if name := mixEntryName(route.Method, route.Route, ""); sent[name] == 0 {
+			t.Errorf("the replay sent no %s (left out: %q)", name, leftOutWhy(s, name))
+		}
+	}
+}
+
+// An upload of the mix goes out as the multipart form Dispatch's upload route takes, its file of a
+// size the copy's uploads of the mix's day took (the file versions made in the day), and the
+// server stores it at that size; a copy with no upload of the day refuses a mix of more than
+// mixRefuseAbove uploads a day, naming the route.
+func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
+	database, handler, keys := copyWithIssues(t, 1)
+	ctx := context.Background()
+	const route, daySize = "/api/v1/issues/{key}/artifacts", 4321
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	_ = mw.WriteField("name", "diagram.bin")
+	part, err := mw.CreateFormFile("file", "diagram.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(bytes.Repeat([]byte{0xa5}, daySize))
+	_ = mw.Close()
+	dayUpload := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+keys[0]+"/artifacts", &form)
+	dayUpload.Header.Set("Content-Type", mw.FormDataContentType())
+	dayUpload.Header.Set("X-Dispatch-User", "alice")
+	answer := httptest.NewRecorder()
+	if handler.ServeHTTP(answer, dayUpload); answer.Code/100 != 2 {
+		t.Fatalf("the day's upload answered %d: %s", answer.Code, answer.Body.String())
+	}
+	upload := readRoute(http.MethodPost, route, mixRefuseAbove, spreadOf("key", keys))
+	upload.Kind = kindWrite
+	day := mixSource{From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour)}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: day, Routes: []mixRoute{upload}}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
+	s := planAsTheRunDoes(t, database, doc, rec)
+	if !slices.Equal(s.pools.uploadSizes, []int{daySize}) {
+		t.Fatalf("the step read the day's upload sizes %v, want the one file of %d bytes uploaded in it", s.pools.uploadSizes, daySize)
+	}
+	req := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 }).draw(rand.New(rand.NewPCG(2, 3)))
+	if up, ok := req.body.(mixUpload); !ok || up.Size != daySize {
+		t.Fatalf("the replay drew %#v for %s, want a file upload of %d bytes", req.body, route, daySize)
+	}
+	if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+		t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+	}
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from artifact_versions where size = $1 and markdown is null`, daySize).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 2 {
+		t.Errorf("the copy holds %d file versions of %d bytes, want the day's upload and the replay's", stored, daySize)
+	}
+
+	doc.Source = mixSource{From: day.From.Add(-48 * time.Hour), To: day.From.Add(-24 * time.Hour)}
+	doc.Routes[0] = readRoute(http.MethodPost, route, 2*mixRefuseAbove, spreadOf("key", keys))
+	doc.Routes[0].Kind = kindWrite
+	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
+	if err != nil {
+		t.Fatalf("the run's first plan refuses: %v", err)
+	}
+	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
+	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
+	if err := st.prepareMix(ctx); err == nil || !strings.Contains(err.Error(), "POST "+route) {
+		t.Errorf("a copy with no upload of the mix's day planned %d uploads a day with %v, want a refusal naming POST %s", 2*mixRefuseAbove, err, route)
+	}
+}
+
+// A block route whose {id} and {block_id} correlate fills with a block of the copy goes out
+// whatever the mix kept of those holes: the placeholders the redactor wrote for its block ids,
+// which the route never sends, do not leave it out.
+func TestABlockRouteGoesOutWhateverTheMixRedactedOfItsHoles(t *testing.T) {
+	placeholder := newRedactor(false).hole("block_id", "intro paragraph")
+	const name = "GET /api/v1/artifacts/{id}/blocks/{block_id}"
+	doc := serverRoutesMix([]dispatchapi.MountedRoute{{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/blocks/{block_id}"}}, 2*mixRefuseAbove)
+	doc.Routes[0].Keys = []mixKeySpread{spreadOf("block_id", []string{placeholder})}
+	s := planServerMix(t, doc)
+	if s.entry(name) == nil {
+		t.Fatalf("the replay sends no %s (left out: %q)", name, leftOutWhy(s, name))
+	}
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 50 {
+		if req := d.draw(r); strings.HasSuffix(req.path, "/"+placeholder) {
+			t.Fatalf("the replay sent %s, the redactor's placeholder", req.path)
+		}
+	}
+}
+
+// The step reads the id pools a draw takes an id from and no other: an id hole drawn by its
+// spread's rest reads its table's ids, and a hole correlate fills with an item of the copy (a
+// block and its document) or whose spread has no rest reads none.
+func TestTheStepReadsOnlyTheIDPoolsADrawUses(t *testing.T) {
+	doc := serverRoutesMix([]dispatchapi.MountedRoute{
+		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/blocks/{block_id}"},
+		{Method: http.MethodGet, Pattern: "/api/v1/asks/{id}"},
+		{Method: http.MethodGet, Pattern: "/api/v1/comments/{id}"},
+	}, mixRefuseAbove)
+	withRest := func(hole string) mixKeySpread {
+		spread := spreadOf(hole, []string{"0d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f"})
+		spread.Distinct, spread.RestWeight = 40, 0.5
+		return spread
+	}
+	doc.Routes[0].Keys = []mixKeySpread{withRest("id"), withRest("block_id")}
+	doc.Routes[1].Keys = []mixKeySpread{withRest("id")}
+	doc.Routes[2].Keys = []mixKeySpread{spreadOf("id", []string{"2f6d4a90-77aa-4c1b-8c3e-0a1b2c3d4e5f"})}
+	var got []string
+	for _, table := range mixPlannedIDPools(planServerMix(t, doc)) {
+		got = append(got, table.pool())
+	}
+	if want := []string{"asks"}; !slices.Equal(got, want) {
+		t.Errorf("the step reads the id pools %q, want %q: the asks' rest alone draws from one", got, want)
+	}
+}
+
+// The replay finds again each placeholder the redactor writes for a wildcard's value that is no
+// key, id or number, and takes for one no key the redactor keeps.
+func TestTheReplayKnowsEachPlaceholderTheRedactorWrites(t *testing.T) {
+	red := newRedactor(false)
+	const route = "/api/v1/issues/{key}/artifacts/{slug}"
+	for _, slug := range []string{"design notes", "spec", "a-b-7"} {
+		holes := pathHoles(route, red.path(route, "/api/v1/issues/ACME-7/artifacts/"+slug))
+		r := &mixRoute{}
+		for _, h := range holes {
+			r.Keys = append(r.Keys, spreadOf(h.Key, []string{h.Value}))
+		}
+		if !redactedHole(r, "slug") {
+			t.Errorf("the redactor wrote %+v for slug %q, and the replay does not take it for its placeholder", holes, slug)
+		}
+		if redactedHole(r, "key") {
+			t.Errorf("the replay takes the key the redactor kept, %+v, for a placeholder", holes)
+		}
+	}
+}
+
+// Every placeholder of each read's query template is a draw the replay fills (mixQueryDraws), and
+// a replay of every read of a template sends none of them unfilled.
+func TestEveryPlaceholderOfAReadsQueryIsADrawTheReplayFills(t *testing.T) {
+	placeholder := regexp.MustCompile(`\{[^{}]*\}`)
+	var routes []dispatchapi.MountedRoute
+	for _, mount := range sortedKeys(mixReadQueries) {
+		q := mixReadQueries[mount]
+		for _, p := range placeholder.FindAllString(q.Query, -1) {
+			if !slices.Contains(mixQueryDraws, mixQueryDraw(p)) {
+				t.Errorf("%s's query %q holds %s, which is no draw the replay fills", mount, q.Query, p)
+			}
+		}
+		if q.Query != "" {
+			method, pattern, _ := strings.Cut(mount, " ")
+			routes = append(routes, dispatchapi.MountedRoute{Method: method, Pattern: pattern})
+		}
+	}
+	s := planServerMix(t, serverRoutesMix(routes, mixRefuseAbove))
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(9, 9))
+	for range 2000 {
+		req := d.draw(r)
+		if _, query, _ := strings.Cut(req.path, "?"); strings.ContainsAny(query, "{}") {
+			t.Fatalf("%s went out with a draw unfilled: %s", req.entry.Name, req.path)
 		}
 	}
 }

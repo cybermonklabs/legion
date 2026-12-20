@@ -173,10 +173,10 @@ func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := stubAnswerTime{AnswerTime: "sample", Day: "2026-12-01", Source: "Cloud Logging, the worker's container, read by a test", Answers: 5}
+	want := standIn{AnswerTime: "sample", Day: "2026-12-01", Source: "Cloud Logging, the worker's container, read by a test", Answers: 5}
 	got := opts.answerTime
 	if got.AnswerTime != want.AnswerTime || got.Day != want.Day || got.Source != want.Source || got.Answers != want.Answers ||
-		got.P50Seconds == nil || *got.P50Seconds != 0.1 || got.P95Seconds == nil || *got.P95Seconds != 1.5 {
+		got.P50Seconds != 0.1 || got.P95Seconds != 1.5 {
 		t.Errorf("the answer time is %+v, want %+v with p50 0.1 and p95 1.5", got, want)
 	}
 	described, err := json.Marshal(got)

@@ -188,20 +188,25 @@ type recorder struct {
 	readShape string
 	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
 	// and clock, start and method are what it reads beside route, set only beside it. streaming
-	// says whether the response streams (streams), set with status once its status and headers are
-	// fixed (startResponse). lastWrite is when the reply's last write ended, and observed that the
-	// request has been observed, at a streaming response's first byte. source is what ReadFrom
-	// hands the server's copy of a streaming response, so it observes at its source's first byte
-	// (sourceRead). All of them are the handler's goroutine's, as status is, and none is touched
-	// while observer is nil.
-	observer  *Observer
-	clock     clock.Clock
-	start     time.Time
-	method    string
-	streaming bool
-	lastWrite time.Time
-	observed  bool
-	source    sourceRead
+	// says whether the response streams (streams), and lastsLong whether it holds its connection
+	// for as long as its reader stays (lastsLong), each set with status once its status and headers
+	// are fixed (startResponse). lastWrite is when the reply's last write ended; observed that the
+	// request has been observed, a long stream at its first byte; and firstByte the time an
+	// attachment took to its first byte, set (firstByteSet) at that byte and observed once the
+	// handler returns (write). source is what ReadFrom hands the server's copy of a streaming
+	// response, so it times its source's first byte (sourceRead). All of them are the handler's
+	// goroutine's, as status is, and none is touched while observer is nil.
+	observer     *Observer
+	clock        clock.Clock
+	start        time.Time
+	method       string
+	streaming    bool
+	lastsLong    bool
+	lastWrite    time.Time
+	observed     bool
+	firstByte    time.Duration
+	firstByteSet bool
+	source       sourceRead
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -331,6 +336,7 @@ func (rec *recorder) startResponse(status int) {
 	rec.status = status
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
+		rec.lastsLong = rec.streaming && lastsLong(status, rec.Header())
 	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
@@ -382,7 +388,7 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 			rec.startResponse(http.StatusOK)
 		}
 		source := body
-		if rec.observer != nil && rec.streaming && !rec.observed {
+		if rec.observer != nil && rec.streaming && !rec.observed && !rec.firstByteSet {
 			// A stream is observed at the first byte its source yields, before the copy sends it,
 			// not on entering the copy: a store's first answer is part of the stream's time, and a
 			// source that fails before it yields one leaves the request unobserved, to the line's
@@ -427,7 +433,7 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		rec.status = http.StatusSwitchingProtocols
 	}
 	if err == nil && rec.observer != nil {
-		rec.streaming = true
+		rec.streaming, rec.lastsLong = true, true
 		rec.observeNow()
 	}
 	return conn, buffered, err
@@ -441,20 +447,26 @@ func (rec *recorder) sending() {
 	}
 }
 
-// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
 func (rec *recorder) sent() {
-	if rec.observer != nil && !rec.observed {
+	if rec.observer != nil && !rec.observed && !rec.firstByteSet {
 		rec.lastWrite = rec.clock.Now()
 	}
 }
 
-// observeNow observes a response that streams, at its first byte, once.
+// observeNow is a streaming response's first byte, taken once: a long stream is observed then,
+// and an attachment's time to it is kept, to be observed once its handler returns (write), so an
+// attachment whose handler aborts after its first byte is observed as the 5xx it is.
 func (rec *recorder) observeNow() {
-	if rec.observed {
+	if rec.observed || rec.firstByteSet {
+		return
+	}
+	took := rec.clock.Now().Sub(rec.start)
+	if !rec.lastsLong {
+		rec.firstByte, rec.firstByteSet = took, true
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.route, rec.status, took)
 }
 
 // sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
@@ -1258,9 +1270,10 @@ const (
 )
 
 // write logs the request's line, the handler having returned at returned, elapsed after it took
-// the request, and observes a reply not observed at its first byte (Observer): at the end of its
-// last write, or at returned for a handler that wrote nothing. A handler that panicked is
-// observed as a 5xx whatever status it wrote, since its client is left a cut connection.
+// the request, and observes a reply no long stream's first byte observed (Observer): an
+// attachment timed to its first byte, any other reply to the end of its last write, or to
+// returned for a handler that wrote nothing. A handler that panicked is observed as a 5xx
+// whatever status it wrote, since its client is left a cut connection.
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -1289,11 +1302,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if rec.observer != nil && !rec.observed {
-		end, observed := cmp.Or(rec.lastWrite, returned), status
+		took, observed := cmp.Or(rec.lastWrite, returned).Sub(rec.start), status
+		if rec.firstByteSet {
+			took = rec.firstByte
+		}
 		if aborted {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.route, observed, took)
 	}
 	// Keep the fixed fields in the declaration order above, before every optional field;
 	// read_shape is the first optional field.

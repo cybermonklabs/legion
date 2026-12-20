@@ -99,16 +99,23 @@ tree (and the wider CI config) does regardless of how much of the tree it touche
 in targets alone would be the inconsistency.
 
 It also derives the image docker_push, image_index, attest and release_publish push, tag, attest or
-read back, and with it the worker's `-merge-window` image and the receiver's `-intake-receiver` image.
-merge_window_push, merge_window_index and merge_window_attest handle the worker;
-intake_receiver_push, intake_receiver_index and intake_receiver_attest handle the receiver.
+read back, and with it the worker's `-merge-window` image, the receiver's `-intake-receiver` image
+and the loadtest image. merge_window_push, merge_window_index and merge_window_attest handle the
+worker; intake_receiver_push, intake_receiver_index and intake_receiver_attest handle the receiver;
+loadtest_push, loadtest_index and loadtest_attest handle the loadtest image, which sits beside envoy
+under the same owner and name (`ghcr.io/<repo>/loadtest`): it is derived from envoy's image by its
+last path element, since repo-paths.sh has no key of its own for it.
 The base name comes from $GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository
-to another owner or name moves all three images instead of leaving a literal in every job. It is
+to another owner or name moves all four images instead of leaving a literal in every job. It is
 derived in targets and read everywhere else through its output because those jobs hold credentials
 (contents, packages, id-token or attestations: write), and a job holding a credential runs no
 script of this repository but release-push.sh (.github/scripts/check-release-credentials.sh). The
 targets job holds contents: read alone, so it may run one - which makes it a build job, hence the
 tripwire last, as in build, docker, merge_window_docker, intake_receiver_docker and release_build.
+
+Each value is assigned to a variable first, never written as `echo "key=$(…)"`: a command
+substitution inside echo's arguments cannot fail the step, since echo exits 0 whatever the
+substitution did, so a refusal would publish an empty job output that every job above would read.
 
 ## Why build, docker and dispatch_grant restore go-envoy and save nothing
 
@@ -233,13 +240,16 @@ and a non-root user. A stage of the listener Dockerfile, not a file of its own, 
 Dockerfile's Go source stage and the `packages/envoy/**` push paths already cover it.
 
 `loadtest_docker` builds it one leg per platform exactly as `docker` builds Envoy: a `load: true`
-smoke image in a step of its own, then the smoke step, then the OCI archive `loadtest_push` pushes
-on main. The smoke step runs `loadgen --help`, `cluster.sh --help`, `kubectl version --client` and
-`jq --version` in the built image. Both help commands must exit 0 and print the expected text
-on stdout (`usage: loadgen`, `cluster.sh run-job`). This checks that the binaries load and
-that `cluster.sh` can source `/usr/local/common.sh`. On a branch dispatch `loadtest_push` is skipped and
-image-candidate.yaml pushes the archive as `loadtest:<sha>` once the run has ended, as it does the
-listener's images.
+smoke image in a step of its own, so the smoke step runs the built image before the OCI archive is
+built, and the archive build reuses that build's layers from the same builder; then the OCI archive
+`loadtest_push` pushes on main. The smoke step, `.github/scripts/check-loadtest-image.sh`, runs
+`loadgen --help`, `cluster.sh --help`, `kubectl version --client` and `jq --version` in the built
+image. Both help commands must exit 0 and print the expected text on stdout (`usage: loadgen`,
+`cluster.sh run-job`). This checks that the binaries load and that `cluster.sh` can source
+`/usr/local/common.sh`. The script is a file of its own, as the receiver's check is, to keep the
+workflow under the workflow-files check's size limit. On a branch dispatch `loadtest_push` is
+skipped and image-candidate.yaml pushes the archive as `loadtest:<sha>` once the run has ended, as
+it does the listener's images.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 

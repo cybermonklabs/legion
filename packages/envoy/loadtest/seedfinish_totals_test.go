@@ -8,18 +8,19 @@ import (
 	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Seed-finish polls the count of projects without term statistics totals every 2 s until it is 0,
-// after the fill waits and before it deletes the seed's idempotency keys.
-func TestSeedFinishWaitsForEveryProjectsTermTotalsAfterTheFillsAndBeforeTheKeys(t *testing.T) {
+// after the boot work wait and before it deletes the seed's idempotency keys.
+func TestSeedFinishWaitsForEveryProjectsTermTotalsAfterTheBootWorkAndBeforeTheKeys(t *testing.T) {
 	var logged logtest.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
-	db := &fakeSeedDB{keyed: true, searchItems: true, termTotals: true, counts: map[string][]int64{
-		sqlUnpublishedEvents: {0}, sqlSearchItemsOwed: {0}, sqlSearchTermTotalsOwed: {3, 1, 0}, sqlRequestKeysCount: {0},
+	db := &fakeSeedDB{keyed: true, termTotals: true, counts: map[string][]int64{
+		sqlUnpublishedEvents: {0}, sqlSearchTermTotalsOwed: {3, 1, 0}, sqlRequestKeysCount: {0},
 	}}
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
@@ -31,14 +32,9 @@ func TestSeedFinishWaitsForEveryProjectsTermTotalsAfterTheFillsAndBeforeTheKeys(
 		t.Errorf("read the count of projects without totals %d times, want 3", n)
 	}
 	totals := slices.Index(db.ran, sqlSearchTermTotalsOwed)
-	before := []string{sqlSearchItemsOwed}
-	for _, fill := range seedProjectionFills {
-		before = append(before, "select to_regclass('public."+fill.table+"') is not null")
-	}
-	for _, statement := range before {
-		if at := slices.Index(db.ran, statement); at < 0 || at > totals {
-			t.Errorf("%q ran at %d, want it before the term totals wait at %d", statement, at, totals)
-		}
+	last := bootwork.Works[len(bootwork.Works)-1].Name
+	if at, skipped := strings.Index(logged.String(), "no "+last+" "), strings.Index(logged.String(), "term statistics"); at < 0 || at > skipped {
+		t.Errorf("the boot work's last Work, %s, was read at %d of the log, want it before the term totals wait at %d", last, at, skipped)
 	}
 	if keys := slices.Index(db.ran, sqlRequestKeysDel); keys < totals {
 		t.Errorf("the idempotency keys were deleted at %d, want it after the term totals wait at %d", keys, totals)

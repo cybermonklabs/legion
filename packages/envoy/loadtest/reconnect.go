@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -277,7 +276,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}
@@ -297,6 +295,12 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			default:
 				rec.Kind = reconnectNoID
 			}
+		}
+		header, err := personHeader(ctx, s.url, viewerName(i))
+		if err != nil {
+			failed++
+			sleepUntilOn(ctx, clk, clk.Now().Add(s.nextDelay(&attempt, jitter)))
+			continue
 		}
 		start := time.Now()
 		conn, resp, err := s.dialer.DialContext(ctx, s.url, header)

@@ -1,8 +1,10 @@
 // Command browsertype types into Dispatch documents as browsers do, so a load test can run
 // concurrent browser edits beside the agents it drives over HTTP. It connects peers to each
-// document's websocket room as a person of its own, named in the server's identity header (a
-// server run with DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1, as a load
-// test's stack is: the room admits a person alone, never an agent token), and each peer, once it
+// document's websocket room as a person of its own (loadtest/signin): named in the server's
+// identity header, on a server run with DISPATCH_IDENTITY=header:X-Dispatch-User and
+// DISPATCH_IDENTITY_HEADER_TRUSTED=1 as the local stack is, or signed in through the stand-in
+// issuer the environment names, on a server that runs Google sign-in against it as the cluster
+// copy does (the room admits a person alone, never an agent token), and each peer, once it
 // holds the room's document, sends keystroke updates at a set rate: most type one character into an
 // existing paragraph's text, some replace a short range (an insert and a delete in one
 // transaction), some delete a short range. It writes only text inside existing paragraphs, never
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 // fragmentName is the Y.XmlFragment the docs package keeps a document's ProseMirror tree in (its
@@ -83,6 +86,11 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
 		return 2, nil
 	}
+	people, err := signin.FromEnv()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
+		return 2, nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, cfg.duration)
@@ -98,7 +106,10 @@ func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 				random := rand.New(rand.NewPCG(cfg.seed, uint64(index)))
 				// Each peer is a person of its own, as a browser is: <person>-<peer>.
 				header := http.Header{}
-				header.Set(identity.UserHeader, fmt.Sprintf("%s-%d", cfg.person, p))
+				if err := people.Set(ctx, header, cfg.baseURL.String(), fmt.Sprintf("%s-%d", cfg.person, p), true); err != nil {
+					results[index].err = err
+					return
+				}
 				typePeer(ctx, cfg, roomURL(cfg.baseURL, artifact), header, random, &results[index])
 			})
 		}
@@ -128,7 +139,10 @@ paragraphs until -duration, SIGINT or SIGTERM. About 80% of updates insert a let
 paragraphs containing the given text.
 
 The Dispatch test server must use DISPATCH_IDENTITY=header:X-Dispatch-User
-and DISPATCH_IDENTITY_HEADER_TRUSTED=1. No positional arguments are taken.
+and DISPATCH_IDENTITY_HEADER_TRUSTED=1, or, with LOADTEST_SIGN_IN_ISSUER and
+LOADTEST_SIGN_IN_ROOTS set, Google sign-in through the stand-in issuer they name:
+each peer then signs its person in and carries the session's cookies.
+No positional arguments are taken.
 Prints one line per peer with its artifact, sent and skipped updates, and errors.
 Exits 1 if a peer failed to connect or ended early with an error, 2 on a usage error.
 

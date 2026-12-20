@@ -30,16 +30,11 @@ import (
 // declared body, and its route declarations read from the api package's source, with the handler
 // each names.
 
-// declaredWorkload is whether a declared mount serves the work of Dispatch's clients (isWorkload).
-func declaredWorkload(route dispatchapi.MountedRoute) bool {
-	return isWorkload(mountedRoute{Method: route.Method, Pattern: route.Pattern})
-}
-
 // serverWorkloadRoutes are the workload routes the server mounts, by method, sorted by pattern.
 func serverWorkloadRoutes(method string) []dispatchapi.MountedRoute {
 	var out []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		if declaredWorkload(route) && route.Method == method {
+		if isWorkload(route) && route.Method == method {
 			out = append(out, route)
 		}
 	}
@@ -50,7 +45,7 @@ func serverWorkloadRoutes(method string) []dispatchapi.MountedRoute {
 func serverWrites() []dispatchapi.MountedRoute {
 	var out []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		if declaredWorkload(route) && route.Method != "" && route.Method != http.MethodGet {
+		if isWorkload(route) && route.Method != "" && route.Method != http.MethodGet {
 			out = append(out, route)
 		}
 	}
@@ -148,6 +143,25 @@ func declaredQuery(t *testing.T, method, pattern string) map[string]bool {
 		out[name] = required
 	}
 	return out
+}
+
+// multipartFields are the fields of the multipart/form-data body method at pattern declares; nil
+// for a route that declares none.
+func multipartFields(t *testing.T, method, pattern string) []string {
+	t.Helper()
+	op, doc := openAPIOperation(t, method, pattern)
+	if op == nil {
+		return nil
+	}
+	body, _ := op["requestBody"].(map[string]any)
+	content, _ := doc.resolved(body)["content"].(map[string]any)
+	media, ok := content["multipart/form-data"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	node, _ := media["schema"].(map[string]any)
+	properties, _ := doc.resolved(node)["properties"].(map[string]any)
+	return sortedKeys(properties)
 }
 
 // requestBody is the schema of the JSON body method at pattern declares, compiled, and the fields
@@ -555,7 +569,10 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 // Every id hole ({id}, {room}, {block_id}) of a workload route the server mounts names a row in
 // mixUUIDTables, by the segment before it: a table the copy rules name, or a reason the copy holds
 // no such row. Where a route of the server states the kind its {id} is, the table is that kind's,
-// and where an item row of /api/v2 ends in the hole, its Resource is the segment.
+// and where an item row of /api/v2 ends in the hole, its Resource is the segment. Every other id
+// hole of a route the replay sends names a table the route's own statements name when a server
+// at the head serves it (checkIDHoleReads), and held takes an id as one of its replicas exactly
+// where the copy remaps it (checkHeldIsTheCopysRemap).
 func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 	kindTables := map[string]string{"artifact": "artifacts", "ask": "asks", "comment": "comments", "message": "messages"}
 	declarations := serverDeclarations(t)
@@ -576,8 +593,9 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 		}
 	}
 	holes := 0
+	var reads []idHoleRead
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		if !declaredWorkload(route) {
+		if !isWorkload(route) {
 			continue
 		}
 		name := mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})
@@ -601,9 +619,16 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 					t.Errorf("mixUUIDTables[%q] names %s, which no copy rule names (%s)", prev, table.Table, name)
 				}
 			}
-			if hole == "id" {
-				if want, ok := kindTables[declarations[name].idKind]; ok && table.Table != want {
-					t.Errorf("%s states its {id} is an %s, which is a row of %s, and mixUUIDTables[%q] names %q", name, declarations[name].idKind, want, prev, table.Table)
+			kindTable, stated := kindTables[declarations[name].idKind]
+			if hole == "id" && stated && table.Table != kindTable {
+				t.Errorf("%s states its {id} is an %s, which is a row of %s, and mixUUIDTables[%q] names %q", name, declarations[name].idKind, kindTable, prev, table.Table)
+			}
+			// A hole correlate fills is drawn with the item that holds it from the copy's own
+			// index of such items (a block from its document's), not from this table's ids.
+			correlated := mixCorrelationOf(route.Pattern, mixReadQueries[name]).fills(hole)
+			if table.Table != "" && hole != "room" && !(hole == "id" && stated) && !correlated {
+				if s := planServerMix(t, serverRoutesMix([]dispatchapi.MountedRoute{route}, 1)); s.entry(name) != nil {
+					reads = append(reads, idHoleRead{route: route, hole: hole, table: table, kindTable: kindTable})
 				}
 			}
 			prefix := "/" + strings.Join(segments[:i+1], "/")
@@ -621,6 +646,11 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 			t.Errorf("mixUUIDTables[%q] names %s and also why the copy holds no row", segment, table.Table)
 		}
 	}
+	if len(reads) == 0 {
+		t.Fatal("UNKNOWN: the replay sends no route of an id hole the server states no kind of")
+	}
+	checkIDHoleReads(t, reads)
+	checkHeldIsTheCopysRemap(t)
 }
 
 // Every socket route the server mounts is in the websockets family, the one family mix-fetch
@@ -629,7 +659,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 	var sockets []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		if !declaredWorkload(route) {
+		if !isWorkload(route) {
 			continue
 		}
 		name := mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})
@@ -668,6 +698,29 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 			t.Errorf("the replay holds sockets of %s, a route it opens none of", name)
 		}
 	}
+	// A route the replay holds sockets of whose sockets round to none at the run's session
+	// multiple is left out by name, whatever its connections a day, and refuses no plan: the
+	// session multiple is the run's to choose.
+	held := 0
+	for _, route := range sockets {
+		if _, ok := (&mixSetup{}).heldSockets(route.Pattern); !ok {
+			continue
+		}
+		held++
+		name := mixEntryName(route.Method, route.Pattern, "")
+		for _, perDay := range []float64{mixRefuseAbove, 20 * mixRefuseAbove} {
+			doc := serverRoutesMix([]dispatchapi.MountedRoute{route}, perDay)
+			doc.Routes[0].Family, doc.Routes[0].Kind = familyWebsockets, kindRead
+			doc.Sockets = []mixSocket{{Route: route.Pattern, EndedPerDay: perDay, MeanConcurrent: 0.2}}
+			s := planServerMix(t, doc)
+			if slices.ContainsFunc(s.sockets, func(p mixSocketPlan) bool { return p.Route == route.Pattern }) || leftOutWhy(s, name) == "" {
+				t.Errorf("a mix of %s at %.0f a day whose sockets round to none plans sockets %+v and leaves it out for %q, want it left out by name", name, perDay, s.sockets, leftOutWhy(s, name))
+			}
+		}
+	}
+	if held == 0 {
+		t.Fatal("UNKNOWN: the replay holds sockets of no socket route the server mounts")
+	}
 }
 
 // Every write the server mounts either has a body generator whose bodies its declared request
@@ -687,6 +740,22 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 		if gen == nil {
 			if why := s.gap(e); why == "" {
 				t.Errorf("the replay has no body for %s and does not leave it out", mount)
+			}
+			continue
+		}
+		form := multipartFields(t, route.Method, route.Pattern)
+		if (form != nil) != mixUploads[mount] {
+			t.Errorf("%s declares a multipart body with fields %v, and mixUploads holds it %v", mount, form, mixUploads[mount])
+		}
+		if mixUploads[mount] {
+			body, _ := gen(s, e, rand.New(rand.NewPCG(17, 19)), markerTag(20261130, 1), sessionID(1))
+			if up, ok := body.(mixUpload); !ok || up.Size <= 0 {
+				t.Errorf("%s is an upload, and its generator draws %#v, no file of a size", mount, body)
+			}
+			for _, field := range []string{"name", "actor", "file"} {
+				if !slices.Contains(form, field) {
+					t.Errorf("%s's multipart form sends %s, a field the route does not declare (%v)", mount, field, form)
+				}
 			}
 			continue
 		}
@@ -747,7 +816,7 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 	src, _ := theAPISource()
 	workload := map[string]bool{}
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		workload[route.Method+" "+route.Pattern] = declaredWorkload(route)
+		workload[route.Method+" "+route.Pattern] = isWorkload(route)
 	}
 	for _, family := range []struct {
 		name, reads string

@@ -25,7 +25,7 @@ go_library(
         "@org_golang_google_api//iamcredentials/v1:iamcredentials",
         "@org_golang_google_api//iterator",
         "@org_golang_google_api//option",
-        "@org_golang_x_oauth2//google",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
 )
@@ -34,6 +34,7 @@ go_test(
     name = "repocache_test",
     srcs = [
         "bucket_test.go",
+        "bucket_token_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
@@ -60,5 +61,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "@com_google_cloud_go_compute_metadata//:metadata",
     ],
 )

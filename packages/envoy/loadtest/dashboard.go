@@ -28,7 +28,10 @@ func probeDashboard(ctx context.Context, dispatch string) (string, string, error
 	if err != nil {
 		return "", "", err
 	}
-	header := http.Header{"X-Dispatch-User": {"viewer-probe"}}
+	header, err := personHeader(ctx, dispatch, "viewer-probe")
+	if err != nil {
+		return "", "", err
+	}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	conn, resp, dialErr := dialer.DialContext(ctx, liveURL, header)
 	if dialErr == nil {

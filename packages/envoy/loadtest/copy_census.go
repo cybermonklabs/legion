@@ -25,13 +25,10 @@ var copySearchWindowKinds = []string{"document_block", "comment_block", "message
 var copySearchCoverageKinds = append([]string{"issue"}, copySearchWindowKinds...)
 
 // runCopyCensus reads every count, distribution, 30-day event breakdown, search coverage window
-// count, and named-day write_targets from pool by SQL, BEFORE any mutation or migration runs.
+// count, and named-day write_targets from pool by SQL, BEFORE any mutation or migration runs, at
+// recoveryPoint, the source's snapshot (readCopySource).
 func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTargetsFrom, writeTargetsTo time.Time, targetInfo copyTargetInfo) (*copyRecord, error) {
-	if recoveryPoint.IsZero() {
-		recoveryPoint = time.Now().UTC()
-	} else {
-		recoveryPoint = recoveryPoint.UTC()
-	}
+	recoveryPoint = recoveryPoint.UTC()
 	if writeTargetsTo.IsZero() && writeTargetsFrom.IsZero() {
 		writeTargetsTo = recoveryPoint
 		writeTargetsFrom = recoveryPoint.Add(-24 * time.Hour)

@@ -1065,7 +1065,10 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	wantEffect(t, by, measureEffectsDoubled, measureFail, 1)
 	// This run drove only writes, so the measures with no evidence are unmeasured, not a false pass.
 	wantEffectState(t, by, measureEffectsGaps, measureUnmeasured)
-	wantEffectState(t, by, measureEffectsCycles, measureUnmeasured)
+	// The replay sends no blocked_by write, so the cycle line is reported ungated with its reason.
+	if m := by[measureEffectsCycles]; m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, "blocked_by") {
+		t.Errorf("%s = %+v, want an ungated unmeasured line naming blocked_by", measureEffectsCycles, m)
+	}
 	wantEffectState(t, by, measureEffectsOrder, measureUnmeasured)
 	wantEffectState(t, by, measureEffectsMissed, measureUnmeasured)
 }

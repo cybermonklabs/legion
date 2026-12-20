@@ -149,7 +149,7 @@ func (r *redactor) hole(name, value string) string {
 	case name == "session_id":
 		return r.session(value)
 	case !keyOrUUID(value):
-		return r.placeholder("hole."+name, value, name+"-%d")
+		return r.placeholder("hole."+name, value, redactedHoleFormat(name))
 	case !r.fixture || numberShape.MatchString(value):
 		return value
 	case issueKeyShape.MatchString(value):
@@ -158,6 +158,18 @@ func (r *redactor) hole(name, value string) string {
 		return r.projectKey(value)
 	}
 	return r.uuid(value)
+}
+
+// redactedHoleFormat is the form of the placeholder hole writes for a value of wildcard name that
+// is no key, id or number, from the count of such values: the one form isRedactedHoleValue reads.
+func redactedHoleFormat(name string) string { return name + "-%d" }
+
+// isRedactedHoleValue is whether value is a placeholder hole wrote for a value of wildcard name.
+func isRedactedHoleValue(name, value string) bool {
+	format := redactedHoleFormat(name)
+	var n int
+	_, err := fmt.Sscanf(value, format, &n)
+	return err == nil && n > 0 && fmt.Sprintf(format, n) == value
 }
 
 // path is the line's path with each wildcard's value replaced (hole). A path that does not have

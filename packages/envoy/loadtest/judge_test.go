@@ -260,10 +260,10 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 
 	drainedMeasures := runJudgeMeasures(judgeInput{Window: drained})
 	noDrainMeasures := runJudgeMeasures(judgeInput{Window: noDrain})
-	if s := measureStateOf(t, drainedMeasures, measureLiveSocketP99); s != measureFail {
+	if s := measureStateOf(t, drainedMeasures, liveP99ID(events.DeliveredSocket)); s != measureFail {
 		t.Errorf("with the drain live.socket.p99 is %s, want a fail", s)
 	}
-	if s := measureStateOf(t, noDrainMeasures, measureLiveSocketP99); s != measurePass {
+	if s := measureStateOf(t, noDrainMeasures, liveP99ID(events.DeliveredSocket)); s != measurePass {
 		t.Errorf("with the last scrape at the window's end live.socket.p99 is %s, want a pass", s)
 	}
 	if v := measureValueOf(t, drainedMeasures, measureLiveUnstamped); v != 60 {
@@ -365,10 +365,10 @@ func TestJudgeVerdictTable(t *testing.T) {
 	}
 
 	// pods.restarts 0 passes, 1 fails.
-	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, PodRestarts: 0}), measurePodsRestarts); s != measurePass {
+	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{}}), measurePodsRestarts); s != measurePass {
 		t.Errorf("0 restarts: %s", s)
 	}
-	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, PodRestarts: 1}), measurePodsRestarts); s != measureFail {
+	if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Restarts: &podRestarts{Restarts: 1}}), measurePodsRestarts); s != measureFail {
 		t.Errorf("1 restart: %s, want a fail", s)
 	}
 }
@@ -388,10 +388,10 @@ func TestOnlyTheGlobalErrorLimitFails(t *testing.T) {
 	measures := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{
 		{familyIssueRead, kindRead}, {familyComments, kindRead},
 	}})
-	if s := measureStateOf(t, measures, "family.issue-read.5xx_rate"); s != measurePass {
+	if s := measureStateOf(t, measures, "family.issue-read.read.5xx_rate"); s != measurePass {
 		t.Errorf("the issue-read 5xx share is under 1 in 1,000: %s", s)
 	}
-	if s := measureStateOf(t, measures, "family.comments.5xx_rate"); s != measurePass {
+	if s := measureStateOf(t, measures, "family.comments.read.5xx_rate"); s != measurePass {
 		t.Errorf("the comments 5xx share is under 1 in 1,000: %s", s)
 	}
 	if s := measureStateOf(t, measures, measureErrorsAll5xx); s != measureFail {
@@ -429,7 +429,7 @@ func TestJudgeExitsOneNamingEachFailAndTwoWhenUnmeasured(t *testing.T) {
 		Window:             windowSeries{Delta: map[string]float64{}},
 		CPU:                &cloudsqlCPUFile{UtilizationP95: 0.9, UtilizationMax: 0.9, Samples: 60},
 		CPUMinutesExpected: 60,
-		PodRestarts:        1,
+		Restarts:           &podRestarts{Restarts: 1},
 	})
 	code, named := reportExit(failing)
 	if code != exitFailed || !slices.Contains(named, measureDBCPUP95) || !slices.Contains(named, measurePodsRestarts) {
@@ -489,7 +489,7 @@ func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
 		Statements:            []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950}},
 		StatementsPartial:     true,
 		OutboxOldestUnsentMax: &outbox,
-		LockWaits:             4,
+		LockWaits:             new(4),
 		DiskReadOps:           &readOps,
 		DiskWriteOps:          &writeOps,
 		Entries:               []replayEntryCounts{{Entry: "issue-read", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}},
@@ -852,9 +852,9 @@ func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t 
 	}
 }
 
-// A process that ends with its final metrics log keeps, beside the four series the log holds,
-// every other series at its last scrape after the drain, so the server's GitHub call counter
-// still counts in the window.
+// A process that ends with its final metrics log keeps, beside the series the log holds, every
+// other series at its last scrape after the drain, so a log without the server's GitHub call
+// counter still counts it in the window.
 func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	first := map[string]float64{}
 	httpObs(first, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 100)...)
@@ -1226,19 +1226,20 @@ func TestTheDatabaseCPULinesAreUnmeasuredWithNoSampleAndFailAboveTheirLimits(t *
 
 // tenfoldLoad is a run at the root's ten-times load: its dump 23 hours old at its start, 3,340
 // requests a second offered over the hour and 96% of them sent, the kept mix's 13,550,000 a day
-// at the rate multiple 11.6, and 22,890 sessions held of 23,000 scheduled.
+// at the rate multiple 11.6, R2's of the kept mix, and 22,890 sessions held of 23,000 scheduled.
 func tenfoldLoad() judgeInput {
 	snapshot := winStart.Add(-23 * time.Hour)
 	return judgeInput{
 		Window: windowSeries{Delta: map[string]float64{}},
 		Copy:   &copyFacts{Multiple: 10, SourceKind: "dump", SnapshotTime: &snapshot},
 		Load: &loadFacts{RunStart: winStart, Offered: 3340 * 3600, Sent: 3340 * 3600 * 96 / 100, WindowSeconds: 3600,
-			MixDailyTotal: 13_550_000, RateMultiple: 11.6, SessionsHeld: 22_890, SessionsScheduled: 23_000},
+			MixDailyTotal: 13_550_000, RateMultiple: 11.6, TenfoldRateMultiple: 11.6, BusiestHour: 22, BusiestHourRPS: 288,
+			SessionsHeld: new(int64(22_890)), SessionsScheduled: 23_000},
 		Floors: floorsTenfold,
 	}
 }
 
-var loadLines = []string{measureRunDumpAge, measureLoadPeakOffered, measureLoadSentOverOffered, measureLoadDayRPS, measureLoadLiveSessions, measureLoadSessionsScheduled}
+var loadLines = []string{measureRunDumpAge, measureLoadRateMultiple, measureLoadPeakOffered, measureLoadSentOverOffered, measureLoadDayRPS, measureLoadLiveSessions, measureLoadSessionsScheduled}
 
 // -floors tenfold holds the load lines to the root's ten-times load: a run at it passes each; the
 // same run at about a twelfth of the rates and sessions fails the floors; a dump 25 hours old fails
@@ -1254,10 +1255,10 @@ func TestTheTenfoldFloorsGateTheLoadLines(t *testing.T) {
 	twelfth := tenfoldLoad()
 	load := *twelfth.Load
 	load.Offered, load.Sent, load.RateMultiple, load.SessionsHeld, load.SessionsScheduled =
-		load.Offered/12, load.Sent/12, 1, load.SessionsHeld/12, load.SessionsScheduled/12
+		load.Offered/12, load.Sent/12, 1, new(*load.SessionsHeld/12), load.SessionsScheduled/12
 	twelfth.Load = &load
 	code, named := reportExit(runJudgeMeasures(twelfth))
-	for _, id := range []string{measureLoadPeakOffered, measureLoadDayRPS, measureLoadLiveSessions} {
+	for _, id := range []string{measureLoadRateMultiple, measureLoadPeakOffered, measureLoadDayRPS, measureLoadLiveSessions} {
 		if code != exitFailed || !slices.Contains(named, id) {
 			t.Errorf("a run at a twelfth of the load exits %d naming %v, want 1 naming %s", code, named, id)
 		}

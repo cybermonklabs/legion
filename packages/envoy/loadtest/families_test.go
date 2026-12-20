@@ -32,9 +32,10 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	}
 	mounted := map[string]bool{}
 	var workloadRoutes []mountedRoute
-	for _, route := range serverMounts(t) {
+	for _, declared := range serverMounts(t) {
+		route := mountedRoute{Method: declared.Method, Pattern: declared.Pattern}
 		name := mountPattern(route)
-		workload := isWorkload(route)
+		workload := isWorkload(declared)
 		if workload {
 			workloadRoutes = append(workloadRoutes, route)
 		}
@@ -129,11 +130,36 @@ var notWorkload = map[string]bool{
 }
 
 // isWorkload is whether a mount serves the work of Dispatch's clients: a route of the API at
-// either version, a websocket, a sign-in route or the GitHub proxy. A test hook, whose path has
-// the /_test segment every hook's has (api's testHookV2Pattern), and a mount notWorkload holds
-// are no workload.
-func isWorkload(route mountedRoute) bool {
-	return !strings.Contains(route.Pattern, "/_test") && !notWorkload[mountPattern(route)]
+// either version, a websocket, a sign-in route or the GitHub proxy. A test hook, which the server
+// declares one (api.MountedRoute.TestHook), and a mount notWorkload holds are no workload.
+func isWorkload(route dispatchapi.MountedRoute) bool {
+	return !route.TestHook() && !notWorkload[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})]
+}
+
+// A mount is a test hook where the server declares it one, whatever its path: each mount the
+// server declares a hook is no workload, and a mount whose path holds /_test that the server
+// declares no hook is one.
+func TestATestHookIsTheServersDeclarationNotItsPath(t *testing.T) {
+	hooks := 0
+	for _, route := range dispatchapi.DeclaredRoutes() {
+		if !route.TestHook() {
+			continue
+		}
+		hooks++
+		if isWorkload(route) {
+			t.Errorf("%s %s is a test hook the server declares, and isWorkload takes it for a workload route", route.Method, route.Pattern)
+		}
+	}
+	if hooks == 0 {
+		t.Fatal("UNKNOWN: the server declares no test hook")
+	}
+	unhooked := dispatchapi.MountedRoute{Method: http.MethodGet, Pattern: "/api/v2/projects/{key}/_test-plans"}
+	if unhooked.TestHook() {
+		t.Fatalf("UNKNOWN: the server declares %s a test hook", unhooked.Pattern)
+	}
+	if !isWorkload(unhooked) {
+		t.Errorf("isWorkload(GET %s) is false, and the server declares no hook of it", unhooked.Pattern)
+	}
 }
 
 // serverMounts is every mount of a Dispatch process, each once, sorted by pattern and then
@@ -141,12 +167,9 @@ func isWorkload(route mountedRoute) bool {
 // packages this test links, the router's (internal/dispatch/routes/mounted_paths.go) among them,
 // and the process's own declarations (cmd/dispatch/mounted_paths.go), read from their source,
 // since no test links a package main.
-func serverMounts(t *testing.T) []mountedRoute {
+func serverMounts(t *testing.T) []dispatchapi.MountedRoute {
 	t.Helper()
-	var mounts []mountedRoute
-	for _, route := range dispatchapi.DeclaredRoutes() {
-		mounts = append(mounts, mountedRoute{Method: route.Method, Pattern: route.Pattern})
-	}
+	mounts := dispatchapi.DeclaredRoutes()
 	const process = "../cmd/dispatch/mounted_paths.go"
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, process, nil, parser.SkipObjectResolution)
@@ -180,12 +203,12 @@ func serverMounts(t *testing.T) []mountedRoute {
 		if err != nil {
 			t.Fatalf("%s: %v", fset.Position(literal.Pos()), err)
 		}
-		if mount := (mountedRoute{Method: method, Pattern: pattern}); !slices.Contains(mounts, mount) {
+		if mount := (dispatchapi.MountedRoute{Method: method, Pattern: pattern}); !slices.Contains(mounts, mount) {
 			mounts = append(mounts, mount)
 		}
 		return true
 	})
-	for _, want := range []mountedRoute{
+	for _, want := range []dispatchapi.MountedRoute{
 		{Method: http.MethodGet, Pattern: "/healthz"},
 		{Method: http.MethodGet, Pattern: "/auth/start"},
 		{Method: http.MethodGet, Pattern: "/ws/live"},
@@ -193,10 +216,10 @@ func serverMounts(t *testing.T) []mountedRoute {
 		{Pattern: "/"},
 	} {
 		if !slices.Contains(mounts, want) {
-			t.Fatalf("UNKNOWN: the mounts read hold no %q, so the process's, the router's and the API's were not all read: %v", mountPattern(want), mounts)
+			t.Fatalf("UNKNOWN: the mounts read hold no %q, so the process's, the router's and the API's were not all read: %v", mountPattern(mountedRoute{Method: want.Method, Pattern: want.Pattern}), mounts)
 		}
 	}
-	slices.SortFunc(mounts, func(left, right mountedRoute) int {
+	slices.SortFunc(mounts, func(left, right dispatchapi.MountedRoute) int {
 		return cmp.Or(cmp.Compare(left.Pattern, right.Pattern), cmp.Compare(left.Method, right.Method))
 	})
 	return mounts

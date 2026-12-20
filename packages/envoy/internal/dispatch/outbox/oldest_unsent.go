@@ -148,7 +148,7 @@ func observeBusDeliveries(deps Deps, settled []*batchEvent, acked time.Time) {
 	}
 	for _, event := range settled {
 		if event.outcome.state == published && len(event.outcome.reached) > 0 {
-			delivery.Delivered(events.DeliveredBus, event.event.ID, acked)
+			delivery.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, acked)
 		}
 	}
 }

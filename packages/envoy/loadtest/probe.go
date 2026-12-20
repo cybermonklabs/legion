@@ -63,7 +63,7 @@ const probeDocSentinel = "__PROBEADOC__"
 const probeSessionSentinel = "__PROBESESSION__"
 
 // probeRead is one read the probe makes for a family of K2. Method and Path name the route (the
-// trusted identity header carries the reader). Control, when set, is the PROBEA item key the 2xx
+// request is the reader's, setPerson). Control, when set, is the PROBEA item key the 2xx
 // answer must contain, or the family's line is unmeasured (the plan's control: each probe read of
 // a PROBEA item must answer 2xx with that item). Fields, when set, are the answer fields held to
 // copy.json's expected count for the reader (a count query); the lookup key is "<Method> <Path>".

@@ -465,8 +465,9 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 // (events.DeliveredSocket), at the moment its write returned; one whose write failed is not.
 func (socket *liveSocket) writeFrame(frame any) bool {
 	var delivered int64
+	var created time.Time
 	if fresh, ok := frame.(liveDeliveredFrame); ok {
-		frame, delivered = fresh.frame, fresh.event
+		frame, delivered, created = fresh.frame, fresh.event, fresh.created
 	}
 	var relayMillis int64
 	var measured bool
@@ -486,7 +487,7 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 		return false
 	}
 	if delivered != 0 {
-		socket.delivery.Delivered(events.DeliveredSocket, delivered, socket.delivery.Now())
+		socket.delivery.Delivered(events.DeliveredSocket, delivered, created, socket.delivery.Now())
 	}
 	if measured && socket.relayLatency != nil {
 		socket.relayLatency.Observe(float64(relayMillis) / 1000)

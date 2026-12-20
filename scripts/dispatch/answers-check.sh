@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# answers-check.sh: check this issue's implement-handoff answer table against its findings and
-# proposals documents and against the specs its answers name (the Verification document's check
-# c-answers of dispatch://INFRA-7159).
+# answers-check.sh: check an issue's implement-handoff answer table against its findings and
+# proposals documents and against the specs its answers name.
 #
 #   answers-check.sh -h | --help
 #   answers-check.sh --issue <KEY> [--table <file>] [--findings-version <n>]

@@ -77,7 +77,8 @@ type copyRecord struct {
 	// Kinds are each kind's count in the clone and in the copy, the probe projects' rows apart.
 	Kinds  []copyKindCount `json:"kinds"`
 	Census copyCensus      `json:"census"`
-	// PrivateProjects are the projects whose text the copy replaced with made-up text.
+	// PrivateProjects are the projects whose text the copy replaced with made-up text, each by the
+	// key the copy renamed it to.
 	PrivateProjects []string    `json:"private_projects"`
 	Probe           copyProbe   `json:"probe"`
 	Largest         copyLargest `json:"largest"`

@@ -202,7 +202,7 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
 # on its port with them, before the replay's window, whose counts it reads at the window's start
 # and end.
 kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
-"$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -heads "$run/seeded-heads.json" >>"$run/fake.log" 2>&1 &
+"$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -pg-file "$run/pg-url" >>"$run/fake.log" 2>&1 &
 fake_pid=$!
 pids+=($!)
 for _ in $(seq 1 30); do
@@ -216,9 +216,10 @@ if [ "$seed_intake" = true ]; then
     -out "$run/ci-revisions-seed.json" || die "loadgen ci-revisions-seed failed"
 fi
 
-printf '{"restarts": 0}\n' >"$step/pod-restarts.json"
-# The server serves /metrics on its own port, beside its API.
-"$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
+# The server serves /metrics on its own port, beside its API. Its one Dispatch process is this
+# script's child, which nothing restarts, so the run names no pod_restarts part; it names the
+# statements it reads, whose missing file the judge then finds unmeasured.
+"$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!
 "$loadgen" pg-statements -step "$step" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
 statements=$!
@@ -229,7 +230,7 @@ statements=$!
   -allow-foreign -url "http://127.0.0.1:$dispatch_port" -listener "http://127.0.0.1:$listener_port" \
   -nats "nats://127.0.0.1:$nats_port" -nats-mon "http://127.0.0.1:$nats_mon" -pprof "http://127.0.0.1:$pprof_port" \
   -metrics "http://127.0.0.1:$dispatch_port" -pg-file "$run/pg-url" -token-file "$run/token" \
-  -listener-token-file "$run/listener-token" -out "$step" >"$run/run.log" 2>&1
+  -listener-token-file "$run/listener-token" -step-parts pg_statements -out "$step" >"$run/run.log" 2>&1
 echo "results-load $label: loadgen run exited $? (see $run/run.log)"
 kill -TERM "$statements"
 sleep 12

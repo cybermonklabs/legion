@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -77,6 +80,27 @@ func chooseCopyMultiple(floors, source map[string]int64) (int, error) {
 	return int(m), nil
 }
 
+// checkCopyFloors refuses a copy whose multiple the floors chose (copyRuleSmallestMultiple) and
+// that holds a kind below its floor, naming each such kind with its count and floor: the multiple
+// was chosen to bring every kind to its floor, so a copy short of one did not write what its
+// multiple promised. A multiple the run gives promises no floor, as R1 lets a run take one, such
+// as 1 for the runs that check the replay and the probe.
+func checkCopyFloors(r copyMultipleRule) error {
+	if r.Rule != copyRuleSmallestMultiple {
+		return nil
+	}
+	var short []string
+	for _, kind := range copyFloorKinds {
+		if n, floor := r.CopyCounts[kind], r.Floors[kind]; n < floor {
+			short = append(short, fmt.Sprintf("%s %d, below its floor of %d", kind, n, floor))
+		}
+	}
+	if len(short) > 0 {
+		return fmt.Errorf("the copy holds %s, at the multiple chosen to bring every kind to its floor", strings.Join(short, "; "))
+	}
+	return nil
+}
+
 // copySourceCounts are the counts the multiple is chosen from, on one side of the copy: each kind
 // of copyFloorKinds, the search windows of every kind together, and openChecks.
 func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openChecks int64) map[string]int64 {
@@ -96,7 +120,9 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 
 // readCopySource is the database's source: the dump the restore recorded in it, or, where no
 // restore loaded it, a seed (a target of the run's own) or a database outside the pod (a Cloud SQL
-// target), whose snapshot is recoveryPoint, or now where the run gives none.
+// target), whose snapshot is recoveryPoint. Such a source records no snapshot of its own, and the
+// judge's run.dump_age_hours reads the snapshot copy.json names, so a missing recoveryPoint is
+// refused rather than taken as now, which would read as a source made at the copy's own start.
 func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint time.Time) (copySource, error) {
 	src, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
@@ -110,7 +136,7 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 		return src, nil
 	}
 	if recoveryPoint.IsZero() {
-		recoveryPoint = time.Now()
+		return copySource{}, errors.New("-recovery-point is required: no restore loaded this database, so it records no snapshot of its source, and the run gives the time its source was taken")
 	}
 	kind := copySourceSeed
 	if target.targetKind() == "cloudsql" {
@@ -120,15 +146,24 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 }
 
 // sqlOpenCheckIssues selects the open issues that hold an unretracted production or graph result,
-// as the recording issue or as the check's owner: the issues the deploy fan-out announces a deploy
-// on (delivery.liveCheckIssues) over every program and repository, which a test holds it to.
-const sqlOpenCheckIssues = `
-	select distinct candidate.issue_key
-	from check_results r
-	cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
-	join issues issue on issue.key = candidate.issue_key and issue.closed_at is null
-	where r.check_subject in ('production', 'graph')
-		and not exists (select 1 from check_result_retractions x where x.result_id = r.id)`
+// as the recording issue or as the check's owner, and that resolve to a repository through the
+// walk the deploy fan-out reads (refs.IssueRepoTerms): the issues it announces a deploy on
+// (delivery.liveCheckIssues) over every program and repository, so an issue of no repository, or
+// one whose parent chain runs past refs.IssueDepthCap, is none.
+// TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo holds it to the fan-out's own events.
+var sqlOpenCheckIssues = `
+	with recursive subjects as (
+		select distinct candidate.issue_key as key
+		from check_results r
+		cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
+		join issues issue on issue.key = candidate.issue_key and issue.closed_at is null
+		where r.check_subject in ('production', 'graph')
+			and not exists (select 1 from check_result_retractions x where x.result_id = r.id)
+	), ` + refs.IssueRepoTerms + `
+	select i.key
+	from issues i ` + refs.IssueRepoJoin + `
+	where i.key in (select key from subjects)
+		and not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null`
 
 // countOpenChecks counts the issues sqlOpenCheckIssues selects.
 func countOpenChecks(ctx context.Context, pool *store.Pool) (int64, error) {

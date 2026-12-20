@@ -26,6 +26,11 @@ const (
 	hubRecomputeMetric = "envoy_dispatch_delivery_view_recompute_seconds"
 )
 
+// hubRecomputeScope is what each recompute measure's line says the series leaves out: the series
+// is the time of one recompute of a view, and the hub's expiry of a view encodes and sends it with
+// no recompute, so no expiry's work is in it.
+const hubRecomputeScope = "the hub's expiry of a view, which encodes and sends it with no recompute, is outside the recompute series"
+
 func keepAll(map[string]string) bool { return true }
 
 // hubMeasures are the live hub's measures for a run that published merges; a run that published
@@ -38,6 +43,13 @@ func hubMeasures(in judgeInput) []measure {
 		hubPercentile(in.Window, hubDirtyAgeMetric, measureHubDirtyAgeP99, 0.99, hubDirtyAgeLimit),
 		hubPercentile(in.Window, hubRecomputeMetric, measureHubRecomputeP95, 0.95, hubRecomputeP95Limit),
 		hubPercentile(in.Window, hubRecomputeMetric, measureHubRecomputeP99, 0.99, hubRecomputeP99Limit),
+	}
+	for i := 1; i < len(out); i++ {
+		if out[i].Reason == "" {
+			out[i].Reason = hubRecomputeScope
+		} else {
+			out[i].Reason += "; " + hubRecomputeScope
+		}
 	}
 	unacked := atMostMeasure(measureHubMergesUnacked, float64(in.Merges.Unacked), 0, unitCount)
 	unacked.Reason = fmt.Sprintf("%d merges, %d envelopes, %d acknowledged", in.Merges.Merges, in.Merges.Envelopes, in.Merges.Acked)

@@ -376,7 +376,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 
 // --- the judge's per-process sampler (Part D of dispatch://INFRA-7159's plan) --------------------
 //
-// The judge reads the four series envoy_dispatch_* (not the load test's own dispatch_*) from each
+// The judge reads the series envoy_dispatch_* (not the load test's own dispatch_*) from each
 // Dispatch process's API port over the measured window. cluster.sh adds a headless Service whose
 // addresses are the processes; the sampler resolves it on each scrape and scrapes every address,
 // each process identified by its address and its first scrape. A counter that goes down is a new
@@ -403,8 +403,8 @@ type processScrape struct {
 	Series map[string]float64
 }
 
-// finalMetrics is a process's final metrics log, read from its pod's log once it ended: the four
-// series its shutdown wrote (DISPATCH_FINAL_METRICS_LOG=1) and whether the end line said complete.
+// finalMetrics is a process's final metrics log, read from its pod's log once it ended: the series
+// its shutdown wrote (DISPATCH_FINAL_METRICS_LOG=1) and whether the end line said complete.
 // A process that ended but whose log carries no complete end line (a kill) has none, which marks
 // the measures it feeds unmeasured.
 type finalMetrics struct {
@@ -496,9 +496,11 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 
 // sampleWindow sums, per envoy_dispatch_* series, each process's delta over the window: its last
 // value (its final metrics log when it ended, else its last scrape after the drain) minus its
-// first value (0 for a process that started inside the window, since its registry began empty,
-// else its first scrape at the window's start). A process that is not whole -- a lost scrape, a
-// start or end not whole -- marks the whole window unmeasured, which the request measures read.
+// value at the window's start (0 for a process that started inside the window, since its registry
+// began empty, else its newest good scrape at or before the window's start, so the run's warm-up
+// before it counts for nothing). A process that is not whole -- a lost scrape in the window, no
+// scrape within two intervals at or before the window's start, a start or end not whole -- marks
+// the whole window unmeasured, which the request measures read.
 func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
 	out := windowSeries{Delta: map[string]float64{}}
 	for _, p := range procs {
@@ -512,15 +514,10 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
 			continue
 		}
-		// A gap of more than two intervals between good scrapes is a lost scrape.
-		for i := 1; i < len(good); i++ {
-			if good[i].At.Sub(good[i-1].At) > 2*interval {
-				out.Unmeasured, out.Reason = true, "a scrape of the process at "+p.Address+" was lost for more than two intervals"
-			}
-		}
 
 		startedInWindow := !p.StartTime.IsZero() && !p.StartTime.Before(windowStart)
 		var first map[string]float64
+		from := 0
 		if startedInWindow {
 			first = nil // the registry began empty: count from zero
 			if len(good) == 0 || good[0].At.Sub(p.StartTime) > 2*interval {
@@ -530,7 +527,24 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
 			continue
 		} else {
-			first = good[0].Series
+			from = -1
+			for i, s := range good {
+				if !s.At.After(windowStart) {
+					from = i
+				}
+			}
+			if from < 0 || windowStart.Sub(good[from].At) > 2*interval {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has no scrape within two intervals at or before the window's start"
+				continue
+			}
+			first = good[from].Series
+		}
+		// A gap of more than two intervals between good scrapes from the window's start is a lost
+		// scrape.
+		for i := from + 1; i < len(good); i++ {
+			if good[i].At.Sub(good[i-1].At) > 2*interval {
+				out.Unmeasured, out.Reason = true, "a scrape of the process at "+p.Address+" was lost for more than two intervals"
+			}
 		}
 
 		var last map[string]float64
@@ -673,7 +687,7 @@ const (
 	finalMetricsEndMessage = "dispatch: final metrics end"
 )
 
-// readFinalMetricsLog reads a process's final metrics log from r: its four series from the
+// readFinalMetricsLog reads a process's final metrics log from r: its series from the
 // exposition lines each finalMetricsLinePrefix line carries, whether the end line was read with
 // its count of lines matching and complete=true (a process whose end is whole), and the last
 // unstamped total. A log with no end line (a kill) gives complete=false. It parses slog's text

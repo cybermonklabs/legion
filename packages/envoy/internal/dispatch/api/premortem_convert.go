@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -707,7 +708,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 // PremortemMapError of that entry, wrapping the store's graphstore.ErrInvalidPointer
 // (refusedPrevention); the write it refused is the savepoint's, rolled back, or tx's, which the
 // caller rolls back on that error, so nothing of it remains and the document stays unretired.
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -793,7 +794,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
 	convert := func(q pgx.Tx) (model.Event, error) {
-		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
+		retired, err := retireConvertedDocument(ctx, q, broker, source, key, lensID, lens, at, recorded)
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -841,14 +842,14 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 // it retires the document through docs.RetireDocument, the one retire path, whose reason names the
 // lens, "converted into the pre-mortem lens <lens>", and answers the document.retired event that
 // retirement appended.
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
 	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		return model.Event{}, err
 	}
-	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
+	retirement, err := docs.RetireDocument(ctx, tx, broker, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
 		return model.Event{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
@@ -990,7 +991,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, s.deps.Events, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *artifactDeletedRefusal

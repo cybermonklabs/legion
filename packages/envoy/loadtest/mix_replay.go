@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/md5"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"mime/multipart"
 	"net/url"
 	"os"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // The replay of a saved mix (Part C of dispatch://INFRA-7159's plan): loadgen run -source mix
@@ -60,7 +63,8 @@ const (
 )
 
 // mixReplayOptions are the replay's inputs: the saved mix and the copy record, the two multiples,
-// the hour, the changes and the one entry -mix-only runs alone ("" for all).
+// the hour, the changes, the one entry -mix-only runs alone ("" for all), and the pre-window
+// phase's copies of each write (0 for a window).
 type mixReplayOptions struct {
 	mixPath, copyPath string
 	rate, sessions    float64
@@ -68,6 +72,7 @@ type mixReplayOptions struct {
 	changes           []string
 	only              string
 	rngSeed           uint64
+	phaseCopies       int
 }
 
 // mixChangeFlags is the repeatable -mix-change.
@@ -85,6 +90,7 @@ type mixFlags struct {
 	mix, copy, hour, only *string
 	rate, sessions        *float64
 	changes               *mixChangeFlags
+	phaseCopies           *int
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -96,6 +102,8 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		rate:     fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
 		sessions: fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
 		changes:  &mixChangeFlags{},
+		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
+			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 	}
 	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
 	return f
@@ -104,7 +112,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 // options validates the flags, each refusal naming its input.
 func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, hour: *f.hour,
-		changes: slices.Clone(*f.changes), only: *f.only, rngSeed: rngSeed}
+		changes: slices.Clone(*f.changes), only: *f.only, rngSeed: rngSeed, phaseCopies: *f.phaseCopies}
 	switch {
 	case o.mixPath == "":
 		return o, fmt.Errorf("-mix is required with -source %s", sourceMix)
@@ -114,6 +122,8 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-rate-multiple must be more than 0, not %g", o.rate)
 	case !finite(o.sessions) || o.sessions <= 0:
 		return o, fmt.Errorf("-session-multiple must be more than 0, not %g", o.sessions)
+	case o.phaseCopies < 0:
+		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
 	}
 	if _, err := parseMixHour(o.hour); err != nil {
 		return o, err
@@ -123,7 +133,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 
 // mixFlagNames are the replay's own flags, which run refuses without -source mix.
 func mixFlagNames() []string {
-	return []string{"mix", "copy", "mix-hour", "mix-only", "rate-multiple", "session-multiple", "mix-change"}
+	return []string{"mix", "copy", "mix-hour", "mix-only", "rate-multiple", "session-multiple", "mix-change", "phase-copies"}
 }
 
 // parseMixHour is -mix-hour's hour: -1 for day, -2 for peak, else the UTC hour.
@@ -159,6 +169,9 @@ type mixEntry struct {
 	// route's, or its form's, less what a move took from it and plus what a change gave it. The
 	// judge reads it to judge each route over routeDailyJudged a day the run sends.
 	perDay float64
+	// perHour is the entry's requests of each UTC hour of the named day, its route's or its form's
+	// before any change, which R2's rate multiple sums (tenfoldRateMultipleOf).
+	perHour mixHours
 	// source is the mix's route whose spreads, answer bytes and search shapes the entry draws by.
 	source *mixRoute
 	// poll is the answers poll, offered over the registered sessions in turn and with no
@@ -169,11 +182,12 @@ type mixEntry struct {
 	cum   []float64
 	total float64
 	// routeHoles are the route's wildcards in order; segments the route split on "/"; searchKeys
-	// the sorted keys of the source's search shapes. All are fixed per entry and cached by
-	// planHoles, not recomputed per drawn request.
-	routeHoles []string
-	segments   []string
-	searchKeys []string
+	// the sorted keys of the source's search shapes; correlation how correlate fills its holes.
+	// All are fixed per entry and cached by planHoles, not recomputed per drawn request.
+	routeHoles  []string
+	segments    []string
+	searchKeys  []string
+	correlation mixCorrelation
 }
 
 func (e *mixEntry) finish() {
@@ -300,8 +314,10 @@ type mixSetup struct {
 	copy    copyRecord
 	mixSHA  string
 	copySHA string
-	// hour is the chosen UTC hour, -1 for day; -mix-hour as given is opt.hour.
+	// hour is the chosen UTC hour, -1 for day; -mix-hour as given is opt.hour. tenfold is R2's
+	// rate multiple of the mix (tenfoldRateMultipleOf), whose hour -mix-hour peak replays.
 	hour    int
+	tenfold mixTenfold
 	entries []*mixEntry
 	changes []mixChange
 	leftOut []mixLeftOut
@@ -329,6 +345,10 @@ type mixSetup struct {
 	// questionFallback is the first non-empty question-source list of the pools, in sorted-key
 	// order, computed once: the source a question-map poll of an issue with none falls back to.
 	questionFallback []mixSourceRef
+	// pin, above 0, sends every draw to replica pin-1 of its item: the pre-window phase's copy
+	// pin-1 of a write (drawReplica). The phase's draws are made one at a time, on the arrival
+	// loop alone, which sets it around each copy's draw.
+	pin int
 }
 
 // readMixFile reads a saved mix and its sha256, refusing one a run cannot read.
@@ -373,8 +393,9 @@ func readCopyRecordPath(path string) (copyRecord, string, error) {
 	return rec, sha256Hex(b), nil
 }
 
-// newMixSetup reads the mix and the copy record and plans the replay over pools (dryMixPools for
-// a plan that sends nothing, loadMixPools for a run).
+// newMixSetup reads the mix and the copy record and plans the replay over pools: dryMixPools for
+// a plan that sends nothing, and none for a run's first plan, whose step plans again over the
+// pools loadMixPools reads (prepareMix).
 func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	doc, mixSHA, err := readMixFile(o.mixPath)
 	if err != nil {
@@ -393,9 +414,11 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	if err != nil {
 		return nil, err
 	}
-	if hour == -2 {
-		hour = busiestHour(doc.Hours)
+	if o.phaseCopies > rec.Multiple {
+		return nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k of a write goes to replica k of its item", o.phaseCopies, rec.Multiple)
 	}
+	// The peak is the busiest hour of the lines the replay offers, R2's hour: the plan's entries
+	// say which those are, so the plan is made once to read them and again at that hour.
 	s := &mixSetup{opt: o, doc: doc, copy: rec, mixSHA: mixSHA, copySHA: copySHA, hour: hour,
 		spans: map[string]int{}, holes: map[string][]*mixHoleDraw{}, createTargets: map[string][]copyWriteTarget{}, pools: pools}
 	for _, span := range rec.ProjectSpans {
@@ -414,6 +437,13 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	}
 	s.planPopulations()
 	s.planEntries()
+	s.tenfold = tenfoldRateMultipleOf(s.offeredEntries())
+	if hour == -2 {
+		s.hour = s.tenfold.Hour
+		s.entries, s.leftOut, s.sockets = nil, nil, nil
+		s.planPopulations()
+		s.planEntries()
+	}
 	for _, text := range o.changes {
 		c, err := parseMixChange(text)
 		if err != nil {
@@ -482,7 +512,6 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 }
 
 // busiestHour is the UTC hour of the most requests.
-
 func busiestHour(h mixHours) int {
 	best := 0
 	for i, n := range h {
@@ -491,6 +520,46 @@ func busiestHour(h mixHours) int {
 		}
 	}
 	return best
+}
+
+// mixTenfold is R2's rate multiple of a saved mix: the one at which the busiest hour of the lines
+// the replay offers reaches tenfoldPeakOfferedRPS, rounded up to one decimal; Hour is that UTC hour
+// and PerSecond its requests a second at multiple 1.
+type mixTenfold struct {
+	RateMultiple float64 `json:"rate_multiple"`
+	Hour         int     `json:"hour"`
+	PerSecond    float64 `json:"per_second"`
+}
+
+// tenfoldRateMultipleOf is R2's rate multiple over offered, the entries the replay sends before
+// any change: each one's requests of each UTC hour of the named day, summed by the hour. The lines
+// of a route of no workload, of a socket route the replay holds sockets of and of a route the
+// replay leaves out are no entry, so they count in no hour.
+func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
+	var hours mixHours
+	for _, e := range offered {
+		for h, n := range e.perHour {
+			hours[h] += n
+		}
+	}
+	busiest := busiestHour(hours)
+	out := mixTenfold{Hour: busiest, PerSecond: hours[busiest] / time.Hour.Seconds()}
+	if out.PerSecond > 0 {
+		// The epsilon keeps a quotient that is a whole tenth in exact arithmetic at that tenth.
+		out.RateMultiple = math.Ceil(tenfoldPeakOfferedRPS/out.PerSecond*10-1e-9) / 10
+	}
+	return out
+}
+
+// offeredEntries are the setup's entries the replay sends, those gap leaves in.
+func (s *mixSetup) offeredEntries() []*mixEntry {
+	var out []*mixEntry
+	for _, e := range s.entries {
+		if s.gap(e) == "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // perSecond is a count of the day and of each hour as the chosen hour's rate.
@@ -564,8 +633,9 @@ func (s *mixSetup) planPopulations() {
 // planEntries lays out the mix's entries: each route at its rate of the chosen hour times r, a
 // route of forms as one entry per form, the answers polls at the hour's aggregate rate times s
 // shared by the poll routes by their requests, no entry for a route of no workload, and for a
-// socket route the replay holds sockets of a socket plan rather than an entry. Any other socket
-// route becomes an entry, which gap leaves out by name.
+// socket route the replay holds sockets of a socket plan rather than an entry, or where its
+// sockets times s round to none, a route left out by name: s is the run's to choose, so it
+// refuses no plan. Any other socket route becomes an entry, which gap leaves out by name.
 func (s *mixSetup) planEntries() {
 	var pollRoutes []*mixRoute
 	var pollRequests float64
@@ -581,6 +651,9 @@ func (s *mixSetup) planEntries() {
 				if n > 0 {
 					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
 						Sockets: n, RequestsPerDay: r.RequestsPerDay})
+				} else {
+					s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay,
+						Why: "the replay holds none of its sockets: the mix's mean concurrent sockets times -session-multiple round to none"})
 				}
 				continue
 			}
@@ -593,29 +666,29 @@ func (s *mixSetup) planEntries() {
 			for _, form := range forms {
 				for _, counted := range r.Forms {
 					if counted.Form == form.Name {
-						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay)
+						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay, counted.PerHour)
 					}
 				}
 			}
 			continue
 		}
-		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay)
+		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay, r.RequestsPerHour)
 	}
 	for _, r := range pollRoutes {
 		share := 1 / float64(len(pollRoutes))
 		if pollRequests > 0 {
 			share = s.perSecond(r.RequestsPerDay, r.RequestsPerHour) / pollRequests
 		}
-		e := s.addEntry(r, "", s.pollsPerSecond*share, r.RequestsPerDay)
+		e := s.addEntry(r, "", s.pollsPerSecond*share, r.RequestsPerDay, r.RequestsPerHour)
 		e.poll = true
 	}
 }
 
 // addEntry adds the entry of route r with query at rate, split by the route's caller kinds, which
-// stands for perDay requests of the named day.
-func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64) *mixEntry {
+// stands for perDay requests of the named day, perHour of each of its UTC hours.
+func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64, perHour mixHours) *mixEntry {
 	e := &mixEntry{Name: mixEntryName(r.Method, r.Route, query), Method: r.Method, Route: r.Route, Query: query,
-		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, source: r}
+		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, perHour: perHour, source: r}
 	for kind, share := range callerShares(r) {
 		e.rates[kind] = rate * share
 	}
@@ -699,361 +772,16 @@ func (s *mixSetup) apply(c mixChange) error {
 	return nil
 }
 
-// The resolvers of a path's holes.
-const (
-	resolveIssue   = "issue"
-	resolveProject = "project"
-	resolveSession = "session"
-	resolveNumber  = "number"
-	resolveUUID    = "uuid"
-	resolveText    = "text"
-)
-
-// mixIDTable is the stored row an id hole names: its table, the column its value is and Where the
-// rows of that table of the hole's kind ("" for every row); or no Table, and Why the replay can
-// name no such row of the copy.
-type mixIDTable struct {
-	Table, Column, Where string
-	Why                  string
-}
-
-// pool names the pool of the copy's own ids of t (mixPools.ids).
-func (t mixIDTable) pool() string {
-	if t.Where == "" {
-		return t.Table
-	}
-	return t.Table + " where " + t.Where
-}
-
-// How the copy holds the rows an id hole names, by its rule (copyRules): each replica writes its
-// own row under the replica's id (copyReplicaID), or the copy keeps the clone's row once, under
-// the id production gave it.
-const (
-	mixIDReplicated = "replicated"
-	mixIDOnce       = "once"
-)
-
-// held is how the copy holds t's rows, mixIDReplicated or mixIDOnce, or "" and why it holds none
-// a request could name.
-func (t mixIDTable) held() (how, why string) {
-	if t.Table == "" {
-		return "", t.Why
-	}
-	rule, ok := copyRules[t.Table]
-	switch {
-	case !ok:
-		return "", t.Table + ", which no copy rule names"
-	case rule.Table == copyRuleGlobal:
-		return mixIDOnce, ""
-	case rule.Table != copyRuleReplicate:
-		return "", fmt.Sprintf("%s, which the copy holds no row of (its rule is %s)", t.Table, rule.Table)
-	case rule.ReplicaWhere == "" && (slices.Contains(rule.UUIDCols, t.Column) || slices.Contains(rule.IDCols, t.Column)):
-		return mixIDReplicated, ""
-	}
-	// The copy writes the column as the clone holds it, so the production value names the clone's
-	// row.
-	return mixIDOnce, ""
-}
-
-// mixUUIDTables are what each id hole ({id}, {room} or {block_id}) names, by the path segment
-// before it. TestEveryIDHoleOfTheServerNamesATable holds it to every such hole of the server's
-// workload routes and to the kind each route states its {id} is.
-var mixUUIDTables = map[string]mixIDTable{
-	"agent-tokens": {Table: "agent_tokens", Column: "id"},
-	"artifacts":    {Table: "artifacts", Column: "id"},
-	"asks":         {Table: "asks", Column: "id"},
-	"blocks":       {Table: "document_block_texts", Column: "block_id"},
-	"broadcasts":   {Table: "broadcasts", Column: "id"},
-	"comments":     {Table: "comments", Column: "id"},
-	// The secrets broker holds credential grants and requests, machine logins and sign-ins, in a
-	// database the copy does not hold; Dispatch relays these routes to it.
-	"credential-grants":   {Why: "a credential grant, which the secrets broker holds outside Dispatch's database"},
-	"credential-requests": {Why: "a credential request, which the secrets broker holds outside Dispatch's database"},
-	"decisions":           {Table: "document_block_texts", Column: "block_id"},
-	"definitions":         {Table: "definitions", Column: "id"},
-	"deploy-runs":         {Table: "delivery_runs", Column: "run_id"},
-	"doc":                 {Table: "artifacts", Column: "id"},
-	"documents":           {Table: "artifacts", Column: "id"},
-	"going-requests":      {Table: "going_requests", Column: "id"},
-	"handoffs":            {Table: "handoffs", Column: "id"},
-	"machine-logins":      {Why: "a machine login, which the secrets broker holds outside Dispatch's database"},
-	"messages":            {Table: "messages", Column: "id"},
-	"near-copy-checks":    {Table: "near_copy_checks", Column: "id"},
-	"nodes":               {Table: "graph_nodes", Column: "id"},
-	"plans":               {Table: "graph_nodes", Column: "id", Where: "kind = 'plan'"},
-	"priorities":          {Table: "priority_nodes", Column: "id"},
-	"requests":            {Table: "going_requests", Column: "id"},
-	"results":             {Table: "check_results", Column: "id"},
-	"runs":                {Table: "delivery_runs", Column: "run_id"},
-	"search-records":      {Table: "search_records", Column: "id"},
-	"session-groups":      {Table: "delivery_session_groups", Column: "id"},
-	"signins":             {Why: "a sign-in, which the secrets broker holds outside Dispatch's database"},
-	"steps":               {Table: "graph_nodes", Column: "id", Where: "kind = 'step'"},
-	"threads":             {Table: "user_threads", Column: "thread_id"},
-	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
-}
-
-// holeResolver is how a hole of route is filled: the resolver and, for an id, the row it names;
-// "" for a hole with no resolver.
-func holeResolver(route, hole string) (resolver string, table mixIDTable) {
-	segments := strings.Split(strings.TrimPrefix(route, "/"), "/")
-	prev := ""
-	for _, seg := range segments {
-		if seg == "{"+hole+"}" {
-			break
-		}
-		prev = seg
-	}
-	switch hole {
-	case "key":
-		if prev == "projects" {
-			return resolveProject, mixIDTable{}
-		}
-		return resolveIssue, mixIDTable{}
-	case "session_id":
-		return resolveSession, mixIDTable{}
-	case "number":
-		return resolveNumber, mixIDTable{}
-	case "id", "room", "block_id":
-		table, ok := mixUUIDTables[prev]
-		if !ok {
-			table.Why = fmt.Sprintf("an id under %q, which mixUUIDTables names no table for", prev)
-		}
-		return resolveUUID, table
-	case "slug", "phase", "owner", "repo":
-		// A hole the mix keeps as a placeholder (keyOrUUID is false, mix_redact.go): a document
-		// slug, a handoff phase, a GitHub owner or repository. The replay sends the placeholder
-		// the spread drew; the real value was redacted and cannot be recovered.
-		return resolveText, mixIDTable{}
-	}
-	return "", mixIDTable{}
-}
-
-// redactedHole is whether the spread of route r's hole holds a placeholder the redactor wrote for
-// a value that was no key, id or number (mix_redact.go), which names nothing of the copy.
-func redactedHole(r *mixRoute, hole string) bool {
-	if r == nil {
-		return false
-	}
-	for _, k := range r.Keys {
-		if k.Hole != hole {
-			continue
-		}
-		for _, top := range k.Top {
-			if n, ok := strings.CutPrefix(top.Key, hole+"-"); ok && numberShape.MatchString(n) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// routeHoles are the wildcards of a pattern, in order.
-func routeHoles(route string) []string {
-	var out []string
-	for _, seg := range strings.Split(route, "/") {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			out = append(out, strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"))
-		}
-	}
-	return out
-}
-
-// mixBodyGen writes the body of a write of entry e: the run's marker in its text.
-type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (body any, target string)
-
-// mixBodyGens are the writes the replay has a body for, by mount; any other write has none and
-// is refused or left out (mixRefuseAbove). A DELETE has none on purpose: the replay deletes
-// nothing of the copy.
-var mixBodyGens = map[string]mixBodyGen{
-	"POST /api/v1/issues":                           genIssueCreate,
-	"POST /api/v1/issues/{key}/comments":            genComment,
-	"POST /api/v1/issues/{key}/asks":                genAsk,
-	"POST /api/v1/agents/{session_id}/messages":     genMessage,
-	"POST /api/v1/issues/{key}/messages":            genIssueMessage,
-	"PATCH /api/v1/issues/{key}":                    genPatchIssue,
-	"POST /api/v1/issues/{key}/artifacts":           genUploadArtifact,
-	"POST /api/v1/projects/{key}/artifacts":         genUploadArtifact,
-	"POST /api/v1/issues/{key}/claim":               genClaim,
-	"PUT /api/v1/issues/{key}/design-gates":         genDesignGates,
-	"PUT /api/v1/issues/{key}/role-holders":         genRoleHolders,
-	"POST /api/v1/issues/{key}/handoffs/{phase}":    genHandoff,
-	"PUT /api/v1/issues/{key}/plans/{id}":           genPlanRecord,
-	"PUT /api/v1/issues/{key}/steps/{id}":           genStepRecord,
-	"PUT /api/v1/issues/{key}/steps/{id}/rating":    genStepRating,
-	"POST /api/v1/issues/{key}/results":             genCheckResult,
-	"POST /api/v1/issues/{key}/results/dry-run":     genCheckResult,
-	"POST /api/v1/results/{id}/retract":             genRetract,
-	"PATCH /api/v1/comments/{id}":                   genEditComment,
-	"POST /api/v1/asks/{id}/answer":                 genAnswerAsk,
-	"POST /api/v1/artifacts/{id}/approval-requests": genApprovalRequest,
-	"POST /api/v1/artifacts/{id}/edits":             genArtifactEdit,
-	"POST /api/v1/artifacts/{id}/plan-reviews":      genPlanReview,
-	"POST /api/v1/deploys":                          genDeploy,
-	"POST /api/v1/markdown/round-trip":              genMarkdownRoundTrip,
-	"POST /api/v1/markdown/file-round-trip":         genFileRoundTrip,
-	"PUT /api/v1/me/documents/{id}/read":            genDocumentRead,
-	"PUT /api/v1/me/issues/{key}/state":             genUserState,
-	"PUT /api/v1/me/threads/{id}/read":              genThreadRead,
-	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
-}
-
-// mixBodyTargets are the writes whose body, not their path, names their target, with the event
-// type of copy.json's write_targets whose split by project their targets follow.
-var mixBodyTargets = map[string]string{
-	"POST /api/v1/issues": "issue.created",
-}
-
-// mixQueryModifiers are the query fields that page, expand, sort or time-travel a read and never
-// name what it reads. A read whose declared query holds a field outside them is classed in
-// mixReadQueries.
-var mixQueryModifiers = []string{"limit", "offset", "as_of", "include", "sort"}
-
-// mixReadQuery is what the replay sends in the query of one read. Subject is the declared fields
-// that name what the read reads, nil where its path names that or it reads a whole collection,
-// which its other fields narrow. Query is the template modeledQuery fills, "" for no query. A
-// read with a Subject and no Query is left out (gap).
-type mixReadQuery struct {
-	Subject []string
-	Query   string
-}
-
-// mixReadQueries are the workload reads whose declared query holds a field outside
-// mixQueryModifiers, by mount. TestEveryReadOfTheServerSendsTheQueryItDeclares holds it to every
-// such read the server mounts and to the fields each declares. The templates' draws are
-// modeledQuery's: {project} a project by its issues, {key} an issue by the issue read's spread,
-// {key_ref} that issue as a dispatch:// reference, {repo} a repository of the copy's deploys,
-// {words} two words of the copy's text, {question} the question map's kind and id, {search} a
-// search's words and shape, and the correlated {handoff_ids}, {from_version} and {to_version}.
-var mixReadQueries = map[string]mixReadQuery{
-	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
-	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
-	"GET /api/v1/agents/{session_id}/answers":                            {},
-	"GET /api/v1/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {},
-	"GET /api/v1/artifacts/{id}/asks":                                    {},
-	"GET /api/v1/artifacts/{id}/changes":                                 {Subject: []string{"from", "to"}, Query: "from={from_version}&to={to_version}"},
-	"GET /api/v1/artifacts/{id}/events":                                  {},
-	"GET /api/v1/artifacts/{id}/spec-form":                               {},
-	"GET /api/v1/artifacts/{id}/text":                                    {},
-	"GET /api/v1/artifacts/{id}/versions/{number}":                       {},
-	"GET /api/v1/asks/open":                                              {Subject: []string{"author_session", "project"}, Query: "project={project}"},
-	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}},
-	"GET /api/v1/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
-	"GET /api/v1/comments/{id}":                                          {},
-	"GET /api/v1/comments/{id}/history":                                  {},
-	"GET /api/v1/credential-grants":                                      {},
-	"GET /api/v1/credential-requests":                                    {},
-	"GET /api/v1/delivery/measures":                                      {},
-	"GET /api/v1/delivery/pipeline":                                      {},
-	"GET /api/v1/delivery/timeline":                                      {},
-	"GET /api/v1/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
-	"GET /api/v1/events/log":                                             {},
-	"GET /api/v1/inbox":                                                  {},
-	"GET /api/v1/issues":                                                 {Query: "project={project}"},
-	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
-	"GET /api/v1/issues/{key}":                                           {},
-	"GET /api/v1/issues/{key}/artifacts":                                 {},
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
-	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
-	"GET /api/v1/issues/{key}/asks":                                      {},
-	"GET /api/v1/issues/{key}/comments":                                  {Query: "artifact=spec"},
-	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
-	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
-	"GET /api/v1/issues/{key}/messages":                                  {},
-	"GET /api/v1/issues/{key}/references":                                {},
-	"GET /api/v1/issues/{key}/results":                                   {},
-	"GET /api/v1/lenses":                                                 {Subject: []string{"on"}},
-	"GET /api/v1/me/agreements":                                          {},
-	"GET /api/v1/me/answers":                                             {},
-	"GET /api/v1/me/replies":                                             {},
-	"GET /api/v1/me/reviews":                                             {},
-	"GET /api/v1/messages/{id}/history":                                  {},
-	"GET /api/v1/near-copy-checks":                                       {Subject: []string{"project"}, Query: "project={project}"},
-	"GET /api/v1/priorities":                                             {},
-	"GET /api/v1/projects/{key}/artifacts":                               {},
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
-	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
-	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v1/projects/{key}/plans":                                   {},
-	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
-	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
-	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}},
-	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
-	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
-	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
-	"GET /api/v1/related-checks":                                         {},
-	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
-	"GET /api/v1/search":                                                 {Subject: []string{"q"}, Query: "{search}"},
-	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
-	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
-	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
-	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
-	"GET /api/v2/agents/{session_id}/answers":                            {},
-	"GET /api/v2/agents/{session_id}/artifacts":                          {},
-	"GET /api/v2/agents/{session_id}/messages":                           {},
-	"GET /api/v2/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
-	"GET /api/v2/artifacts/{id}/asks":                                    {},
-	"GET /api/v2/artifacts/{id}/changes":                                 {Subject: []string{"version_from", "version_to"}, Query: "version_from={from_version}&version_to={to_version}"},
-	"GET /api/v2/artifacts/{id}/events":                                  {},
-	"GET /api/v2/artifacts/{id}/references":                              {},
-	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
-	"GET /api/v2/asks":                                                   {},
-	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
-	"GET /api/v2/ci-reconcile-passes":                                    {},
-	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
-	"GET /api/v2/comments/{id}/corrections":                              {},
-	"GET /api/v2/delivery/measures":                                      {},
-	"GET /api/v2/delivery/pipeline":                                      {},
-	"GET /api/v2/delivery/timeline":                                      {},
-	"GET /api/v2/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
-	"GET /api/v2/design-gate-changes":                                    {Subject: []string{"day"}},
-	"GET /api/v2/events":                                                 {},
-	"GET /api/v2/events/pages":                                           {Subject: []string{"issue"}, Query: "issue={key}"},
-	"GET /api/v2/issues":                                                 {Query: "project={project}"},
-	"GET /api/v2/issues/{key}":                                           {},
-	"GET /api/v2/issues/{key}/artifacts":                                 {},
-	"GET /api/v2/issues/{key}/asks":                                      {},
-	"GET /api/v2/issues/{key}/checks":                                    {},
-	"GET /api/v2/issues/{key}/comments":                                  {},
-	"GET /api/v2/issues/{key}/events":                                    {},
-	"GET /api/v2/issues/{key}/handoffs":                                  {},
-	"GET /api/v2/issues/{key}/references":                                {},
-	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},
-	"GET /api/v2/lenses":                                                 {Subject: []string{"on", "chain"}},
-	"GET /api/v2/me/marks":                                               {},
-	"GET /api/v2/me/threads":                                             {},
-	"GET /api/v2/merge-bot/groups":                                       {Subject: []string{"repo", "day"}},
-	"GET /api/v2/merge-bot/journal":                                      {Subject: []string{"repo", "day"}},
-	"GET /api/v2/merge-bot/shadow":                                       {Subject: []string{"repo", "day"}},
-	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
-	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
-	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
-	"GET /api/v2/messages/{id}/corrections":                              {},
-	"GET /api/v2/nodes":                                                  {Subject: []string{"person"}},
-	"GET /api/v2/priorities":                                             {},
-	"GET /api/v2/projects/{key}/artifacts":                               {},
-	"GET /api/v2/projects/{key}/issues":                                  {},
-	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
-	"GET /api/v2/projects/{key}/plans":                                   {},
-	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
-	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
-	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
-	"GET /api/v2/related-check-stats":                                    {},
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}},
-	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
-	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
-	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
-	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
-}
-
-// gap is why the replay cannot send e, "" when it can.
+// gap is why the replay cannot send e, "" when it can. A route whose items the copy's pools hold
+// or lack is left out for them only once the step has read the pools (mixPools.read).
 func (s *mixSetup) gap(e *mixEntry) string {
 	var why []string
 	if e.Family == familyWebsockets {
 		why = append(why, "the replay opens no socket of this route")
 	}
+	mount := e.Method + " " + e.Route
+	q := mixReadQueries[mount]
+	correlation := mixCorrelationOf(e.Route, q)
 	for _, hole := range routeHoles(e.Route) {
 		if e.poll && hole == "session_id" {
 			continue
@@ -1065,21 +793,25 @@ func (s *mixSetup) gap(e *mixEntry) string {
 		case res == resolveUUID:
 			if how, none := table.held(); how == "" {
 				why = append(why, fmt.Sprintf("its {%s} names %s", hole, none))
-			} else if redactedHole(e.source, hole) {
+			} else if !correlation.fills(hole) && redactedHole(e.source, hole) {
 				why = append(why, fmt.Sprintf("its {%s} values are placeholders the mix redacted, which name no row of %s", hole, table.Table))
 			}
 		}
 	}
-	mount := e.Method + " " + e.Route
-	if e.Kind == kindRead {
-		q := mixReadQueries[mount]
-		switch {
-		case len(q.Subject) > 0 && q.Query == "":
-			why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
-		case !s.pools.dry && strings.Contains(q.Query, "{handoff_ids}") && len(s.pools.handoffIssues) == 0:
+	if e.Kind == kindRead && len(q.Subject) > 0 && q.Query == "" {
+		why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
+	}
+	if s.pools.read {
+		switch _, table := holeResolver(e.Route, "id"); {
+		case correlation == correlateHandoffs && len(s.pools.handoffIssues) == 0:
 			why = append(why, "its query names handoffs of its issue, and the copy holds none of an issue the mix names")
-		case !s.pools.dry && strings.Contains(q.Query, "{from_version}") && len(s.pools.changePairs) == 0:
+		case correlation == correlateChange && len(s.pools.changePairs) == 0:
 			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
+		case correlation == correlateOwned && len(s.pools.owned[table.pool()]) == 0:
+			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
+		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
+			why = append(why, fmt.Sprintf("its file takes the size of an upload of the mix's day, and the copy holds no file version made from %s to %s",
+				s.doc.Source.From.Format(time.RFC3339), s.doc.Source.To.Format(time.RFC3339)))
 		}
 	}
 	if e.Kind == kindWrite {
@@ -1162,17 +894,22 @@ func (s *mixSetup) planHoles() {
 		e.routeHoles = routeHoles(e.Route)
 		e.segments = strings.Split(strings.TrimPrefix(e.Route, "/"), "/")
 		e.searchKeys = sortedKeys(e.source.SearchShapes)
+		e.correlation = mixCorrelationOf(e.Route, mixReadQueries[e.Method+" "+e.Route])
 		for _, hole := range e.routeHoles {
-			var spread mixKeySpread
-			for _, k := range e.source.Keys {
-				if k.Hole == hole {
-					spread = k
-				}
-			}
-			spread.Hole = hole
-			s.holes[e.Name] = append(s.holes[e.Name], s.newHoleDraw(e.Route, spread))
+			s.holes[e.Name] = append(s.holes[e.Name], s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole)))
 		}
 	}
+}
+
+// holeSpread is the spread keys hold of hole, an empty one of that hole where they hold none.
+func holeSpread(keys []mixKeySpread, hole string) mixKeySpread {
+	spread := mixKeySpread{Hole: hole}
+	for _, k := range keys {
+		if k.Hole == hole {
+			spread = k
+		}
+	}
+	return spread
 }
 
 func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
@@ -1187,8 +924,8 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 		h.top = append(h.top, k.Key)
 		h.cum = append(h.cum, acc)
 	}
-	restN := spread.Distinct - len(spread.Top)
-	if restN <= 0 || spread.RestWeight <= 0 {
+	restN := spreadRest(spread)
+	if restN == 0 {
 		return h
 	}
 	switch h.resolver {
@@ -1218,6 +955,15 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 		}
 	}
 	return h
+}
+
+// spreadRest is how many values beyond its top a hole's spread names that a draw takes from the
+// rest's pool, 0 where it names none or gives the rest no weight.
+func spreadRest(spread mixKeySpread) int {
+	if n := spread.Distinct - len(spread.Top); n > 0 && spread.RestWeight > 0 {
+		return n
+	}
+	return 0
 }
 
 // restKeys are n distinct issue keys of the copy's source issues (replica 0), none of top, drawn
@@ -1289,8 +1035,18 @@ func (s *mixSetup) replicaKeyOf(source string, r *rand.Rand) (key string, replic
 		}
 		num = s.remapIssueNumber(span, r)
 	}
-	replica = r.IntN(s.copy.Multiple)
+	replica = s.drawReplica(r)
 	return project + "-" + strconv.Itoa(num+replica*span), replica, remapped
+}
+
+// drawReplica draws a replica of an item, or answers the pinned one (pin), having drawn all the
+// same so that each copy of a phase write draws the rest of its request alike.
+func (s *mixSetup) drawReplica(r *rand.Rand) int {
+	replica := r.IntN(s.copy.Multiple)
+	if s.pin > 0 {
+		return s.pin - 1
+	}
+	return replica
 }
 
 // copyReplicaID is replica r of a uuid (K4's id rule): md5(id || ':' || r)::uuid, the id itself for
@@ -1356,9 +1112,11 @@ type mixSourceRef struct {
 // mixPools are the copy's own values a request draws that copy.json does not hold: the ids of each
 // table an id hole names, by its pool name (mixIDTable.pool), the question-map sources of each
 // clone issue (replica 0), the words of its text, the documents, handoffs, blocks, versions and
-// repositories a document, handoff, block, version or github route names, and the handoffs,
-// documents of two versions and deployed repositories a read's query names (correlate). A dry plan
-// makes its own (dryMixPools).
+// repositories a document, handoff, block, version or github route names, the handoffs,
+// documents of two versions and deployed repositories a read's query names, and the issue each
+// row of a table of rows part of one issue is part of (correlate). A dry plan makes its own
+// (dryMixPools). read is whether loadMixPools read them from the copy, the one state in which
+// what they lack leaves a route out (gap).
 type mixPools struct {
 	ids     map[string][]string
 	sources map[string][]mixSourceRef
@@ -1378,7 +1136,15 @@ type mixPools struct {
 	changePairs   [][2]string // (artifact id, its newest version number, 2 or more) the copy holds
 	repos         [][2]string // (owner, repo) the copy holds
 	deployRepos   []string    // owner/repo of the copy's deploys
-	dry           bool
+	// owned is, by the pool name of a table whose rows are each part of one issue
+	// (mixIDTable.Issue), the source key of each row's issue by the row's id; ids holds the same
+	// rows' ids in the order a draw takes them.
+	owned map[string]map[string]string
+	// uploadSizes are the sizes of the file versions the copy holds of the mix's day, its uploads
+	// of that day, which an upload of the replay draws its size from.
+	uploadSizes []int
+	dry         bool
+	read        bool
 }
 
 // mixDoc is one document of an owner: its slug and the version numbers it holds.
@@ -1425,42 +1191,81 @@ func dryMixPools(n int) mixPools {
 	for i := range 64 {
 		p.words = append(p.words, fmt.Sprintf("word%d", i+1))
 	}
+	p.uploadSizes = []int{1 << 10, 64 << 10, 1 << 20}
 	return p
 }
 
-// correlate draws a document, handoff, block, version or repository of the copy for a route whose
-// holes name one, so its path points at an item the copy holds rather than a redacted placeholder
-// (the slug, phase, owner, repo and block holes mix-fetch cannot keep), and the handoffs or the
-// versions a read's query names with the item its path names. It returns each hole's value and
-// source value, each query draw's value by its placeholder ({handoff_ids}), how many draws the
-// copy could not pair (remapped), and the issue key the path names; nil for a route that names no
-// such item, which the per-hole resolvers fill.
+// correlate draws the holes e's correlation fills (mixCorrelation), so its path points at an item
+// the copy holds, and the handoffs or the versions a read's query names with the item its path
+// names. It returns each hole's value and source value, each query draw's value by its draw
+// (mixQueryDraw), how many draws the copy could not pair (remapped), and the issue key the path
+// names; nil for a route of no correlation, or one the copy holds no item for, whose holes the
+// per-hole resolvers fill.
 func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
 	s := d.s
-	holes := e.routeHoles
-	has := func(h string) bool { return slices.Contains(holes, h) }
-	query := mixReadQueries[e.Method+" "+e.Route].Query
-	switch {
-	case has("owner") && has("repo"):
+	switch e.correlation {
+	case correlateRepo:
 		o, p := s.drawRepo(r)
 		return map[string]string{"owner": o, "repo": p}, map[string]string{"owner": o, "repo": p}, 0, ""
-	case has("block_id"):
+	case correlateBlock:
 		id, blk := s.drawBlock(r)
 		return map[string]string{"id": id, "block_id": blk}, map[string]string{"id": id, "block_id": blk}, 0, ""
-	case has("slug"):
-		return d.correlateDoc(r, e, has("number"))
-	case has("phase"):
+	case correlateDoc:
+		return d.correlateDoc(r, e, slices.Contains(e.routeHoles, "number"))
+	case correlatePhase:
 		return d.correlatePhase(r, e)
-	case has("number") && has("id"):
+	case correlateVersion:
 		id, num := s.drawVersion(r)
 		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
-	case strings.Contains(query, "{handoff_ids}"):
+	case correlateHandoffs:
 		return d.correlateHandoffs(r, e)
-	case strings.Contains(query, "{from_version}"):
+	case correlateChange:
 		id, from, to := s.drawChange(r)
-		return map[string]string{"id": id, "{from_version}": from, "{to_version}": to}, map[string]string{"id": id}, 0, ""
+		return map[string]string{"id": id, string(drawFromVersion): from, string(drawToVersion): to}, map[string]string{"id": id}, 0, ""
+	case correlateOwned:
+		return d.correlateOwned(r, e)
 	}
 	return nil, nil, 0, ""
+}
+
+// correlateOwned draws the {id} of entry e by its spread and the {key} of the issue the copy holds
+// that row under, the row and the issue of one replica: of a drawn replica where the copy
+// replicates the row, else of the clone, whose row the copy keeps once, or in the pre-window
+// phase of its copy's replica (pin), a row of its own. An id the copy holds no row of is redrawn
+// from the rows it holds (remapped).
+func (d *mixDrawer) correlateOwned(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	var h *mixHoleDraw
+	for _, hole := range s.holes[e.Name] {
+		if hole.hole == "id" {
+			h = hole
+		}
+	}
+	id, _ := h.draw(r)
+	pool := h.table.pool()
+	issue, held := s.pools.owned[pool][id]
+	remapped := 0
+	switch {
+	case s.pools.dry:
+		issue, held = s.sourceKey(r), true
+	case !held && len(s.pools.ids[pool]) > 0:
+		id = s.pools.ids[pool][r.IntN(len(s.pools.ids[pool]))]
+		issue, held = s.pools.owned[pool][id]
+		remapped++
+	}
+	project, number, err := splitIssueKey(issue)
+	if !held || err != nil || number > s.spans[project] {
+		return nil, nil, 0, ""
+	}
+	replica := 0
+	switch {
+	case h.held == mixIDReplicated:
+		replica = s.drawReplica(r)
+	case s.pin > 0:
+		replica = s.pin - 1
+	}
+	key := project + "-" + strconv.Itoa(number+replica*s.spans[project])
+	return map[string]string{"key": key, "id": copyReplicaID(id, replica)}, map[string]string{"key": issue, "id": id}, remapped, key
 }
 
 // mixHandoffIDsMax is the most handoff ids one read of their bodies names
@@ -1480,7 +1285,7 @@ func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]str
 		source := cmp.Or(src, s.sourceKey(r))
 		key, replica, _ := s.replicaKeyOf(source, r)
 		id := copyReplicaID(fmt.Sprintf("00000000-0000-4000-c000-%012d", 1+r.IntN(1000)), replica)
-		return map[string]string{"key": key, "{handoff_ids}": id}, map[string]string{"key": source}, 0, key
+		return map[string]string{"key": key, string(drawHandoffIDs): id}, map[string]string{"key": source}, 0, key
 	}
 	remapped := 0
 	ids := s.pools.handoffs[src]
@@ -1499,7 +1304,7 @@ func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]str
 	for _, id := range ids[:min(len(ids), mixHandoffIDsMax)] {
 		named = append(named, copyReplicaID(id, replica))
 	}
-	return map[string]string{"key": key, "{handoff_ids}": strings.Join(named, ",")}, map[string]string{"key": src}, remapped, key
+	return map[string]string{"key": key, string(drawHandoffIDs): strings.Join(named, ",")}, map[string]string{"key": src}, remapped, key
 }
 
 // drawChange draws a document of two versions or more the copy holds and its two newest version
@@ -1675,8 +1480,8 @@ type mixRequest struct {
 	anonymous    bool
 	// reader is the simulated reader whose validators the request keeps.
 	reader string
-	// conditional is whether the request sends and keeps validators: a GET other than the
-	// answers poll.
+	// conditional is whether the request sends and keeps validators: a person's GET other than
+	// the answers poll, whose browser revalidates through its HTTP cache (mixTags).
 	conditional bool
 	body        any
 	// marker is the write's counter (markerTag), 0 for a read; target the project its body names.
@@ -1702,15 +1507,49 @@ type mixDrawer struct {
 }
 
 // newMixDrawer draws over the setup's entries for the registered sessions ids; marker gives each
-// write its counter.
+// write its counter. The pre-window phase's drawer (-phase-copies) draws the writes alone.
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
 	d := &mixDrawer{s: s, ids: ids, nonce: nonce, marker: marker}
 	for _, e := range s.entries {
-		d.total += e.total
+		if s.drawn(e) {
+			d.total += e.total
+		}
 		d.cum = append(d.cum, d.total)
 	}
 	return d
 }
+
+// drawn is whether the replay draws e: every entry in a window, a write alone in the phase.
+func (s *mixSetup) drawn(e *mixEntry) bool {
+	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
+}
+
+// drawnPerSecond is the rate of the entries the replay draws (drawn).
+func (s *mixSetup) drawnPerSecond() float64 {
+	var t float64
+	for _, e := range s.entries {
+		if s.drawn(e) {
+			t += e.total
+		}
+	}
+	return t
+}
+
+// drawCopies draws the pre-window phase's copies of one arrival from seed: copy k of a write to
+// replica k, every copy drawn from the same stream, so that only its replica and its marker
+// differ.
+func (d *mixDrawer) drawCopies(seed uint64) []mixRequest {
+	out := make([]mixRequest, d.s.opt.phaseCopies)
+	for k := range out {
+		d.s.pin = k + 1
+		out[k] = d.draw(rand.New(rand.NewPCG(seed, seed^mixCopySalt)))
+	}
+	d.s.pin = 0
+	return out
+}
+
+// mixCopySalt is the second word of each arrival's stream.
+const mixCopySalt = 0x6a09e667f3bcc909
 
 // pick is the entry at u in [0, 1), by rate.
 func (d *mixDrawer) pick(u float64) *mixEntry {
@@ -1727,7 +1566,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	s := d.s
 	e := d.pick(r.Float64())
-	req := mixRequest{entry: e, method: e.Method, conditional: e.Method == "GET" && !e.poll}
+	req := mixRequest{entry: e, method: e.Method}
 	switch kind := e.callerKind(r.Float64()); kind {
 	case mixPersonKind:
 		callers := 1
@@ -1736,6 +1575,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 		}
 		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
 		req.reader = req.who.person
+		req.conditional = e.Method == "GET" && !e.poll
 	case mixAnonymousKind:
 		req.anonymous = true
 		req.reader = mixAnonymousKind
@@ -1794,7 +1634,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 		case resolveUUID:
 			value = src
 			if !pooled && h.held == mixIDReplicated {
-				value = copyReplicaID(src, r.IntN(s.copy.Multiple))
+				value = copyReplicaID(src, s.drawReplica(r))
 			}
 		case resolveText:
 			value = src
@@ -1825,7 +1665,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			}
 			session := ""
 			if req.who.person == "" && !req.anonymous {
-				session = req.reader
+				session = writeSession(e.Method+" "+e.Route, req.reader, issueKey)
 			}
 			req.body, req.target = gen(s, e, r, markerTag(d.nonce, req.marker), session)
 		}
@@ -1833,44 +1673,57 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	return req
 }
 
+// writeSession is the session an agent's write of mount names as its writer: the issue's Legion
+// daemon for a record only that daemon writes (mixDaemonWrites), else reader, the agent's own.
+func writeSession(mount, reader, issueKey string) string {
+	if mixDaemonWrites[mount] {
+		return legionDaemonSessionOf(issueKey)
+	}
+	return reader
+}
+
 // modeledQuery is the query the request line does not hold and the replay models: the template of
 // e's read (mixReadQueries) with each draw filled, those correlate drew beside the item the path
-// names first.
+// names by their values in correlated.
 func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string) string {
 	s := d.s
-	query := mixReadQueries[e.Method+" "+e.Route].Query
-	if query == "" {
-		return ""
-	}
-	for _, name := range sortedKeys(correlated) {
-		if strings.HasPrefix(name, "{") {
-			query = strings.ReplaceAll(query, name, url.QueryEscape(correlated[name]))
-		}
-	}
+	q := mixReadQueries[e.Method+" "+e.Route]
+	query := q.Query
 	key := func() string {
 		if issueKey == "" {
 			issueKey = s.issueKey(r)
 		}
 		return issueKey
 	}
-	for _, draw := range []struct {
-		name  string
-		value func() string
-	}{
-		{"{question}", func() string {
-			kind, id := s.questionSource(r)
-			return "kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
-		}},
-		{"{search}", func() string { return s.searchQuery(r, e) }},
-		{"{project}", func() string { return url.QueryEscape(s.project(r)) }},
-		{"{key_ref}", func() string { return url.QueryEscape("dispatch://" + key()) }},
-		{"{key}", func() string { return url.QueryEscape(key()) }},
-		{"{repo}", func() string { return url.QueryEscape(s.deployRepo(r)) }},
-		{"{words}", func() string { return url.QueryEscape(s.twoWords(r)) }},
-	} {
-		if strings.Contains(query, draw.name) {
-			query = strings.ReplaceAll(query, draw.name, draw.value())
+	for _, draw := range mixQueryDraws {
+		if !q.uses(draw) {
+			continue
 		}
+		var value string
+		switch draw {
+		case drawQuestion:
+			kind, id := s.questionSource(r)
+			value = "kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
+		case drawSearch:
+			value = s.searchQuery(r, e)
+		case drawProject:
+			value = url.QueryEscape(s.project(r))
+		case drawKeyRef:
+			value = url.QueryEscape("dispatch://" + key())
+		case drawKey:
+			value = url.QueryEscape(key())
+		case drawRepo:
+			value = url.QueryEscape(s.deployRepo(r))
+		case drawWords:
+			value = url.QueryEscape(s.twoWords(r))
+		default:
+			drawn, ok := correlated[string(draw)]
+			if !ok {
+				continue
+			}
+			value = url.QueryEscape(drawn)
+		}
+		query = strings.ReplaceAll(query, string(draw), value)
 	}
 	return query
 }
@@ -1896,7 +1749,7 @@ func (s *mixSetup) questionSource(r *rand.Rand) (kind, id string) {
 	} else {
 		source = s.sourceKey(r)
 	}
-	replica := r.IntN(s.copy.Multiple)
+	replica := s.drawReplica(r)
 	refs := s.pools.sources[source]
 	if len(refs) == 0 && s.pools.dry {
 		kind := mixSourceTables[r.IntN(len(mixSourceTables))].Kind
@@ -2062,10 +1915,61 @@ func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session strin
 }
 
 // genUploadArtifact is POST /api/v1/issues/{key}/artifacts and POST /api/v1/projects/{key}/artifacts:
-// a markdown document named for the marker, its content the marker's text (jsonArtifactUpload,
-// internal/dispatch/api/artifacts.go:124-135).
+// a file named for the marker, of a size the copy's uploads of the mix's day took, sent as the
+// upload route's multipart form (mixUpload).
 func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"name": marker + ".md", "content": s.text(r, marker, answerSize(e, r))}, session), ""
+	up := mixUpload{Name: marker + ".bin"}
+	if session != "" {
+		up.Actor = sessionActor(session)
+	}
+	if sizes := s.pools.uploadSizes; len(sizes) > 0 {
+		up.Size = sizes[r.IntN(len(sizes))]
+	}
+	return up, ""
+}
+
+// mixUpload is an upload's body: the multipart form Dispatch's upload route takes (name, actor
+// and the file, as replay_run.go's multipartFile writes it), the file Size bytes of the file
+// store's stream (fileStoreStream), so the file-store stand-in serves it back as it does a stored
+// version of that size. Its bytes are made where the request is sent (requestPayload), not on
+// the arrival loop.
+type mixUpload struct {
+	Name  string
+	Actor map[string]any
+	Size  int
+}
+
+// requestPayload is the content type and the bytes of a request's body: an upload's multipart
+// form, any other body as JSON, and none for no body.
+func requestPayload(body any) (string, []byte, error) {
+	switch body := body.(type) {
+	case nil:
+		return "", nil, nil
+	case mixUpload:
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("name", body.Name)
+		if body.Actor != nil {
+			actor, err := json.Marshal(body.Actor)
+			if err != nil {
+				return "", nil, err
+			}
+			_ = mw.WriteField("actor", string(actor))
+		}
+		part, err := mw.CreateFormFile("file", body.Name)
+		if err != nil {
+			return "", nil, err
+		}
+		if _, err := part.Write(fileStoreStream(body.Size)); err != nil {
+			return "", nil, err
+		}
+		if err := mw.Close(); err != nil {
+			return "", nil, err
+		}
+		return mw.FormDataContentType(), buf.Bytes(), nil
+	}
+	payload, err := json.Marshal(body)
+	return "application/json", payload, err
 }
 
 // genClaim is POST /api/v1/issues/{key}/claim: the calling session, no text (claimIssueInput,
@@ -2103,10 +2007,12 @@ func genPlanRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session strin
 	return mixActor(body, session), ""
 }
 
-// genStepRecord is PUT /api/v1/issues/{key}/steps/{id}: a report carrying the marker
-// (stepRecordInput, internal/dispatch/api/steps.go:98-110).
+// genStepRecord is PUT /api/v1/issues/{key}/steps/{id}: the end of the run, its result and its
+// time, which a node that holds them already keeps (stepRecordInput,
+// internal/dispatch/api/steps.go:102-117). It carries no marker: its one text, the report, is the
+// id of a handoff.
 func genStepRecord(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return mixActor(map[string]any{"report": s.text(r, marker, answerSize(e, r))}, session), ""
+	return mixActor(map[string]any{"result": workflowstore.ResultPassed, "ended_at": time.Now().UTC().Format(time.RFC3339)}, session), ""
 }
 
 // genStepRating is PUT /api/v1/issues/{key}/steps/{id}/rating: a rating and its reason, which the
@@ -2214,12 +2120,14 @@ func mixMessageSessions(ids []string) []string {
 }
 
 // mixPlanCounts is what loadgen replay-plan -source mix prints: a dry walk of the run's schedule
-// over -duration, which sends nothing.
+// over -duration, which sends nothing, and the mix's R2 rate multiple, which a run at ten times
+// gives -rate-multiple.
 type mixPlanCounts struct {
 	MixSHA256       string         `json:"mix_sha256"`
 	CopySHA256      string         `json:"copy_sha256"`
 	MixHour         string         `json:"mix_hour"`
 	RateMultiple    float64        `json:"rate_multiple"`
+	Tenfold         mixTenfold     `json:"tenfold"`
 	SessionMultiple float64        `json:"session_multiple"`
 	CorpusMultiple  int            `json:"corpus_multiple"`
 	Changes         []mixChange    `json:"changes,omitempty"`
@@ -2283,7 +2191,7 @@ func (s *mixSetup) totalPerSecond() float64 {
 // planMix walks the replay's schedule dry over duration from stream: what loadgen run would send,
 // counted.
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
-	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate,
+	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}}

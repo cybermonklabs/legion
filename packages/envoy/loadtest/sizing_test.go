@@ -26,9 +26,9 @@ import (
 func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
 	cores := func(v float64) *float64 { return &v }
 	api := sizingRoleReading{Deployment: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2, CPU: "4", Memory: "8Gi",
-		CPUCoresP95: cores(7), CPUCoresMax: cores(10), MemoryBytesMax: cores(6 << 30)}
+		CPUCoresP95: cores(7), CPUCoresMax: cores(10), MemoryBytesMax: cores(6 << 30), MemoryLimitBytes: cores(8 << 30), Restarts: new(0), OOMKills: new(0)}
 	worker := sizingRoleReading{Deployment: "dispatch-worker", Roles: []string{"worker"}, Replicas: 2, CPU: "2000m", Memory: "4Gi",
-		CPUCoresP95: cores(1), CPUCoresMax: cores(1.5), MemoryBytesMax: cores(5 << 30)}
+		CPUCoresP95: cores(1), CPUCoresMax: cores(1.5), MemoryBytesMax: cores(5 << 30), MemoryLimitBytes: cores(4 << 30), Restarts: new(0), OOMKills: new(0)}
 	for _, c := range []struct {
 		reading                 sizingRoleReading
 		replicas, autoscalerMax int
@@ -71,8 +71,10 @@ func shown[T any](p *T) any {
 // bring the pods to 40 and 60 connections it is 500 and fits; and a role whose boot line was not
 // read leaves the roll unproven.
 func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
+	// role is a role sized by the rule at an autoscaler maximum of max (a p95 minute one pod holds
+	// and a highest minute of max - 1 pods' requests), each pod opening perPod connections.
 	role := func(name string, max, perPod int) reportSizingRole {
-		return reportSizingRole{sizingRoleReading: sizingRoleReading{Deployment: name, ConnectionsPerPod: &perPod}, AutoscalerMax: &max}
+		return sizeRole(sizingRoleReading{Deployment: name, CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(float64(max - 1)), ConnectionsPerPod: &perPod})
 	}
 	defaults := worstRoll([]reportSizingRole{role("dispatch", 2, 87), role("dispatch-worker", 2, 123)})
 	if defaults.Connections != 1050 || defaults.Budget != 628 || defaults.Fits {
@@ -84,8 +86,7 @@ func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 	if smaller := worstRoll([]reportSizingRole{role("dispatch", 2, 40), role("dispatch-worker", 2, 60)}); smaller.Connections != 500 || !smaller.Fits {
 		t.Errorf("the smaller pools' roll: %d connections, fits %t; want 500, fitting", smaller.Connections, smaller.Fits)
 	}
-	unread := role("dispatch-worker", 2, 0)
-	unread.ConnectionsPerPod = nil
+	unread := sizeRole(sizingRoleReading{Deployment: "dispatch-worker", CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(1.0)})
 	if partial := worstRoll([]reportSizingRole{role("dispatch", 2, 40), unread}); partial.Fits || len(partial.Missing) != 1 {
 		t.Errorf("a roll with a role whose boot line was not read: fits %t, missing %v; want not fitting, the worker missing", partial.Fits, partial.Missing)
 	}
@@ -185,7 +186,7 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 			series[metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "shared"})] = count
 			scrapes = append(scrapes, processScrape{At: at, Series: series})
 		}
-		b, err := json.Marshal(judgeProcessRecord{Address: fmt.Sprintf("10.0.0.%d:8080", i+1), FinalLog: finalLogPrefix + p.name + finalLogSuffix, Scrapes: scrapes})
+		b, err := json.Marshal(judgeProcessRecord{Address: fmt.Sprintf("10.0.0.%d:8080", i+1), Pod: p.name, FinalLog: finalLogPrefix + p.name + finalLogSuffix, Scrapes: scrapes})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +238,7 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	check("the shared pool's acquire wait at p99", shared.AcquireP99, 0.025)
 	check("the shared pool's highest acquire wait", shared.AcquireMax, 0.1)
 
-	rep := report{Layout: j.Layout, Sizing: sizingOf(j.Layout, j.Sizing, nil)}
+	rep := report{Layout: j.Layout, Sizing: sizingOf(judgeInput{Layout: j.Layout, Sizing: j.Sizing}, nil)}
 	if r := rep.Sizing.Roles[0]; r.Replicas == nil || *r.Replicas != 3 || *r.AutoscalerMax != 4 {
 		t.Errorf("the API's counts: replicas %v, maximum %v; want 3 and 4", shown(r.Replicas), shown(r.AutoscalerMax))
 	}
@@ -257,7 +258,7 @@ func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
 	if j := readAssembledInput(t, dir); j.Sizing != nil {
 		t.Errorf("a step with no layout.json gave sizing readings %+v", j.Sizing)
 	}
-	if s := sizingOf(nil, nil, nil); !strings.Contains(s.Reason, layoutFileName) {
+	if s := sizingOf(judgeInput{}, nil); !strings.Contains(s.Reason, layoutFileName) {
 		t.Errorf("the reason for no layout is %q", s.Reason)
 	}
 	all := &stepLayout{Layout: layoutAll}
@@ -272,7 +273,7 @@ func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
 	if j.Sizing != nil {
 		t.Errorf("a run of layout all gave sizing readings %+v", j.Sizing)
 	}
-	md := renderReportMarkdown(report{Layout: j.Layout, Sizing: sizingOf(j.Layout, j.Sizing, nil)})
+	md := renderReportMarkdown(report{Layout: j.Layout, Sizing: sizingOf(judgeInput{Layout: j.Layout, Sizing: j.Sizing}, nil)})
 	if section := md[strings.Index(md, "## Sizing"):]; !strings.Contains(section, "Skipped: the run's layout is all") {
 		t.Errorf("the Sizing section of a run of layout all gives no reason:\n%s", section)
 	}

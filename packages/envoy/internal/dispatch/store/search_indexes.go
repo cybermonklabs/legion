@@ -566,12 +566,18 @@ func (set SearchIndexSet) Has(name string) bool {
 // where every one is built (the zero set), and every one where search_items is not there. A
 // search of the present reads around the ones it answers (api's searchIndexesMissing).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
+	return MissingSearchIndexesIn(ctx, s.Pool)
+}
+
+// MissingSearchIndexesIn is MissingSearchIndexes read through q, a pool, a connection or a
+// transaction.
+func MissingSearchIndexesIn(ctx context.Context, q Queryer) (SearchIndexSet, error) {
 	names := make([]string, len(searchIndexes))
 	for i, index := range searchIndexes {
 		names[i] = index.Name
 	}
 	var valid []string
-	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
 		names).Scan(&valid); err != nil {

@@ -80,14 +80,10 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 // it, and the only one.
 var errRetirementReason = errors.New("docs: a retirement needs a reason")
 
-// retirementEvents appends document.retired. Append fans out nothing (the stream is
-// Publish's), so the one broker serves every retirement, and the caller publishes the event on
-// its own broker after its commit.
-var retirementEvents = events.NewBroker()
-
 // RetireDocument retires the document artifactID, any document, inside tx: it inserts a row into
 // artifact_retirements and clears the document's role, states the document's
-// artifact node gone, appends one document.retired event naming the reason, and supersedes the
+// artifact node gone, appends one document.retired event naming the reason through broker, the
+// caller's, which publishes it after its commit, and supersedes the
 // approval the document holds, which it reports. The document keeps its row, its versions, its
 // reviews, its comments, its block texts and its slug, so its versions stay readable and a
 // citation of it stays valid: its address resolves to its issue from then on (refs'
@@ -121,13 +117,13 @@ var retirementEvents = events.NewBroker()
 // and the node's facts under that event, the retractions among them (graphstore.PlanUncaused and
 // QueueNodes, then graphstore.Caused). A document already retired is refused with
 // ErrDocumentRetired, and a reason that is blank with errRetirementReason.
-func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
-	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+func RetireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
+	return retireDocument(ctx, tx, broker, artifactID, actor, reason, nil)
 }
 
 // retireDocument keeps the first retirement time when the decisions pass cleared a prior row
 // in this transaction. The latest retirement always takes this transaction's time.
-func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
+func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -181,7 +177,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
+	event, err := broker.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,

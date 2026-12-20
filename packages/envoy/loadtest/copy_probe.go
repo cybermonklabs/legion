@@ -29,7 +29,7 @@ import (
 // from PROBEB establish the expected counts of Part E's table in copy.json apart from Kinds.
 
 // probeServiceActor is the session actor sent in write bodies when authenticating with a bearer
-// token rather than X-Dispatch-User.
+// token rather than as a person.
 var probeServiceActor = sessionActor("loadgen-copy")
 
 // probeIssueSizeCaps bound synthetic P50/P95 probe issue sizes so every write stays comfortably
@@ -211,9 +211,12 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	if header == nil {
 		header = http.Header{}
 	}
-	useActor := header.Get("Authorization") != "" && header.Get("X-Dispatch-User") == ""
-	if header.Get("Authorization") == "" && header.Get("X-Dispatch-User") == "" {
-		header.Set("X-Dispatch-User", "dispatch-copy")
+	person := header.Get("X-Dispatch-User") != "" || header.Get("Cookie") != ""
+	useActor := header.Get("Authorization") != "" && !person
+	if header.Get("Authorization") == "" && !person {
+		if err := setPerson(ctx, header, baseURL, copyDefaultServiceUser, true); err != nil {
+			return err
+		}
 	}
 	api := &probeAPIClient{base: baseURL, client: client, header: header, useActor: useActor}
 

@@ -78,7 +78,7 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 		tick = tick.Add(judgeScrapeInterval)
 		return at
 	}
-	s := newProcessScraper(resolve, now)
+	s := newProcessScraper(resolve, now, noWindowStart)
 
 	s.round() // 1: A answers
 	s.round() // 2: A answers
@@ -144,7 +144,7 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 	fastAddr := strings.TrimPrefix(fast.URL, "http://")
 	// resolve returns the slow address first, so a sequential round would scrape it before the fast
 	// one and stamp the fast one 200 ms late.
-	s := newProcessScraper(func() ([]string, error) { return []string{slowAddr, fastAddr}, nil }, time.Now)
+	s := newProcessScraper(func() ([]string, error) { return []string{slowAddr, fastAddr}, nil }, time.Now, noWindowStart)
 	start := time.Now()
 	s.round()
 	if len(s.scrapes[fastAddr]) != 1 {
@@ -172,7 +172,7 @@ func TestScrapeProcessesKeepsThePoolGaugesOfEveryScrape(t *testing.T) {
 	}))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now)
+	s := newProcessScraper(func() ([]string, error) { return []string{addr}, nil }, time.Now, noWindowStart)
 	for range 3 {
 		s.round()
 	}

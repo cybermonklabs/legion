@@ -14,15 +14,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
@@ -301,20 +304,53 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score) values ('PRIVDB', 'user', 'alice', 'refused', false, $1, $1, 'sha', 1, 0)`, []any{planted}},
 		{`insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results) values ($2, 1, 1, 'PRIVDB', '.github/workflows/check.yaml', 'pull_request', repeat('a', 40), 'refused', 'PLANTED', $1, 0)`, []any{planted, privateRepo}},
 		{`insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, outcome_detail) values ('issue', $1, 'user', 'alice', 'related', 1, 'issue', $1, $2)`, []any{privDBIssue.Key, planted}},
+		// Columns a check ties to another column of their row hold a value only beside it, so the
+		// private rows hold one there too, which the marker then joins: a claim with its time, a
+		// post of one comment, a deletion with its time, the four attribution inputs together, a
+		// skipped state with its sequence number, a near copy that was made with its issue, and a
+		// decision block's related check with its block.
+		{`update issues set claimed_by = '{"kind":"user","id":"alice"}'::jsonb, claimed_at = now() where key = $1`, []any{privDBIssue.Key}},
+		{`insert into going_request_posts (request_id, comment_id) select id, $1::uuid from going_requests where project = 'PRIVDB'`, []any{commentResp.ID}},
+		{`insert into artifact_deletions (artifact_id, deleted_at, deleted_by) select id, now(), '{"kind":"user","id":"alice"}'::jsonb from artifacts where issue_key = $1 and not is_primary`, []any{privDBIssue.Key}},
+		{`update delivery_pull_requests set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}' where issue_key = $1`, []any{privDBIssue.Key}},
+		{`update legion_event_cursors set skipped_state_ids = array['state-skipped'], skipped_seqs = array[1] where project = 'PRIVDB'`, nil},
+		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, refuse_score, nudge_score, issue_key) values ('PRIVDB', 'user', 'alice', 'passed', false, $1, 'sha', 0, 0, $2)`, []any{planted, privDBIssue.Key}},
+		{`insert into related_checks (project_key, source_kind, source_artifact_id, source_block_id, actor_kind, actor_id, outcome, search, total_ms) values ('PRIVDB', 'decision_block', $1::uuid, 'b-priv-1', 'user', 'alice', 'none', 'keywords_only', 1)`, []any{privArtID}},
+		{`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, []any{privDBIssue.Key, privFlgIssue.Key}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
 		}
 	}
 
+	// A retro's run of PRIVDB's issue as the Legion daemon writes it, through workflowstore: its
+	// node has visibility 'project' and no project column, is part of the issue by its part_of
+	// tuple, and holds its rating's reason, which is prose, in its row and in a value tuple.
+	retro, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflowstore.PutStep(ctx, retro, workflowstore.StepWrite{
+		ID: "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f", Issue: privDBIssue.Key, Project: new("PRIVDB"), Task: new("default"),
+		Kind: new(workflowstore.StepKindRetro), Place: new(0), Role: new("retro"), Generation: new(int64(1)),
+		Rating: &workflowstore.StepRating{Rating: 3, Reason: planted + " held the plan back."},
+	}, model.Actor{Kind: "session", ID: "legion-daemon:PRIVDB"}, time.Now()); err != nil {
+		_ = retro.Rollback(ctx)
+		t.Fatalf("write PRIVDB's retro through workflowstore: %v", err)
+	}
+	if err := retro.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
 	// Every table a project owns, read from the schema rather than listed here: each of its
 	// columns that can hold a private project's text is replaced by the copy or named by its rule
-	// as holding none, and each such column carries the marker in a private row, which the test
-	// adds where the table holds none; each column that holds a repository carries PRIVDB's, and
-	// each private node a value tuple that holds the marker.
+	// as holding none, and each such column carries, in a private row, which the test adds where
+	// the table holds none, the marker, PRIVDB's repository or a private project's key, or a
+	// reason it can take none; each private node a value tuple that holds the marker.
+	privateKeys := []string{"PRIVDB", "PRIVFLG"}
 	owned := readOwnedSchema(t, ctx, database)
 	censusOfPrivateText(t, owned)
-	plantEveryOwnedTable(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, privDBIssue.Key, marker, privateRepo)
+	plantedCols := plantEveryOwnedTable(t, ctx, database, owned, privateKeys, privateKeys, privDBIssue.Key, marker, privateRepo)
 	valueTuples := plantPrivateValueTuples(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, marker)
 	if len(valueTuples) == 0 {
 		t.Error("no rule names a tuple table's node table (ValueTuplesOf), so the test plants no value tuple")
@@ -354,13 +390,24 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		PrivateProjects: []string{"PRIVFLG"},
 		OutDir:          t.TempDir(),
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	if len(rec.PrivateProjects) != 2 || rec.PrivateProjects[0] != "PRIVDB" || rec.PrivateProjects[1] != "PRIVFLG" {
-		t.Fatalf("copyRecord.PrivateProjects = %v, want [PRIVDB PRIVFLG]", rec.PrivateProjects)
+	if len(rec.PrivateProjects) != 2 {
+		t.Fatalf("copyRecord.PrivateProjects = %v, want the two private projects", rec.PrivateProjects)
 	}
+	for i, key := range rec.PrivateProjects {
+		var held bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(privateKeys, key) || !held {
+			t.Errorf("copyRecord.PrivateProjects[%d] = %s, want the copy's own key of %s, which its projects hold", i, key, privateKeys[i])
+		}
+	}
+	privDBKey := rec.PrivateProjects[0] + strings.TrimPrefix(privDBIssue.Key, "PRIVDB")
 
 	// 1. Check preserved byte length, line count, and dispatch:// link count on replaced texts.
 	var gotSpec, gotTitle, gotComment string
@@ -368,7 +415,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, privArtID).Scan(&gotSpec); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Pool.QueryRow(ctx, `select title, labels from issues where key = $1`, privDBIssue.Key).Scan(&gotTitle, &gotLabels); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select title, labels from issues where key = $1`, privDBKey).Scan(&gotTitle, &gotLabels); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select body from comments where id = $1::uuid`, commentResp.ID).Scan(&gotComment); err != nil {
@@ -400,7 +447,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	// 2. Check private embedding vector was replaced by fixed-seed vector.
 	var gotVecStr string
-	if err := database.Pool.QueryRow(ctx, `select embedding::text from embeddings where kind = 'document_block' and id = $1`, privArtID+"#b-priv-1").Scan(&gotVecStr); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select embedding::text from embeddings where kind = 'document_block' and id like $1 || '#%' and project_key = $2`, privArtID, rec.PrivateProjects[0]).Scan(&gotVecStr); err != nil {
 		t.Fatalf("read scrubbed embedding vector: %v", err)
 	}
 	if gotVecStr == origVecStr {
@@ -438,9 +485,39 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Errorf("reseeded Yjs room still contains marker: %q", rendered)
 	}
 
-	// 5. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
-	// every hex-decoded bytea literal.
+	// 5. Each column the test planted holds what it planted in no row, and each column it planted
+	// nothing in has its reason.
+	for _, p := range plantedCols {
+		if p.held == "" {
+			t.Logf("%s.%s takes no marker: %s", p.table, p.column, p.reason)
+			continue
+		}
+		var left int
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s", quoteIdent(p.table), p.held)).Scan(&left); err != nil {
+			t.Fatalf("read what %s.%s holds after the copy: %v", p.table, p.column, err)
+		}
+		if left > 0 {
+			t.Errorf("%s.%s: %d rows still hold what the test planted in a private row (%s)", p.table, p.column, left, p.held)
+		}
+	}
+
+	// 6. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
+	// every hex-decoded bytea literal, for the marker and for each private project's key.
 	dumpText := dumpDataAsCopy(t, ctx, database)
+	keyRE := regexp.MustCompile(copyPlantedKeyRE(privateKeys))
+	var keyHits []string
+	curCopy := ""
+	for _, line := range strings.Split(dumpText, "\n") {
+		if strings.HasPrefix(line, "COPY ") {
+			curCopy = line
+		}
+		if keyRE.MatchString(line) {
+			keyHits = append(keyHits, curCopy+" => "+line)
+		}
+	}
+	if len(keyHits) > 0 {
+		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(keyHits), strings.Join(keyHits, "\n"))
+	}
 	if strings.Contains(strings.ToLower(dumpText), markerLower) {
 		var curCopy string
 		var hits []string
@@ -464,7 +541,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		}
 	}
 
-	// 6. Select every bytea column in public directly, checking both raw bytes and
+	// 7. Select every bytea column in public directly, checking both raw bytes and
 	// convert_from(col, 'UTF8') where valid UTF-8.
 	for _, bc := range allByteaCols {
 		rows, err := database.Pool.Query(ctx, fmt.Sprintf(`select %s from %s where %s is not null`, quoteIdent(bc.col), quoteIdent(bc.table), quoteIdent(bc.col)))
@@ -494,7 +571,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		rows.Close()
 	}
 
-	// 7. Confirm public non-author text survived untouched.
+	// 8. Confirm public non-author text survived untouched.
 	if !strings.Contains(dumpText, publicKeep) {
 		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
 	}

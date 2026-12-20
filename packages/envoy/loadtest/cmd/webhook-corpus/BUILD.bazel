@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "corpus_test.go",
         "derived_test.go",
+        "help_test.go",
         "inputs_test.go",
         "mixbuild_test.go",
         "slack_test.go",

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -17,13 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The four series a load test judges this server by (cmd/dispatch/README.md, "The load test's
-// series"), in the order its final lines write them.
+// The series a load test judges this server by (docs/site/src/content/docs/dispatch/server/
+// load-test-series.md), in the order its final lines write them: the five that page names, then
+// the live hub's two and the count of the server's GitHub calls, which a process that ends inside
+// a measured window would otherwise lose after its last scrape.
 var loadTestSeries = []string{
 	accesslog.RequestDurationMetric,
 	store.PoolAcquireMetric,
 	outbox.OldestUnsentMetric,
 	events.LiveDeliveryMetric,
+	events.LiveDeliveryBeforeStartMetric,
+	api.DeliveryViewDirtyAgeMetric,
+	api.DeliveryViewRecomputeMetric,
+	api.GitHubRequestsMetric,
 }
 
 // plantedIssueKey is an issue key as Dispatch spells one (text's issueKeyPattern).
@@ -94,8 +102,8 @@ func finalMetricsLog(env settingValues) (bool, error) {
 // publishes still need, before each one still waiting is observed in the top bucket.
 const finalStampWait = 2 * time.Second
 
-// finalMetricsMessage is the prefix of each final line: one line of the four series' exposition
-// text follows it. finalMetricsEnd is the line after the last.
+// finalMetricsMessage is the prefix of each final line: one line of the load test's series'
+// exposition text (loadTestSeries) follows it. finalMetricsEnd is the line after the last.
 const (
 	finalMetricsMessage = "dispatch: final metrics "
 	finalMetricsEnd     = "dispatch: final metrics end"
@@ -110,10 +118,10 @@ func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.
 	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete) }
 }
 
-// writeFinalMetrics writes the four series to logger once the shutdown is over, so a process that
-// ends inside a load test's measured window still counts to its end: it waits up to
-// finalStampWait for the stamps its waiting deliveries need, observes each one still waiting in
-// the top bucket (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per
+// writeFinalMetrics writes the load test's series to logger once the shutdown is over, so a
+// process that ends inside a load test's measured window still counts to its end: it waits up to
+// finalStampWait for the stamps its waiting deliveries need, gives up on each one still waiting
+// (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per
 // line of the series' exposition text and the finalMetricsEnd line, with the count of lines and
 // complete, the shutdown's answer: false when the database stopped answering or the outbox
 // missed its stop budget.
@@ -131,18 +139,72 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 	logger.Info(finalMetricsEnd, "lines", lines, "complete", complete)
 }
 
-// sendCommitStamps is the closure the process's commit stamps are sent in (store.NotifyCommits),
-// which events.LiveDelivery.SendCommits runs on the shared pool, outside any request.
-func sendCommitStamps(pool *store.Pool) func(ctx context.Context, payloads []string) error {
-	return func(ctx context.Context, payloads []string) error {
-		return store.NotifyCommits(ctx, pool, payloads)
+// commitStampsApplication is the application_name of the connection the process's commit stamps
+// are sent on (commitStampSender), which pg_stat_activity shows.
+const commitStampsApplication = "dispatch commit stamps"
+
+// commitStampSender sends the process's commit stamps (store.NotifyCommits) for
+// events.LiveDelivery.SendCommits, outside any request, on a connection of its own
+// (store.Pool.Dedicated), dialed at its first send and again after a send that failed. The
+// shutdown's close of the pools does not close it, so the stamps of commits answered during the
+// drain still reach every other process after the close, until main closes the sender once its
+// final lines are written. SendCommits calls send from one goroutine, so it takes no lock.
+type commitStampSender struct {
+	pool *store.Pool
+	conn *pgx.Conn
+}
+
+// send sends payloads on the sender's connection, dialing it first where it holds none, and
+// closes the connection on a failure, so the retry dials a new one.
+func (s *commitStampSender) send(ctx context.Context, payloads []string) error {
+	if s.conn == nil {
+		conn, err := s.pool.Dedicated(ctx, commitStampsApplication)
+		if err != nil {
+			return fmt.Errorf("dial the commit stamps' connection: %w", err)
+		}
+		s.conn = conn
 	}
+	if err := store.NotifyCommits(ctx, s.conn, payloads); err != nil {
+		s.close()
+		return err
+	}
+	return nil
+}
+
+// close closes the sender's connection, bounded, so a connection gone half-open cannot hold the
+// stop in its Terminate.
+func (s *commitStampSender) close() {
+	if s.conn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.conn.Close(ctx)
+	s.conn = nil
 }
 
 // commitStampListener is the process's stamp listener: a LISTEN on store.CommitsChannel, on a
 // connection of its own from pool's listener connections, whose every notification delivery
 // hears (events.LiveDelivery.Heard). main runs it from its start until its final metrics lines,
 // past the shutdown's wait for the live sockets, so a frame written then still finds its stamp.
+// Once its first LISTEN is answered it reads the newest committed event (hearFrom), so a delivery
+// of an event committed before then, whose stamp it could not hear, is timed from the event's
+// created_at rather than observed in +Inf as unstamped.
 func commitStampListener(delivery *events.LiveDelivery, pool *store.Pool) *pglisten.Listener {
-	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: delivery.Heard}
+	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: delivery.Heard,
+		OnConnected: func() { hearFrom(delivery, pool) }}
+}
+
+// hearFromTimeout bounds the stamp listener's read of the newest committed event.
+const hearFromTimeout = 5 * time.Second
+
+// hearFrom reads on pool the newest event committed once the stamp listener listened
+// (events.LiveDelivery.HearFrom); a read that fails is logged, and the next connection's reads
+// again, deliveries meanwhile counting as unstamped.
+func hearFrom(delivery *events.LiveDelivery, pool *store.Pool) {
+	ctx, cancel := context.WithTimeout(context.Background(), hearFromTimeout)
+	defer cancel()
+	if err := delivery.HearFrom(ctx, pool); err != nil {
+		slog.Warn("dispatch: live delivery could not read the newest event once its stamp listener listened", "error", err)
+	}
 }

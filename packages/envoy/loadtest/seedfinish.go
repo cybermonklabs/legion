@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // seedFinishPoll is how often seed-finish reads a count it waits on.
@@ -49,15 +51,13 @@ const (
 // harness makes.
 const searchCoveragePath = "/api/v1/search/coverage"
 
-// The queries seed-finish runs. Each names the schema of every table it reads, for the reason
-// loopIDsDDL gives (loopseed_write.go): a schema named as the database's login is shadows
-// public for every unqualified name (dispatch://INFRA-988). The block-index tables do not
-// exist in a build older than migration 0121, which owes nothing; Postgres resolves every table
-// a statement names before it runs, so the existence check is its own query.
+// The queries seed-finish runs of its own; the boot work's reads are bootwork's. Each names the
+// schema of every table it reads, for the reason loopIDsDDL gives (loopseed_write.go): a schema
+// named as the database's login is shadows public for every unqualified name
+// (dispatch://INFRA-988). Postgres resolves every table a statement names before it runs, so the
+// existence check of a table a build older than its migration lacks is its own query.
 const (
 	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"
-	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
-	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
 	sqlVacuumAnalyze     = "vacuum analyze"
 	// seed-refs writes under idempotency keys, so Dispatch keeps one request_keys row per write.
 	// They protect retries during the seed only. Left in the template, Dispatch's sweep of keys
@@ -66,14 +66,6 @@ const (
 	sqlRequestKeysTable = "select to_regclass('public.request_keys') is not null"
 	sqlRequestKeysDel   = "delete from public.request_keys"
 	sqlRequestKeysCount = "select count(*) from public.request_keys"
-	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every searchable
-	// item, rebuilt by the server's background fill (store.FillSearchItems) and queue worker
-	// (store.DrainSearchItemsQueue). A build older than those migrations has neither table.
-	sqlSearchItemsTables = "select to_regclass('public.search_items_fill') is not null and to_regclass('public.search_items_queue') is not null"
-	// Owed counts the queue rows still to write plus one while the fill has not recorded itself done
-	// (a missing or null done counts as not done, so the wait keeps waiting). It is 0 only once the
-	// fill is finished and the queue is drained, which is when every searchable item has its row.
-	sqlSearchItemsOwed = "select (select count(*) from public.search_items_queue) + (case when (select done from public.search_items_fill) then 0 else 1 end)"
 	// search_term_totals (migration 0139) holds each project's item count beside its term
 	// statistics. The copy empties it as a cache, and the server's leased refresh
 	// (api.RunSearchTermStatsRefresh) writes a row for every project at its first tick, at boot.
@@ -84,28 +76,9 @@ const (
 	sqlSearchTermTotalsOwed  = "select count(*) from public.projects p where not exists (select 1 from public.search_term_totals t where t.project_key = p.key)"
 )
 
-// seedProjectionFill describes one boot fill's singleton progress table. Until the row reads the
-// fill settled, the server reads fallback paths and makes the fill's pass. settled is the SQL over
-// that row that reads true once the fill owes no work a server does on its own.
-type seedProjectionFill struct {
-	table, name, migration, settled string
-}
-
-var seedProjectionFills = [...]seedProjectionFill{
-	{"priority_members_fill", "priority-members", "20261203101734", "done"},
-	{"issue_resolved_fill", "issue-resolved", "20261205103102", "done"},
-	{"priority_members_fields_fill", "priority-members fields", "20261206010102", "done"},
-	{"embeddings_project_key_backfill", "embeddings project_key", "20261109120100", "done"},
-	{"priority_members_order_fill", "priority-members order", "20261206095644", "done"},
-	// A paused meaning-vector fill makes no pass until an operator records a backup and unpauses
-	// it, so no wait ends it; the server reads it as owing nothing it does on its own
-	// (store.MeaningVectorWorkSettled).
-	{"meaning_vectors_fill", "meaning-vector", "20261212052520", "done or paused"},
-}
-
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
 type pgSession interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	store.Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
@@ -222,13 +195,14 @@ func runSeedFinish(args []string) error {
 	f.register(fs)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
-		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for Dispatch's")
-		_, _ = fmt.Fprintln(fs.Output(), "block-index backfill; for the search-items fill to record itself done with an empty search_items_queue; for")
-		_, _ = fmt.Fprintln(fs.Output(), "each other fill the server runs at boot to record itself done (a meaning-vector fill paused for a backup,")
-		_, _ = fmt.Fprintln(fs.Output(), "which only an operator resumes, is not waited for); and for every project's term statistics totals")
-		_, _ = fmt.Fprintln(fs.Output(), "(search_term_totals). A build without a wait's tables skips that wait. With -url, it then waits for embeddings,")
-		_, _ = fmt.Fprintln(fs.Output(), "bounded by -embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them,")
-		_, _ = fmt.Fprintln(fs.Output(), "vacuums the seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
+		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
+		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
+		_, _ = fmt.Fprintln(fs.Output(), "an operator resumes, owes nothing); and for every project's term statistics totals (search_term_totals). A")
+		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
+		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
+		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		fs.PrintDefaults()
 	}
@@ -260,40 +234,21 @@ func runSeedFinish(args []string) error {
 	return fin.finish(ctx, conn)
 }
 
-// finish waits until the outbox has published every seed event, then, when the build has the
-// block-index tables, until Dispatch's block-index backfill owes nothing: a seed that still owed
-// it would hand every step about 100 s of that backfill inside its window, and production in
-// steady state owes none. Then it waits for Dispatch's search-items fill (waitSearchItems), for
-// each other boot fill (seedProjectionFills, waitProjectionFill) and for every project's term
-// statistics totals (waitSearchTermTotals). Then, with a deployment to read (-url), it waits
-// until meaning search has embedded the seed (waitEmbedded). Then, when the build has request_keys,
-// it deletes the seed's idempotency keys and checks that none is left; then it runs vacuum analyze
-// and installs the commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the
-// table the embed queue has finished writing, not one it is still filling.
+// finish waits until the outbox has published every seed event, then until the server owes no boot
+// work (waitBootWork): a seed that still owed a fill or a block-index debt would hand every step that
+// work inside its window, and production in steady state owes none. Then it waits for every
+// project's term statistics totals (waitSearchTermTotals). Then, with a deployment to read (-url),
+// it waits until meaning search has embedded the seed (waitEmbedded). Then, when the build has
+// request_keys, it deletes the seed's idempotency keys and checks that none is left; then it runs
+// vacuum analyze and installs the commit-time trigger (commitTriggerSQL). The vacuum comes last so
+// it reads the table the embed queue has finished writing, not one it is still filling.
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
 		return err
 	}
-	var indexed bool
-	if err := db.QueryRow(ctx, sqlBlockIndexTables).Scan(&indexed); err != nil {
-		return fmt.Errorf("%s: %w", sqlBlockIndexTables, err)
-	}
-	if indexed {
-		f.lg.Print("waiting for Dispatch's block-index backfill to finish")
-		if err := f.waitZero(ctx, db, sqlBlockIndexOwed, "Dispatch still owes %d block-index entries"); err != nil {
-			return err
-		}
-	} else {
-		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
-	}
-	if err := f.waitSearchItems(ctx, db); err != nil {
+	if err := f.waitBootWork(ctx, db); err != nil {
 		return err
-	}
-	for _, fill := range seedProjectionFills {
-		if err := f.waitProjectionFill(ctx, db, fill); err != nil {
-			return err
-		}
 	}
 	if err := f.waitSearchTermTotals(ctx, db); err != nil {
 		return err
@@ -335,17 +290,29 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 // waitZero reads the count query until it is 0. Once it has waited f.timeout and the count is
 // still above 0, it fails with pending (a format of that count) and how long it waited.
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	deadline := f.now().Add(f.timeout)
-	for {
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var n int64
 		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
-			return fmt.Errorf("%s: %w", query, err)
+			return 0, fmt.Errorf("%s: %w", query, err)
+		}
+		return n, nil
+	}, func(n int64) string { return fmt.Sprintf(pending, n) })
+}
+
+// waitOwed reads owed every f.poll until it reads 0. Once it has waited f.timeout and owed still
+// reads more, it fails with refusal of that count and how long it waited.
+func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (int64, error), refusal func(int64) string) error {
+	deadline := f.now().Add(f.timeout)
+	for {
+		n, err := owed(ctx)
+		if err != nil {
+			return err
 		}
 		if n == 0 {
 			return nil
 		}
 		if !f.now().Before(deadline) {
-			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
+			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
 		}
 		if !f.sleep(ctx, f.poll) {
 			return ctx.Err()
@@ -353,41 +320,36 @@ func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending
 	}
 }
 
-// waitSearchItems waits until Dispatch's search-items fill has written a row for every searchable
-// item: its fill records itself done and its queue is drained (sqlSearchItemsOwed). A build older
-// than the fill's migrations has neither table and nothing to wait for (sqlSearchItemsTables). It
-// is bounded by f.timeout and refuses by name, like the outbox and block-index waits, because it
-// waits on a Postgres count the running server settles, not on the deployment the embed gate reads.
-func (f seedFinisher) waitSearchItems(ctx context.Context, db pgSession) error {
-	var present bool
-	if err := db.QueryRow(ctx, sqlSearchItemsTables).Scan(&present); err != nil {
-		return fmt.Errorf("%s: %w", sqlSearchItemsTables, err)
+// waitBootWork waits until the server owes none of its boot work (bootwork.Works): each Work in
+// turn, each bounded by f.timeout as every wait on a Postgres count is, refusing with the Work and
+// how much of it is owed; then all of them at one read, since a Work that read settled in its turn
+// can be owed again by the work of one after it. A build older than a Work's migration owes none
+// of it.
+func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
+	for _, work := range bootwork.Works {
+		present, err := work.Present(ctx, db)
+		if err != nil {
+			return err
+		}
+		if !present {
+			f.lg.Printf("no %s (a build older than its migration): nothing of it to wait for", work.Name)
+			continue
+		}
+		f.lg.Printf("waiting for Dispatch's %s: %s", work.Name, work.What)
+		if err := f.waitOwed(ctx, func(ctx context.Context) (int64, error) { return work.Owed(ctx, db) }, func(n int64) string {
+			return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n}, work.What)
+		}); err != nil {
+			return err
+		}
 	}
-	if !present {
-		f.lg.Print("no search-items tables (a build older than migration 20261201082431): no fill to wait for")
-		return nil
-	}
-	f.lg.Print("waiting for Dispatch's search-items fill to write every searchable item")
-	return f.waitZero(ctx, db, sqlSearchItemsOwed, "Dispatch's search-items fill is unfinished or its queue holds %d owed writes")
-}
-
-// waitProjectionFill waits until a singleton fill's progress row reads it settled (fill.settled).
-// An older build without its table owes no fill. An existing table with no progress row or a null
-// settled still owes one, so it waits to the same bound as an unsettled fill and refuses with the
-// fill's table named.
-func (f seedFinisher) waitProjectionFill(ctx context.Context, db pgSession, fill seedProjectionFill) error {
-	tableQuery := "select to_regclass('public." + fill.table + "') is not null"
-	var present bool
-	if err := db.QueryRow(ctx, tableQuery).Scan(&present); err != nil {
-		return fmt.Errorf("%s: %w", tableQuery, err)
-	}
-	if !present {
-		f.lg.Printf("no %s table (a build older than migration %s): no fill to wait for", fill.table, fill.migration)
-		return nil
-	}
-	f.lg.Printf("waiting for Dispatch's %s fill (%s) to finish", fill.name, fill.table)
-	owedQuery := "select case when (select " + fill.settled + " from public." + fill.table + ") then 0::bigint else 1::bigint end"
-	return f.waitZero(ctx, db, owedQuery, "Dispatch's "+fill.name+" fill ("+fill.table+") is still unfinished (%d owed)")
+	var owed []bootwork.Debt
+	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+		var err error
+		owed, err = bootwork.Owed(ctx, db)
+		return int64(len(owed)), err
+	}, func(int64) string {
+		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
+	})
 }
 
 // waitSearchTermTotals waits until every project holds its term statistics totals row

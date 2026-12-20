@@ -141,6 +141,9 @@ type runConfig struct {
 	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-views): perDay 0 for a
 	// run that publishes no merge.
 	merges mergesConfig
+	// stepParts are -step-parts: the parts the harness around the run runs and writes into -out,
+	// which summary.json's parts records beside the run's own (parts).
+	stepParts []string
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -370,9 +373,10 @@ Other environment:
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
-	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
+	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged by an author of the copy's delivery population, which -github-fake's fake is told of first, and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
 	mergeHeadsPath := fs.String("merge-heads", "", "seeded-heads.json of loadgen pr-heads, whose open heads of the copy's deploy repository the merges close (required with -merges-per-day)")
 	mergeViews := fs.Int("merge-views", 0, fmt.Sprintf("delivery views the run holds open on /ws/live while it publishes merges, each a timeline of the deploy repository (0: %d for each multiple of -copy's copy.json, %d without one)", mergeViewsPerMultiple, mergeViewsPerMultiple))
+	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated, which summary.json's parts records so the judge finds each one's file unmeasured where it is missing: "+partPodRestarts+" ("+podsWindowStartFile+" and "+podsWindowEndFile+"), "+partPGStatements+" ("+pgStatementsFileName+")")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -536,6 +540,10 @@ Other environment:
 	case *probe != "" && !fromMix:
 		return fmt.Errorf("-probe reads the probe projects of the copy: it needs -source %s, whose -copy copy.json holds them and their expected counts", sourceMix)
 	}
+	stepParts, err := parseStepParts(*stepPartsFlag)
+	if err != nil {
+		return err
+	}
 	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
 		driverTopics: *driverTopics, deadline: *receiptDeadline}
 	loopEndpoints, err := loopFlags.check(*loopSeedPath != "")
@@ -656,6 +664,8 @@ Other environment:
 		return fmt.Errorf("-merges-per-day %g and -merge-views %d may not be negative", *mergesPerDay, *mergeViews)
 	case *mergesPerDay > 0 && *mergeHeadsPath == "":
 		return errors.New("-merge-heads is required with -merges-per-day: the seeded heads whose open ones the merges close")
+	case *mergesPerDay > 0 && *githubFake == "":
+		return errors.New("-github-fake is required with -merges-per-day: the driver tells the GitHub fake of each merge before it publishes it, so the server's read of the pull request finds it merged")
 	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeViews != 0):
 		return errors.New("-merge-heads and -merge-views are only for a run that publishes merges (-merges-per-day)")
 	}
@@ -708,6 +718,7 @@ Other environment:
 		probe:      *probe,
 		githubFake: *githubFake,
 		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews},
+		stepParts:  stepParts,
 	}, sf)
 }
 
@@ -915,6 +926,11 @@ type sessionsSummary struct {
 	// beside Registered, the sessions this step registered: the stream's consumer population
 	// against the fleet that asked for it.
 	StreamConsumers streamConsumers `json:"stream_consumers"`
+	// ActiveAtWindowEnd is the listener's envoy_active_sessions as the generators finish at the
+	// window's end, the live sessions it lists, which is the count production's mix reads its
+	// sessions from (mixSessionsMetric); null where the read failed, and ActiveError says why.
+	ActiveAtWindowEnd *int64 `json:"active_at_window_end"`
+	ActiveError       string `json:"active_error,omitempty"`
 }
 
 type summary struct {
@@ -980,6 +996,9 @@ type summary struct {
 	// Minutes are the 5xx answers and the requests that got no complete answer in each minute of
 	// the measured window (minuteFailuresOf), from every request and event write the run sent.
 	Minutes []minuteFailures `json:"minutes,omitempty"`
+	// Parts are the parts of the step the run ran whose files the judge reads (runConfig.parts):
+	// a part named here whose file the step lacks makes that part's lines unmeasured.
+	Parts []string `json:"parts,omitempty"`
 }
 
 // populationSummary is one population's share of a step: the seed its writes and reads were
@@ -1226,6 +1245,10 @@ func execute(cfg runConfig, sf seedFile) error {
 	if mixMessages != nil {
 		mixMessages.Wait()
 	}
+	activeAtEnd, activeErr := readListenerSessions(cfg.ep.listener)
+	if activeErr != nil {
+		lg.Printf("the listener's live sessions at the window's end: %v", activeErr)
+	}
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
 	if accessProbe != nil {
@@ -1272,6 +1295,10 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
+	sum.Sessions.ActiveAtWindowEnd = activeAtEnd
+	if activeErr != nil {
+		sum.Sessions.ActiveError = activeErr.Error()
+	}
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
 	end := readPGClock(context.Background(), cfg.ep.pg)
 	logPGClock(lg, "end", end)
@@ -1527,7 +1554,7 @@ func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) &
 
 // startAccessProbe starts Part E's access probe when -probe is given (and the run drove a mix), and
 // returns it (nil otherwise). The probe reads copy.json's probe block from the mix setup
-// (-source mix), reads as its mode's reader through the trusted identity header, and writes the
+// (-source mix), reads as its mode's reader (setPerson), and writes the
 // step's probe.json when it stops. Part D's samplers are separate processes cluster.sh runs, not
 // started here. A nil client gives the probe newProbe's own timeout, not one that never times out.
 func (st *step) startAccessProbe(ctx context.Context) *probe {
@@ -1589,8 +1616,16 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	client := &http.Client{}
 	for i := range st.cfg.live {
 		if st.cfg.dashboard == dashboardSSE {
-			header := http.Header{"X-Dispatch-User": {viewerName(i)}, "Accept": {"text/event-stream"}}
 			d.done.Go(func() {
+				header, err := personHeader(ctx, url, viewerName(i))
+				for err != nil && ctx.Err() == nil {
+					sleepUntil(ctx, time.Now().Add(time.Second))
+					header, err = personHeader(ctx, url, viewerName(i))
+				}
+				if err != nil {
+					return
+				}
+				header.Set("Accept", "text/event-stream")
 				followSSE(ctx, client, url, header, st.nonce, time.Second, onFrame, func(n int64) { d.sockets.bytes.Add(n) })
 			})
 			continue
@@ -1945,6 +1980,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		Live:            summarizeLive(frames, ws, commits),
 		LiveBytes:       live.sockets.bytes.Load(),
 		Minutes:         minuteFailuresOf(st.winStart, st.winEnd, reqs, ws),
+		Parts:           cfg.parts(),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()

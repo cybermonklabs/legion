@@ -15,8 +15,10 @@ import (
 // logged is in the database exactly once (effects.lost, effects.doubled); the issue numbers it
 // created are dense and unique per project (effects.number_gaps); no blocked_by cycle crosses
 // projects (effects.cross_project_cycles); and each live subscriber got each owner's events, in
-// owner order (effects.missed_frames, effects.out_of_order). Each is a gated measure of the report,
-// 0 to pass, and unmeasured where the run holds nothing to judge it on.
+// owner order (effects.missed_frames, effects.out_of_order). Each is a measure of the report, 0 to
+// pass. effects.lost and effects.doubled are always measured; the other four are unmeasured where
+// the run holds nothing to judge them on, gated but for effects.cross_project_cycles, which is
+// reported ungated with its reason for a run that created no blocked_by link.
 
 // effectsInputFile is the file loadgen run writes into a step directory for the judge and
 // loadgen effects to read: the run's own record of what it did, with the count of its rows the
@@ -72,9 +74,10 @@ type effectsSubscriber struct {
 	Got  map[string][]int64 `json:"got"`
 }
 
-// evaluateEffects is the six gated effects measures of input. A gated measure the run has no
-// evidence to judge is unmeasured with its reason, not a false pass: a gated measure that cannot
-// fail is no check.
+// evaluateEffects is the six effects measures of input. A gated measure the run has no evidence to
+// judge is unmeasured with its reason, not a false pass: a gated measure that cannot fail is no
+// check. The replay sends no blocked_by write (mixRun.effects), so a run with no link reports its
+// cycle line ungated, since a gated line no run can measure would end every run unmeasured.
 func evaluateEffects(input effectsInput) []measure {
 	lost, doubled := 0, 0
 	for _, w := range input.Writes {
@@ -95,7 +98,7 @@ func evaluateEffects(input effectsInput) []measure {
 		atMostMeasure(measureEffectsLost, float64(lost), 0, unitCount),
 		atMostMeasure(measureEffectsDoubled, float64(doubled), 0, unitCount),
 		effectMeasure(measureEffectsGaps, len(input.Numbers) > 0, numberGaps(input.Numbers), "the replay created no issue"),
-		effectMeasure(measureEffectsCycles, len(input.Links) > 0, crossProjectCycles(input.Links), "the replay created no blocked_by link"),
+		cycleMeasure(input.Links),
 		effectMeasure(measureEffectsOrder, owed > 0, outOfOrderOwners(input.Subscribers), "no live subscriber was owed a frame"),
 		effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame"),
 	}
@@ -110,6 +113,28 @@ func effectMeasure(id string, hasEvidence bool, count int, reason string) measur
 		return measure{ID: id, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
 	}
 	return atMostMeasure(id, float64(count), 0, unitCount)
+}
+
+// cycleMeasure is effects.cross_project_cycles over links: ungated and unmeasured, with its reason,
+// for a run that created none.
+func cycleMeasure(links []effectsLink) measure {
+	m := effectMeasure(measureEffectsCycles, len(links) > 0, crossProjectCycles(links), "the replay created no blocked_by link")
+	if len(links) == 0 {
+		m.Gated = false
+	}
+	return m
+}
+
+// effectsUnwritten are the six effects lines of a run that wrote no effects.json, each unmeasured
+// for reason, gated as a run with no link gates each (cycleMeasure).
+func effectsUnwritten(reason string) []measure {
+	var out []measure
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsGaps, measureEffectsCycles, measureEffectsOrder, measureEffectsMissed} {
+		m := effectMeasure(id, false, 0, reason)
+		m.Gated = id != measureEffectsCycles
+		out = append(out, m)
+	}
+	return out
 }
 
 // numberGaps is how many issue numbers a project's created numbers skip or repeat: per project,
@@ -278,6 +303,10 @@ func runEffects(args []string) error {
 	measures := evaluateEffects(input)
 	logger := newLogger("effects")
 	for _, m := range measures {
+		if m.Value == nil {
+			logger.Printf("%s has no value (%s, gated %t): %s", m.ID, m.State, m.Gated, m.Reason)
+			continue
+		}
 		logger.Printf("%s = %g (%s)", m.ID, *m.Value, m.State)
 	}
 	if code, named := reportExit(measures); code != exitAllPass {

@@ -12,7 +12,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
+
+// toldNothing is a tell of a mergesDriver that takes every merge and keeps none.
+func toldNothing(context.Context, githubfake.Merge) error { return nil }
 
 // ackedFuture is a publish the stream acknowledged at once.
 type ackedFuture struct {
@@ -50,7 +54,7 @@ var mergeTestHeads = []prHead{
 func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	msgs, publish := capturedPublishes()
 	driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, workflowPath: ".github/workflows/deploy.yml",
-		heads: mergeTestHeads, publish: publish, ackWait: time.Second}
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	to := from.Add(30 * 24 * time.Hour)
 	var arrivals []time.Time
@@ -99,14 +103,15 @@ func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]s
 }
 
 // Each merge publishes, in order, a pull_request envelope of kind pr with action closed and merged
-// true for the next open head, and a workflow envelope of kind workflow, the completed run of the
-// deploy workflow on main at the merge's commit; each goes on the subject the normalizer names
-// under the notification stream's GitHub subjects, which Dispatch's intake filters on, with a
-// Nats-Msg-Id of its own.
+// true for the next open head, by the next population author, and a workflow envelope of kind
+// workflow, the completed run of the deploy workflow on main at the merge's commit (the fake's
+// MergeCommitSHA); each goes on the subject the normalizer names under the notification stream's
+// GitHub subjects, which Dispatch's intake filters on, with a Nats-Msg-Id of its own.
 func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) {
 	msgs, publish := capturedPublishes()
 	const workflowPath = ".github/workflows/deploy.yml"
-	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: workflowPath, heads: mergeTestHeads, publish: publish, ackWait: time.Second}
+	authors := []string{"alice", "bob"}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: workflowPath, heads: mergeTestHeads, authors: authors, tell: toldNothing, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
 	if rec.Merges < 4 || len(*msgs) != 2*rec.Merges {
@@ -129,8 +134,8 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 		envelope, payload := mergePayload(t, pr)
 		if pr.Subject != envelope.Topic || payload["kind"] != "pr" || payload["action"] != "closed" || payload["merged"] != "true" ||
 			payload["repo"] != head.Repo || payload["number"] != strconv.Itoa(head.Number) || payload["head_sha"] != head.SHA ||
-			payload["merge_commit_sha"] != mergeCommitSHA(head.Repo, head.Number) {
-			t.Errorf("merge %d's pr envelope on %s has %v, want kind pr, action closed, merged true, %s#%d at %s", n, pr.Subject, payload, head.Repo, head.Number, head.SHA)
+			payload["author"] != authors[n%len(authors)] || payload["merge_commit_sha"] != githubfake.MergeCommitSHA(head.Repo, head.Number) {
+			t.Errorf("merge %d's pr envelope on %s has %v, want kind pr, action closed, merged true, %s#%d at %s by %s", n, pr.Subject, payload, head.Repo, head.Number, head.SHA, authors[n%len(authors)])
 		}
 		mergeSHA := payload["merge_commit_sha"]
 		envelope, payload = mergePayload(t, workflow)

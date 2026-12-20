@@ -297,7 +297,7 @@ func TestStubEmbedVectorOfIsDeterministicAndUnitLength(t *testing.T) {
 // written PEM enough for Dispatch's SSL_CERT_FILE.
 func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	hosts := []string{"dispatch-loadtest.internal", "127.0.0.1", "10.4.1.7"}
-	certificate, certPEM, err := stubEmbedCertificate(hosts, time.Now())
+	certificate, certPEM, err := standInCertificate(hosts, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

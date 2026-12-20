@@ -1,0 +1,255 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+)
+
+// writeStepJSON writes v as path's JSON, its directory made first.
+func writeStepJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prewindowStubEmbed is the stub embedder's record in state.json that the phase in prewindowStep
+// copies into phase.json: a sample of production's embeddings calls.
+var prewindowStubEmbed = standIn{AnswerTime: standInSample, Day: "2026-11-30", Source: "Cloud Logging, Dispatch's embeddings calls",
+	Answers: 4000, P50Seconds: 0.21, P95Seconds: 0.48}
+
+// prewindowStep writes a step whose phase ran at multiple 10 for 10 minutes: 9,000 writes, the
+// sender's last delivery 5 s after the writes' arrivals ended, two api and rooms pods found gone 40 s
+// and 75 s after those arrivals ended, the stub embedder's record of state.json, and the counts of
+// steps 0 to 2 and of a base run at multiple 1. It returns the step, the window's start and the
+// start counts.
+func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
+	t.Helper()
+	step := t.TempDir()
+	writesStart := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	writesEnd := writesStart.Add(10 * time.Minute)
+	lastSent := writesEnd.Add(5 * time.Second)
+	ws := writesEnd.Add(10 * time.Minute)
+	stub := prewindowStubEmbed
+	writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{
+		Multiple: 10, Duration: "10m", EmbedPending: 1500, StubEmbed: &stub,
+		Pods: []prewindowPod{
+			{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: writesEnd.Add(20 * time.Second), GoneAt: writesEnd.Add(40 * time.Second)},
+			{Pod: "dispatch-b", Deployment: "dispatch", ScaledAt: writesEnd.Add(20 * time.Second), GoneAt: writesEnd.Add(75 * time.Second)},
+		},
+	})
+	loops := func(phase string, multiple float64, embedding, outboxOwed int64) backgroundFile {
+		return backgroundFile{Phase: phase, Multiple: multiple, At: writesStart, Loops: []backgroundLoop{
+			{Loop: embeddingQueueLoop, Owed: embedding, Unit: "embeddings", Class: classReMark.String()},
+			{Loop: "outbox", Owed: outboxOwed, Unit: "events", Class: classPhase.String()},
+		}}
+	}
+	before := loops(backgroundPhaseBefore, 10, 1500, 30)
+	before.Embedding = &backgroundEmbedding{Pending: 1500, Embedded: 20000}
+	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
+	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
+		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30}}})
+	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
+	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), loops(backgroundPhaseStart, 1, 1650, 200))
+	start := loops(backgroundPhaseStart, 10, 16100, 2000)
+	start.EmbeddingAtRaise = &backgroundEmbedding{Pending: 1700, Embedded: 20000}
+	writes := filepath.Join(step, prewindowWritesDir)
+	writeStepJSON(t, filepath.Join(writes, "meta.json"), metaFile{Step: "phase", WindowStart: writesStart, WindowEnd: writesEnd})
+	writeStepJSON(t, filepath.Join(writes, summaryFileName), summary{Mix: &mixRecord{Entries: []mixEntryRecord{
+		{Name: "POST /api/v1/issues", Offered: 6000}, {Name: "PATCH /api/v1/issues/{key}", Offered: 3000},
+	}}})
+	writeStepJSON(t, filepath.Join(writes, webhooksFile), webhooksSummary{
+		Source: "relay's access lines", Split: &webhookSplit{Source: "listener's identity lines", Lines: 4000},
+		Hour: "peak", Copies: 10, Started: writesStart, Ended: writesEnd, LastSent: &lastSent, Deliveries: 120,
+		Sent: []webhooksSent{{Event: "check_run", Action: "completed", Sent: 120, Answered: map[string]int{"200": 120}}},
+	})
+	return step, ws, &start
+}
+
+// prewindowProcs is one process whose scrape 15 s into the window reads an oldest unsent event of
+// 60 s, committed 45 s before the window, and whose scrape at 30 s reads one of 10 s, committed in
+// the window; and the window's deltas, in which it delivered 300 events on the bus and none on
+// sockets that were committed before it started.
+func prewindowProcs(ws time.Time) ([]dispatchProcess, windowSeries) {
+	procs := []dispatchProcess{{Pod: "dispatch-a", Scrapes: []processScrape{
+		{At: ws.Add(-10 * time.Second), Series: map[string]float64{outbox.OldestUnsentMetric: 600}},
+		{At: ws.Add(15 * time.Second), Series: map[string]float64{outbox.OldestUnsentMetric: 60}},
+		{At: ws.Add(30 * time.Second), Series: map[string]float64{outbox.OldestUnsentMetric: 10}},
+	}}}
+	window := windowSeries{Delta: map[string]float64{
+		liveDeliveryBeforeStartMetric + `{path="bus"}`: 300, liveDeliveryBeforeStartMetric + `{path="socket"}`: 0,
+		liveDeliveryMetric + `_count{path="bus"}`: 9000,
+	}}
+	return procs, window
+}
+
+// TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops: the Background work section of a run
+// whose phase ran gives M, T and the phase's rate from its writes, step 0's target and the
+// embedding queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and
+// base with start over base, step 1's drains, each pod's stop after the phase's last write (the
+// sender's, which came after the writes' arrivals ended), both senders' rates and sources, and the
+// readings of events committed before the window.
+func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
+	step, ws, start := prewindowStep(t)
+	procs, window := prewindowProcs(ws)
+	p, err := readStepPrewindow(step, procs, window, ws, ws.Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Writes != 9000 || p.WritesSeconds != 600 || p.WritesPerSecond != 15 {
+		t.Errorf("the phase's writes are %d over %g s at %g a second, want 9,000 over 600 s at 15", p.Writes, p.WritesSeconds, p.WritesPerSecond)
+	}
+	var b strings.Builder
+	sender := &webhooksSummary{Source: "relay's access lines", Hour: "peak", RateMultiple: 10, Deliveries: 1200,
+		Sent: []webhooksSent{{Event: "workflow_run", Action: "completed", Sent: 1200, Answered: map[string]int{"200": 1199, "500": 1}}}}
+	renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p, Webhooks: sender})
+	got := b.String()
+	for _, want := range []string{
+		"Multiple 10. T 10m: step 3's writes ran 600 s, 9000 writes (every copy counted), 15.00 a second.",
+		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
+		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
+		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",
+		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1.",
+		"| embedding queue | covered, re-marked | 1500 | 1600 | 16100 | — | 1650 | 9.76 |",
+		"| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | 200 | 10.00 |",
+		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |",
+		"| dispatch-a | dispatch | 2026-12-20T10:10:40Z | 35 |",
+		"| dispatch-b | dispatch | 2026-12-20T10:11:15Z | 70 |",
+		"Step 3's webhook sender (loadgen webhooks): 120 deliveries each delivery 10 times",
+		"Rates: relay's access lines",
+		"Split by event and action: listener's identity lines",
+		"The window's webhook sender (loadgen webhooks): 1200 deliveries at 10 times the day's rate",
+		"| workflow_run | completed | 1200 | 200 1199, 500 1 |",
+		"1 oldest-unsent readings of the window, the largest 60 s, name an event committed before it, the last at 2026-12-20T10:20:15Z.",
+		"Live deliveries of events committed before the process that delivered them started (" + liveDeliveryBeforeStartMetric + " over the window): 300 on the bus path, 0 on the socket path. The live delivery measure holds them too, each timed from its event's created_at.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the Background work section lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestARunAtMultipleOneIsItsOwnBase: with no base file, a phase at multiple 1 takes its own start
+// counts as each loop's base, and one above 1 says it has none rather than dividing by its own.
+func TestARunAtMultipleOneIsItsOwnBase(t *testing.T) {
+	_, ws, start := prewindowStep(t)
+	for _, c := range []struct {
+		multiple int
+		want     string
+	}{
+		{1, "| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | 2000 | 1.00 |"},
+		{10, "| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | — | — |"},
+	} {
+		before := &backgroundFile{Loops: []backgroundLoop{{Loop: embeddingQueueLoop, Owed: 1500, Class: classReMark.String()}, {Loop: "outbox", Owed: 30, Class: classPhase.String()}}}
+		p := &reportPrewindow{Multiple: c.multiple, Before: before, Held: &backgroundFile{Loops: []backgroundLoop{{Loop: "outbox"}}}, LastWrite: ws}
+		var b strings.Builder
+		renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p})
+		if !strings.Contains(b.String(), c.want) {
+			t.Errorf("at multiple %d the section lacks %q:\n%s", c.multiple, c.want, b.String())
+		}
+	}
+}
+
+// TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt: phase.json carries state.json's
+// record of the stub embedder, and the report gives a fallback's latency and reason from it, or
+// says the run's state.json held none.
+func TestThePhaseGivesTheStubEmbeddersAnswerTimeAsStateJSONRecordsIt(t *testing.T) {
+	fallback := &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "production's log holds no embeddings call of the day"}
+	for _, c := range []struct {
+		stub *standIn
+		want string
+	}{
+		{fallback, "The stub embedder's answer time, as state.json records it: the fallback, 300ms (production's log holds no embeddings call of the day)."},
+		{nil, "The run's state.json held no record of the stub embedder's answer time."},
+	} {
+		step, ws, start := prewindowStep(t)
+		writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, Duration: "10m", EmbedPending: 1500, StubEmbed: c.stub})
+		p, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p})
+		if !strings.Contains(b.String(), c.want) {
+			t.Errorf("the section lacks %q:\n%s", c.want, b.String())
+		}
+	}
+}
+
+// TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries: a window some process of which
+// is not whole gives no count of the deliveries of events committed before its process started,
+// and says why.
+func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing.T) {
+	step, ws, start := prewindowStep(t)
+	procs, _ := prewindowProcs(ws)
+	window := windowSeries{Delta: map[string]float64{}, Unmeasured: true, Reason: "a process at 10.0.0.1 had no scrape"}
+	p, err := readStepPrewindow(step, procs, window, ws, ws.Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p})
+	want := "Live deliveries of events committed before the process that delivered them started: unmeasured, since a process at 10.0.0.1 had no scrape."
+	if !strings.Contains(b.String(), want) || strings.Contains(b.String(), "on the bus path") {
+		t.Errorf("the section lacks %q, or gives a count:\n%s", want, b.String())
+	}
+}
+
+// TestTheReportSaysWhenNoPhaseRan: a run with no phase.json says nothing was raised before its
+// window, and names no reading from events before it.
+func TestTheReportSaysWhenNoPhaseRan(t *testing.T) {
+	step := t.TempDir()
+	p, err := readStepPrewindow(step, nil, windowSeries{}, time.Now(), time.Now())
+	if err != nil || p != nil {
+		t.Fatalf("a step with no %s read as %+v, %v, want none", prewindowFile, p, err)
+	}
+	var b strings.Builder
+	renderBackgroundMarkdown(&b, reportBackground{Start: &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1}})
+	if !strings.Contains(b.String(), "Not run: the step holds no "+prewindowFile) || strings.Contains(b.String(), "committed before") {
+		t.Errorf("the section of a run with no phase is:\n%s", b.String())
+	}
+}
+
+// TestThePrewindowReaderRefusesAnIncompletePhase: a step whose phase.json is there refuses, by name,
+// a missing count of step 2, a base counted at a multiple other than 1, a pod with no time it was
+// found gone, and a stub embedder's record that states no answer time a run applied.
+func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		spoil func(t *testing.T, step string)
+		want  string
+	}{
+		{"no held count", func(t *testing.T, step string) { _ = os.Remove(filepath.Join(step, backgroundHeldFile)) }, "the step holds no " + backgroundHeldFile},
+		{"base above multiple 1", func(t *testing.T, step string) {
+			writeStepJSON(t, filepath.Join(step, backgroundBaseFile), backgroundFile{Phase: backgroundPhaseStart, Multiple: 10})
+		}, "a loop's base is its start count at multiple 1"},
+		{"pod never gone", func(t *testing.T, step string) {
+			writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, Pods: []prewindowPod{{Pod: "dispatch-a"}}})
+		}, "records the pod dispatch-a with no time it was found gone"},
+		{"stub embedder of no answer time", func(t *testing.T, step string) {
+			writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10, StubEmbed: &standIn{AnswerTime: "guess"}})
+		}, `the stub embedder's record has the answer time "guess"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			step, ws, _ := prewindowStep(t)
+			c.spoil(t, step)
+			_, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(time.Minute))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("readStepPrewindow = %v, want an error naming %q", err, c.want)
+			}
+		})
+	}
+}

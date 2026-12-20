@@ -1,0 +1,525 @@
+package main
+
+//ci:reads packages/envoy/internal/contracts/*.go TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes parses the events the listener's GitHub route publishes and the CI lane's
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/webhook"
+)
+
+// listenerContracts is the package whose tables say which GitHub events the listener's route
+// takes: githubEventKinds, each event it publishes on the GitHub lane (check runs and suites
+// among them, which it records in the CI store), and the CI lane's events (IsCILaneEvent).
+const listenerContracts = "../internal/contracts"
+
+// listenerRouteEvents reads the events the listener's GitHub route takes from its code: each key
+// of contracts' githubEventKinds, a string or one of the package's string constants, and each of
+// the package's string constants the CI lane carries.
+func listenerRouteEvents(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	matches, err := filepath.Glob(filepath.Join(listenerContracts, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	var kinds *ast.CompositeLit
+	for _, path := range matches {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range value.Names {
+					if i >= len(value.Values) {
+						continue
+					}
+					if lit, ok := value.Values[i].(*ast.BasicLit); ok && gen.Tok == token.CONST && lit.Kind == token.STRING {
+						consts[name.Name], _ = strconv.Unquote(lit.Value)
+					}
+					if lit, ok := value.Values[i].(*ast.CompositeLit); ok && name.Name == "githubEventKinds" {
+						kinds = lit
+					}
+				}
+			}
+		}
+	}
+	if kinds == nil {
+		t.Fatalf("%s holds no githubEventKinds: the listener's GitHub route names its events elsewhere now, so read them there", listenerContracts)
+	}
+	events := map[string]bool{}
+	for _, elt := range kinds.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			t.Fatalf("githubEventKinds holds an element that is no key and value at %s", fset.Position(elt.Pos()))
+		}
+		switch key := kv.Key.(type) {
+		case *ast.BasicLit:
+			event, _ := strconv.Unquote(key.Value)
+			events[event] = true
+		case *ast.Ident:
+			event, ok := consts[key.Name]
+			if !ok {
+				t.Fatalf("githubEventKinds names the event %s, which is no string constant of the package", key.Name)
+			}
+			events[event] = true
+		default:
+			t.Fatalf("githubEventKinds names an event that is neither a string nor a constant at %s", fset.Position(kv.Pos()))
+		}
+	}
+	for _, value := range consts {
+		if contracts.IsCILaneEvent(value) {
+			events[value] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(events))
+}
+
+func TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes(t *testing.T) {
+	events := listenerRouteEvents(t)
+	if len(events) < 10 {
+		t.Fatalf("read only %d events of the listener's GitHub route (%v): the read missed its table", len(events), events)
+	}
+	route := map[string]bool{}
+	for _, event := range events {
+		route[event] = true
+		_, sent := webhookBodies[event]
+		why, left := webhookLeftOut[event]
+		switch {
+		case sent && left:
+			t.Errorf("the sender both sends %s and leaves it out: give it one class", event)
+		case left && strings.TrimSpace(why) == "":
+			t.Errorf("the sender leaves %s out with no reason", event)
+		case !sent && !left:
+			t.Errorf("the listener's GitHub route takes %s, which the sender neither sends (webhookBodies) nor leaves out with its reason (webhookLeftOut)", event)
+		}
+	}
+	for _, event := range slices.Sorted(maps.Keys(webhookBodies)) {
+		if !route[event] {
+			t.Errorf("the sender sends %s, which the listener's GitHub route does not take (%v)", event, events)
+		}
+	}
+	for _, event := range slices.Sorted(maps.Keys(webhookLeftOut)) {
+		if !route[event] {
+			t.Errorf("the sender leaves out %s, which the listener's GitHub route does not take", event)
+		}
+	}
+}
+
+// routeSpy is what the listener's GitHub route did with each delivery: the topics it published on
+// the GitHub lane, the CI observations it recorded, and the CI lane's envelopes.
+type routeSpy struct {
+	mu        sync.Mutex
+	published []string
+	recorded  int
+	lane      []string
+}
+
+func (s *routeSpy) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
+	s.mu.Lock()
+	s.published = append(s.published, item.Topic)
+	s.mu.Unlock()
+	published(item.Topic, false, false)
+	return nil
+}
+
+func (s *routeSpy) Record(context.Context, contracts.CIObservation) error {
+	s.mu.Lock()
+	s.recorded++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *routeSpy) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+	return s.Record(ctx, o)
+}
+
+func (s *routeSpy) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+	s.mu.Lock()
+	s.lane = append(s.lane, item.Topic)
+	s.mu.Unlock()
+	return bus.StoredAck{}, nil
+}
+
+func (s *routeSpy) take() (published []string, recorded int, lane []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	published, recorded, lane = s.published, s.recorded, s.lane
+	s.published, s.recorded, s.lane = nil, 0, nil
+	return published, recorded, lane
+}
+
+// listenerRoute serves the listener's own GitHub route under secret, as cmd/listener mounts it
+// with the CI lane on, its effects recorded by the spy.
+func listenerRoute(t *testing.T, secret string) (*httptest.Server, *routeSpy) {
+	t.Helper()
+	spy := &routeSpy{}
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	srv := httptest.NewServer(webhook.GitHubHandler(secret, "@legion", "999999", spy, spy, bodies, webhook.WithCILane(spy, nil)))
+	t.Cleanup(srv.Close)
+	return srv, spy
+}
+
+// webhookActions are an action of each event the sender sends, as GitHub sends it, and what the
+// listener's route does with it: records it in the CI store, publishes it on the GitHub lane, or
+// stores it on the CI lane.
+var webhookActions = map[string]struct{ action, effect string }{
+	"check_run":                   {"completed", "recorded"},
+	"check_suite":                 {"completed", "recorded"},
+	"workflow_run":                {"completed", "lane"},
+	"workflow_job":                {"completed", "lane"},
+	"merge_group":                 {"checks_requested", "published"},
+	"pull_request":                {"synchronize", "published"},
+	"issue_comment":               {"created", "published"},
+	"pull_request_review":         {"submitted", "published"},
+	"pull_request_review_comment": {"created", "published"},
+	"push":                        {"", "published"},
+	"issues":                      {"opened", "published"},
+	"sub_issues":                  {"sub_issue_added", "published"},
+}
+
+// testHead is an open head whose sha its number alone makes.
+func testHead(repo string, number int) prHead {
+	return prHead{Repo: repo, Number: number, SHA: fmt.Sprintf("%040d", number), State: "open"}
+}
+
+func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
+	const secret = "the copy's webhook secret"
+	srv, spy := listenerRoute(t, secret)
+	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
+	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
+		want, ok := webhookActions[event]
+		if !ok {
+			t.Errorf("the test names no action of %s, which the sender sends", event)
+			continue
+		}
+		d := webhookDraw{event: event, action: want.action, head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: int64(seq)}
+		if got := poster.post(context.Background(), d); got != "200" {
+			t.Errorf("the listener's GitHub route answered the sender's %s %s %s, want 200", event, want.action, got)
+			continue
+		}
+		published, recorded, lane := spy.take()
+		switch {
+		case want.effect == "recorded" && recorded == 0:
+			t.Errorf("the route recorded no CI observation of the sender's %s (published %v, lane %v)", event, published, lane)
+		case want.effect == "published" && len(published) == 0:
+			t.Errorf("the route published nothing of the sender's %s (recorded %d, lane %v)", event, recorded, lane)
+		case want.effect == "lane" && len(lane) == 0:
+			t.Errorf("the route stored nothing of the sender's %s on the CI lane (published %v, recorded %d)", event, published, recorded)
+		}
+		if event == "merge_group" && len(published) > 0 && !strings.HasSuffix(published[0], ".merge_group") {
+			t.Errorf("the route published the sender's merge group on %s, not the repository's merge_group topic", published[0])
+		}
+	}
+	// A delivery signed with another secret is refused, as GitHub's would be.
+	other := webhookPoster{client: srv.Client(), listener: srv.URL, secret: "another secret"}
+	d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: 99}
+	if got := other.post(context.Background(), d); got != "401" {
+		t.Errorf("the route answered a delivery signed with another secret %s, want 401", got)
+	}
+}
+
+// sentDelivery is what identifies one delivery the listener took: its GUID, each object id and
+// merge group head its body holds, and the head it names.
+type sentDelivery struct {
+	guid, event string
+	ids         []string
+	head        string
+}
+
+func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
+	var mu sync.Mutex
+	var sent []sentDelivery
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Errorf("a delivery is no JSON: %v", err)
+		}
+		event := r.Header.Get("X-GitHub-Event")
+		s := sentDelivery{guid: r.Header.Get("X-GitHub-Delivery"), event: event}
+		object, _ := payload[event].(map[string]any)
+		for _, key := range []string{"id", "run_id"} {
+			if v, ok := object[key].(float64); ok {
+				s.ids = append(s.ids, event+"."+key+"="+strconv.FormatFloat(v, 'f', -1, 64))
+			}
+		}
+		if event == "merge_group" {
+			s.ids = append(s.ids, "merge_group.head_sha="+object["head_sha"].(string))
+			number, _, _ := strings.Cut(strings.TrimPrefix(object["head_ref"].(string), "refs/heads/gh-readonly-queue/main/pr-"), "-")
+			n, _ := strconv.Atoi(number)
+			s.head = testHead("acme/widgets", n).SHA
+		} else {
+			s.head, _ = object["head_sha"].(string)
+		}
+		mu.Lock()
+		sent = append(sent, s)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const copies = 3
+	replicas := make([][]prHead, copies)
+	for k := range copies {
+		for j := range 4 {
+			replicas[k] = append(replicas[k], testHead("acme/widgets", 10*k+j+1))
+		}
+	}
+	plan := webhookPlan{sent: []webhookPlanned{{"check_run", "completed", 0.5}, {"workflow_run", "completed", 0.3}, {"merge_group", "checks_requested", 0.2}}, total: 1}
+	run := webhookRun{plan: plan, replicas: replicas, copies: copies, run: 1_700_000_000, seed: 7, inflight: 1 << 20,
+		poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: "s"},
+		sleep:  func(context.Context, time.Time) bool { return true }}
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	run.send(context.Background(), start, start.Add(2*time.Minute), rec)
+
+	if len(sent) == 0 || len(sent)%copies != 0 {
+		t.Fatalf("the phase sent %d deliveries, which is no whole multiple of its %d copies", len(sent), copies)
+	}
+	if rec.Deliveries != len(sent) || rec.Answered["200"] != len(sent) {
+		t.Errorf("the record holds %d deliveries answered %v, and the listener took %d", rec.Deliveries, rec.Answered, len(sent))
+	}
+	guids, ids := map[string]bool{}, map[string]bool{}
+	for _, s := range sent {
+		if guids[s.guid] {
+			t.Errorf("two deliveries share the GUID %s", s.guid)
+		}
+		guids[s.guid] = true
+		if len(s.guid) != 36 {
+			t.Errorf("the delivery %q is no GUID in GitHub's 36-character form", s.guid)
+		}
+		if len(s.ids) == 0 {
+			t.Errorf("the %s delivery %s holds no id", s.event, s.guid)
+		}
+		for _, id := range s.ids {
+			if ids[id] {
+				t.Errorf("two deliveries share %s", id)
+			}
+			ids[id] = true
+		}
+	}
+	// Each arrival's copies name one head of each replica, of the same source head: so the
+	// deliveries naming replica k's j-th head are as many for every k.
+	byReplica := map[string][2]int{}
+	for k, heads := range replicas {
+		for j, h := range heads {
+			byReplica[h.SHA] = [2]int{k, j}
+		}
+	}
+	named := make([][4]int, copies)
+	for _, s := range sent {
+		at, ok := byReplica[s.head]
+		if !ok {
+			t.Fatalf("a %s delivery names the head %s, which is no replica's", s.event, s.head)
+		}
+		named[at[0]][at[1]]++
+	}
+	for k := 1; k < copies; k++ {
+		if named[k] != named[0] {
+			t.Errorf("replica %d's heads were named %v times and replica 0's %v: an arrival's copies name other source heads", k, named[k], named[0])
+		}
+	}
+}
+
+func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
+	spans := map[string]int{"ACME": 10}
+	heads := []prHead{
+		{Repo: "acme/widgets", Number: 1, State: "open", IssueKey: "ACME-3"},
+		{Repo: "acme/widgets", Number: 2, State: "open", IssueKey: "ACME-13"},
+		{Repo: "acme/widgets", Number: 3, State: "open", IssueKey: "ACME-23"},
+		{Repo: "acme/widgets", Number: 4, State: "open", IssueKey: "ACME-4"},
+		{Repo: "acme/widgets", Number: 5, State: "open", IssueKey: "ACME-14"},
+		{Repo: "acme/widgets", Number: 6, State: "merged", IssueKey: "ACME-5"},
+		{Repo: "acme/widgets", Number: 7, State: "open"},
+		// The last issue of replica 0 and of replica 1: P-N_P and P-2N_P.
+		{Repo: "acme/widgets", Number: 8, State: "open", IssueKey: "ACME-10"},
+		{Repo: "acme/widgets", Number: 9, State: "open", IssueKey: "ACME-20"},
+	}
+	got, err := webhookReplicas(heads, spans, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers := func(hs []prHead) []int {
+		var out []int
+		for _, h := range hs {
+			out = append(out, h.Number)
+		}
+		return out
+	}
+	if !slices.Equal(numbers(got[0]), []int{8, 1, 4}) || !slices.Equal(numbers(got[1]), []int{9, 2, 5}) {
+		t.Errorf("the replicas are %v and %v, want [8 1 4] and [9 2 5]: replica 1 of ACME-10 is ACME-20, of ACME-3 ACME-13, of ACME-4 ACME-14", numbers(got[0]), numbers(got[1]))
+	}
+	if _, err := webhookReplicas(heads, map[string]int{}, 2); err == nil {
+		t.Error("heads the copy's spans place on no replica were taken")
+	}
+}
+
+func TestThePlanRefusesAnEventTheSenderDoesNotClass(t *testing.T) {
+	rates := webhookRates{From: time.Unix(0, 0), To: time.Unix(86400, 0), Source: "test", Deliveries: []webhookRate{
+		{Event: "check_run", Action: "completed", Count: 86400, Hours: mixHours{0: 3600, 1: 7200}},
+		{Event: "installation", Action: "deleted", Count: 2},
+	}}
+	plan, err := planWebhooks(rates, "day", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.sent) != 1 || plan.total != 2 {
+		t.Errorf("the plan at the day's rate times 2 is %+v, want check_run at 2 a second", plan)
+	}
+	if len(plan.leftOut) != 1 || plan.leftOut[0].Event != "installation" || plan.leftOut[0].Deliveries != 2 || plan.leftOut[0].Why == "" {
+		t.Errorf("the plan does not name the day's installation deliveries it leaves out, with why: %+v", plan.leftOut)
+	}
+	if plan, _ := planWebhooks(rates, "peak", 1); plan.total != 2 {
+		t.Errorf("the plan at the peak hour sends %g a second, want hour 01's 7,200 an hour", plan.total)
+	}
+	rates.Deliveries = append(rates.Deliveries, webhookRate{Event: "deployment_status", Action: "created", Count: 5})
+	if _, err := planWebhooks(rates, "day", 1); err == nil || !strings.Contains(err.Error(), `"deployment_status"`) {
+		t.Errorf("a day's record holding an event the sender does not class was taken, or refused without naming it: %v", err)
+	}
+}
+
+func TestWebhookRatesCountsTheListenersOwnLineOfEachDelivery(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	const secret = "s"
+	srv, _ := listenerRoute(t, secret)
+	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
+	want := map[[2]string]int{}
+	seq := int64(0)
+	for _, send := range []struct {
+		event, action string
+		n             int
+	}{{"check_run", "completed", 3}, {"merge_group", "checks_requested", 2}, {"push", "", 1}, {"workflow_job", "queued", 2}} {
+		for range send.n {
+			d := webhookDraw{event: send.event, action: send.action, head: testHead("acme/widgets", 7), at: time.Now(), run: 2, seq: seq}
+			seq++
+			if got := poster.post(context.Background(), d); got != "200" {
+				t.Fatalf("the route answered %s %s", send.event, got)
+			}
+			want[[2]string{send.event, send.action}]++
+		}
+	}
+	srv.Close()
+	log.SetOutput(os.Stderr)
+	lines := logged.String() + "2020/01/01 00:00:00 github delivery identity delivery=\"x\" event=\"check_run\" action=\"completed\"\n"
+	now := time.Now()
+	rates, outside, err := countWebhookRates(strings.NewReader(lines), now.Add(-48*time.Hour), now.Add(48*time.Hour), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[[2]string]int{}
+	hours := 0.0
+	for _, r := range rates.Deliveries {
+		got[[2]string{r.Event, r.Action}] = r.Count
+		for _, n := range r.Hours {
+			hours += n
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the rates read from the listener's lines are %v, want what was sent, %v", got, want)
+	}
+	if outside != 1 || rates.Lines != int(seq) || hours != float64(seq) {
+		t.Errorf("read %d lines of the day (%g by hour) and %d outside it, want %d and 1", rates.Lines, hours, outside, seq)
+	}
+	if _, _, err := countWebhookRates(strings.NewReader("2026/12/01 00:00:00 github delivery identity delivery=\"x\" action=\"completed\"\n"), now.Add(-time.Hour), now, "t"); err == nil {
+		t.Error("an identity line that names no event was taken")
+	}
+}
+
+// TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay: the named day's rates
+// with -split carry the relay's count of each hour, each event and action taking its share of the
+// identity day's whole day, and name that day; the identity day's own hours do not reach them.
+func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t *testing.T) {
+	dir := t.TempDir()
+	splitDay := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	var lines strings.Builder
+	for i := range 100 {
+		event, action := "check_run", "completed"
+		if i%4 == 3 {
+			event, action = "push", ""
+		}
+		at := splitDay.Add(time.Duration(i) * time.Minute)
+		fmt.Fprintf(&lines, "%s github delivery identity delivery=\"d%d\" event=%q action=%q repository=\"acme/widgets\"\n", at.Format(webhookLineTime), i, event, action)
+	}
+	split, _, err := countWebhookRates(strings.NewReader(lines.String()), splitDay, splitDay.Add(24*time.Hour), "the identity day's lines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	splitPath := filepath.Join(dir, "split.json")
+	b, _ := json.Marshal(split)
+	if err := os.WriteFile(splitPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	var relay strings.Builder
+	for i := range 40 {
+		fmt.Fprintln(&relay, day.Add(23*time.Hour+time.Duration(i)*time.Second).Format(time.RFC3339Nano))
+	}
+	for i := range 8 {
+		fmt.Fprintln(&relay, day.Add(6*time.Hour+time.Duration(i)*time.Second).Format(time.RFC3339Nano))
+	}
+	fmt.Fprintln(&relay, day.Add(-time.Second).Format(time.RFC3339Nano))
+	volume, total, outside, err := relayVolume(strings.NewReader(relay.String()), day, day.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 48 || outside != 1 {
+		t.Fatalf("the relay's times count %d in the day and %d outside it, want 48 and 1", total, outside)
+	}
+	rates := splitByDay(volume, total, split, day, day.Add(24*time.Hour), "the relay's access lines")
+	got := map[string]webhookRate{}
+	for _, r := range rates.Deliveries {
+		got[r.Event] = r
+	}
+	// 03Z is hour 23 of the named day's 04Z start; 10Z is its hour 6.
+	if r := got["check_run"]; r.Hours[3] != 30 || r.Hours[10] != 6 || r.Count != 36 {
+		t.Errorf("check_run's hours are %v (count %d), want 30 at 03Z and 6 at 10Z: three quarters of the relay's 40 and 8", r.Hours, r.Count)
+	}
+	if r := got["push"]; r.Hours[3] != 10 || r.Hours[10] != 2 || r.Count != 12 {
+		t.Errorf("push's hours are %v (count %d), want 10 at 03Z and 2 at 10Z", r.Hours, r.Count)
+	}
+	if rates.Split == nil || !rates.Split.From.Equal(splitDay) || rates.Split.Lines != 100 || rates.Lines != 48 || !rates.From.Equal(day) {
+		t.Errorf("the rates do not name the named day's volume and the identity day's split: %+v, split %+v", rates, rates.Split)
+	}
+	if err := runWebhookRates([]string{"-from", day.Format(time.RFC3339), "-to", day.Add(24 * time.Hour).Format(time.RFC3339), "-source", "x",
+		"-split", filepath.Join(dir, "none.json"), "-out", filepath.Join(dir, "out.json")}); err == nil {
+		t.Error("a -split that is no file was taken")
+	}
+}

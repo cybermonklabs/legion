@@ -32,6 +32,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 const (
@@ -207,9 +208,9 @@ order of their tolerance's upper end, each taking the smallest size not yet take
 lower end), and refuses, naming each row short of documents, before any socket opens.
 
 Then it opens every socket, at most -dial-concurrency dials at a time. Socket k of document d is an
-editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k> by the X-Dispatch-User header
-alone, so the Dispatch at -url must take a person from that header, as the local stack's and the
-cluster copy's do. A socket whose dial fails, or that the server closes, dials again `+editorReconnectDelay.String()+` later;
+editor (loadgen run -editors) that logs in as <person-prefix>-<d>-<k>: in the X-Dispatch-User header,
+as the local stack's Dispatch takes a person, or, with `+signin.IssuerEnv+` set, signed in through the
+cluster copy's stand-in issuer. A socket whose dial fails, or that the server closes, dials again `+editorReconnectDelay.String()+` later;
 each connection is one record of the report. Each socket types one word an update after the first
 character of a paragraph of its copy that holds one text run; a copy with no such paragraph gets a
 new paragraph at its end. An update due while its socket is not connected and synced is not sent,
@@ -256,7 +257,7 @@ loadgen open-docs-series turns one run of the drive into series.json, which open
 		"to pick each document from by its stored size")
 	project := fs.String("project", "", "the project the drive creates its issues in (required with -docs seed)")
 	tokenFile := fs.String("token-file", "", "file holding Dispatch's agent bearer, for the issue creates and size reads (required; never printed)")
-	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User)")
+	prefix := fs.String("person-prefix", "opendocs", "socket k of document d logs in as <prefix>-<d>-<k> (X-Dispatch-User, or signed in)")
 	warmup := fs.Duration("warmup", 5*time.Minute, "the hold before the measured time, from the first dial; 0 or more")
 	duration := fs.Duration("duration", time.Hour, "the measured time, after the warm-up; more than 0")
 	perMinute := fs.Float64("updates-per-minute", 1, "each socket's typing rate, open-loop Poisson; 0 types nothing")

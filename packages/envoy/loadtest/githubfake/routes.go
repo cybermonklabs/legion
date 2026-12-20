@@ -125,7 +125,7 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{ref}", answer: func(c *call) answer {
 		sha := c.params["ref"]
 		if !wholeSHA.MatchString(sha) {
-			sha = shaOf(c.repository() + "@" + sha)
+			sha = c.fake.branchSHA(c.repository(), sha)
 		}
 		if strings.Contains(c.request.Header.Get("Accept"), "vnd.github.sha") {
 			return answer{status: http.StatusOK, body: []byte(sha), header: http.Header{"Content-Type": {"application/vnd.github.sha; charset=utf-8"}}}
@@ -142,17 +142,31 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, answer: func(c *call) answer {
 		// Dispatch reads page 2 of one commit a page, which carries the comparison's status and
-		// no file list; behind says the branch holds the commit.
-		_, head, _ := strings.Cut(c.params["basehead"], "...")
+		// no file list.
+		base, head, _ := strings.Cut(c.params["basehead"], "...")
+		status := c.fake.compare(c.repository(), base, head)
+		ahead, behind := 0, 0
+		switch status {
+		case "ahead":
+			ahead = 1
+		case "behind":
+			behind = 1
+		case "diverged":
+			ahead, behind = 1, 1
+		}
+		sha := head
+		if !wholeSHA.MatchString(sha) {
+			sha = c.fake.branchSHA(c.repository(), head)
+		}
 		return jsonAnswer(http.StatusOK, map[string]any{
-			"status": "behind", "ahead_by": 0, "behind_by": 1, "total_commits": 1,
-			"commits": []any{commitPayload(shaOf(c.repository() + "@" + head))}, "files": []any{},
+			"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
+			"commits": []any{commitPayload(sha)}, "files": []any{},
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/ref/heads/{branch...}", answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{
 			"ref":    "refs/heads/" + c.params["branch"],
-			"object": map[string]string{"sha": shaOf(c.repository() + "@" + c.params["branch"]), "type": "commit"},
+			"object": map[string]string{"sha": c.fake.branchSHA(c.repository(), c.params["branch"]), "type": "commit"},
 		})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/git/commits/{sha}", answer: func(c *call) answer {
@@ -188,13 +202,21 @@ var routes = compile([]route{
 	// A merge, at once or in the background: the merge commit is the one a merged head's read
 	// answers (pullRequest), and a background merge has merged when it is read.
 	{method: "PUT", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge", answer: func(c *call) answer {
-		return jsonAnswer(http.StatusOK, map[string]any{"sha": c.mergeCommit(), "merged": true, "message": "Pull Request successfully merged"})
+		commit, ok := c.mergeCommit()
+		if !ok {
+			return notFound()
+		}
+		return jsonAnswer(http.StatusOK, map[string]any{"sha": commit, "merged": true, "message": "Pull Request successfully merged"})
 	}},
 	{method: "PUT", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge-async", answer: func(c *call) answer {
 		return jsonAnswer(http.StatusAccepted, map[string]any{"uuid": shaOf(c.repository() + "#" + c.params["number"] + "@merge-async")})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge-async/{id}", answer: func(c *call) answer {
-		return jsonAnswer(http.StatusOK, map[string]any{"status": "merged", "details": map[string]any{"sha": c.mergeCommit(), "message": ""}})
+		commit, ok := c.mergeCommit()
+		if !ok {
+			return notFound()
+		}
+		return jsonAnswer(http.StatusOK, map[string]any{"status": "merged", "details": map[string]any{"sha": commit, "message": ""}})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}/commits", answer: func(c *call) answer {
 		number, err := strconv.Atoi(c.params["number"])
@@ -204,7 +226,7 @@ var routes = compile([]route{
 		from, to, link := paginate(c.request, 1)
 		list := []any{}
 		if from < to {
-			list = append(list, commitPayload(HeadSHA(c.repository(), number)))
+			list = append(list, commitPayload(c.fake.pullOf(c.repository(), number).head))
 		}
 		return withLink(jsonAnswer(http.StatusOK, list), link)
 	}},
@@ -264,7 +286,7 @@ var routes = compile([]route{
 		return jsonAnswer(http.StatusOK, map[string]any{"id": id, "app": map[string]int{"id": appID}})
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows", answer: emptyListOf("workflows")},
-	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: emptyListOf("workflow_runs")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/workflows/{workflow}/runs", answer: (*call).workflowRuns},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs", answer: emptyListOf("workflow_runs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}", answer: func(c *call) answer {
 		return c.workflowRun("1")
@@ -459,8 +481,12 @@ func (c *call) mint() answer {
 	secret := make([]byte, 18)
 	_, _ = rand.Read(secret)
 	token := "ghs_" + hex.EncodeToString(secret)
+	app := c.fake.appOf(c.request)
 	c.fake.mu.Lock()
 	c.fake.tokens[token] = held
+	if app != "" {
+		c.fake.tokenApps[token] = app
+	}
 	c.fake.mu.Unlock()
 	return jsonAnswer(http.StatusCreated, map[string]any{
 		"token": token, "expires_at": time.Now().UTC().Add(time.Hour).Truncate(time.Second), "permissions": granted,
@@ -539,33 +565,46 @@ func (c *call) checkRuns() answer {
 	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs[from:to]}), link)
 }
 
-// pullRequest is the pull request the call names, in state, at the head the copy's seed writes
-// for it (HeadSHA); one the copy's heads hold merged is closed and merged at its merge time
-// (mergedAt), whatever state.
+// pullRequest is the pull request the call names, in state, at its head (pullOf); one the fake
+// knows merged is closed and merged at its merge time, by its author and with its labels where the
+// fake was told of the merge, whatever state.
 func (c *call) pullRequest(state string) answer {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
 		return notFound()
 	}
 	full := c.repository()
-	created, updated, merged, mergedAt, mergeCommit := recorded, recorded, false, any(nil), any(nil)
-	if at, ok := c.fake.mergedAt(full, number); ok {
-		state, created, updated, merged, mergedAt = "closed", at.Add(-time.Hour), at, true, at
-		mergeCommit = c.mergeCommit()
+	facts := c.fake.pullOf(full, number)
+	created, updated, merged, mergedAt, mergeCommit, author, labels := recorded, recorded, false, any(nil), any(nil), appSlug, []any{}
+	if facts.merged != nil {
+		at := facts.merged.at
+		state, created, updated, merged, mergedAt, mergeCommit = "closed", at.Add(-time.Hour), at, true, at, facts.merged.commit
+		author = cmp.Or(facts.merged.author, author)
+		for _, name := range facts.merged.labels {
+			labels = append(labels, map[string]string{"name": name})
+		}
 	}
 	return jsonAnswer(http.StatusOK, map[string]any{
 		"number": number, "state": state, "title": "Pull request " + c.params["number"], "body": "",
-		"html_url": "https://github.com/" + full + "/pull/" + c.params["number"], "user": map[string]string{"login": appSlug},
-		"labels": []any{}, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
+		"html_url": "https://github.com/" + full + "/pull/" + c.params["number"], "user": map[string]string{"login": author},
+		"labels": labels, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
 		"created_at": created, "updated_at": updated, "additions": 0, "deletions": 0, "changed_files": 0,
-		"head": map[string]any{"ref": "head-" + c.params["number"], "sha": HeadSHA(full, number), "repo": map[string]string{"full_name": full}},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": full, "archived": false}},
+		"head": map[string]any{"ref": "head-" + c.params["number"], "sha": facts.head, "repo": map[string]string{"full_name": full}},
+		"base": map[string]any{"ref": defaultBranch, "repo": map[string]any{"full_name": full, "archived": false}},
 	})
 }
 
-// mergeCommit is the commit a merge of the pull request the call names makes on its base.
-func (c *call) mergeCommit() string {
-	return shaOf(c.repository() + "#" + c.params["number"] + "@merge")
+// mergeCommit is the commit a merge of the pull request the call names makes on its base: the one
+// a merge the fake was told of made, or MergeCommitSHA; ok is false for a number that is none.
+func (c *call) mergeCommit() (string, bool) {
+	number, err := strconv.Atoi(c.params["number"])
+	if err != nil {
+		return "", false
+	}
+	if facts := c.fake.pullOf(c.repository(), number); facts.merged != nil {
+		return facts.merged.commit, true
+	}
+	return MergeCommitSHA(c.repository(), number), true
 }
 
 // workflowRun is the run the call names at attempt, completed.

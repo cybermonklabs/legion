@@ -47,12 +47,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "mix":
-			return runMix(args[1:], stdout, stderr)
+			return runMix(flag.NewFlagSet("webhook-corpus mix", flag.ContinueOnError), args[1:], stdout, stderr)
 		case "scan":
-			return runScan(args[1:], stdout, stderr)
+			return runScan(flag.NewFlagSet("webhook-corpus scan", flag.ContinueOnError), args[1:], stdout, stderr)
 		}
 	}
-	return runGenerate(args, stdout, stderr)
+	return runGenerate(flag.NewFlagSet("webhook-corpus", flag.ContinueOnError), args, stdout, stderr)
 }
 
 // fail reports err on stderr, each problem of a refusal a line of its own, and answers 1.
@@ -69,9 +69,10 @@ func fail(stderr io.Writer, me string, err error) int {
 	return 1
 }
 
-func runGenerate(args []string, stdout, stderr io.Writer) int {
-	const me = "webhook-corpus"
-	flags := flag.NewFlagSet(me, flag.ContinueOnError)
+// runGenerate, runMix and runScan define their form's flags on flags, whose name is the form's, and
+// run it.
+func runGenerate(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
+	me := flags.Name()
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: webhook-corpus -mix <file> -seed <n> -out <dir> [flags]")
@@ -105,9 +106,8 @@ func runGenerate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runMix(args []string, stdout, stderr io.Writer) int {
-	const me = "webhook-corpus mix"
-	flags := flag.NewFlagSet(me, flag.ContinueOnError)
+func runMix(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
+	me := flags.Name()
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: webhook-corpus mix -read <file> -reading <text> -out <file>")
@@ -155,9 +155,8 @@ func runMix(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runScan(args []string, stdout, stderr io.Writer) int {
-	const me = "webhook-corpus scan"
-	flags := flag.NewFlagSet(me, flag.ContinueOnError)
+func runScan(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
+	me := flags.Name()
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: webhook-corpus scan [<body.json> | -]")

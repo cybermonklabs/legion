@@ -227,23 +227,26 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
-	// The load test's four series (docs/site/src/content/docs/dispatch/server/load-test-series.md):
+	// The load test's series (docs/site/src/content/docs/dispatch/server/load-test-series.md):
 	// every pool's waits for a connection, and every live delivery timed from its commit, which
 	// the broker stamps as each write's COMMIT is answered and this process's sender sends to every
 	// other on dispatch_event_commits, a burst of commits in one statement. The stamp listener
-	// and the sender run on a context of their own, past the process context's end: a request
+	// and the sender run on a context of their own, past the process context's end, and the
+	// sender on a connection of its own, past the shutdown's close of the pools: a request
 	// answered during the drain still commits and is stamped, and a frame written then still
 	// finds its stamp, until the shutdown's final step is over.
 	database.Pool.ObserveAcquires(met)
 	liveDelivery := events.NewLiveDelivery(met, clock.Real())
 	broker.TimeDelivery(liveDelivery)
 	stamps, stopStamps := context.WithCancel(context.Background())
+	sender := &commitStampSender{pool: database.Pool}
 	var stamping sync.WaitGroup
 	stamping.Go(func() { commitStampListener(liveDelivery, database.Pool).Run(stamps) })
-	stamping.Go(func() { liveDelivery.SendCommits(stamps, sendCommitStamps(database.Pool)) })
+	stamping.Go(func() { liveDelivery.SendCommits(stamps, sender.send) })
 	stopCommitStamps := func() {
 		stopStamps()
 		stamping.Wait()
+		sender.close()
 	}
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the

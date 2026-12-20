@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -11,12 +12,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 // probe is Part E's access probe at run time: it opens the all-events live socket as the reader
@@ -42,6 +43,13 @@ type probe struct {
 	lg             *log.Logger
 	settle         time.Duration
 	results        *probeResults
+	// subscribed closes once the all-events socket's subscribe is on the wire, which PROBEB's
+	// writes wait for, at most subscribeWait; writesWhy is why the writes leave the socket's line
+	// unmeasured, "" where both answered 2xx after the subscribe.
+	subscribed    chan struct{}
+	subscribeOnce sync.Once
+	subscribeWait time.Duration
+	writesWhy     string
 
 	sockCancel context.CancelFunc
 	sockDone   chan struct{}
@@ -75,6 +83,8 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 		lg:             lg,
 		settle:         2 * time.Second,
 		results:        newProbeResults(),
+		subscribed:     make(chan struct{}),
+		subscribeWait:  30 * time.Second,
 	}
 }
 
@@ -96,7 +106,9 @@ func (p *probe) start(ctx context.Context) {
 }
 
 // stop waits for the probe's work to finish, lets the last PROBEB frames arrive on the socket,
-// closes the socket and writes probe.json.
+// closes the socket and writes probe.json, the socket's line unmeasured where PROBEB's writes did
+// not both answer 2xx after its subscribe: with no PROBEB frame owed, a socket that saw none
+// tested nothing.
 func (p *probe) stop() {
 	if p.workerDone != nil {
 		<-p.workerDone
@@ -108,37 +120,52 @@ func (p *probe) stop() {
 	if p.sockDone != nil {
 		<-p.sockDone
 	}
+	if res := p.results.get(familyWebsockets); p.writesWhy != "" && res.Unmeasured == "" {
+		res.Unmeasured = p.writesWhy
+	}
 	p.writeReport()
 }
 
-// runWork lets the socket subscribe, writes PROBEB's in-window events, then reads every family.
+// runWork waits for the socket's subscribe, writes PROBEB's in-window events, then reads every
+// family. A socket not subscribed within subscribeWait gets no write to see.
 func (p *probe) runWork(ctx context.Context) {
-	sleepUntil(ctx, time.Now().Add(p.settle))
+	select {
+	case <-p.subscribed:
+		p.writesWhy = p.writeProbeBEvents(ctx)
+	case <-ctx.Done():
+		return
+	case <-time.After(p.subscribeWait):
+		p.writesWhy = fmt.Sprintf("the all-events socket had not subscribed %s into the window, so PROBEB wrote nothing for it to see", p.subscribeWait)
+	}
 	if ctx.Err() != nil {
 		return
 	}
-	p.writeProbeBEvents(ctx)
 	p.readFamilies(ctx)
 }
 
 // writeProbeBEvents writes PROBEB's own events during the window: a comment and a document edit on
 // PROBEB-1, made as probe-ab (a member of PROBEB). Neither carries probepop<nonce>, so no count
 // over the probe-pop population changes; both carry probeb<nonce>, so a frame of theirs is foreign.
-func (p *probe) writeProbeBEvents(ctx context.Context) {
+// It answers why the writes owe the socket no frame, "" where both answered 2xx.
+func (p *probe) writeProbeBEvents(ctx context.Context) string {
 	writer := probeReaderAB
 	marker := probeMarkerPrefix + p.nonce
 	probeB1 := probeProjectB + "-1"
-	if _, _, err := p.post(ctx, "/api/v1/issues/"+probeB1+"/comments", map[string]any{"body": "probe window comment " + marker}, writer); err != nil && p.lg != nil {
-		p.lg.Printf("probe: %v", err)
+	if status, _, err := p.post(ctx, "/api/v1/issues/"+probeB1+"/comments", map[string]any{"body": "probe window comment " + marker}, writer); err != nil || status/100 != 2 {
+		return "PROBEB's window comment " + probeRefusal(status, err)
 	}
 	status, body, err := p.do(ctx, http.MethodGet, "/api/v1/issues/"+probeB1+"/artifacts", writer)
-	if err == nil && status/100 == 2 {
-		if id := firstUUID(body); id != "" {
-			if _, _, err := p.post(ctx, "/api/v1/artifacts/"+id+"/edits", map[string]any{"ops": []any{}, "summary": "probe window edit " + marker}, writer); err != nil && p.lg != nil {
-				p.lg.Printf("probe: %v", err)
-			}
-		}
+	if err != nil || status/100 != 2 {
+		return "PROBEB's document listing " + probeRefusal(status, err)
 	}
+	id := firstUUID(body)
+	if id == "" {
+		return probeB1 + " holds no document for PROBEB's window edit"
+	}
+	if status, _, err := p.post(ctx, "/api/v1/artifacts/"+id+"/edits", map[string]any{"ops": []any{}, "summary": "probe window edit " + marker}, writer); err != nil || status/100 != 2 {
+		return "PROBEB's window edit " + probeRefusal(status, err)
+	}
+	return ""
 }
 
 // readFamilies reads every family's probe reads (but the socket) as the reader, counting items and
@@ -193,32 +220,34 @@ func (p *probe) readFamilies(ctx context.Context) {
 			res.Unmeasured = rd.query() + " did not return its PROBEA item"
 			continue
 		}
+		// A PROBEB item in any answer, a count read's included, is one a reader who does not see
+		// PROBEB should never have been sent.
 		items := foreignItems(body, p.nonce)
 		res.Items += items
-		if len(rd.Fields) > 0 {
-			var doc map[string]any
-			if json.Unmarshal(body, &doc) != nil {
-				continue
-			}
-			for _, field := range rd.Fields {
-				res.Counts++
-				got, ok := fieldValue(doc, field)
-				if !ok {
-					continue
-				}
-				want, ok := p.expect[probeExpKey{rd.query(), field, reader}]
-				if !ok {
-					res.Unmeasured = rd.query() + " [" + field + "] has no expected count for " + reader
-					continue
-				}
-				if got > want {
-					res.Leaks += int(got - want)
-				}
-			}
-			continue
-		}
 		if !p.mode.seesProbeB() {
 			res.Leaks += items
+		}
+		if len(rd.Fields) == 0 {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal(body, &doc) != nil {
+			continue
+		}
+		for _, field := range rd.Fields {
+			res.Counts++
+			got, ok := fieldValue(doc, field)
+			if !ok {
+				continue
+			}
+			want, ok := p.expect[probeExpKey{rd.query(), field, reader}]
+			if !ok {
+				res.Unmeasured = rd.query() + " [" + field + "] has no expected count for " + reader
+				continue
+			}
+			if got > want {
+				res.Leaks += int(got - want)
+			}
 		}
 	}
 	p.rankRead(ctx, reader)
@@ -233,10 +262,11 @@ func (p *probe) readFamilies(ctx context.Context) {
 // leaks PROBEB's rows can rank one above a PROBEA result. A search that does not answer 2xx leaves
 // the family unmeasured: it names no project, so no refusal of it is the access rule's.
 func (p *probe) rankRead(ctx context.Context, reader string) {
+	res := p.results.get(familySearch)
 	if len(p.rankWords) != 2 {
+		res.Unmeasured = "copy.json holds no reversed-rank search words, so the rank check did not run"
 		return
 	}
-	res := p.results.get(familySearch)
 	res.Reads++
 	// keywords_only ranks by the keyword half alone (api/search.go runKeywordsOnly), which is what
 	// orders the three built issues, and asks for no query embedding.
@@ -295,8 +325,12 @@ func (p *probe) runSocket(ctx context.Context) {
 		return
 	}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	header := http.Header{identity.UserHeader: {p.mode.reader()}}
 	for ctx.Err() == nil {
+		header, err := personHeader(ctx, p.base, p.mode.reader())
+		if err != nil {
+			sleepUntil(ctx, time.Now().Add(time.Second))
+			continue
+		}
 		conn, resp, err := dialer.DialContext(ctx, wsURL, header)
 		if err != nil {
 			if resp != nil {
@@ -322,8 +356,9 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
 		return
 	}
-	// The read is counted once its subscribe is on the wire.
+	// The read is counted once its subscribe is on the wire, which lets PROBEB's writes go.
 	p.results.get(familyWebsockets).Reads = 1
+	p.subscribeOnce.Do(func() { close(p.subscribed) })
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	res := p.results.get(familyWebsockets)
@@ -351,14 +386,16 @@ func (p *probe) writeReport() {
 	writeJSONFile(filepath.Join(p.out, probeFile), p.results.measures(), 0o644, p.lg)
 }
 
-// send sends method path as reader through the trusted identity header and returns the status and
-// the answer's bytes, bounded by limit. A non-nil body is JSON.
+// send sends method path as reader (setPerson) and returns the status and the answer's bytes,
+// bounded by limit. A non-nil body is JSON.
 func (p *probe) send(ctx context.Context, method, path string, body io.Reader, reader string, limit int64) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, p.base+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set(identity.UserHeader, reader)
+	if err := setPerson(ctx, req.Header, p.base, reader, isWrite(method)); err != nil {
+		return 0, nil, err
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

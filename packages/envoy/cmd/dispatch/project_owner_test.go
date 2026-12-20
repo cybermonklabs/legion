@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -165,7 +166,7 @@ func TestAProjectOwnerCommandsEventIsTimedByAServingProcess(t *testing.T) {
 	`).Scan(&id); err != nil {
 		t.Fatalf("read the command's event: %v", err)
 	}
-	serving.Delivered(events.DeliveredSocket, id, serving.Now())
+	serving.Delivered(events.DeliveredSocket, id, time.Time{}, serving.Now())
 	testwait.Until(t, "the serving process to hear the stamp of the command's commit", func() (int, bool) {
 		waiting := serving.Waiting()
 		return waiting, waiting == 0

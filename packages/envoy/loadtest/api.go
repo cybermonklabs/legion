@@ -20,8 +20,9 @@ import (
 )
 
 // api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
-// actor in a write's body; a person's request names the person in the trusted identity header
-// (DISPATCH_IDENTITY=header:X-Dispatch-User).
+// actor in a write's body; a person's request names the person as the server takes one
+// (setPerson): in the trusted identity header (DISPATCH_IDENTITY=header:X-Dispatch-User), or by
+// the cookies of the person's sign-in.
 type api struct {
 	base   string
 	token  string
@@ -43,8 +44,8 @@ func newAPI(base, token string, maxIdle int) *api {
 	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
 }
 
-// who is a request's identity: a person through the identity header when person is set, the
-// agent bearer otherwise.
+// who is a request's identity: a person (setPerson) when person is set, the agent bearer
+// otherwise.
 type who struct {
 	person string
 }
@@ -345,7 +346,9 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	switch {
 	case opts.anonymous:
 	case w.person != "":
-		req.Header.Set("X-Dispatch-User", w.person)
+		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
+			return callResult{err: err}
+		}
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
@@ -429,10 +432,10 @@ func sessionActor(id string) map[string]any { return map[string]any{"kind": "ses
 // 20261111210103_projects_default_assignee_not_null.up.sql), and the create takes the login the
 // call names, else the person creating it, else the person its credential acts for
 // (internal/dispatch/api/projects.go). A seed writes as a session under the stack's shared
-// bearer, which acts for nobody, so its project create carries the identity header instead: that
-// person is the second step, and the header records them as somebody who has signed in
-// (internal/dispatch/identity.HeaderIdentity.Login), which a login named in the call would have
-// to be already (allowedLogin).
+// bearer, which acts for nobody, so its project create is the person's request instead
+// (setPerson): that person is the second step, and the identity header or the person's sign-in
+// records them as somebody who has signed in, which a login named in the call would have to be
+// already (allowedLogin).
 const seedPerson = "person-seed"
 
 func trunc(b []byte) string {

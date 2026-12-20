@@ -17,14 +17,15 @@ import (
 
 // graphQL answers POST /graphql: the query's document is parsed (parseGraphQL) and answered field
 // by field from the objects of the fake's schema (queryRoot), with the request's variables. The
-// schema holds the facts the REST answers hold: a pull request is open at the head the copy's seed
-// writes for it (HeadSHA), a commit's rollup is the state of its check runs (headCheckRuns), a
-// pull request's reviews are drawn from its head (ReviewCount), a search of merged pull requests
-// finds the copy's merged heads (mergedSearch), a file is empty, and there is no merge queue and
-// no timeline event. A document the fake cannot read, and a field its schema does not hold, are a
-// query it cannot answer: ServeHTTP answers it 501 and counts it unhandled, as it does a REST path
-// no route names, so a query the fake does not know shows in a run as a count, never as data that
-// lacks what its reader needs.
+// schema holds the facts the REST answers hold: a pull request is at the head the copy's heads
+// list for it (pullOf), a commit's rollup is the state of its check runs (headCheckRuns), a pull
+// request's reviews are drawn from its head (ReviewCount), a search of merged pull requests finds
+// the copy's merged heads and the merges the fake was told of (mergedSearch), a file is empty,
+// and there is no merge queue and no timeline event. A document the fake cannot read, a field its
+// schema does not hold, and a fragment on a type it does not hold or with a field that type does
+// not hold, are a query it cannot answer: ServeHTTP answers it 501 and counts it unhandled, as it
+// does a REST path no route names, so a query the fake does not know shows in a run as a count,
+// never as data that lacks what its reader needs.
 func (c *call) graphQL() answer {
 	var request struct {
 		Query     string         `json:"query"`
@@ -37,7 +38,7 @@ func (c *call) graphQL() answer {
 	if err != nil {
 		return unhandledAnswer("a query it cannot read: " + err.Error())
 	}
-	query := graphQLQuery{variables: request.Variables}
+	query := graphQLQuery{variables: request.Variables, types: c.fake.graphQLTypes()}
 	data, err := query.answer(c.fake.queryRoot(), set)
 	if err != nil {
 		return unhandledAnswer("a query it cannot answer: " + err.Error())
@@ -71,23 +72,35 @@ type graphQLObject struct {
 type graphQLNull struct{ of func() *graphQLObject }
 
 // graphQLList is a list field's items, with an item of its type that the selection of an empty
-// list is answered against and dropped, for the same reason.
+// list is answered against and dropped, for the same reason, and, for a field whose items are of
+// a union, an item of each other type of it (also).
 type graphQLList struct {
 	items []*graphQLObject
 	of    func() *graphQLObject
+	also  []func() *graphQLObject
 }
 
-// graphQLQuery is one query being answered: the request's variables.
+// graphQLQuery is one query being answered: the request's variables, and the schema's types.
 type graphQLQuery struct {
 	variables map[string]any
+	types     map[string]*graphQLObject
 }
 
-// answer is what set selects of object, each field under its alias or its name.
+// answer is what set selects of object, each field under its alias or its name. A fragment on a
+// type object is not selects nothing of it, and is answered against an object of its type
+// (graphQLTypes) and dropped, so a field that type does not hold is refused as one of object's is.
 func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string]any, error) {
 	out := make(map[string]any, len(set))
 	for _, s := range set {
 		if s.on != "" {
 			if s.on != object.typename {
+				of, ok := q.types[s.on]
+				if !ok {
+					return nil, fmt.Errorf("a fragment on %s, a type the fake does not hold", s.on)
+				}
+				if _, err := q.answer(of, s.children); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			part, err := q.answer(object, s.children)
@@ -179,6 +192,39 @@ func (q graphQLQuery) resolve(value any) any {
 	}
 }
 
+// graphQLTypes is each type of the fake's schema by its name, an object of it, against which a
+// fragment on a type its object is not is checked (graphQLQuery.answer). They are found once by
+// walking the schema from its root: each field of each object answered with no argument, and each
+// object, null's object and list item (a union's members among them) it answers, so every type the
+// schema answers anywhere is a type a fragment may name.
+func (f *Fake) graphQLTypes() map[string]*graphQLObject {
+	f.typesOnce.Do(func() {
+		types := map[string]*graphQLObject{}
+		for queue := []*graphQLObject{f.queryRoot()}; len(queue) > 0; queue = queue[1:] {
+			object := queue[0]
+			if _, seen := types[object.typename]; seen {
+				continue
+			}
+			types[object.typename] = object
+			for _, name := range slices.Sorted(maps.Keys(object.fields)) {
+				switch value := object.fields[name](map[string]any{}).(type) {
+				case *graphQLObject:
+					queue = append(queue, value)
+				case graphQLNull:
+					queue = append(queue, value.of())
+				case graphQLList:
+					queue = append(queue, value.of())
+					for _, member := range value.also {
+						queue = append(queue, member())
+					}
+				}
+			}
+		}
+		f.types = types
+	})
+	return f.types
+}
+
 // fields are an object's fields by name.
 type fields = map[string]func(arguments map[string]any) any
 
@@ -197,9 +243,10 @@ func objectOf(typename string, of fields) *graphQLObject {
 	return &graphQLObject{typename: typename, fields: of}
 }
 
-// connection is a connection field of the items nodes makes, of the type of: the page its
-// arguments ask for (first, or last, after a cursor the field gave), with more fields beside them.
-func connection(typename string, nodes func() []*graphQLObject, of func() *graphQLObject, more fields) func(map[string]any) any {
+// connection is a connection field of the items nodes makes, of the type of, and of the types also
+// makes where its items are of a union: the page its arguments ask for (first, or last, after a
+// cursor the field gave), with more fields beside them.
+func connection(typename string, nodes func() []*graphQLObject, of func() *graphQLObject, more fields, also ...func() *graphQLObject) func(map[string]any) any {
 	return func(arguments map[string]any) any {
 		all := nodes()
 		from := 0
@@ -220,7 +267,7 @@ func connection(typename string, nodes func() []*graphQLObject, of func() *graph
 			start, end = cursorPrefix+strconv.Itoa(from), cursorPrefix+strconv.Itoa(to)
 		}
 		page := fields{
-			"nodes":      scalar(graphQLList{items: all[from:to], of: of}),
+			"nodes":      scalar(graphQLList{items: all[from:to], of: of, also: also}),
 			"totalCount": scalar(len(all)),
 			"pageInfo": object(func() *graphQLObject {
 				return objectOf("PageInfo", fields{
@@ -244,8 +291,8 @@ func none() []*graphQLObject { return nil }
 const example = "example/example"
 
 // queryRoot is the schema's root: a repository by its owner and name; the search, which finds the
-// copy's merged heads (mergedSearch); and the query's rate limit, whose cost is the one point the
-// fake charges each query (charge).
+// merged pull requests the fake knows (mergedSearch); and the query's rate limit, whose cost is the
+// one point the fake charges each query (charge).
 func (f *Fake) queryRoot() *graphQLObject {
 	return objectOf("Query", fields{
 		"repository": func(arguments map[string]any) any {
@@ -264,29 +311,14 @@ func (f *Fake) queryRoot() *graphQLObject {
 	})
 }
 
-// mergedWindow is the window before the fake started in which its merged heads were merged: the
-// 28 days the server's delivery reconcile backfills (delivery.BackfillWindow), less two hours, so
-// a backfill that starts within two hours of the fake finds every merged head.
-const mergedWindow = 28*24*time.Hour - 2*time.Hour
-
-// mergedAt is when pull request number of repository full merged, drawn from its head's sha over
-// mergedWindow before the fake started, where the copy's heads hold it merged (Options.Heads); ok
-// is false for any other pull request, which is open. Each read of a pull request answers it.
-func (f *Fake) mergedAt(full string, number int) (at time.Time, ok bool) {
-	if _, ok = slices.BinarySearch(f.merged[strings.ToLower(full)], number); !ok {
-		return time.Time{}, false
-	}
-	sum := sha256.Sum256([]byte("merged " + HeadSHA(full, number)))
-	drawn := binary.BigEndian.Uint64(sum[:8])
-	return f.started.Add(-time.Duration(drawn%uint64(mergedWindow/time.Second)) * time.Second), true
-}
-
 // mergedSearch answers a search of merged pull requests, in the form the server's delivery package
 // writes it (repo:OWNER/NAME for each repository, is:pr is:merged, merged:FROM..TO in RFC 3339,
-// and author:LOGIN for each author), with each merged head of each repository named whose merge
-// time (mergedAt) is FROM or later and before TO. The window is half-open, so the halves of a
-// window that the server splits find each head once. Its author is the first author the search
-// names, as GitHub finds only pull requests of an author named. Any other search finds nothing.
+// and author:LOGIN for each author), with each merged pull request of each repository named whose
+// merge time is FROM or later and before TO. The window is half-open, so the halves of a window
+// that the server splits find each once. GitHub finds only pull requests of an author named: a
+// merge the fake was told of is found where the search names its author, or names none, and a
+// merged head of the copy, which names none, is the first author the search names. Any other
+// search finds nothing.
 func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	var repositories, authors []string
 	var from, to time.Time
@@ -309,18 +341,22 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	if !merged || from.IsZero() || to.IsZero() {
 		return nil
 	}
-	author := appSlug
+	searched := appSlug
 	if len(authors) > 0 {
-		author = authors[0]
+		searched = authors[0]
 	}
 	var found []*graphQLObject
 	for _, full := range repositories {
-		for _, number := range f.merged[strings.ToLower(full)] {
-			if at, _ := f.mergedAt(full, number); at.Before(from) || !at.Before(to) {
+		numbers, facts := f.mergedPulls(full)
+		for _, number := range numbers {
+			fact := facts[number]
+			if fact.at.Before(from) || !fact.at.Before(to) || fact.author != "" && len(authors) > 0 && !slices.Contains(authors, fact.author) {
 				continue
 			}
 			pull := f.pullRequestObject(full, number)
-			pull.fields["author"] = object(func() *graphQLObject { return objectOf("User", fields{"login": scalar(author)}) })
+			if fact.author == "" {
+				pull.fields["author"] = object(func() *graphQLObject { return objectOf("User", fields{"login": scalar(searched)}) })
+			}
 			found = append(found, pull)
 		}
 	}
@@ -328,9 +364,8 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 }
 
 // repositoryObject is the repository full (owner/name), as its REST answer (repositoryPayload)
-// names it, with main its default branch, an empty merge queue, since the fake holds no queue,
-// and the open heads of the copy (Options.Heads) its open pull requests, in the order of their
-// numbers.
+// names it, with main its default branch at its tip (branchSHA), an empty merge queue, since the
+// fake holds no queue, and its open pull requests (openPulls), in the order of their numbers.
 func (f *Fake) repositoryObject(full string) *graphQLObject {
 	return objectOf("Repository", fields{
 		"nameWithOwner": scalar(full),
@@ -338,8 +373,8 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 		"visibility":    scalar("PUBLIC"),
 		"defaultBranchRef": object(func() *graphQLObject {
 			return objectOf("Ref", fields{
-				"name":   scalar("main"),
-				"target": object(func() *graphQLObject { return f.commitObject(full, shaOf(full+"@main")) }),
+				"name":   scalar(defaultBranch),
+				"target": object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
 			})
 		}),
 		"mergeQueue": object(func() *graphQLObject {
@@ -349,7 +384,7 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 		}),
 		"pullRequests": connection("PullRequestConnection", func() []*graphQLObject {
 			var open []*graphQLObject
-			for _, number := range f.open[strings.ToLower(full)] {
+			for _, number := range f.openPulls(full) {
 				open = append(open, f.pullRequestObject(full, number))
 			}
 			return open
@@ -368,11 +403,11 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 			if expression := stringArgument(arguments, "expression"); sha == "" && expression != "" {
 				sha = expression
 				if !wholeSHA.MatchString(sha) {
-					sha = shaOf(full + "@" + expression)
+					sha = f.branchSHA(full, expression)
 				}
 			}
 			if sha == "" {
-				return graphQLNull{of: func() *graphQLObject { return f.commitObject(full, shaOf(full+"@main")) }}
+				return graphQLNull{of: func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }}
 			}
 			return f.commitObject(full, sha)
 		},
@@ -429,7 +464,7 @@ func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 // answered against.
 func (f *Fake) mergeQueueEntryObject(full string) *graphQLObject {
 	return objectOf("MergeQueueEntry", fields{
-		"headCommit":  object(func() *graphQLObject { return f.commitObject(full, shaOf(full+"@main")) }),
+		"headCommit":  object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
 		"position":    scalar(0),
 		"state":       scalar("QUEUED"),
 		"pullRequest": object(func() *graphQLObject { return f.pullRequestObject(full, 1) }),
@@ -449,15 +484,22 @@ func ReviewCount(sha string) int {
 	return int(n % 3)
 }
 
-// pullRequestObject is pull request number of repository full at the head the copy's seed writes
-// for it (HeadSHA), as its REST read answers it: open, or merged at its merge time where the
-// copy's heads hold it merged (mergedAt); with the reviews its head draws (ReviewCount), no stack
-// and no timeline event.
+// pullRequestObject is pull request number of repository full as its REST read answers it (pullOf):
+// at its head; open, or merged at its merge time, by its author and with its labels where the fake
+// was told of the merge; with the reviews its head draws (ReviewCount), no stack and no timeline
+// event, of either of the two types the server reads a merge queue's events as.
 func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
-	head := HeadSHA(full, number)
-	state, created, updated, merged := "OPEN", recorded, recorded, any(nil)
-	if at, ok := f.mergedAt(full, number); ok {
+	facts := f.pullOf(full, number)
+	head := facts.head
+	state, created, updated, merged, author := "OPEN", recorded, recorded, any(nil), appSlug
+	var labels []*graphQLObject
+	if facts.merged != nil {
+		at := facts.merged.at
 		state, created, updated, merged = "MERGED", at.Add(-time.Hour), at, at
+		author = cmp.Or(facts.merged.author, author)
+		for _, name := range facts.merged.labels {
+			labels = append(labels, objectOf("Label", fields{"name": scalar(name)}))
+		}
 	}
 	actor := func(login string) func() *graphQLObject {
 		return func() *graphQLObject { return objectOf("User", fields{"login": scalar(login)}) }
@@ -492,8 +534,8 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"stack": scalar(graphQLNull{of: func() *graphQLObject {
 			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar("main")})
 		}}),
-		"author": object(actor(appSlug)),
-		"labels": connection("LabelConnection", none, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),
+		"author": object(actor(author)),
+		"labels": connection("LabelConnection", func() []*graphQLObject { return labels }, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),
 		"latestOpinionatedReviews": connection("PullRequestReviewConnection", func() []*graphQLObject {
 			reviews := make([]*graphQLObject, ReviewCount(head))
 			for i := range reviews {
@@ -506,7 +548,9 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 				"id": scalar("event"), "createdAt": scalar(recorded), "reason": scalar(nil),
 				"beforeCommit": object(func() *graphQLObject { return f.commitObject(full, head) }),
 			})
-		}, nil),
+		}, nil, func() *graphQLObject {
+			return objectOf("AddedToMergeQueueEvent", fields{"id": scalar("event"), "createdAt": scalar(recorded)})
+		}),
 		"commits": connection("PullRequestCommitConnection", func() []*graphQLObject { return []*graphQLObject{f.pullRequestCommitObject(full, head)} },
 			func() *graphQLObject { return f.pullRequestCommitObject(full, head) }, nil),
 	})

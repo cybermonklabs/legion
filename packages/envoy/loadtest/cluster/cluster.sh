@@ -58,8 +58,8 @@
 #       32-vCPU Postgres copy. These are the sums of container requests in manifests/, including
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 9 pods count
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
-#       up creates 9 Services, stub-chat among them. replay-mix adds a tenth, dispatch-pods (and an eleventh, stub-embed, with
-#       --background-multiple). The 4 claims request
+#       up creates 12 Services, stub-chat, stub-broker, stub-identity and storage among them.
+#       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 4 claims request
 #       160Gi on --storage-class by default: three NATS claims at 20Gi each and Postgres at 100Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
 #       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
@@ -126,37 +126,74 @@
 #       Secret, and the copy's Dispatch names the fake's Service as DISPATCH_GITHUB_API_BASE with
 #       that App and no DISPATCH_DEV_SIGNIN. Before the copy's Dispatch starts, copy (and start
 #       --reuse-copy) write the copy's pull request heads at its multiple (loadgen pr-heads, into
-#       /work/copy/seeded-heads.json) and start the fake on their repositories, listing their open
-#       pull requests and finding their merged ones (ConfigMap github-fake-heads, the fake's
-#       -heads); with
+#       /work/copy/seeded-heads.json) and start the fake on their repositories, which reads the
+#       copy's open and merged heads from the copy's database (the fake's -pg-file), lists the open
+#       ones and finds the merged ones; with
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
-#       --merges-per-day merges those heads. A run without --github-fake has no App, no fake and
-#       no heads seed. With the fake, production's merge window runs for its repositories the copy
-#       holds under their names, asking loadgen stub-merge-window (Deployment and Service
-#       stub-merge-window) in place of its worker, and the copy's listener runs production's GitHub
-#       route with ENVOY_CI_VERIFY=on and a throwaway webhook secret.
-#   cluster.sh up ... [--chat-sample FILE] [--gateway-sample FILE] [--merge-window-sample FILE]
-#       The copy calls a stand-in wherever production calls an outside service, each answering
-#       after production's answer time where a sample of it is given. On every run the answerer's
-#       model and Rewrite and Define's model gateway are loadgen stub-chat in the runner pod
-#       (Service stub-chat), which up starts before any Dispatch pod; the copy's Dispatch answers
-#       in the endpoint form with the run's throwaway token, naming production's chat deployment,
-#       paced at its quota, and calls the stand-in's Messages route for Rewrite and Define with
-#       that token as its key, at production's deployment and tokens-per-minute ceiling.
-#       --chat-sample FILE is a sample of production's answerer runs on one day (its "going: the
-#       short answer's steps" lines), from which each model call takes its time, its tokens and its
-#       reads; --gateway-sample FILE a sample of production's runs of Rewrite and Define (its
-#       "dispatch: model aid run" lines of aid rewrite and define), from which each of their calls
-#       takes its time; --merge-window-sample FILE, with --github-fake, a sample of the merge
-#       window's worker's answered requests (its "merge window: answered ... questions" lines), from
-#       which each answer takes its time. loadgen stub-chat -h and stub-merge-window -h give each
-#       file's shape. Each is at most 1 MiB (run-job carries it into the Job), and one loadgen
-#       refuses stops up before anything is taken; with none, the stand-in answers after its
-#       fallback and says why. state.json keeps each answer time (stub_chat, stub_model_gateway,
-#       stub_merge_window), and each replay-mix step's stand-ins.json names it, and the stub
-#       embedder's, for the report.
+#       --merges-per-day merges those heads, telling the fake of each merge first. A run without
+#       --github-fake has no App, no fake and no heads seed. With the fake, production's merge
+#       window runs for its repositories the copy holds under their names, asking loadgen
+#       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
+#       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
+#       webhook secret.
+#   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
+#                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
+#                     --identity-sample FILE | --identity-no-record WHY
+#       The copy calls a stand-in in place of each of production's answerer, model gateway, secrets
+#       broker, merge-window worker, Google sign-in, file store and Legion daemons, and, from each
+#       replay-mix, embedder. On every run the answerer's model and Rewrite and Define's model
+#       gateway are loadgen stub-chat in the runner pod (Service stub-chat), and the secrets broker
+#       is loadgen stub-broker in the runner pod (Service stub-broker), each of which up starts,
+#       and waits to serve, before any Dispatch pod; the copy's Dispatch answers in the endpoint
+#       form with the run's throwaway token, naming production's chat deployment, paced at its
+#       quota, calls the stand-in's Messages route for Rewrite and Define with that token as its
+#       key, at production's deployment and tokens-per-minute ceiling, and calls the broker's
+#       stand-in with the run's other throwaway token as its account token. People sign in to the
+#       copy's Dispatch as production's do, with Google: production's DISPATCH_SIGNIN_* settings,
+#       the issuer https://accounts.google.com, whose host each Dispatch pod alone resolves to
+#       loadgen stub-identity in the runner pod (Service stub-identity, its cluster IP in the pods'
+#       hostAliases, its certificate in ConfigMap stub-identity-cert), and the run's client, secret
+#       and domain; every loadgen and browsertype of the runner and the drive signs its people in
+#       through it (LOADTEST_SIGN_IN_ISSUER), and no person is named in a header. Each of the
+#       answerer, the gateway, the broker, the merge-window worker and the sign-in takes a sample
+#       of production's record of the named day, or, where that record lacks the day, the words
+#       that say so, never both:
+#       --chat-sample FILE is production's answerer runs (its "going: the short answer's steps"
+#       lines), from which each model call takes its time, its tokens and its reads;
+#       --gateway-sample FILE its runs of Rewrite and Define (its "dispatch: model aid run" lines of
+#       aid rewrite and define); --broker-sample FILE Dispatch's request lines of the routes that
+#       call the broker; --merge-window-sample FILE, with --github-fake, the merge window's worker's
+#       answered requests (its "merge window: answered ... questions" lines); --identity-sample FILE
+#       production's sign-ins (Dispatch's request lines of a /auth/callback that answered 302), from
+#       which each answer of the sign-in stand-in's token endpoint takes its time. loadgen
+#       stub-chat -h, stub-broker -h, stub-merge-window -h and stub-identity -h give each file's
+#       shape. Each is at most 1 MiB (run-job carries it, beside the mix, into the Job's one
+#       ConfigMap, and refuses those files over 1 MiB together), and one loadgen refuses stops up
+#       before anything is taken. With --<name>-no-record WHY the stand-in answers after its stated
+#       fallback, and WHY is the reason the report gives. state.json keeps each answer time
+#       (stub_chat, stub_model_gateway, stub_broker, stub_merge_window, stub_identity), and each
+#       replay-mix step's stand-ins.json names it, and the stub embedder's, for the report.
+#   cluster.sh up ... --file-store-no-record WHY [--file-store-latency D] [--legion-sample FILE]
+#       On every run the copy's file store is loadgen stub-file-store in the runner pod (Service
+#       storage), which up starts before any Dispatch pod: the copy's Dispatch runs production's
+#       Cloud Storage client in a universe of the copy's own (GOOGLE_CLOUD_UNIVERSE_DOMAIN), whose
+#       endpoint is that Service, with a throwaway service account of that universe (Secret
+#       stub-file-store-account), with which it signs its own token. Production's record of its
+#       bucket holds no answer time, so each call waits the stated fallback, --file-store-latency or
+#       loadgen's, and --file-store-no-record (required, one line) states why. Before each
+#       replay-mix window, loadgen file-store-rewrite gives each version whose row holds no bytes
+#       generated bytes of its recorded size in the stand-in. --legion-sample FILE is production's
+#       "legion intake: whole read" lines of one day (loadgen stub-legion -h gives the shape, at most
+#       1 MiB), which replay-mix and tenfold require: up gives each of its projects a throwaway
+#       bearer (Secret stub-legion-tokens, bound to the stand-in's URL alone), and each replay-mix
+#       starts loadgen stub-legion in the runner pod (Service stub-legion), names it in each such
+#       project's Legion setting through Dispatch's own route (making a project a seed lacks), and
+#       stops it after the window; it answers each whole read at the day's times and sizes and
+#       publishes each project's state events and a gap for each of its whole reads of the day, at
+#       the run's --rate-multiple. state.json keeps each answer time (stub_file_store, stub_legion)
+#       and the sample's projects (stub_legion_projects).
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
@@ -262,7 +299,8 @@
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...']
-#                 [--background-multiple 1 --stub-embed-latency D]
+#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--webhook-rates FILE]
+#                 [--background-multiple M --phase-duration T --embed-pending N [--background-base FILE]]
 #       For a run whose copy is up (its Dispatch scaled above 0), on either database. Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
@@ -311,21 +349,40 @@
 #       --to-image for a --rollout-at or --rollback-after-ddl build), refused by name when missing
 #       before anything is applied; tenfold passes these through.
 #       The background work: each step counts every loop the load test covers at the window's start
-#       and end (loadgen background -phase start|end -multiple 1 in the runner, on the copy's DSN and
+#       and end (loadgen background -phase start|end -multiple M, 1 without --background-multiple, in the runner, on the copy's DSN and
 #       its NATS, into <step>/background-start.json and background-end.json), and each file lists
-#       each loop it leaves out, with its reason. --background-multiple M takes only 1, which only
-#       counts: the raise of each re-mark loop to M times its count, M × max(B, R) − R, needs the
-#       pre-window phase's step 0 and step 2 counts (loadgen background -before and -held), which
-#       cluster.sh does not take, so a multiple above 1 is refused as the arguments are read,
-#       naming that phase. --background-multiple also starts the
-#       copy's stub embedder before the start's count: loadgen stub-embed in the runner pod, with
-#       the run's throwaway key (state.json secrets.stub_embed_key, the run's Secret STUB_EMBED_KEY,
-#       on the job's standard input), answering each embeddings call after --stub-embed-latency D
-#       (0, or a whole number of ms or s; required with M, which state.json keeps as
-#       stub_embed_latency), behind the Service stub-embed, its certificate in ConfigMap
-#       stub-embed-cert; and rolls each Dispatch Deployment to the embedder (DISPATCH_EMBEDDER=azure
-#       at https://stub-embed.<namespace>.svc:8443, SSL_CERT_FILE its certificate), so the embedding
-#       queue drains through it. The stub embedder stops at the run's end. Each run writes
+#       each loop it leaves out, with its reason. Every run first starts the copy's stub embedder,
+#       before the start's count: loadgen stub-embed in the runner pod, with the run's throwaway key
+#       (state.json secrets.stub_embed_key, the run's Secret STUB_EMBED_KEY, on the job's standard
+#       input), answering each embeddings call at times drawn from --embed-sample FILE (Dispatch's
+#       request lines of meaning searches of the named day, at most 1 MiB), or, with
+#       --embed-no-record WHY, after --stub-embed-latency D (a whole number of ms or s above 0), the
+#       answer time state.json keeps as stub_embed; behind the Service stub-embed, its certificate
+#       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
+#       (DISPATCH_EMBEDDER=azure at https://stub-embed.<namespace>.svc:8443, SSL_CERT_FILE its
+#       certificate), so the window embeds in production's form. The stub embedder stops at the
+#       run's end. --webhook-rates FILE (loadgen webhook-rates' file, the named day's deliveries to
+#       production's listener; it needs --github-fake) runs loadgen webhooks through the warm-up and
+#       the window at --rate-multiple times the day's rate of each event, signed with the listener's
+#       secret (state.json secrets.github_webhook_secret, on the job's standard input), each delivery
+#       naming a seeded head, into <step>/webhooks.json. --background-multiple M (1 to 100; it needs
+#       --phase-duration T, --embed-pending N and a copy of --layout split)
+#       runs the pre-window phase before the window, each step stopping the run on a failure, naming
+#       it: step 0 waits for the embedding queue to come down to N pending rows (at least 1000) and
+#       reads each loop's count B (loadgen background -phase before); step 1 drains each loop the
+#       phase feeds by the server's own path, each within its bound, 15 minutes in all (-phase
+#       drain); step 2 scales dispatch-worker to 0 and reads R (-phase held); step 3 replays the
+#       mix's writes for T at --mix-hour, each sent M times at its offset to a different replica
+#       (loadgen run -phase-copies M, with the merges driver under --merges-per-day), and, with
+#       --webhook-rates, each delivery M times (loadgen webhooks -phase-copies M), into
+#       <step>/phase/; step 4 scales every other Dispatch Deployment to 0 at once, recording each
+#       pod's first poll (each second) that finds it gone, then back to its replicas; step 5 raises
+#       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
+#       -held -multiple M, the start's count of the window); step 7 scales dispatch-worker back up,
+#       and the window starts. <step>/phase.json keeps M, T, N, the stub embedder's answer time as
+#       state.json records it (stub_embed) and each pod's stop; --background-base FILE (a run at
+#       multiple 1's background-start.json, for M above 1) goes into <step>/background-base.json,
+#       each loop's base. Each run writes
 #       <step>/layout.json, and logs, as the window starts, `kubectl get deployments,pods,endpoints
 #       -l dispatch-loadtest/run=RUN -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide`;
 #       under --layout split it refuses --fleet and --rollback-after-ddl, which run a build as one
@@ -394,7 +451,8 @@
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
-#   cluster.sh all --namespace NS <up's flags except --dispatch-image and the layout flags> --profile quick|full [--manifest FILE]
+#   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
+#                  --github-fake-image, --ci-revisions-seed and --merge-window-*> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -429,7 +487,8 @@
 #                     [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--merges-per-day N [--merge-views N]] [--background-multiple 1 --stub-embed-latency D]
+#                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
+#                  [--webhook-rates FILE] [--background-multiple M --phase-duration T --embed-pending N [--background-base FILE]]
 #                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job: up, restore (on the copy's
 #       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
@@ -460,7 +519,10 @@
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
-#       --mix or --reuse-copy file, a ConfigMap holding it, mounted read-only. The Job:
+#       --mix or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
+#       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample), --webhook-rates
+#       or --background-base, one ConfigMap holding them, mounted read-only; files over 1 MiB, alone
+#       or together, are refused, since Kubernetes holds one ConfigMap's data to 1 MiB. The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
@@ -567,10 +629,10 @@
 # INFRA-707's browsertype of --browsertype-commit, refused without it, types into the K
 # (--typing-docs) documents the step writes most, --typing-peers peers each at --typing-rate
 # keystroke updates per second, through Dispatch's document websocket as people: each peer is a
-# person of its own, browsertype-<peer>, named in the X-Dispatch-User header the copy's Dispatch
-# reads a person from (manifests/dispatch.yaml's DISPATCH_IDENTITY), since Dispatch admits only
-# a person into a document room (sjawhar/legion#2541). browsertype is given no token of the
-# copy: its peers are the people the header names, and all it holds of the step is the document
+# person of its own, browsertype-<peer>, signed in with Google through the copy's sign-in stand-in
+# (the runner's LOADTEST_SIGN_IN_ISSUER), since Dispatch admits only a person into a document room
+# (sjawhar/legion#2541). browsertype is given no token of the copy: its peers are the people it
+# signs in, and all it holds of the step is the document
 # list under /work/typing, removed when typing stops. `loadgen run` reads the runner's credentials
 # from files named by -token-file, -listener-token-file and -pg-file, not from argument values.
 # A replay's documents are the artifacts with the most agent
@@ -664,11 +726,15 @@
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
 # envoy-dispatch migrate), migrate_job (false under --no-migrate-job), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
-# stub-chat -describe gives it for --chat-sample or its fallback), stub_model_gateway (Rewrite and
-# Define's stand-in's, for --gateway-sample, likewise), stub_merge_window (the merge window's
-# stand-in's, under --github-fake, likewise), secrets.stub_chat_token (the stand-in's throwaway
-# token) and, once replay-mix --background-multiple has started the stub embedder,
-# stub_embed_latency.
+# stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
+# and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
+# secrets broker's stand-in's, for --broker-sample or --broker-no-record), stub_merge_window (the
+# merge window's stand-in's, under --github-fake, likewise), stub_identity (the sign-in stand-in's,
+# for --identity-sample or --identity-no-record), sign_in_issuer_ip (the cluster IP of Service
+# stub-identity, which each Dispatch pod resolves accounts.google.com to),
+# secrets.stub_chat_token and secrets.stub_broker_token (the stand-ins' throwaway tokens),
+# secrets.sign_in_client_secret (the sign-in client's throwaway secret) and, once a replay-mix has
+# started the stub embedder, stub_embed (its answer time, likewise) and secrets.stub_embed_key.
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -704,10 +770,21 @@
 # memory, pools}], pods: [{pod, deployment, roles}]}, each Dispatch Deployment with its pod size and
 # the pool sizes the run set (by setting), and each Dispatch pod the step saw; background-start.json
 # and background-end.json, loadgen background's counts of each loop's owed work (see `loadgen
-# background -h`); stand-ins.json, each stand-in's answer time (replay_stand_ins: merge_window,
-# chat, model_gateway and embed, each {answer_time: "sample", day, source, answers, p50_seconds,
-# p95_seconds} or {answer_time: "fallback", latency, why}, a stand-in the run did not start
-# absent); and, for a --rollout-at run, rollout.json: {migrate_job: {name, completed_at} or
+# background -h`), and for a run of --background-multiple the pre-window phase's phase.json
+# ({multiple, duration, embed_pending, stub_embed, pods: [{pod, deployment, scaled_at,
+# gone_at}]}), background-before.json, background-drain.json and background-held.json, phase/ (step
+# 3's loadgen run directory, with loadgen webhooks' webhooks.json) and, given --background-base,
+# background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates);
+# stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
+# merge_window, chat, model_gateway, identity, secrets_broker, embed, legion and file_store, each
+# {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or {answer_time:
+# "fallback", latency, why}, with served: {alive, answered, refused}, a stand-in the run did not
+# start absent); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
+# the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which
+# judge-input reads each pod's restarts from (a listing kubectl refused is noted and not written);
+# pods.json, [{pod, address, start_time, ended, final_log, unstamped}], each Dispatch pod the step
+# followed, a pod gone before it was written ended at the address its follower recorded; and, for a
+# --rollout-at run, rollout.json: {migrate_job: {name, completed_at} or
 # null, pods: [{pod, deployment, build, started_at, ready_at, deleted_at}]}, each Dispatch pod seen
 # while the roll ran (every 2 s) with its build (the commit of its image), when it started and became
 # ready as Kubernetes recorded it, and when it was deleted (its deletionTimestamp, else the first
@@ -1001,35 +1078,90 @@ MIGRATE_WAIT_SLACK_SECONDS=300
 MIGRATE_PROBE_SECONDS=1200
 READY_SECONDS=900
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
-# end's.
+# end's, and each of the pre-window phase's.
 BACKGROUND_SECONDS=3600
+# The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
+# the counts of steps 0 and 2, the base, phase.json and the webhook sender's record.
+BACKGROUND_BEFORE_FILE=background-before.json
+BACKGROUND_HELD_FILE=background-held.json
+BACKGROUND_BASE_FILE=background-base.json
+PREWINDOW_FILE=phase.json
+WEBHOOKS_FILE=webhooks.json
 # The stub embedder's port in the runner pod (manifests/stub-embed.yaml) and the bound on its
 # certificate's appearing there once it starts.
 STUB_EMBED_PORT=8443
 STUB_EMBED_CERT_TRIES=40
-# Production's merge window, as agent-infra's dispatch/Pulumi.prod.yaml sets it (at e25fd0b7): the
-# repositories it runs for (mergeWindowRepos), its merge bot's modes and group sizes
+# Production's merge window, as agent-infra's dispatch/Pulumi.prod.yaml:199-221 sets it (at
+# d20bd5f8): the repositories it runs for (mergeWindowRepos), its merge bot's modes and group sizes
 # (mergeBotModes, mergeBotGroupSizes), and no queue cap and no proven stack, which it sets for no
 # repository. A run of --github-fake runs the window for each of these
 # repositories the fake serves, since the window needs the GitHub App. Its conflict worker is
 # loadgen stub-merge-window (manifests/stub-merge-window.yaml), on the loadtest image: production's
 # worker fetches the repositories' commits from GitHub, which the copy cannot reach and the fake
 # serves no git of. The stand-in answers on STUB_MERGE_WINDOW_PORT, after a time drawn from the
-# run's sample of production's worker's answers (--merge-window-sample), or after the fallback
-# loadgen stub-merge-window -h gives the reason for.
+# run's sample of production's worker's answers (--merge-window-sample), or, where that record lacks
+# the named day (--merge-window-no-record), after loadgen stub-merge-window's stated fallback.
 MERGE_WINDOW_REPOS_PRODUCTION=(cybermonklabs/legion theorem-labs/agent-infra)
 MERGE_BOT_MODES_PRODUCTION=(cybermonklabs/legion=off)
 MERGE_BOT_GROUP_SIZES_PRODUCTION=(cybermonklabs/legion=8)
+# Production's merge-group cancel (agent-infra dispatch/Pulumi.prod.yaml's mergeGroupCancels at
+# 76bd0d24): each owner/name/workflow entry it acts on. A run of --github-fake sets it for each
+# entry whose repository the fake serves, under a throwaway cancel App at production's
+# cancelAppId (manifests/dispatch.yaml), since the cancel's worker runs only beside an entry.
+MERGE_GROUP_CANCELS_PRODUCTION=(cybermonklabs/legion/ci.yaml)
 STUB_MERGE_WINDOW_PORT=8780
 STUB_MERGE_WINDOW_SAMPLE_PATH=/etc/stub-merge-window/sample.json
 # The copy's answerer and its Rewrite and Define's model gateway: loadgen stub-chat in the runner
 # pod (manifests/stub-chat.yaml), which up starts on every run, its port and the bound on its
 # certificate's appearing there once it starts. Its answers take the times and reads of the run's
 # sample of production's answerer runs (--chat-sample), and its Messages calls the times of the
-# run's sample of production's runs of Rewrite and Define (--gateway-sample), or each the fallback
-# loadgen stub-chat -h gives the reason for.
+# run's sample of production's runs of Rewrite and Define (--gateway-sample), or, where the record
+# lacks the named day (--chat-no-record, --gateway-no-record), loadgen stub-chat's stated fallbacks.
 STUB_CHAT_PORT=8444
 STUB_CHAT_CERT_TRIES=40
+# The copy's Google sign-in: loadgen stub-identity in the runner pod (manifests/stub-identity.yaml),
+# which up starts on every run, its port, the client and the Workspace domain dispatch.yaml's
+# DISPATCH_SIGNIN_CLIENT_ID and DISPATCH_SIGNIN_DOMAIN name (no production value: production's
+# client and domain are its own), and the directory of its certificate in the runner, which
+# runner.yaml's LOADTEST_SIGN_IN_ROOTS names. Each answer of its token endpoint takes the time of
+# the run's sample of production's sign-ins (--identity-sample), or, where that record lacks the
+# day (--identity-no-record), its stated fallback.
+STUB_IDENTITY_PORT=8445
+SIGN_IN_CLIENT_ID=dispatch-copy
+SIGN_IN_DOMAIN=example.com
+STUB_IDENTITY_DIR=/work/stub-identity
+# The copy's secrets broker: loadgen stub-broker in the runner pod (manifests/stub-broker.yaml),
+# which up starts on every run, its port and the bound on its first line that it serves. It answers
+# at times drawn from the run's sample of production's request lines of the routes that call the
+# broker (--broker-sample), or, where the record lacks the named day (--broker-no-record), after
+# its stated fallback.
+STUB_BROKER_PORT=8781
+STUB_BROKER_TRIES=40
+# The copy's Legion daemons: loadgen stub-legion in the runner pod (manifests/stub-legion.yaml),
+# which replay-mix starts for each step, on up's --legion-sample, with a throwaway bearer for each
+# project of the sample (state.json secrets.stub_legion_tokens, Secret stub-legion-tokens), and
+# names in each such project's Legion setting through Dispatch's own route; its port and where its
+# sample goes in the runner.
+STUB_LEGION_PORT=8782
+STUB_LEGION_DIR=/work/stub-legion
+# The bound on the Legion stand-in's first answer, in tries 3 s apart, and the person who names it
+# in each project's Legion setting, signed in through the sign-in stand-in as the runner's people are.
+STUB_LEGION_TRIES=40
+STUB_LEGION_ACTOR=loadgen-legion
+# The copy's file store: loadgen stub-file-store in the runner pod behind the Service storage
+# (manifests/stub-file-store.yaml), which up starts on every run before any Dispatch pod, on the
+# answer time --file-store-no-record states; its port, the bucket dispatch.yaml names, the throwaway
+# service account Dispatch's client signs its token as (state.json secrets.file_store_account,
+# Secret stub-file-store-account), the bound on its certificate's appearing, and where the sizes
+# loadgen file-store-rewrite writes for it go in the runner.
+STUB_FILE_STORE_PORT=8446
+STUB_FILE_STORE_BUCKET=dispatch-copy-files
+STUB_FILE_STORE_ACCOUNT=dispatch-copy@loadtest.invalid
+STUB_FILE_STORE_CERT_TRIES=40
+STUB_FILE_STORE_DIR=/work/stub-file-store
+# Where every stand-in answers what it served since it started, by its stand-ins.json key
+# (loadgen's standInServedRoute), which replay-mix reads before and after loadgen run.
+STAND_IN_SERVED_ROUTE=/loadgen/served
 # The disk guard (pg_disk): the free space, as a percent of the volume, that a step needs before
 # it sends load and keeps while it does (LOADTEST_PG_DISK_MIN_FREE_PCT overrides it), and how
 # often the watcher reads the volume while the load runs. A step with less is a failed step
@@ -1062,13 +1194,14 @@ PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
 # intervals. REPLAY_LOG_PIDS and REPLAY_LOG_SEEN are the kubectl-logs-f followers of each Dispatch
 # pod of a replay-mix run and the pods already followed, so a pod a rollout or kill replaces gets
 # its own follower and its own file; REPLAY_POD_DEPLOYMENT names each followed pod's Deployment,
-# which layout.json gives it after the pod is gone.
+# which layout.json gives it after the pod is gone, and REPLAY_POD_ADDRESS its sampler address
+# (<podIP>:REPLAY_METRICS_PORT) as its follower started, which pods.json gives it after it is gone.
 REPLAY_METRICS_PORT=8766
 REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
 REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
-declare -A REPLAY_POD_DEPLOYMENT=()
+declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 # The values a render of manifests/dispatch.yaml or dispatch-migrate.yaml takes over
 # manifest_values' (apply_manifest: the Deployment of layout split it renders, a roll's replicas).
 MANIFEST_OVERRIDES=()
@@ -1111,10 +1244,10 @@ STORED_ORDER_EVIDENCE_SECONDS=600
 STORED_ORDER_TABLES=(artifacts:id doc_checkpoints:artifact_id artifact_versions:artifact_id:number doc_updates:artifact_id:version doc_snapshots:artifact_id:name)
 STORED_ORDER_START_TABLES=(doc_checkpoints:artifact_id artifact_versions:artifact_id:number doc_updates:artifact_id:version doc_snapshots:artifact_id:name)
 # Browser typing: the login prefix of the people INFRA-707's browsertype peers are (peer n of
-# every document is <prefix>-<n>), the header the copy's Dispatch reads a person from -- the one
-# manifests/dispatch.yaml's DISPATCH_IDENTITY=header:X-Dispatch-User names, trusted there
-# (DISPATCH_IDENTITY_HEADER_TRUSTED=1) -- and the runner's directory, which holds each step's
-# document list. browsertype is given no token of the copy: the header's people are its peers.
+# every document is <prefix>-<n>), the header browsertype takes a person's name in, which it
+# sends only where its environment names no sign-in issuer (the runner's names stub-identity, so
+# each peer signs its person in), and the runner's directory, which holds each step's document
+# list. browsertype is given no token of the copy: its people are its peers.
 TYPING_PERSON=browsertype
 TYPING_IDENTITY_HEADER=X-Dispatch-User
 TYPING_DIR=/work/typing
@@ -1314,16 +1447,27 @@ valid() {
     ready_path) re='^/(healthz|readyz)$' ;;
     seconds) re='^(0|[1-9][0-9]{0,3})$' ;;
     migrate_deadline) re='^[1-9][0-9]{2,5}$' ;;
-    # The stub embedder's answer time (loadgen stub-embed -latency), a Go duration of one unit.
-    embed_latency) re='^(0|[0-9]{1,5}(ms|s))$' ;;
+    # The stub embedder's fallback answer time (loadgen stub-embed -latency), a Go duration of one
+    # unit above 0: a stand-in that answers at once stands for no service.
+    embed_latency) re='^[1-9][0-9]{0,4}(ms|s)$' ;;
     # The merge window's stand-in's answer time, as its argument: its sample's mounted file, or
-    # its fallback, a Go duration of one unit.
-    answer_time) [[ $2 == "-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" || $2 =~ ^-latency=(0|[0-9]{1,5}(ms|s))$ ]]; return ;;
+    # its fallback, a Go duration of one unit above 0.
+    answer_time) [[ $2 == "-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" || $2 =~ ^-latency=[1-9][0-9]{0,4}(ms|s)$ ]]; return ;;
+    # A stand-in's --<name>-no-record words, which a manifest carries in a double-quoted string
+    # and render_manifest's sed writes there: no quote, backslash, |, & or control character.
+    words) re='^[^[:space:]"\\|&[:cntrl:]][^"\\|&[:cntrl:]]{0,199}$' ;;
     # The merge window under --github-fake: its worker, the stand-in's Service alone, and its
     # merge bot's modes and group sizes, owner/name=<value> entries.
     worker_url) [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ && $2 == "http://stub-merge-window.$NS.svc:$STUB_MERGE_WINDOW_PORT" ]]; return ;;
     bot_modes) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=(off|print|stage|drain|land)(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=(off|print|stage|drain|land))*$' ;;
     bot_sizes) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=[1-9][0-9]{0,9}(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+=[1-9][0-9]{0,9})*$' ;;
+    cancels) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)*$' ;;
+    # The Legion bearers' bindings (DISPATCH_LEGION_STATE_TOKEN_URLS): KEY=URL entries, each a
+    # project key bound to the Legion stand-in's Service alone.
+    legion_urls)
+      [[ ${NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || return 1
+      re="^[A-Z][A-Z0-9]{1,9}=http://stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT(,[A-Z][A-Z0-9]{1,9}=http://stub-legion\\.$NS\\.svc:$STUB_LEGION_PORT)*\$"
+      ;;
     *) die "valid: no kind $1" ;;
   esac
   [[ $2 =~ $re ]]
@@ -1552,8 +1696,11 @@ declare -A PLACEHOLDER_KIND=(
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
   [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [READY_PATH]=ready_path
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
-  [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_CHAT_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
+  [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
   [MERGE_WINDOW_REPOS]=repos [MERGE_WINDOW_WORKER_URL]=worker_url [MERGE_BOT_MODES]=bot_modes [MERGE_BOT_GROUP_SIZES]=bot_sizes
+  [SIGN_IN_CLIENT_SECRET]=hex [SIGN_IN_ISSUER_IP]=ip
+  [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
+  [LEGION_STATE_TOKEN_URLS]=legion_urls
 )
 for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; done
 unset setting
@@ -1565,10 +1712,12 @@ unset setting
 # read as a number and a boolean). The Postgres pod's ComputeClass is one too: a run that names
 # none selects no class.
 LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD PG_COMPUTE_CLASS "
-# The placeholders of a Dispatch setting a Deployment may leave unset, each the value of one env
-# line of its own (`- {name: DISPATCH_ROLES, value: "__DISPATCH_ROLES__"}`): an empty value leaves
-# the line out, so the server takes its default, and any other value is written as it is.
-OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES "
+# The placeholders a manifest may leave out, each on a line of its own: a Dispatch setting a
+# Deployment may leave unset (`- {name: DISPATCH_ROLES, value: "__DISPATCH_ROLES__"}`), so the
+# server takes its default, and the merge window's stand-in's -no-record words, which a run on its
+# sample has none of. An empty value leaves the line out, and any other value is written as it is.
+OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 
 # manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql / # @githubfake / # @stubembed blocks
 # are each closed by a # @end, none nested and none left open. Returns non-zero when a marker is
@@ -1586,14 +1735,15 @@ manifest_markers_ok() {
 # out); dies when a placeholder is left. It first chooses the database shape by state.json's
 # database (incluster when no state file): it deletes the other mode's # @<mode> ... # @end blocks,
 # the GitHub fake's for a run that names none and the stub embedder's for a run that starts none
-# (state.json stub_embed_latency), and every marker line, so a file holding both shapes renders as
-# one. The sed script goes through stdin, so no credential is on a command line.
+# (state.json stub_embed, which each replay-mix writes as it starts it), and every marker line, so
+# a file holding both shapes renders as one. The sed script goes through stdin, so no credential is
+# on a command line.
 render_manifest() {
-  local file=$1 kv key value kind script="" out left mode=incluster fake_latency="" embed_latency=""
+  local file=$1 kv key value kind script="" out left mode=incluster fake_latency="" embed=""
   shift
-  [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE")
-  [ ! -f "${STATE:-}" ] || fake_latency=$(jq -r '.github_fake // empty | .latency' "$STATE")
-  [ ! -f "${STATE:-}" ] || embed_latency=$(jq -r '.stub_embed_latency // empty' "$STATE")
+  [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE") || die "render: reading the run's database from state.json failed"
+  [ ! -f "${STATE:-}" ] || fake_latency=$(jq -r '.github_fake // empty | .latency' "$STATE") || die "render: reading the GitHub fake from state.json failed"
+  [ ! -f "${STATE:-}" ] || embed=$(jq -c '.stub_embed // empty' "$STATE") || die "render: reading the stub embedder from state.json failed"
   manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed marker left unclosed or an # @end with no open block"
   # These lead the sed script so the substitutions below run on the kept lines alone; a manifest
   # with no marker is unchanged.
@@ -1603,7 +1753,7 @@ render_manifest() {
     script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
   [ -n "$fake_latency" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
-  [ -n "$embed_latency" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
@@ -1620,7 +1770,7 @@ render_manifest() {
     [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
   done
-  out=$(sed -f - "$file" <<<"$script")
+  out=$(sed -f - "$file" <<<"$script") || die "render: filling $file's placeholders failed"
   left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
   [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
   printf '%s\n' "$out"
@@ -1696,12 +1846,20 @@ manifest_values() {
        "MERGE_WINDOW_REPOS=\(.github_fake.merge_window.repos // "")",
        "MERGE_WINDOW_WORKER_URL=\(if (.github_fake.merge_window.repos // "") == "" then "" else "http://stub-merge-window.\(.namespace).svc:\($stub_port)" end)",
        "MERGE_BOT_MODES=\(.github_fake.merge_window.bot_modes // "")", "MERGE_BOT_GROUP_SIZES=\(.github_fake.merge_window.bot_group_sizes // "")",
-       (if .stub_merge_window != null then "STUB_MERGE_WINDOW_ANSWER_TIME=\(if .stub_merge_window.answer_time == "sample" then "-sample=\($mw_sample)" else "-latency=\(.stub_merge_window.latency)" end)" else empty end)
+       "MERGE_GROUP_CANCELS=\(.github_fake.merge_group_cancels // "")",
+       "CANCEL_APP_CLIENT_ID=\(.github_fake.cancel_client_id)", "CANCEL_APP_PEM_B64=\(.secrets.cancel_app_pem_b64)",
+       (if .stub_merge_window != null then
+          "STUB_MERGE_WINDOW_ANSWER_TIME=\(if .stub_merge_window.answer_time == "sample" then "-sample=\($mw_sample)" else "-latency=\(.stub_merge_window.latency)" end)",
+          "STUB_MERGE_WINDOW_NO_RECORD=\(.stub_merge_window.why // "")"
+        else empty end)
      else empty end),
-    "STUB_CHAT_KEY=\(.secrets.stub_chat_token)",
-    (if .stub_embed_latency != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
+    "STUB_CHAT_KEY=\(.secrets.stub_chat_token)", "STUB_BROKER_KEY=\(.secrets.stub_broker_token)",
+    "LEGION_STATE_TOKEN_URLS=\(.namespace as $ns | [(.stub_legion_projects // [])[] | "\(.project)=http://stub-legion.\($ns).svc:\($legion_port)"] | join(","))",
+    (if .secrets.sign_in_client_secret != null then "SIGN_IN_CLIENT_SECRET=" + .secrets.sign_in_client_secret else empty end),
+    (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
+    (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
-    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH"
+    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -1719,17 +1877,21 @@ require_own_issuer() {
 # patches). Admission charges every
 # new object to the namespace's ResourceQuota, and two objects admitted at once race on the
 # quota's status: the loser is refused with "the object has been modified" and nothing of it is
-# created. That refusal alone is retried, up to 5 tries 3 s apart; any other failure stops.
+# created. That refusal alone is retried, up to 5 tries 3 s apart; any other failure stops. The
+# manifest is rendered before kubectl runs, so a render refusal stops the run as one.
 apply_manifest() {
-  local name=$1 values=() try err
+  local name=$1 values=() try err text manifest
   shift
   [ $# -gt 0 ] || set -- "${SSA[@]}"
   values=(${MANIFEST_OVERRIDES[@]+"${MANIFEST_OVERRIDES[@]}"})
-  mapfile -t -O "${#values[@]}" values < <(manifest_values)
+  text=$(manifest_values) || die "reading state.json's values for manifests/$name failed"
+  mapfile -t -O "${#values[@]}" values <<<"$text"
+  manifest=$(render_manifest "$MANIFESTS/$name" "${values[@]}") ||
+    die "rendering manifests/$name failed (above), so kubectl $1 was not run"
   err=$RUN_DIR/tmp/apply-$name.err
-  mkdir -p -- "$RUN_DIR/tmp"
+  mkdir -p -- "$RUN_DIR/tmp" || die "making $RUN_DIR/tmp for kubectl's errors failed"
   for try in 1 2 3 4 5; do
-    if render_manifest "$MANIFESTS/$name" "${values[@]}" | kube "$@" >/dev/null 2>"$err"; then
+    if kube "$@" >/dev/null 2>"$err" <<<"$manifest"; then
       return 0
     fi
     if ! grep -q 'the object has been modified' "$err" || ((try == 5)); then break; fi
@@ -1909,13 +2071,30 @@ set_run() {
 # state FILTER: one value of state.json.
 state() { jq -r "$1" "$STATE"; }
 
-# state_set FILTER [jq args...]: rewrite state.json through a filter, keeping it mode 600.
+# state_is FILTER: whether FILTER on state.json is true. A read that fails dies, naming FILTER,
+# rather than reading as false inside an if, where neither errexit nor the test would see it.
+state_is() {
+  local v
+  v=$(state "$1") || die "reading $1 from state.json failed"
+  [ "$v" = true ]
+}
+
+# state_set FILTER [jq args...]: rewrite state.json through a filter, keeping it mode 600. A filter
+# or write that fails dies with state.json as it was and no temporary file left: the callers that
+# run with errexit off (dispatch_rollout, migrate_job_run) would otherwise move an empty file over
+# the run's secrets and layout.
 state_set() {
   local filter=$1 tmp
   shift
-  tmp=$(umask 077 && mktemp "$RUN_DIR/.state.XXXXXX")
-  jq "$@" "$filter" "$STATE" >"$tmp"
-  mv -- "$tmp" "$STATE"
+  tmp=$(umask 077 && mktemp "$RUN_DIR/.state.XXXXXX") || die "state.json: making a temporary file in $RUN_DIR failed"
+  jq "$@" "$filter" "$STATE" >"$tmp" || {
+    rm -f -- "$tmp"
+    die "state.json: the filter '$filter' failed, so state.json is unchanged"
+  }
+  mv -- "$tmp" "$STATE" || {
+    rm -f -- "$tmp"
+    die "state.json: moving the rewritten file over $STATE failed, so state.json is unchanged"
+  }
 }
 
 # loadgen_local ARGS: the run's loadgen on the worker pod, with its root in the run directory.
@@ -2003,6 +2182,23 @@ STUB_EMBED_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$
 # one line of its standard input, the run's stub-chat token, goes into stub-chat-token, the file
 # loadgen stub-chat's -token-file names.
 STUB_CHAT_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/stub-chat-token}
+# STUB_LEGION_CREDENTIALS: the same for the Legion daemons' stand-in (runner_start -l): the one line
+# of its standard input, the run's bearer of each project as one JSON object, goes into
+# stub-legion-tokens, the file loadgen stub-legion's -token-file names.
+STUB_LEGION_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/stub-legion-tokens}
+
+# STUB_IDENTITY_CREDENTIALS: STUB_EMBED_CREDENTIALS for the sign-in stand-in (runner_start -i):
+# the one line of its standard input, the run's sign-in client secret, goes into
+# sign-in-client-secret, the file loadgen stub-identity's -client-secret-file names.
+STUB_IDENTITY_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/sign-in-client-secret}
+# WEBHOOK_SECRET_CREDENTIALS: STUB_EMBED_CREDENTIALS for the webhook sender (runner_start -w): the
+# one line of its standard input, the listener's GitHub webhook secret, goes into
+# github-webhook-secret, the file loadgen webhooks' -secret-file names.
+WEBHOOK_SECRET_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/github-webhook-secret}
+# STUB_BROKER_CREDENTIALS: STUB_EMBED_CREDENTIALS for the secrets broker's stand-in (runner_start
+# -b): the one line of its standard input, the run's stub-broker token, goes into
+# stub-broker-token, the file loadgen stub-broker's -token-file names.
+STUB_BROKER_CREDENTIALS=${STUB_EMBED_CREDENTIALS//stub-embed-key/stub-broker-token}
 
 # ---- the lock -------------------------------------------------------------------------------------
 
@@ -2768,7 +2964,8 @@ scale_to() {
 
 # wait_dispatch_healthy [SECONDS]: until the copy's Dispatch reports /healthz ok and nats (at most
 # SECONDS, default 180); its answer goes into HEALTHZ. (The ranking Dispatch of cluster.sh copy is
-# instead waited for by scale_to's rollout status on its /healthz readinessProbe.)
+# instead waited for by scale_to's rollout status on its readinessProbe, READY_PATH: /readyz for a
+# build with the migrate step, else /healthz.)
 wait_dispatch_healthy() {
   local seconds=${1:-180} pod body=""
   local deadline=$((EPOCHSECONDS + seconds))
@@ -2924,11 +3121,17 @@ dispatch_roll_order() { deployments_jq 'deployments | to_entries | sort_by(.valu
 # the run gives it, which rolls a running Deployment in place to whatever its render changed (the
 # build's image, the migrate step's setting and readiness, the embedder).
 apply_dispatch_one() {
-  local i=$1 values=()
+  local i=$1 values=() text replicas
   # shellcheck disable=SC2016 # $i is jq's variable
-  mapfile -t values < <(deployments_jq 'deployments[$i] | dispatch_values' --argjson i "$i")
-  # shellcheck disable=SC2016 # $i is jq's variable
-  [ "${2:-}" != current ] || values+=("DISPATCH_REPLICAS=$(deployments_jq 'deployments[$i].replicas' --argjson i "$i")")
+  text=$(deployments_jq 'deployments[$i] | dispatch_values' --argjson i "$i") ||
+    die "reading the values of the run's Dispatch Deployment $i from state.json failed"
+  mapfile -t values <<<"$text"
+  if [ "${2:-}" = current ]; then
+    # shellcheck disable=SC2016 # $i is jq's variable
+    replicas=$(deployments_jq 'deployments[$i].replicas' --argjson i "$i") ||
+      die "reading the replicas of the run's Dispatch Deployment $i from state.json failed"
+    values+=("DISPATCH_REPLICAS=$replicas")
+  fi
   MANIFEST_OVERRIDES=("${values[@]}")
   apply_manifest dispatch.yaml
   MANIFEST_OVERRIDES=()
@@ -2955,10 +3158,11 @@ dispatch_stop() {
 # migrate_job false) runs no step: the control under which a build with the step serves nothing on a
 # database behind it.
 dispatch_start() {
-  local lines=() line
-  mapfile -t lines < <(dispatch_replicas)
-  if [ "$(state '.migrate_step // false')" = true ]; then
-    if [ "$(state '.migrate_job != false')" = true ]; then
+  local lines=() line text
+  text=$(dispatch_replicas) || die "reading the run's Dispatch Deployments from state.json failed"
+  mapfile -t lines <<<"$text"
+  if state_is '.migrate_step // false'; then
+    if state_is '.migrate_job != false'; then
       migrate_job_run dispatch || die "$MIGRATE_ERROR"
     else
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the build's servers start on the database as it is"
@@ -3021,16 +3225,19 @@ migrate_pod_message() {
 
 # migrate_probe_start IMAGE: the probe of IMAGE (manifests/migrate-probe.yaml) created, after any
 # earlier one is deleted; migrate_probe_result reads it. Its name repeats across runs, so the lock is
-# read first.
+# read first. It renders before kubectl runs, so a render refusal stops the run as one, naming no
+# kubectl failure.
 migrate_probe_start() {
-  local values=()
+  local values=() text job
   copy_is_ours "the Job migrate-probe" ||
     die "refusing to create the Job migrate-probe in $NS: the lock does not give this run the copy (above)"
   kube delete job migrate-probe --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
     die "kubectl could not delete the earlier Job migrate-probe"
-  mapfile -t values < <(manifest_values)
-  render_manifest "$MANIFESTS/migrate-probe.yaml" "ENVOY_IMAGE=$1" "${values[@]}" | kube create -f - >/dev/null ||
-    die "kubectl could not create the Job migrate-probe of $1"
+  text=$(manifest_values) || die "reading state.json's values for the probe of $1 failed"
+  mapfile -t values <<<"$text"
+  job=$(render_manifest "$MANIFESTS/migrate-probe.yaml" "ENVOY_IMAGE=$1" "${values[@]}") ||
+    die "rendering manifests/migrate-probe.yaml for the probe of $1 failed (above), so no Job was created"
+  kube create -f - <<<"$job" >/dev/null || die "kubectl could not create the Job migrate-probe of $1"
 }
 
 # migrate_probe_result IMAGE: whether IMAGE carries envoy-dispatch migrate, into MIGRATE_CARRIES, once
@@ -3069,20 +3276,25 @@ migrate_probe_result() {
 # completed_at}. Returns 1 once it is Failed or has not ended past its deadline, MIGRATE_ERROR naming
 # the step's error: its pod's termination message, which is the tail of its log on an error
 # (FallbackToLogsOnError), read after the wait or else the last one read during it, or else the
-# tail of the log kubectl gave.
+# tail of the log kubectl gave. Every caller runs it in a condition, where errexit is off, so each
+# command here that can fail is checked: a failure of the harness itself dies, naming it, and only
+# the step's own end returns 1.
 migrate_job_run() {
-  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() kv deadline body="" cond="" why msg="" seen logs_read=true
+  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() text manifest kv deadline body="" cond="" why msg="" seen logs_read=true
   shift
-  image=$(state .images.dispatch)
+  image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
   MIGRATE_JOB=null MIGRATE_ERROR=""
   copy_is_ours "the Job $job" ||
     die "refusing to create the Job $job in $NS: the lock does not give this run the copy (above)"
   kube delete job "$job" --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
     die "kubectl could not delete the earlier Job $job"
-  mapfile -t values < <(manifest_values)
-  render_manifest "$MANIFESTS/dispatch-migrate.yaml" "MIGRATE_NAME=$job" "MIGRATE_DEADLINE=$MIGRATE_DEADLINE_SECONDS" \
-    "DISPATCH_NAME=$name" "$@" "${values[@]}" | kube create -f - >/dev/null || die "kubectl could not create the Job $job"
+  text=$(manifest_values) || die "migrate step: reading state.json's values for the Job $job failed"
+  mapfile -t values <<<"$text"
+  manifest=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "MIGRATE_NAME=$job" "MIGRATE_DEADLINE=$MIGRATE_DEADLINE_SECONDS" \
+    "DISPATCH_NAME=$name" "$@" "${values[@]}") ||
+    die "migrate step: rendering manifests/dispatch-migrate.yaml for the Job $job failed (above), so no Job was created"
+  kube create -f - <<<"$manifest" >/dev/null || die "kubectl could not create the Job $job"
   note "migrate step: the Job $job runs envoy-dispatch migrate of $image; no server of it starts until it completes"
   deadline=$(($(now) + MIGRATE_DEADLINE_SECONDS + MIGRATE_WAIT_SLACK_SECONDS))
   while :; do
@@ -3099,7 +3311,8 @@ migrate_job_run() {
   kube_read logs "job/$job" -c envoy-dispatch --tail=200 >"$log" 2>&1 || logs_read=false
   case $cond in
     Complete)
-      MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body")
+      MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body") ||
+        die "migrate step: the Job $job completed, and reading its completion time from kubectl's answer failed"
       note "migrate step: the Job $job completed at $(jq -r .completed_at <<<"$MIGRATE_JOB")"
       return 0
       ;;
@@ -3109,9 +3322,10 @@ migrate_job_run() {
   seen=$(migrate_pod_message "$job")
   [ -z "$seen" ] || msg=$seen
   if ! $logs_read; then
-    printf 'kubectl gave no log of the Job (above). The last termination message read from its container, the tail of its log: %s\n' "${msg:-none was read}" >>"$log"
+    printf 'kubectl gave no log of the Job (above). The last termination message read from its container, the tail of its log: %s\n' "${msg:-none was read}" >>"$log" ||
+      note "migrate step: writing the Job's last termination message to $log failed"
   elif [ -z "$msg" ]; then
-    msg=$(tail -n 20 "$log")
+    msg=$(tail -n 20 "$log") || msg=""
   fi
   [ -n "$msg" ] || msg="no pod of the Job left a termination message, and kubectl gave no log of it"
   MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: $(tr '\n' ' ' <<<"$msg" | tail -c 2000)"
@@ -3126,7 +3340,7 @@ migrate_job_run() {
 dispatch_roll() {
   local i=$1 d body=""
   # shellcheck disable=SC2016 # $i is jq's variable
-  d=$(deployments_jq 'deployments[$i].name' --argjson i "$i")
+  d=$(deployments_jq 'deployments[$i].name' --argjson i "$i") || die "reading the name of the run's Dispatch Deployment $i from state.json failed"
   copy_is_ours "deployment $d" ||
     die "refusing to roll deployment $d in $NS: the lock does not give this run that deployment (above), and rolling it would replace another run's copy under it"
   apply_dispatch_one "$i" current
@@ -3156,7 +3370,7 @@ rollout_snapshot() {
 # rollout_watch_start FILE: the run's Dispatch pods listed into FILE now and every 2 s until
 # rollout_watch_stop, or until this command is gone, so a pod a roll deletes is seen going.
 rollout_watch_start() {
-  : >"$1"
+  : >"$1" || die "the roll's pod listings cannot be written to $1"
   rollout_snapshot "$1"
   (while kill -0 "$$" 2>/dev/null; do
     sleep 2
@@ -3203,28 +3417,34 @@ rollout_json() {
 # copy's database while the old build serves (none under up --no-migrate-job); then each Deployment
 # rolled in place to it (dispatch_roll), the other roles' first and the one that serves api last.
 # The Dispatch pods are watched throughout, and RECORD gets rollout.json (rollout_json). Returns 1,
-# MIGRATE_ERROR naming the step's error, when the step fails, having rolled nothing.
+# MIGRATE_ERROR naming the step's error, when the step fails, having rolled nothing. Its callers run
+# it in a condition, where errexit is off, so each command here that can fail is checked and dies,
+# naming it.
 dispatch_rollout() {
-  local commit=$1 image=$2 record=$3 builds i
+  local commit=$1 image=$2 record=$3 builds old_image old_commit order i
+  old_image=$(state .images.dispatch) || die "the roll to $image: reading the run's image from state.json failed"
+  old_commit=$(state .dispatch_commit) || die "the roll to $image: reading the run's commit from state.json failed"
   # shellcheck disable=SC2016 # $a, $ac, $b and $bc are jq's variables
-  builds=$(jq -nc --arg a "$(state .images.dispatch)" --arg ac "$(state .dispatch_commit)" --arg b "$image" --arg bc "$commit" '{($a): $ac, ($b): $bc}')
+  builds=$(jq -nc --arg a "$old_image" --arg ac "$old_commit" --arg b "$image" --arg bc "$commit" '{($a): $ac, ($b): $bc}') ||
+    die "the roll to $image: writing the map of the two builds' images failed"
   migrate_probe_start "$image"
   migrate_probe_result "$image"
   rollout_watch_start "$record.pods"
   MIGRATE_JOB=null
-  if "$MIGRATE_CARRIES" && [ "$(state '.migrate_job != false')" = true ]; then
+  if "$MIGRATE_CARRIES" && state_is '.migrate_job != false'; then
     if ! migrate_job_run dispatch "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on; then
       rollout_watch_stop "$record.pods"
-      rm -f -- "$record.pods"
+      rm -f -- "$record.pods" || note "the roll to $image: removing the pod listings $record.pods failed"
       return 1
     fi
   fi
   # shellcheck disable=SC2016 # $c, $i and $s are jq's variables
   state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s' --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES"
-  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
+  order=$(dispatch_roll_order) || die "the roll to $image: reading the order of the run's Dispatch Deployments from state.json failed"
+  for i in $order; do dispatch_roll "$i"; done
   rollout_watch_stop "$record.pods"
-  rollout_json "$record.pods" "$MIGRATE_JOB" "$builds" >"$record"
-  rm -f -- "$record.pods"
+  rollout_json "$record.pods" "$MIGRATE_JOB" "$builds" >"$record" || die "the roll to $image: writing $record from the roll's pod listings failed"
+  rm -f -- "$record.pods" || note "the roll to $image: removing the pod listings $record.pods failed"
 }
 
 # runner_check NOTE DIE_PRE DIE_POST SCRIPT [ARG...]: the shared body of the copy's target and
@@ -3472,12 +3692,14 @@ RANK_VALUES=(DISPATCH_NAME=dispatch-rank DISPATCH_SERVICE=dispatch-rank DISPATCH
 
 # apply_dispatch_rank: the ranking Dispatch (dispatch-rank), rendered from the same dispatch.yaml as
 # the copy's Dispatch with RANK_VALUES, applied server-side, at 0 replicas (dispatch.yaml); copy
-# scales it to 1.
+# scales it to 1. It renders before kubectl runs, so a render refusal stops copy as one.
 apply_dispatch_rank() {
-  local values=()
-  mapfile -t values < <(manifest_values)
-  render_manifest "$MANIFESTS/dispatch.yaml" "${RANK_VALUES[@]}" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
-    die "copy: applying dispatch-rank (the ranking Dispatch) failed"
+  local values=() text manifest
+  text=$(manifest_values) || die "copy: reading state.json's values for dispatch-rank failed"
+  mapfile -t values <<<"$text"
+  manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "${RANK_VALUES[@]}" "${values[@]}") ||
+    die "copy: rendering dispatch-rank (the ranking Dispatch) from manifests/dispatch.yaml failed (above), so it was not applied"
+  kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "copy: applying dispatch-rank (the ranking Dispatch) failed"
 }
 
 # delete_dispatch_rank: every object the ranking render made -- the Deployment dispatch-rank and the
@@ -3746,7 +3968,7 @@ put_executable() {
 # put_loadgen: the run's loadgen into the runner as /work/loadgen (put_executable).
 put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 
-# runner_start [-c DIR | -C DIR | -k DIR] NAME CMD...: CMD detached in the runner pod, its output in
+# runner_start [-c DIR | -C DIR | -k DIR | -t DIR | -i DIR | -w DIR | -b DIR | -l DIR] NAME CMD...: CMD detached in the runner pod, its output in
 # /work/logs/NAME.log, its pid in NAME.pid and its exit status in NAME.rc. It goes through
 # runner_exec, so no job of this run is started in a runner pod the lock gives another run. With
 # -c, the copy's three credentials go to the runner on the exec's standard input and are written
@@ -3755,14 +3977,20 @@ put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 # DSN is composed into DIR/pg-url from the runner's secretKeyRef env instead (REPLAY_RUN_CREDENTIALS,
 # replay-mix's loadgen run and pg-statements); with -k, the run's stub embedder key goes on standard
 # input into DIR/stub-embed-key (STUB_EMBED_CREDENTIALS, replay-mix's stub embedder); with -t, the
-# run's stub-chat token into DIR/stub-chat-token (STUB_CHAT_CREDENTIALS, up's answerer stand-in).
+# run's stub-chat token into DIR/stub-chat-token (STUB_CHAT_CREDENTIALS, up's answerer stand-in);
+# with -i, the run's sign-in client secret into DIR/sign-in-client-secret
+# (STUB_IDENTITY_CREDENTIALS, up's sign-in stand-in); with -w, the listener's GitHub webhook secret
+# into DIR/github-webhook-secret (WEBHOOK_SECRET_CREDENTIALS, replay-mix's webhook sender); with -b,
+# the run's stub-broker token into DIR/stub-broker-token (STUB_BROKER_CREDENTIALS, up's secrets
+# broker stand-in); with -l, the run's Legion bearers into DIR/stub-legion-tokens
+# (STUB_LEGION_CREDENTIALS, replay-mix's Legion daemons' stand-in).
 # The shell that waits on CMD removes DIR
 # once CMD has ended, whatever ended it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone),
 # and on a HUP or TERM of its own (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so
-# no credential outlives the job that read it. A job started without -c, -C, -k or -t is given none.
+# no credential outlives the job that read it. A job started without -c, -C, -k, -t, -i, -w, -b or -l is given none.
 runner_start() {
   local input="" stdin=() creds="" on_exit="" dir="" name
-  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -k ] || [ "$1" = -t ]; then
+  if [ "$1" = -c ] || [ "$1" = -C ] || [ "$1" = -k ] || [ "$1" = -t ] || [ "$1" = -i ] || [ "$1" = -w ] || [ "$1" = -b ] || [ "$1" = -l ]; then
     dir=$2
     [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start $1: '$dir' is no directory endpoints gave"
     case $1 in
@@ -3777,6 +4005,22 @@ runner_start() {
       -t)
         input=$(state .secrets.stub_chat_token) || die "reading the run's stub-chat token from $STATE failed"
         creds="$STUB_CHAT_CREDENTIALS; trap - HUP INT TERM; "
+        ;;
+      -i)
+        input=$(state .secrets.sign_in_client_secret) || die "reading the run's sign-in client secret from $STATE failed"
+        creds="$STUB_IDENTITY_CREDENTIALS; trap - HUP INT TERM; "
+        ;;
+      -w)
+        input=$(state .secrets.github_webhook_secret) || die "reading the listener's GitHub webhook secret from $STATE failed"
+        creds="$WEBHOOK_SECRET_CREDENTIALS; trap - HUP INT TERM; "
+        ;;
+      -b)
+        input=$(state .secrets.stub_broker_token) || die "reading the run's stub-broker token from $STATE failed"
+        creds="$STUB_BROKER_CREDENTIALS; trap - HUP INT TERM; "
+        ;;
+      -l)
+        input=$(state '.secrets.stub_legion_tokens | tojson') || die "reading the run's Legion bearers from $STATE failed"
+        creds="$STUB_LEGION_CREDENTIALS; trap - HUP INT TERM; "
         ;;
       *)
         input=$(credentials) || die "reading the copy's credentials from $STATE failed"
@@ -5705,22 +5949,53 @@ wait_block_index() {
   note "block-index backfill done after $((EPOCHSECONDS - started)) s"
 }
 
+# replay_prepare_fill_default_assignee: migration 20261111210103's repair of a replay seed whose
+# projects name no default assignee, once 0116 has added the column: each project whose
+# default_assignee is null is given the seed's first person, and one note names the projects and the
+# login. Returns 1, having written nothing, where the column is not there or no project's default is
+# null; a seed with no people row dies naming the migration's message.
+replay_prepare_fill_default_assignee() {
+  local col missing login
+  col=$(psql_at dispatch "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'default_assignee'" 2>/dev/null) || col=""
+  [ "$col" = 1 ] || return 1
+  missing=$(psql_at dispatch "select string_agg(key, ', ' order by key) from projects where default_assignee is null" 2>/dev/null) || missing=""
+  [ -n "$missing" ] || return 1
+  login=$(psql_at dispatch "select lower(email) from people order by email limit 1") ||
+    die "replay-prepare: reading people for migration 20261111210103 repair failed"
+  [ -n "$login" ] ||
+    die "replay-prepare: 20261111210103 refuses: no issue of these project(s), and no person who created them, names somebody who has signed in, so they name no default assignee: $missing; and the seed's people table has no row to name"
+  psql_write dispatch "update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null" >/dev/null ||
+    die "replay-prepare: setting projects.default_assignee on project(s) $missing failed"
+  note "replay-prepare: filled null projects.default_assignee on project(s) $missing with $login (migration 20261111210103_projects_default_assignee_not_null repair)"
+}
+
 # replay_prepare_start_dispatch SECONDS: scale Dispatch to 1 on the restored replay seed and wait
-# for its rollout within SECONDS. A build whose image carries envoy-dispatch migrate runs its
-# migrate step on the seed first and stops with the step's error when it fails. For any other
-# build: a replay seed at migration 114 whose project names no
+# for its rollout within SECONDS. A replay seed at migration 114 whose project names no
 # default_assignee makes migration 20261111210103_projects_default_assignee_not_null refuse once
-# migration 0116_project_default_assignee adds the column. While waiting for the rollout, once the
-# column exists and any project's default_assignee is null, apply that migration's own repair once
-# (naming the projects and the login) and delete the crash-looping pod so it starts again at once,
-# then wait for the rollout within the remaining bound. A seed with no people row dies naming the
-# migration's message.
+# migration 0116_project_default_assignee adds the column.
+# A build whose image carries envoy-dispatch migrate runs its migrate step on the seed first,
+# before any server of the build starts. The step stops at 20261111210103 after 0116 has added the
+# column in that same step, and envoy-dispatch migrate takes no target version, so no write before
+# the step can reach the column. On that refusal alone, with the column there and a project's
+# default null, the step's error is logged, the migration's repair applied
+# (replay_prepare_fill_default_assignee) and the step run once more; any other failure, or a
+# second one, stops replay-prepare with the step's error.
+# For any other build, while waiting for the rollout, once the column exists and any project's
+# default_assignee is null, apply that repair once and delete the crash-looping pod so it starts
+# again at once, then wait for the rollout within the remaining bound.
 replay_prepare_start_dispatch() {
-  local seconds=$1 deadline col missing login rem
+  local seconds=$1 deadline rem
   copy_is_ours "deployment dispatch" ||
     die "refusing to scale deployment dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
-  if [ "$(state '.migrate_step // false')" = true ] && [ "$(state '.migrate_job != false')" = true ]; then
-    migrate_job_run dispatch || die "replay-prepare: $MIGRATE_ERROR"
+  if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
+    if ! migrate_job_run dispatch; then
+      [[ $MIGRATE_ERROR == *"20261111210103 refuses: "* ]] || die "replay-prepare: $MIGRATE_ERROR"
+      note "replay-prepare: $MIGRATE_ERROR"
+      replay_prepare_fill_default_assignee ||
+        die "replay-prepare: $MIGRATE_ERROR; the seed holds no projects.default_assignee column with a null row, so the migration's repair does not apply"
+      note "replay-prepare: running the migrate step again on the seed the repair filled"
+      migrate_job_run dispatch || die "replay-prepare: $MIGRATE_ERROR"
+    fi
   fi
   kube scale deployment dispatch --replicas 1 >/dev/null || die "kubectl could not scale deployment dispatch to 1"
   deadline=$(($(now) + seconds))
@@ -5728,27 +6003,16 @@ replay_prepare_start_dispatch() {
     if kube rollout status deployment/dispatch --timeout=5s >/dev/null 2>&1; then
       return 0
     fi
-    col=$(psql_at dispatch "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'default_assignee'" 2>/dev/null) || col=""
-    if [ "$col" = 1 ]; then
-      missing=$(psql_at dispatch "select string_agg(key, ', ' order by key) from projects where default_assignee is null" 2>/dev/null) || missing=""
-      if [ -n "$missing" ]; then
-        login=$(psql_at dispatch "select lower(email) from people order by email limit 1") ||
-          die "replay-prepare: reading people for migration 20261111210103 repair failed"
-        [ -n "$login" ] ||
-          die "replay-prepare: 20261111210103 refuses: no issue of these project(s), and no person who created them, names somebody who has signed in, so they name no default assignee: $missing; and the seed's people table has no row to name"
-        psql_write dispatch "update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null" >/dev/null ||
-          die "replay-prepare: setting projects.default_assignee on project(s) $missing failed"
-        note "replay-prepare: filled null projects.default_assignee on project(s) $missing with $login (migration 20261111210103_projects_default_assignee_not_null repair)"
-        copy_is_ours "deployment dispatch's pod" ||
-          die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
-        kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
-          note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
-        rem=$((deadline - $(now)))
-        ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
-        kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
-          die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
-        return 0
-      fi
+    if replay_prepare_fill_default_assignee; then
+      copy_is_ours "deployment dispatch's pod" ||
+        die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
+      kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
+        note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
+      rem=$((deadline - $(now)))
+      ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+      kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
+        die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+      return 0
     fi
     (($(now) < deadline)) ||
       die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
@@ -6259,7 +6523,7 @@ resolve_runner_pod() {
 # UP_VALUE_FLAGS: up's value flags, which tenfold takes beside its own; UP_LAYOUT_FLAGS, the layout's,
 # among them; UP_BOOLEAN_FLAGS, up's boolean flags, which tenfold takes too.
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-sample gateway-sample merge-window-sample grace-seconds prestop-seconds $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record merge-window-sample merge-window-no-record identity-sample identity-no-record grace-seconds prestop-seconds legion-sample file-store-no-record file-store-latency $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="ci-revisions-seed no-migrate-job"
 
 # layout_opts MEMORY: --layout and its Deployments' flags into LAYOUT and LAYOUT_DEPLOYMENTS
@@ -6377,49 +6641,102 @@ github_fake_opts() {
   command -v openssl >/dev/null || die "up needs openssl on PATH to make the run's throwaway App key for the GitHub fake"
 }
 
-# stand_in_sample_opts: --chat-sample FILE, --gateway-sample FILE and --merge-window-sample FILE
-# each name a sample of production's answers on one day that a stand-in draws its answer times
-# from (loadgen stub-chat -sample and -gateway-sample, and stub-merge-window -sample, say the
-# shape); the merge window's runs only under --github-fake. Each must be a file of at most 1 MiB,
-# which a ConfigMap carries (run-job's, and stub-merge-window-sample).
+# stand_in_sample_opts: each stand-in up starts takes its answer time from production's record of
+# the named day, --<name>-sample FILE, or, where that record lacks the day, --<name>-no-record WHY,
+# the words that say so, which become its fallback's reason (stand_in_answer_opts): --chat-*,
+# --gateway-*, --broker-* and --identity-* on every run, --merge-window-* with --github-fake
+# (loadgen stub-chat -sample and -gateway-sample, stub-broker -sample, stub-identity -sample and
+# stub-merge-window -sample say each shape).
 stand_in_sample_opts() {
-  local flag file size
-  [ -z "${OPT[merge-window-sample]:-}" ] || [ -n "$GITHUB_FAKE_LATENCY" ] ||
-    die "up: --merge-window-sample is only for a run that names the GitHub fake (--github-fake sample|0), whose merge window it times"
-  for flag in chat-sample gateway-sample merge-window-sample; do
-    file=${OPT[$flag]:-}
-    [ -n "$file" ] || continue
-    [ -f "$file" ] || die "up: --$flag '$file' is not a file"
-    size=$(wc -c <"$file") || die "up: could not read --$flag '$file'"
-    ((size <= 1048576)) ||
-      die "up: --$flag '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
-  done
+  local name
+  [ -n "$GITHUB_FAKE_LATENCY" ] || [ -z "${OPT[merge-window-sample]:-}${OPT[merge-window-no-record]:-}" ] ||
+    die "up: --merge-window-sample and --merge-window-no-record are only for a run that names the GitHub fake (--github-fake sample|0), whose merge window they time"
+  for name in chat gateway broker identity; do stand_in_answer_opts up "$name"; done
+  [ -z "$GITHUB_FAKE_LATENCY" ] || stand_in_answer_opts up merge-window
 }
 
-# stand_in_describe LOADGEN NAME ANSWERS FLAG=OPTION...: what loadgen stub-NAME -describe prints,
-# given each --FLAG's sample as its OPTION, or none (its fallback): the answer time of each
-# stand-in it serves, as stand-ins.json carries it, at the jq paths ANSWERS (. for the one answer
-# time of a stand-in that serves one). loadgen's refusal of a sample stops up, naming the samples.
+# stand_in_answer_opts CMD NAME: CMD's --NAME-sample FILE or --NAME-no-record WHY, exactly one:
+# the sample a file of at most 1 MiB, which a ConfigMap carries (run-job's, and
+# stub-merge-window-sample), and the words not blank and of the words kind, which a manifest
+# carries (stub-merge-window.yaml). A fallback stands only where production's record lacks the
+# day, so neither flag is refused.
+stand_in_answer_opts() {
+  local cmd=$1 name=$2 file size
+  file=${OPT[$name-sample]:-}
+  if [ -z "$file" ]; then
+    [[ ${OPT[$name-no-record]:-} == *[![:space:]]* ]] ||
+      die "$cmd: give --$name-sample FILE, a sample of production's record of the named day, or --$name-no-record WHY, the words that state that record lacks the day"
+    valid words "${OPT[$name-no-record]}" ||
+      die "$cmd: --$name-no-record '${OPT[$name-no-record]}' holds a quote, a backslash, |, & or a control character, or is over 200 characters: a manifest carries these words"
+    return 0
+  fi
+  [ -z "${OPT[$name-no-record]:-}" ] ||
+    die "$cmd: --$name-sample and --$name-no-record were both given: the words of --$name-no-record state that production's record lacks the day, which --$name-sample holds"
+  [ -f "$file" ] || die "$cmd: --$name-sample '$file' is not a file"
+  size=$(wc -c <"$file") || die "$cmd: could not read --$name-sample '$file'"
+  ((size <= 1048576)) ||
+    die "$cmd: --$name-sample '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
+}
+
+# stand_in_describe CMD LOADGEN NAME ANSWERS FLAG=OPTION...: what loadgen stub-NAME -describe
+# prints, given each --FLAG's value as its OPTION (a sample's file, or the no-record words): the
+# answer time of each stand-in it serves, as stand-ins.json carries it, at the jq paths ANSWERS (.
+# for the one answer time of a stand-in that serves one). loadgen's refusal stops CMD, naming what
+# it was given.
 stand_in_describe() {
-  local loadgen=$1 name=$2 answers=$3 pair flag out sample=() given=()
-  shift 3
+  local cmd=$1 loadgen=$2 name=$3 answers=$4 pair flag out given_args=() given=()
+  shift 4
   for pair in "$@"; do
     flag=${pair%%=*}
     [ -n "${OPT[$flag]:-}" ] || continue
-    sample+=("${pair#*=}" "${OPT[$flag]}")
+    given_args+=("${pair#*=}" "${OPT[$flag]}")
     given+=("--$flag '${OPT[$flag]}'")
   done
-  out=$("$loadgen" "stub-$name" "${sample[@]}" -describe 2>&1) ||
-    die "up: loadgen stub-$name refused ${given[*]:-no sample}: $out"
+  out=$("$loadgen" "stub-$name" "${given_args[@]}" -describe 2>&1) ||
+    die "$cmd: loadgen stub-$name refused ${given[*]}: $out"
   jq -ce "select(all($answers; .answer_time == \"sample\" or .answer_time == \"fallback\"))" <<<"$out" ||
-    die "up: loadgen stub-$name -describe printed no answer time at each of $answers: $out"
+    die "$cmd: loadgen stub-$name -describe printed no answer time at each of $answers: $out"
 }
 
-# stand_in_says ANSWER: a stand-in's answer time (state.json stub_chat, stub_model_gateway or
-# stub_merge_window) in words.
+# stand_in_says ANSWER: a stand-in's answer time (state.json stub_chat, stub_model_gateway,
+# stub_merge_window, stub_broker or stub_embed) in words.
 stand_in_says() {
   jq -r 'if .answer_time == "sample" then "drawn from \(.answers) answers of production'"'"'s on \(.day) (\(.source)), p50 \(.p50_seconds)s, p95 \(.p95_seconds)s"
     else "the fallback \(.latency), since \(.why)" end' <<<"$1"
+}
+
+# stand_in_answer_args VAR KEY PREFIX LOCAL REMOTE: into the array VAR, the loadgen flags that give
+# a stand-in the answer time state.json KEY records: for a sample, -PREFIXsample REMOTE, the file
+# put into the runner from LOCAL; for the fallback, -PREFIXno-record with its words and
+# -PREFIXlatency.
+stand_in_answer_args() {
+  local -n into=$1
+  local key=$2 prefix=$3 local_file=$4 remote=$5
+  if [ "$(state ".$key.answer_time")" = sample ]; then
+    runner_put "$local_file" "$remote"
+    into+=("-${prefix}sample" "$remote")
+  else
+    into+=("-${prefix}no-record" "$(state ".$key.why")" "-${prefix}latency" "$(state ".$key.latency")")
+  fi
+}
+
+# stand_in_cert CONFIGMAP DIR TRIES JOB WHO: the certificate the runner job JOB, a stand-in, writes
+# to DIR/cert.pem once it holds its port (loadgen's listenStandInTLS), read every 3 s up to TRIES
+# times, into ConfigMap CONFIGMAP, which each Dispatch pod mounts. WHO names the stand-in when it
+# writes none.
+stand_in_cert() {
+  local configmap=$1 dir=$2 tries=$3 job=$4 who=$5 cert="" try
+  for ((try = 0; try < tries; try++)); do
+    cert=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$dir/cert.pem" 2>/dev/null) || cert=""
+    [ -z "$cert" ] || break
+    sleep 3
+  done
+  [ -n "$cert" ] ||
+    die "$who wrote no certificate to $dir/cert.pem within $((tries * 3)) s; its log is /work/logs/$job.log in the runner pod"
+  # shellcheck disable=SC2016 # $ns, $l, $r, $n and $c are jq's variables
+  jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg n "$configmap" --arg c "$cert" '{apiVersion: "v1", kind: "ConfigMap",
+      metadata: {name: $n, namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+      data: {"cert.pem": ($c + "\n")}}' | kube "${SSA[@]}" >/dev/null || die "kubectl could not apply ConfigMap $configmap"
 }
 
 # stub_chat_start: the copy's answerer and Rewrite and Define's model gateway, loadgen stub-chat in
@@ -6429,47 +6746,145 @@ stand_in_says() {
 # stub-chat-cert, which every Dispatch pod and migrate Job mounts as its SSL_CERT_DIR, so up runs
 # it before any of them starts.
 stub_chat_start() {
-  local job=stub-chat dir=/work/stub-chat secrets cert="" try answer=()
+  local job=stub-chat dir=/work/stub-chat secrets answer=()
   copy_is_ours "the Service stub-chat and ConfigMap stub-chat-cert" ||
     die "up: refusing to start the copy's answerer stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-chat.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
-  if [ "$(state .stub_chat.answer_time)" = sample ]; then
-    runner_put "$RUN_DIR/tmp/chat-sample.json" "$dir/sample.json"
-    answer=(-sample "$dir/sample.json")
-  else
-    answer=(-latency "$(state .stub_chat.latency)")
-  fi
-  if [ "$(state .stub_model_gateway.answer_time)" = sample ]; then
-    runner_put "$RUN_DIR/tmp/gateway-sample.json" "$dir/gateway-sample.json"
-    answer+=(-gateway-sample "$dir/gateway-sample.json")
-  else
-    answer+=(-gateway-latency "$(state .stub_model_gateway.latency)")
-  fi
+  stand_in_answer_args answer stub_chat "" "$RUN_DIR/tmp/chat-sample.json" "$dir/sample.json"
+  stand_in_answer_args answer stub_model_gateway gateway- "$RUN_DIR/tmp/gateway-sample.json" "$dir/gateway-sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -t "$secrets" "$job" /work/loadgen stub-chat -listen "0.0.0.0:$STUB_CHAT_PORT" -host "stub-chat.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" -token-file "$secrets/stub-chat-token"
-  for ((try = 0; try < STUB_CHAT_CERT_TRIES; try++)); do
-    cert=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$dir/cert.pem" 2>/dev/null) || cert=""
-    [ -z "$cert" ] || break
-    sleep 3
-  done
-  [ -n "$cert" ] ||
-    die "up: the answerer's stand-in wrote no certificate to $dir/cert.pem within $((STUB_CHAT_CERT_TRIES * 3)) s; its log is /work/logs/$job.log in the runner pod"
-  # shellcheck disable=SC2016 # $ns, $l, $r and $c are jq's variables
-  jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg c "$cert" '{apiVersion: "v1", kind: "ConfigMap",
-      metadata: {name: "stub-chat-cert", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
-      data: {"cert.pem": ($c + "\n")}}' | kube "${SSA[@]}" >/dev/null || die "up: kubectl could not apply ConfigMap stub-chat-cert"
+  stand_in_cert stub-chat-cert "$dir" "$STUB_CHAT_CERT_TRIES" "$job" "up: the answerer's stand-in"
   note "the copy's Dispatch answers questions through loadgen stub-chat, its answer time $(stand_in_says "$(state '.stub_chat | tojson')")"
   note "the copy's Dispatch rewrites and defines through loadgen stub-chat's Messages route in place of the model gateway, its answer time $(stand_in_says "$(state '.stub_model_gateway | tojson')")"
+}
+
+# sign_in_issuer_place: the Service the copy's Dispatch signs people in at (manifests/stub-identity.yaml),
+# applied before any Dispatch renders, and its cluster IP into state.json (sign_in_issuer_ip),
+# which each Dispatch pod's hostAliases resolve the host of production's issuer to.
+sign_in_issuer_place() {
+  local ip
+  copy_is_ours "the Service stub-identity" ||
+    die "up: refusing to place the copy's sign-in stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-identity.yaml
+  ip=$(kube_read get service stub-identity -o 'jsonpath={.spec.clusterIP}') ||
+    die "up: kubectl could not read the cluster IP of Service stub-identity"
+  valid ip "$ip" || die "up: Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: '$ip'"
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.sign_in_issuer_ip = $i' --arg i "$ip"
+}
+
+# stub_identity_start: the copy's Google sign-in, loadgen stub-identity in the runner pod behind the
+# Service stub-identity, for the client and domain dispatch.yaml names with the run's client secret
+# by file (runner_start -i), at the answer time up recorded (state.json stub_identity): the
+# sample's, put into the runner, or the fallback. It makes its signing key and certificate as it
+# starts and keeps them in its memory; its certificate goes into ConfigMap stub-identity-cert,
+# which every Dispatch pod, migrate Job and drive mounts, so up runs it before any of them starts.
+stub_identity_start() {
+  local job=stub-identity secrets answer=()
+  copy_is_ours "ConfigMap stub-identity-cert" ||
+    die "up: refusing to start the copy's sign-in stand-in: the lock does not give this run the copy (above)"
+  runner_exec mkdir -p "$STUB_IDENTITY_DIR" || die "up: mkdir $STUB_IDENTITY_DIR in the runner failed"
+  stand_in_answer_args answer stub_identity "" "$RUN_DIR/tmp/identity-sample.json" "$STUB_IDENTITY_DIR/sample.json"
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" \
+    -client-id "$SIGN_IN_CLIENT_ID" -domain "$SIGN_IN_DOMAIN" -cert-out "$STUB_IDENTITY_DIR/cert.pem" "${answer[@]}" \
+    -client-secret-file "$secrets/sign-in-client-secret"
+  stand_in_cert stub-identity-cert "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
+  note "the copy's Dispatch signs people in with Google at loadgen stub-identity ($(state .sign_in_issuer_ip), accounts.google.com in its pods alone), its token endpoint's answer time $(stand_in_says "$(state '.stub_identity | tojson')")"
+}
+
+# stub_broker_start: the copy's secrets broker, loadgen stub-broker in the runner pod behind the
+# Service stub-broker, with the run's throwaway token by file (runner_start -b), which the copy's
+# Dispatch presents as its account token, at the answer time up recorded (state.json stub_broker).
+# up runs it before any Dispatch pod starts, and waits for its log's line that it serves, which it
+# writes once it holds its port.
+stub_broker_start() {
+  local job=stub-broker dir=/work/stub-broker secrets answer=() try
+  copy_is_ours "the Service stub-broker" ||
+    die "up: refusing to start the copy's secrets broker stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-broker.yaml
+  runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
+  stand_in_answer_args answer stub_broker "" "$RUN_DIR/tmp/broker-sample.json" "$dir/sample.json"
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -b "$secrets" "$job" /work/loadgen stub-broker -listen "0.0.0.0:$STUB_BROKER_PORT" "${answer[@]}" \
+    -token-file "$secrets/stub-broker-token"
+  for ((try = 0; try < STUB_BROKER_TRIES; try++)); do
+    ! kube_read exec "$RUNNER_POD" -c runner -- grep -qF 'loadgen stub-broker: serving http://' "/work/logs/$job.log" 2>/dev/null || break
+    sleep 3
+  done
+  ((try < STUB_BROKER_TRIES)) ||
+    die "up: the secrets broker's stand-in did not serve within $((STUB_BROKER_TRIES * 3)) s; its log is /work/logs/$job.log in the runner pod"
+  note "the copy's Dispatch calls loadgen stub-broker in place of production's secrets broker, its answer time $(stand_in_says "$(state '.stub_broker | tojson')")"
+}
+
+# legion_file_store_opts: up's flags of the Legion daemons' and the file store's stand-ins, each
+# refused by name before anything is taken. --legion-sample FILE is production's whole read lines of
+# one day (loadgen stub-legion -h gives the shape), of at most 1 MiB, which a ConfigMap carries;
+# replay-mix needs it, since the stand-in answers and publishes from it. --file-store-no-record WHY
+# is required, one line of text: production's record of its file store's bucket holds no answer
+# time of the day, so the stand-in answers after a stated fallback (--file-store-latency, else
+# loadgen's), and WHY states why. openssl makes the file store's throwaway service account.
+legion_file_store_opts() {
+  local file=${OPT[legion-sample]:-} why=${OPT[file-store-no-record]:-} latency=${OPT[file-store-latency]:-} size
+  if [ -n "$file" ]; then
+    [ -f "$file" ] || die "up: --legion-sample '$file' is not a file"
+    size=$(wc -c <"$file") || die "up: could not read --legion-sample '$file'"
+    ((size <= 1048576)) ||
+      die "up: --legion-sample '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
+  fi
+  [ -n "$why" ] ||
+    die "up: --file-store-no-record WHY is required: production's record of its file store's bucket holds no answer time of the named day, so the copy's file store answers after a stated fallback, and WHY states why"
+  [[ $why =~ ^[[:print:]]{1,500}$ ]] || die "up: --file-store-no-record is one line of 1 to 500 printable characters"
+  [ -z "$latency" ] || [[ $latency =~ ^[1-9][0-9]{0,5}(ms|s)$ ]] ||
+    die "up: --file-store-latency '$latency' is not a time above 0 in ms or s, the file store's stated fallback"
+  command -v openssl >/dev/null || die "up needs openssl on PATH to make the file store's throwaway service account"
+}
+
+# stub_file_store_start: the copy's file store, loadgen stub-file-store in the runner pod behind the
+# Service storage, at the answer time up recorded (state.json stub_file_store), holding the bucket
+# dispatch.yaml names and admitting the run's throwaway service account, which goes into Secret
+# stub-file-store-account; its certificate goes into ConfigMap stub-file-store-cert. Every Dispatch
+# pod and migrate Job mounts both, so up runs it before any of them starts.
+stub_file_store_start() {
+  local job=stub-file-store
+  copy_is_ours "the Service storage, Secret stub-file-store-account and ConfigMap stub-file-store-cert" ||
+    die "up: refusing to start the copy's file store stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-file-store.yaml
+  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: "stub-file-store-account", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+      data: {"account.json": (.secrets.file_store_account | tojson | @base64)}}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
+    die "up: kubectl could not apply Secret stub-file-store-account"
+  runner_exec mkdir -p "$STUB_FILE_STORE_DIR" || die "up: mkdir $STUB_FILE_STORE_DIR in the runner failed"
+  runner_start "$job" /work/loadgen stub-file-store -listen "0.0.0.0:$STUB_FILE_STORE_PORT" -host "storage.$NS.svc.cluster.local" \
+    -cert-out "$STUB_FILE_STORE_DIR/cert.pem" -bucket "$STUB_FILE_STORE_BUCKET" -account "$STUB_FILE_STORE_ACCOUNT" \
+    -sizes "$STUB_FILE_STORE_DIR/sizes.json" -no-record "$(state .stub_file_store.why)" -latency "$(state .stub_file_store.latency)"
+  stand_in_cert stub-file-store-cert "$STUB_FILE_STORE_DIR" "$STUB_FILE_STORE_CERT_TRIES" "$job" "up: the file store's stand-in"
+  note "the copy's Dispatch keeps its files in loadgen stub-file-store's bucket gs://$STUB_FILE_STORE_BUCKET, its answer time $(stand_in_says "$(state '.stub_file_store | tojson')")"
+}
+
+# stub_legion_tokens_apply: for a run given --legion-sample, the run's bearer of each of its
+# projects (state.json secrets.stub_legion_tokens) into Secret stub-legion-tokens, a file of each
+# project's key, which every Dispatch pod mounts as DISPATCH_LEGION_STATE_TOKEN_DIR.
+stub_legion_tokens_apply() {
+  [ -n "$(state '.stub_legion // empty | .answer_time')" ] || return 0
+  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: "stub-legion-tokens", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+      data: (.secrets.stub_legion_tokens | map_values(@base64))}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
+    die "up: kubectl could not apply Secret stub-legion-tokens"
 }
 
 # github_fake_start: for a run that names the GitHub fake, before the copy's Dispatch starts, so its
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
 # pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
-# repositories, answering each repository's open pull requests from those heads and finding its
-# merged ones in a search (-heads, read from ConfigMap github-fake-heads). Then production's merge
+# repositories, and reading the copy's open and merged heads from the copy's database at its start
+# (-pg-file, the DSN its pod composes from the run's address and login), from which it answers each
+# repository's open pull requests and finds its merged ones in a search. Then production's merge
 # window for each of its repositories the fake serves (MERGE_WINDOW_REPOS_PRODUCTION, its bot at
 # production's settings): its conflict worker, loadgen stub-merge-window, rolled out at the answer
 # time up recorded (state.json stub_merge_window), the sample's carried in ConfigMap
@@ -6477,7 +6892,7 @@ stub_chat_start() {
 # window, before dispatch_start, which its callers run next, starts any.
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos heads=$RUN_DIR/tmp/seeded-heads.json size r e window="" modes="" sizes=""
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
   note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json")
@@ -6487,15 +6902,6 @@ github_fake_start() {
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
     die "github fake: the runner's $COPY_DIR/seeded-heads.json is not loadgen pr-heads' list"
   valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve ('$repos')"
-  # The heads reach the fake's pod as a ConfigMap, whose whole object Kubernetes holds to 1 MiB.
-  size=$(wc -c <"$heads")
-  ((size <= 1000000)) || die "github fake: seeded-heads.json is $size bytes, more than ConfigMap github-fake-heads holds (1 MiB)"
-  # shellcheck disable=SC2016 # $ns, $l, $r and $h are jq's variables
-  jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --rawfile h "$heads" '{
-      apiVersion: "v1", kind: "ConfigMap",
-      metadata: {name: "github-fake-heads", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
-      data: {"seeded-heads.json": $h}}' | kube "${SSA[@]}" >/dev/null ||
-    die "github fake: kubectl could not apply ConfigMap github-fake-heads"
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
   apply_manifest github-fake.yaml
@@ -6510,7 +6916,23 @@ github_fake_start() {
       note "merge window: the copy holds no head of production's merge window repository $r under that name (none, or its project is private and the scrub renamed it), so the copy's window runs without it"
     fi
   done
-  [ -n "$window" ] || return 0
+  # Production's merge-group cancel for each of its entries whose repository the fake serves.
+  local cancels=""
+  for e in "${MERGE_GROUP_CANCELS_PRODUCTION[@]}"; do
+    r=${e%/*}
+    if [[ ",${repos,,}," == *",${r,,},"* ]]; then
+      cancels+="${cancels:+,}$e"
+    else
+      note "merge-group cancel: the copy holds no head of production's repository $r under that name, so the copy's cancel acts without $e"
+    fi
+  done
+  # shellcheck disable=SC2016 # $c is jq's variable
+  state_set '.github_fake.merge_group_cancels = $c' --arg c "$cancels"
+  [ -z "$cancels" ] || note "merge-group cancel: the copy's Dispatch cancels the merge-group runs of $cancels under its throwaway cancel App, whose calls the fake counts apart"
+  if [ -z "$window" ]; then
+    [ -z "$cancels" ] || apply_dispatch
+    return 0
+  fi
   for e in "${MERGE_BOT_MODES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || modes+="${modes:+,}$e"; done
   for e in "${MERGE_BOT_GROUP_SIZES_PRODUCTION[@]}"; do [[ ",${window,,}," != *",${e%%=*},"* ]] || sizes+="${sizes:+,}$e"; done
   # shellcheck disable=SC2016 # $w, $m and $s are jq's variables
@@ -6616,6 +7038,7 @@ up_run() {
   up_session
   github_fake_opts
   stand_in_sample_opts
+  legion_file_store_opts
   # The head's image: by digest as --dispatch-image in in-cluster mode (no gh walk), refused outside
   # it, where image_for_commit walks to it. --dispatch-image answers image_for_commit for this run's
   # build commit.
@@ -6682,6 +7105,8 @@ up_run() {
       die "up: browsertype of commit $bt_commit has no -protect flag: it would type into loadgen's '$TYPING_PROTECT' paragraph and fail every later edit and upload of the typed documents; give a commit of INFRA-707's driver that has -protect"
     [[ $bt_help == *-person* ]] ||
       die "up: browsertype of commit $bt_commit has no -person flag: Dispatch admits only the identity service's person into a document room (sjawhar/legion#2541), so a driver that connects with the copy's agent token types nothing; give a commit of INFRA-707's driver at or after 67ac05a4, which takes -person and -identity-header"
+    [[ $bt_help == *LOADTEST_SIGN_IN_ISSUER* ]] ||
+      die "up: browsertype of commit $bt_commit signs no person in (its -help names no LOADTEST_SIGN_IN_ISSUER): the copy's Dispatch takes a person from Google sign-in alone, so its peers would open no room; give a commit whose browsertype signs its peers in through loadtest/signin"
   fi
   # loadgen too, before the lock: once the lock is taken up mints the copy's token issuer with its
   # oidc-mint (mint_identity), so a loadgen that does not build, or answers no oidc-mint -sub, is
@@ -6700,11 +7125,17 @@ up_run() {
   fi
   loadgen_mints "$CHECKER_TMP/loadgen"
   # Each stand-in's answer time, so a sample loadgen refuses stops up with nothing taken.
-  local chat_answers merge_window_answer=""
-  chat_answers=$(stand_in_describe "$CHECKER_TMP/loadgen" chat '.chat, .model_gateway' chat-sample=-sample gateway-sample=-gateway-sample) || exit 1
+  local chat_answers broker_answer merge_window_answer="" identity_answer
+  chat_answers=$(stand_in_describe up "$CHECKER_TMP/loadgen" chat '.chat, .model_gateway' chat-sample=-sample chat-no-record=-no-record \
+    gateway-sample=-gateway-sample gateway-no-record=-gateway-no-record) || exit 1
+  broker_answer=$(stand_in_describe up "$CHECKER_TMP/loadgen" broker . broker-sample=-sample broker-no-record=-no-record) || exit 1
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
-    merge_window_answer=$(stand_in_describe "$CHECKER_TMP/loadgen" merge-window . merge-window-sample=-sample) || exit 1
+    merge_window_answer=$(stand_in_describe up "$CHECKER_TMP/loadgen" merge-window . merge-window-sample=-sample merge-window-no-record=-no-record) || exit 1
   fi
+  identity_answer=$(stand_in_describe up "$CHECKER_TMP/loadgen" identity . identity-sample=-sample identity-no-record=-no-record) || exit 1
+  local legion_answer="" file_store_answer
+  [ -z "${OPT[legion-sample]:-}" ] || legion_answer=$(stand_in_describe up "$CHECKER_TMP/loadgen" legion .legion legion-sample=-sample) || exit 1
+  file_store_answer=$(stand_in_describe up "$CHECKER_TMP/loadgen" file-store . file-store-no-record=-no-record file-store-latency=-latency) || exit 1
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -6723,7 +7154,7 @@ up_run() {
   tier=$(pg_tier "$pg_cpu" "${pg_memory%Gi}")
   tier=$(jq -c --arg v "$pg_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
     '. + {volume: $v, compute_class: (if $c == "" then null else $c end), claim_multiple: (if $m == "" then null else ($m | tonumber) end)}' <<<"$tier")
-  # The five credentials are files jq reads (--rawfile from a pipe random_hex writes, which ends in
+  # The seven credentials are files jq reads (--rawfile from a pipe random_hex writes, which ends in
   # no newline), never arguments: an argument of jq is readable by every user of this pod while it
   # runs (/proc/<pid>/cmdline).
   (umask 077 && jq -n --arg ns "$NS" --arg run "$RUN" --arg sc "$sc" --arg commit "$commit" --arg major "$major" \
@@ -6739,6 +7170,8 @@ up_run() {
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --argjson chat_answers "$chat_answers" --arg stub_merge_window "$merge_window_answer" --rawfile ct <(random_hex 32) \
+    --argjson identity_answer "$identity_answer" --rawfile sic <(random_hex 32) \
+    --argjson broker_answer "$broker_answer" --rawfile bt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: (if $repo == "" then null else $repo end), in_cluster: ($incluster != ""), created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end), database: $database,
@@ -6748,29 +7181,48 @@ up_run() {
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
-      stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway,
+      stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
-      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, stub_chat_token: $ct}}' >"$STATE")
+      stub_identity: $identity_answer,
+      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, stub_chat_token: $ct, stub_broker_token: $bt,
+        sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # The stand-ins' samples, which the runner (stub-chat) and ConfigMap stub-merge-window-sample
-  # take from here.
-  [ -z "${OPT[chat-sample]:-}" ] || install -m 600 -- "${OPT[chat-sample]}" "$RUN_DIR/tmp/chat-sample.json" ||
-    die "up: copying --chat-sample into $RUN_DIR/tmp failed"
-  [ -z "${OPT[gateway-sample]:-}" ] || install -m 600 -- "${OPT[gateway-sample]}" "$RUN_DIR/tmp/gateway-sample.json" ||
-    die "up: copying --gateway-sample into $RUN_DIR/tmp failed"
-  [ -z "${OPT[merge-window-sample]:-}" ] || install -m 600 -- "${OPT[merge-window-sample]}" "$RUN_DIR/tmp/merge-window-sample.json" ||
-    die "up: copying --merge-window-sample into $RUN_DIR/tmp failed"
+  # The stand-ins' samples, which the runner (stub-chat, stub-broker, stub-identity) and ConfigMap
+  # stub-merge-window-sample take from here.
+  local sample
+  for sample in chat gateway broker merge-window identity; do
+    [ -z "${OPT[$sample-sample]:-}" ] || install -m 600 -- "${OPT[$sample-sample]}" "$RUN_DIR/tmp/$sample-sample.json" ||
+      die "up: copying --$sample-sample into $RUN_DIR/tmp failed"
+  done
   # The run's throwaway App for the GitHub fake: a client id and a key generated here, and the
-  # secret the copy's listener checks GitHub's webhooks against (its GitHub route, which the
-  # webhooks' sender signs with), each kept in state.json (mode 600) and the run's Secret alone,
-  # read by jq from a pipe, never an argument.
+  # secret the copy's listener checks GitHub's webhooks against (its GitHub route), each kept in
+  # state.json (mode 600) and the run's Secret alone, read by jq from a pipe, never an argument.
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
     # shellcheck disable=SC2016 # $l, $i, $c, $s, $k and $w are jq's variables
-    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, ci_revisions_seed: ($s == "1"), repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.github_webhook_secret = $w' \
-      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg s "${OPT[ci-revisions-seed]:-}" \
-      --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
-    [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] || die "up: openssl genpkey made no App key for the GitHub fake"
+    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, ci_revisions_seed: ($s == "1"), repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
+      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg cc "Iv1.$(random_hex 8)" --arg s "${OPT[ci-revisions-seed]:-}" \
+      --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) \
+      --rawfile ck <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
+    [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] && [ "$(state '.secrets.cancel_app_pem_b64 | length')" -gt 100 ] ||
+      die "up: openssl genpkey made no App key for the GitHub fake"
   fi
+  # The Legion daemons' stand-in, for a run given --legion-sample: its answer time, the sample's
+  # projects and a throwaway bearer for each; and the file store's answer time and its throwaway
+  # service account of the copy's own universe, an RSA key openssl makes. state.json (mode 600) and
+  # the run's Secrets alone keep them, each read by jq from a pipe, never an argument.
+  if [ -n "$legion_answer" ]; then
+    # shellcheck disable=SC2016 # $a and $t are jq's variables
+    state_set '.stub_legion = $a.legion | .stub_legion_projects = $a.projects
+        | ($t | split("\n") | map(select(. != ""))) as $tk | .secrets.stub_legion_tokens = ([$a.projects | to_entries[] | {(.value.project): $tk[.key]}] | add)' \
+      --argjson a "$legion_answer" --rawfile t <(for _ in $(jq -r '.projects[].project' <<<"$legion_answer"); do random_hex 32; echo; done)
+    install -m 600 -- "${OPT[legion-sample]}" "$RUN_DIR/tmp/legion-sample.json" || die "up: copying --legion-sample into $RUN_DIR/tmp failed"
+  fi
+  # shellcheck disable=SC2016 # $a, $e, $u and $k are jq's variables
+  state_set '.stub_file_store = $a | .secrets.file_store_account = {type: "service_account", project_id: "dispatch-copy",
+      private_key_id: "copy", private_key: $k, client_email: $e, client_id: "1", token_uri: ("https://oauth2." + $u + "/token"), universe_domain: $u}' \
+    --argjson a "$file_store_answer" --arg e "$STUB_FILE_STORE_ACCOUNT" --arg u "$NS.svc.cluster.local" \
+    --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)
+  [ "$(state '.secrets.file_store_account.private_key | length')" -gt 100 ] || die "up: openssl genpkey made no key for the file store's service account"
   start_daemon heartbeat
 
   # In-cluster mode has no go: it uses the image's baked static fixturebuckets
@@ -6807,6 +7259,7 @@ up_run() {
   migrate_probe_result "$dispatch_image"
   # shellcheck disable=SC2016 # $s is jq's variable
   state_set '.migrate_step = $s' --argjson s "$MIGRATE_CARRIES"
+  sign_in_issuer_place
   apply_dispatch
   apply_manifest runner.yaml create -f -
   [ "$DATABASE" = cloudsql ] || kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
@@ -6816,10 +7269,15 @@ up_run() {
   resolve_runner_pod
   kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
     die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
-  # The answerer's stand-in serves before any Dispatch pod or migrate Job starts, since each mounts
-  # its certificate.
+  # The answerer's, the sign-in's, the secrets broker's and the file store's stand-ins serve, and
+  # the Legion bearers' Secret stands, before any Dispatch pod or migrate Job starts, since each
+  # mounts the stand-ins' certificates and those Secrets, and calls the broker.
   put_loadgen
   stub_chat_start
+  stub_identity_start
+  stub_broker_start
+  stub_file_store_start
+  stub_legion_tokens_apply
   if [ "$DATABASE" = cloudsql ]; then
     # Run the target guard in the runner before anything opens the DSN or starts Dispatch, which is
     # still at 0 replicas: a refused guard ends up with exit 1 and no scale of Dispatch above 0.
@@ -7070,21 +7528,47 @@ replay_mix_check_opts() {
     [ -n "${OPT[merges-per-day]:-}" ] || die "$cmd: --merge-views belongs to --merges-per-day: the views open while the merges are published"
     valid count "${OPT[merge-views]}" || die "$cmd: --merge-views '${OPT[merge-views]}' is not a whole number above 0"
   fi
-  # The background work (loadgen background): counted at the window's start and end, beside the
-  # copy's stub embedder at the answer time --stub-embed-latency states. A multiple above 1 would
-  # raise each re-mark loop's owed work to M × max(B, R) − R, which needs the pre-window phase's
-  # step 0 and step 2 counts (loadgen background -before and -held), which cluster.sh does not
-  # take, so such a run is refused here rather than failing late in the Job.
+  # The background work (loadgen background): counted at the window's start and end, and with
+  # --background-multiple raised by the pre-window phase (replay_prewindow). The pre-window phase's
+  # own flags: M, T, step 0's pending target, and the base of a multiple above 1.
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
-    [ "${OPT[background-multiple]}" = 1 ] ||
-      die "$cmd: --background-multiple ${OPT[background-multiple]} needs the pre-window phase, whose step 0 and step 2 counts (loadgen background -before and -held) the raise of each re-mark loop reads and cluster.sh does not take; --background-multiple 1 counts only"
-    [ -n "${OPT[stub-embed-latency]:-}" ] ||
-      die "$cmd: --background-multiple needs --stub-embed-latency <duration>: the embedding queue drains through the copy's stub embedder, whose answer time the run states (for example 300ms)"
+    [ -n "${OPT[phase-duration]:-}" ] ||
+      die "$cmd: --background-multiple needs --phase-duration <d>: T, how long the pre-window phase replays the named day's writes"
+    valid duration "${OPT[phase-duration]}" || die "$cmd: --phase-duration '${OPT[phase-duration]}' is not a whole number of s, m or h"
+    [ -n "${OPT[embed-pending]:-}" ] ||
+      die "$cmd: --background-multiple needs --embed-pending <n>: the pending rows step 0 brings the embedding queue down to before it reads each loop's count B"
+    [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] ||
+      die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number of at least 1000: the raise of the embedding queue needs a standing backlog of 1,000 rows or more"
+  else
+    for f in phase-duration embed-pending background-base; do
+      [ -z "${OPT[$f]:-}" ] || die "$cmd: --$f belongs to --background-multiple: the pre-window phase reads it"
+    done
   fi
-  if [ -n "${OPT[stub-embed-latency]:-}" ]; then
-    [ -n "${OPT[background-multiple]:-}" ] || die "$cmd: --stub-embed-latency belongs to --background-multiple: the stub embedder runs for a run that holds its background work at a multiple"
-    valid embed_latency "${OPT[stub-embed-latency]}" || die "$cmd: --stub-embed-latency '${OPT[stub-embed-latency]}' is not 0 or a whole number of ms or s (for example 300ms)"
+  if [ -n "${OPT[background-base]:-}" ]; then
+    [ "${OPT[background-multiple]}" != 1 ] ||
+      die "$cmd: --background-base belongs to a multiple above 1: a run at multiple 1 is its own base"
+    [ -f "${OPT[background-base]}" ] || die "$cmd: --background-base '${OPT[background-base]}' is not a file"
+    jq -e '.phase == "start" and .multiple == 1 and (.loops | type) == "array"' "${OPT[background-base]}" >/dev/null 2>&1 ||
+      die "$cmd: --background-base '${OPT[background-base]}' is not the start counts of a run at multiple 1 (its step's background-start.json)"
+  fi
+  # The webhook sender's rates (loadgen webhook-rates' file).
+  if [ -n "${OPT[webhook-rates]:-}" ]; then
+    [ -f "${OPT[webhook-rates]}" ] || die "$cmd: --webhook-rates '${OPT[webhook-rates]}' is not a file"
+    jq -e '(.source | type) == "string" and (.deliveries | type) == "array" and (.deliveries | length) > 0' "${OPT[webhook-rates]}" >/dev/null 2>&1 ||
+      die "$cmd: --webhook-rates '${OPT[webhook-rates]}' is not loadgen webhook-rates' file of a day's deliveries"
+  fi
+  # Every run embeds through the copy's stub embedder, from its start (stub_embed_start), at the
+  # answer time of --embed-sample, or of --embed-no-record's fallback, --stub-embed-latency.
+  stand_in_answer_opts "$cmd" embed
+  if [ -n "${OPT[embed-sample]:-}" ]; then
+    [ -z "${OPT[stub-embed-latency]:-}" ] ||
+      die "$cmd: --stub-embed-latency is the stub embedder's fallback where production's record lacks the day (--embed-no-record), and --embed-sample was given"
+  else
+    [ -n "${OPT[stub-embed-latency]:-}" ] ||
+      die "$cmd: --embed-no-record needs --stub-embed-latency <duration>, the stub embedder's stated answer time (for example 300ms)"
+    valid embed_latency "${OPT[stub-embed-latency]}" ||
+      die "$cmd: --stub-embed-latency '${OPT[stub-embed-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
   fi
 }
 
@@ -7191,7 +7675,7 @@ cmd_copy() {
 # so the judge's input and the final metrics lines reach the Job's log; the judge itself is no
 # cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple stub-embed-latency" "" "$@"
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency phase-duration embed-pending background-base webhook-rates" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -7301,22 +7785,26 @@ replay_dispatch_pods() {
 
 # replay_logs_follow NAME DIR: a kubectl-logs-f follower, into DIR, of each Dispatch pod of the run
 # not already followed, so each process's final metrics lines are kept after the pod goes and a pod a
-# rollout or kill replaces gets its own file; each pod's Deployment goes into REPLAY_POD_DEPLOYMENT.
+# rollout or kill replaces gets its own file; each pod's Deployment goes into REPLAY_POD_DEPLOYMENT
+# and its sampler address, <podIP>:REPLAY_METRICS_PORT, into REPLAY_POD_ADDRESS (empty for a pod
+# with no IP yet), so pods.json names a pod gone before it is written by the address it was
+# scraped at.
 # The followers are raw kubectl, not kube(): a follow lives for the pod, not the 300 s a kube() call
 # is bound to, and a read is unguarded.
 replay_logs_follow() {
-  local name=$1 dir=$2 pod dep file
-  while IFS=$'\t' read -r pod dep; do
+  local name=$1 dir=$2 pod dep ip file
+  while IFS='|' read -r pod dep ip; do
     [ -n "$pod" ] || continue
     [[ $REPLAY_LOG_SEEN == *" $pod "* ]] && continue
     REPLAY_LOG_SEEN+="$pod "
     REPLAY_POD_DEPLOYMENT[$pod]=$dep
+    REPLAY_POD_ADDRESS[$pod]=${ip:+$ip:$REPLAY_METRICS_PORT}
     file=$dir/final-metrics-$pod.log
     kubectl -n "$NS" logs "$pod" -c envoy-dispatch -f >"$file" 2>&1 &
     REPLAY_LOG_PIDS+=("$!")
     note "replay-mix $name: following $pod's log into ${file##*/} for its final metrics lines"
   done < <(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
-    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // "")] | @tsv')
+    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""), (.status.podIP // "")] | join("|")')
 }
 
 # replay_logs_stop: each follower reaped. Its Dispatch pod is gone (scaled to 0), so the stream it
@@ -7441,10 +7929,11 @@ replay_arm_drain() {
 }
 
 # replay_pods_json NAME DIR: one record per Dispatch pod the run saw (REPLAY_LOG_SEEN), in
-# judge_input.go's layout ({address, start_time, ended, final_log, unstamped}), written before the
-# sampler's SIGTERM so loadgen scrape-processes merges it. A pod still up gives its address and start
-# time from the live listing; one that a kill or a roll replaced is gone from the listing and is
-# marked ended. unstamped is read later by the judge from the final metrics log the record names.
+# judge_input.go's layout ({pod, address, start_time, ended, final_log, unstamped}), written before
+# the sampler's SIGTERM so loadgen scrape-processes merges it. A pod still up gives its address and
+# start time from the live listing; one that a kill or a roll replaced is gone from the listing, is
+# marked ended, and keeps the address its follower recorded (REPLAY_POD_ADDRESS), which the sampler
+# scraped it at. unstamped is read later by the judge from the final metrics log the record names.
 replay_pods_json() {
   local name=$1 dir=$2 pods pod addr start ended records='[]'
   pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) ||
@@ -7457,11 +7946,26 @@ replay_pods_json() {
       addr=$addr:$REPLAY_METRICS_PORT
     else
       ended=true
+      addr=${REPLAY_POD_ADDRESS[$pod]:-}
     fi
-    records=$(jq -c --arg a "$addr" --arg s "$start" --argjson e "$ended" --arg f "final-metrics-$pod.log" \
-      '. + [{address: (if $a == "" then null else $a end), start_time: (if $s == "" then null else $s end), ended: $e, final_log: $f, unstamped: 0}]' <<<"$records")
+    records=$(jq -c --arg p "$pod" --arg a "$addr" --arg s "$start" --argjson e "$ended" --arg f "final-metrics-$pod.log" \
+      '. + [{pod: $p, address: (if $a == "" then null else $a end), start_time: (if $s == "" then null else $s end), ended: $e, final_log: $f, unstamped: 0}]' <<<"$records")
   done
   printf '%s\n' "$records" >"$dir/pods.json"
+}
+
+# replay_pods_listing NAME DIR WHEN: every pod of the run as kubectl lists it (-o json), into
+# DIR/pods-window-WHEN.json and the runner's step directory, where judge-input reads each pod's
+# restarts and last termination between the window's start and end listings. A listing that fails is
+# noted and no file is written, which the judge reads as unmeasured.
+replay_pods_listing() {
+  local name=$1 file=$2/pods-window-$3.json
+  if ! kube get pods -l "$RUN_LABEL=$RUN" -o json >"$file"; then
+    rm -f -- "$file"
+    note "replay-mix $name: kubectl could not list the run's pods for ${file##*/}, so the window's restarts are unmeasured"
+    return 0
+  fi
+  runner_put "$file" "/work/steps/$name/${file##*/}"
 }
 
 # replay_layout_json NAME DIR: <step>/layout.json, the run's layout as it served the step: its name,
@@ -7507,7 +8011,7 @@ replay_collect() {
   replay_layout_json "$name" "$dir"
   runner_put "$dir/layout.json" "/work/steps/$name/layout.json"
   [ ! -f "$dir/rollout.json" ] || runner_put "$dir/rollout.json" "/work/steps/$name/rollout.json"
-  replay_stand_ins >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
+  replay_stand_ins "$dir" >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
   [ ! -f "$RUN_DIR/cgroup.jsonl" ] || runner_put "$RUN_DIR/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
@@ -7517,26 +8021,120 @@ replay_collect() {
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
-# replay_stand_ins: stand-ins.json, the answer time of each stand-in the run's copy calls in place
-# of an outside service production calls, from state.json, for the report: under merge_window (the
-# merge window's worker, under --github-fake once the fake serves a repository of it), chat (the
-# answerer's model, every run), model_gateway (the model gateway Rewrite and Define call, every
-# run) and embed (the embedder, with the stub embedder), each a sample's {answer_time: "sample",
-# day, source, answers, p50_seconds, p95_seconds} or the fallback's {answer_time: "fallback",
-# latency, why}; a stand-in the run does not start is absent.
+# replay_stand_ins DIR: stand-ins.json, the answer time of each stand-in the run's copy calls in
+# place of an outside service production calls, from state.json, for the report: under merge_window
+# (the merge window's worker, under --github-fake once the fake serves a repository of it), chat
+# (the answerer's model, every run), model_gateway (the model gateway Rewrite and Define call, every
+# run), identity (Google's sign-in, its token endpoint, every run), secrets_broker (the secrets
+# broker, every run), embed (the embedder, every replay-mix), legion (the Legion daemons, with
+# --legion-sample) and file_store (the file store, every run), each a sample's {answer_time:
+# "sample", day, source, answers, p50_seconds, p95_seconds} or the fallback's {answer_time:
+# "fallback", latency, why}; a stand-in the run does not start is absent. Each carries served, what
+# it served from the window's start to its end (DIR's stand-ins-served-start.json and -end.json,
+# stand_in_served): the answers and refusals between the two reads, or alive false with no count
+# where either read found no stand-in or a count that went back, as a restarted one's does.
 replay_stand_ins() {
-  jq '{merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
-      model_gateway: .stub_model_gateway,
-      embed: (if .stub_embed_latency != null then {answer_time: "fallback", latency: .stub_embed_latency,
-        why: "--stub-embed-latency states the stub embedder'"'"'s answer time; no sample of production'"'"'s embedding calls is read"} else null end)}
-    | with_entries(select(.value != null))' "$STATE"
+  local start end
+  start=$(cat -- "$1/stand-ins-served-start.json" 2>/dev/null) || start='{}'
+  end=$(cat -- "$1/stand-ins-served-end.json" 2>/dev/null) || end='{}'
+  jq --argjson start "$start" --argjson end "$end" '{merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
+      model_gateway: .stub_model_gateway, identity: .stub_identity, secrets_broker: .stub_broker, embed: .stub_embed,
+      legion: .stub_legion, file_store: .stub_file_store}
+    | with_entries(select(.value != null))
+    | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
+        | .value.served = (if $s.alive == true and $e.alive == true and $e.answered >= $s.answered and $e.refused >= $s.refused
+            then {alive: true, answered: ($e.answered - $s.answered), refused: ($e.refused - $s.refused)}
+            else {alive: false, answered: 0, refused: 0} end))' "$STATE"
+}
+
+# stand_in_served_rows: each stand-in the run started, by its stand-ins.json key, and its address,
+# where it answers what it served (STAND_IN_SERVED_ROUTE), as a Dispatch pod reaches it.
+stand_in_served_rows() {
+  printf '%s %s\n' chat "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" \
+    identity "https://stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://stub-broker.$NS.svc:$STUB_BROKER_PORT" \
+    file_store "https://storage.$NS.svc.cluster.local"
+  [ "$(state '.github_fake.merge_window != null')" != true ] || printf 'merge_window http://stub-merge-window.%s.svc:%s\n' "$NS" "$STUB_MERGE_WINDOW_PORT"
+  [ -z "$(state '.stub_embed // empty | .answer_time')" ] || printf 'embed https://stub-embed.%s.svc:%s\n' "$NS" "$STUB_EMBED_PORT"
+  [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://stub-legion.%s.svc:%s\n' "$NS" "$STUB_LEGION_PORT"
+}
+
+# stand_in_served NAME PHASE: what each stand-in of the run served so far (stand_in_served_rows),
+# each address read once from one Dispatch pod, an https stand-in on its own certificate (curl -k),
+# into steps/NAME/stand-ins-served-PHASE.json: {key: {alive, answered, refused}}, alive false where
+# the read failed or its answer names no such key.
+stand_in_served() {
+  local name=$1 phase=$2 pod key url out='{}'
+  local -A answers=()
+  pod=$(find_pod dispatch || true)
+  while read -r key url; do
+    if [ -z "${answers[$url]+read}" ]; then
+      answers[$url]=""
+      [ -z "$pod" ] || answers[$url]=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsSk --max-time 5 "$url$STAND_IN_SERVED_ROUTE" </dev/null 2>/dev/null) || answers[$url]=""
+    fi
+    # shellcheck disable=SC2016 # $k and $a are jq's variables
+    out=$(jq -c --arg k "$key" --arg a "${answers[$url]}" '. + {($k): (($a | try fromjson catch null) as $s
+        | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused}
+          else {alive: false, answered: 0, refused: 0} end)}' <<<"$out")
+  done < <(stand_in_served_rows)
+  printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
+}
+
+# file_store_rewrite NAME: before replay-mix NAME's window, loadgen file-store-rewrite in the runner
+# on the copy's DSN (runner_start -C) gives each version whose row holds no bytes, whose object is
+# production's, the sum of generated bytes of its recorded size, and writes the sizes where the
+# file store's stand-in reads them, so a read of such a version gets those bytes. A rewrite that
+# fails stops the run: every such read would be refused.
+file_store_rewrite() {
+  local name=$1 job=file-store-rewrite-$1 rc
+  endpoints "$job"
+  note "replay-mix $name: giving each version whose row holds no bytes generated bytes of its size in the file store's stand-in (loadgen file-store-rewrite)"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen file-store-rewrite -pg-file "$JOB_SECRETS/pg-url" -sizes-out "$STUB_FILE_STORE_DIR/sizes.json"
+  rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
+  [ "$rc" = 0 ] || die "replay-mix $name: loadgen file-store-rewrite ended with $rc, so a read of a version whose row holds no bytes would be refused; see $RUN_DIR/steps/$name/$job.log"
+}
+
+# stub_legion_start NAME RATE: the copy's Legion daemons for replay-mix NAME: loadgen stub-legion in
+# the runner pod as the job stub-legion-NAME behind the Service stub-legion, on up's --legion-sample,
+# the run's bearers reaching it on its start's standard input (runner_start -l), publishing each
+# project's day on the copy's NATS RATE times (the run's --rate-multiple) until replay-mix stops it.
+# Once a Dispatch pod reaches it, loadgen legion-settings in the runner gives each project of the
+# sample the stand-in's URL as its Legion setting through Dispatch's own route, as the person
+# STUB_LEGION_ACTOR, which has its intake read the project whole there; a project the copy lacks,
+# as a seed does, is made first.
+stub_legion_start() {
+  local name=$1 rate=$2 job=stub-legion-$1 url secrets pod try answered=""
+  url=http://stub-legion.$NS.svc:$STUB_LEGION_PORT
+  copy_is_ours "the Service stub-legion and each project's Legion setting" ||
+    die "replay-mix: refusing to start the Legion daemons' stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-legion.yaml
+  runner_exec mkdir -p "$STUB_LEGION_DIR" || die "replay-mix: mkdir $STUB_LEGION_DIR in the runner failed"
+  runner_put "$RUN_DIR/tmp/legion-sample.json" "$STUB_LEGION_DIR/sample.json"
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
+    -token-file "$secrets/stub-legion-tokens" -nats "nats://nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://dispatch.$NS.svc:8766"
+  pod=$(find_pod dispatch || true)
+  [ -n "$pod" ] || die "replay-mix $name: no running Dispatch pod to name the Legion daemons' stand-in in each project's setting"
+  for ((try = 0; try < STUB_LEGION_TRIES; try++)); do
+    if kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 3 "$url$STAND_IN_SERVED_ROUTE" >/dev/null 2>&1; then
+      answered=1
+      break
+    fi
+    sleep 3
+  done
+  [ -n "$answered" ] ||
+    die "replay-mix $name: the Legion daemons' stand-in did not answer at $url within $((STUB_LEGION_TRIES * 3)) s; its log is /work/logs/$job.log in the runner pod"
+  runner_exec /work/loadgen legion-settings -dispatch-url "http://dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
+    -projects "$(state '[.stub_legion_projects[].project] | join(",")')" ||
+    die "replay-mix $name: loadgen legion-settings did not name the Legion daemons' stand-in in each project's Legion setting (above)"
+  note "replay-mix $name: each project's Legion daemon is loadgen stub-legion, publishing $rate times each one's day ($(state '[.stub_legion_projects[] | "\(.project): \(.events_per_day) events and \(.whole_reads_per_day) whole reads"] | join("; ")')), its answer time $(stand_in_says "$(state '.stub_legion | tojson')")"
 }
 
 # replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
 # assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
 # judge-input.json, meta.json and summary.json (and copy.json, the census, the rankings, the
-# database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json and the two background
-# counts) to this exec's standard output, which is the run's Job log, so loadgen judge in the issue
+# database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json, the two background
+# counts, and the pre-window phase's files and the window's webhook sender's record where the run
+# has them) to this exec's standard output, which is the run's Job log, so loadgen judge in the issue
 # pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) and cgroup.jsonl are not
 # shipped: judge-input already read them and wrote what the judge reads into judge-input.json, and
 # the issue pod reads nothing else from them.
@@ -7547,7 +8145,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json background-start.json background-end.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7574,13 +8172,16 @@ replay_db_cpu() {
 # dispatch Service and the sampler's dispatch-pods Service reach both builds, the build's image, and
 # the build's own migrate step setting STEP (on, or empty for none) and readiness path READY, not the
 # run's build's, at 0 replicas (the caller scales it up). The copy's DSN Secret and keys come from
-# state.json (manifest_values).
+# state.json (manifest_values). It renders before kubectl runs, so a render refusal stops the run as
+# one.
 apply_dispatch_fleet() {
-  local name=$1 image=$2 step=$3 ready=$4 values=()
-  mapfile -t values < <(manifest_values)
-  render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
-    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
-    die "replay-mix: applying the fleet build $name failed"
+  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest
+  text=$(manifest_values) || die "replay-mix: reading state.json's values for the fleet build $name failed"
+  mapfile -t values <<<"$text"
+  manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
+    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" "${values[@]}") ||
+    die "replay-mix: rendering the fleet build $name from manifests/dispatch.yaml failed (above), so it was not applied"
+  kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "replay-mix: applying the fleet build $name failed"
 }
 
 # replay_fleet_build_up NAME DEPLOYMENT IMAGE N: one --fleet build started as every build of the
@@ -7658,59 +8259,190 @@ replay_images_json() {
     note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
-# stub_embed_start NAME LATENCY: the copy's stub embedder for replay-mix NAME (--background-multiple):
-# the run's throwaway key made once (state.json secrets.stub_embed_key) and the answer time recorded
-# (stub_embed_latency), which brings the # @stubembed blocks of dispatch.yaml, dispatch-migrate.yaml
-# and secrets.yaml.tmpl into every render; the Secret applied again with the key; loadgen stub-embed
-# started in the runner pod as the job stub-embed-NAME behind the Service stub-embed, its key reaching
-# it on its start's standard input (runner_start -k); its certificate, once the stub has written it,
-# into ConfigMap stub-embed-cert; then each Dispatch Deployment rolled to the render that names the
-# embedder (dispatch_roll).
+# stub_embed_start NAME: the copy's stub embedder for replay-mix NAME, which every replay-mix starts
+# from its own start: the run's throwaway key made once (state.json secrets.stub_embed_key) and the
+# answer time loadgen stub-embed -describe gives for --embed-sample, or for --embed-no-record and
+# --stub-embed-latency (state.json stub_embed), which brings the # @stubembed blocks of
+# dispatch.yaml, dispatch-migrate.yaml and secrets.yaml.tmpl into every render; the Secret applied
+# again with the key; loadgen stub-embed started in the runner pod as the job stub-embed-NAME behind
+# the Service stub-embed, its key reaching it on its start's standard input (runner_start -k); its
+# certificate, once the stub holds its port, into ConfigMap stub-embed-cert (stand_in_cert); then
+# each Dispatch Deployment rolled to the render that names the embedder (dispatch_roll).
 stub_embed_start() {
-  local name=$1 latency=$2 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets cert="" try i
-  note "replay-mix $name: starting the copy's stub embedder (loadgen stub-embed -latency $latency) in the runner pod, behind the Service stub-embed"
+  local name=$1 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() described i
   copy_is_ours "the run's Secret and the Service stub-embed" ||
     die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
+  described=$(stand_in_describe replay-mix "$LOADGEN" embed . embed-sample=-sample embed-no-record=-no-record stub-embed-latency=-latency) || exit 1
+  note "replay-mix $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
   if [ -z "$(state '.secrets.stub_embed_key // empty')" ]; then
     # shellcheck disable=SC2016 # $k is jq's variable
     state_set '.secrets.stub_embed_key = $k' --rawfile k <(random_hex 32)
   fi
-  # shellcheck disable=SC2016 # $l is jq's variable
-  state_set '.stub_embed_latency = $l' --arg l "$latency"
+  # shellcheck disable=SC2016 # $e is jq's variable
+  state_set '.stub_embed = $e' --argjson e "$described"
   apply_manifest secrets.yaml.tmpl
   apply_manifest stub-embed.yaml
   runner_exec mkdir -p "$dir" || die "replay-mix: mkdir $dir in the runner failed"
+  stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "stub-embed.$NS.svc" \
-    -cert-out "$dir/cert.pem" -latency "$latency" -key-file "$secrets/stub-embed-key"
-  for ((try = 0; try < STUB_EMBED_CERT_TRIES; try++)); do
-    cert=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$dir/cert.pem" 2>/dev/null) || cert=""
-    [ -z "$cert" ] || break
-    sleep 3
-  done
-  [ -n "$cert" ] ||
-    die "replay-mix $name: the stub embedder wrote no certificate to $dir/cert.pem within $((STUB_EMBED_CERT_TRIES * 3)) s; its log is /work/logs/$job.log in the runner pod"
-  # shellcheck disable=SC2016 # $ns, $l, $r and $c are jq's variables
-  jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg c "$cert" '{apiVersion: "v1", kind: "ConfigMap",
-      metadata: {name: "stub-embed-cert", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
-      data: {"cert.pem": ($c + "\n")}}' | kube "${SSA[@]}" >/dev/null || die "replay-mix: kubectl could not apply ConfigMap stub-embed-cert"
+    -cert-out "$dir/cert.pem" "${answer[@]}" -key-file "$secrets/stub-embed-key"
+  stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, which answers after $latency"
+  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, its answer time $(stand_in_says "$described")"
 }
 
-# replay_background NAME PHASE: loadgen background -phase PHASE (start or end) -multiple 1 in the
-# runner on the copy's DSN (runner_start -C) and its NATS, into <step>/background-PHASE.json: the
-# count of every loop the load test covers, and each loop it leaves out, with its reason. A count
-# that fails is said, and the report finds that count missing.
+# replay_background NAME PHASE: loadgen background -phase PHASE (start or end) -multiple M (the
+# run's --background-multiple, else 1) in the runner on the copy's DSN (runner_start -C) and its
+# NATS, into <step>/background-PHASE.json: the count of every loop the load test covers, and each
+# loop it leaves out, with its reason. At the start it raises nothing: a run of a multiple counts its
+# start in the pre-window phase (replay_prewindow). A count that fails is said, and the report finds
+# that count missing.
 replay_background() {
-  local name=$1 phase=$2 job=background-$2-$1 rc
+  local name=$1 phase=$2 job=background-$2-$1 m=${OPT[background-multiple]:-1} rc
   endpoints "$job"
-  note "replay-mix $name: counting each background loop's owed work at the window's $phase (loadgen background -phase $phase -multiple 1)"
-  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple 1 \
+  note "replay-mix $name: counting each background loop's owed work at the window's $phase (loadgen background -phase $phase -multiple $m)"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "$m" \
     -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
   note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
+}
+
+# replay_phase_count NAME PHASE: one count of the pre-window phase of replay-mix NAME, loadgen
+# background -phase PHASE -multiple M in the runner on the copy's DSN (runner_start -C, which also
+# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0,
+# once the embedding queue has come down to --embed-pending), drain (step 1, through the copy's
+# Dispatch), held (step 2) or start (steps 5 and 6, the raise from the before and held files). Any
+# exit but 0 stops the run, naming the phase and its log's last lines, which name each loop at
+# fault.
+replay_phase_count() {
+  local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=()
+  endpoints "$job"
+  case $phase in
+    before) args=(-embed-pending "${OPT[embed-pending]}") ;;
+    drain) args=(-url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token") ;;
+    start) args=(-before "$step/$BACKGROUND_BEFORE_FILE" -held "$step/$BACKGROUND_HELD_FILE") ;;
+  esac
+  note "replay-mix $name: the pre-window phase's count at $phase (loadgen background -phase $phase -multiple ${OPT[background-multiple]})"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen background -phase "$phase" -multiple "${OPT[background-multiple]}" ${args[@]+"${args[@]}"} \
+    -out "$step/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://nats.$NS.svc:4222"
+  rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
+  [ "$rc" = 0 ] ||
+    die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
+}
+
+# replay_webhooks_start NAME JOB OUT HOUR DURATION FLAG...: loadgen webhooks as runner job JOB, its
+# deliveries signed with the listener's GitHub webhook secret (runner_start -w), posted to the
+# listener's GitHub route at the rates of --webhook-rates (in the runner as <step>/webhook-rates.json)
+# for HOUR, for DURATION, each naming a head of the copy's seeded-heads.json placed on its replica by
+# copy.json, with FLAG... (-phase-copies M or -rate-multiple R), its record at OUT.
+replay_webhooks_start() {
+  local name=$1 job=$2 out=$3 hour=$4 duration=$5 secrets
+  shift 5
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
+  runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
+    -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
+    -copy "$COPY_DIR/copy.json" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+# replay_phase_stop_pods NAME: step 4 of the pre-window phase: every Dispatch Deployment but
+# dispatch-worker (the api and rooms pods) scaled to 0 at once, each of their pods recorded with the
+# time its Deployment was scaled and the first poll (each second, for at most 180 s) that found it
+# gone, then each scaled back to its replicas and waited on. It prints the pods as a JSON array.
+replay_phase_stop_pods() {
+  local name=$1 d n now listed pod deadline left=0 pods="" names=()
+  local -A replicas=() scaled_at=() gone_at=() owner=()
+  while read -r d n; do
+    [ "$d" != "$DISPATCH_WORKER" ] || continue
+    replicas[$d]=$n
+    # shellcheck disable=SC2016 # $l and $d are jq's variables
+    listed=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json |
+      jq -r --arg l "$DEPLOYMENT_LABEL" --arg d "$d" '.items[] | select(.metadata.labels[$l] == $d) | .metadata.name') ||
+      die "replay-mix $name: kubectl could not list the pods of deployment $d before step 4"
+    for pod in $listed; do names+=("$pod") owner[$pod]=$d; done
+  done < <(dispatch_replicas)
+  ((${#replicas[@]} > 0)) || die "replay-mix $name: step 4 found no api or rooms Deployment to stop"
+  for d in "${!replicas[@]}"; do
+    copy_is_ours "deployment $d" ||
+      die "replay-mix $name: refusing to stop deployment $d at step 4: the lock does not give this run that deployment (above)"
+  done
+  note "replay-mix $name: step 4: stopping every api and rooms pod at once (${names[*]})"
+  for d in "${!replicas[@]}"; do
+    kube scale deployment "$d" --replicas 0 >/dev/null || die "kubectl could not scale deployment $d to 0"
+    scaled_at[$d]=$(utc_now)
+  done
+  deadline=$((EPOCHSECONDS + 180))
+  while :; do
+    listed=" "
+    for d in "${!replicas[@]}"; do
+      listed+="$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o name | tr '\n' ' ') " ||
+        die "replay-mix $name: kubectl could not list the pods of deployment $d at step 4"
+    done
+    now=$(utc_now) left=0
+    for pod in "${names[@]}"; do
+      [ -z "${gone_at[$pod]:-}" ] || continue
+      if [[ $listed == *" pod/$pod "* ]]; then left=$((left + 1)); else gone_at[$pod]=$now; fi
+    done
+    ((left > 0)) || break
+    ((EPOCHSECONDS < deadline)) || die "replay-mix $name: step 4: $left api or rooms pods were still there 180 s after their Deployments were scaled to 0"
+    sleep 1
+  done
+  for d in "${!replicas[@]}"; do scale_to "$d" "${replicas[$d]}" "" "$DEPLOYMENT_LABEL=$d"; done
+  for pod in "${names[@]}"; do
+    pods+=$(jq -nc --arg p "$pod" --arg d "${owner[$pod]}" --arg s "${scaled_at[${owner[$pod]}]}" --arg g "${gone_at[$pod]}" \
+      '{pod: $p, deployment: $d, scaled_at: $s, gone_at: $g}')$'\n'
+  done
+  printf '%s' "$pods" | jq -sc .
+}
+
+# replay_prewindow NAME MIXBASE HOUR: the pre-window phase of replay-mix NAME (--background-multiple
+# M), the header's steps 0 to 7, before the window. Step 3 replays the mix's writes (the runner's
+# <step>/MIXBASE) at HOUR for --phase-duration, M copies of each, and with --webhook-rates sends each
+# delivery M times, into <step>/phase/. <step>/phase.json keeps M, T, step 0's target, state.json's
+# record of the stub embedder's answer time (stub_embed, null where state.json holds none) and each
+# pod step 4 stopped. Each step that fails stops the run, naming it.
+replay_prewindow() {
+  local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
+  local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker pods merges=()
+  worker=$(dispatch_replicas | awk -v w="$DISPATCH_WORKER" '$1 == w { print $2 }')
+  [ -n "$worker" ] || die "replay-mix $name: the pre-window phase stops $DISPATCH_WORKER, which run $RUN does not have"
+  note "replay-mix $name: the pre-window phase at multiple $m, T $t, step 0's target ${OPT[embed-pending]} pending embeddings"
+  replay_phase_count "$name" before
+  replay_phase_count "$name" drain
+  note "replay-mix $name: step 2: scaling $DISPATCH_WORKER to 0, then counting each loop's R"
+  scale_to "$DISPATCH_WORKER" 0 "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
+  replay_phase_count "$name" held
+
+  # Step 3: the mix's writes, M copies of each at its offset, with the merges driver and the sender.
+  endpoints "phase-$name"
+  [ -z "${OPT[merges-per-day]:-}" ] || merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json")
+  note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
+  runner_start -C "$JOB_SECRETS" "phase-$name" \
+    /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
+    -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
+    -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" \
+    ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
+  [ -z "${OPT[webhook-rates]:-}" ] || replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m"
+  seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  rc=$(runner_wait "phase-$name" "$seconds" "$dir")
+  [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
+  if [ -n "${OPT[webhook-rates]:-}" ]; then
+    rc=$(runner_wait "webhooks-phase-$name" "$seconds" "$dir")
+    [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its webhook sender ended with $rc (see $dir/webhooks-phase-$name.log)"
+  fi
+
+  pods=$(replay_phase_stop_pods "$name") || exit 1
+  # shellcheck disable=SC2016 # $m, $t, $n and $p are jq's variables
+  jq --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson p "$pods" \
+    '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), pods: $p}' "$STATE" >"$dir/$PREWINDOW_FILE" ||
+    die "replay-mix $name: could not write $dir/$PREWINDOW_FILE"
+  runner_put "$dir/$PREWINDOW_FILE" "$step/$PREWINDOW_FILE"
+
+  replay_phase_count "$name" start
+  note "replay-mix $name: step 7: scaling $DISPATCH_WORKER back to $worker, then the window"
+  scale_to "$DISPATCH_WORKER" "$worker" "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
 }
 
 # replay_mix_run NAME MIX RATE SESS HOUR DURATION PROBE: the replay of the saved mix against the
@@ -7729,6 +8461,14 @@ replay_mix_run() {
   if [ "$(state '.layout // "all"')" != all ] && [ -n "${OPT[fleet]:-}${OPT[rollback-after-ddl]:-}" ]; then
     die "replay-mix: --fleet and --rollback-after-ddl run a build as one Deployment of every role, and run $RUN has layout $(state .layout); bring the copy up with --layout all for them"
   fi
+  if [ -n "${OPT[background-multiple]:-}" ] && [ "$(state '.layout // "all"')" != split ]; then
+    die "replay-mix: --background-multiple runs the pre-window phase, whose step 2 stops the worker role alone, and run $RUN has layout $(state '.layout // "all"'); bring the copy up with --layout split"
+  fi
+  if [ -n "${OPT[webhook-rates]:-}" ] && [ -z "$(state '.github_fake // empty | .latency')" ]; then
+    die "replay-mix: --webhook-rates sends deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and run $RUN names no --github-fake"
+  fi
+  [ -n "$(state '.stub_legion // empty | .answer_time')" ] ||
+    die "replay-mix: run $RUN was brought up with no --legion-sample, and a replay of production's day runs its Legion daemons' stand-in on it, since that day's whole reads and state events are in it; bring the copy up with up --legion-sample FILE"
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
@@ -7745,29 +8485,39 @@ replay_mix_run() {
   put_loadgen
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
   runner_put "$mix" "/work/steps/$name/$base"
+  [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
+  [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
 
-  # The copy's stub embedder for a run of --background-multiple rolls the run's own Deployments to
-  # it, so it starts before a --fleet run's builds come up: they render with it, and the run's own
+  # The copy's stub embedder, from every run's start, rolls the run's own Deployments to it, so it
+  # starts before a --fleet run's builds come up: they render with it, and the run's own
   # Deployments, which the fleet scales to 0, stay at 0.
-  [ -z "${OPT[background-multiple]:-}" ] || stub_embed_start "$name" "${OPT[stub-embed-latency]}"
+  stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
+  # The copy's file store holds generated bytes of each version whose row holds none, and the
+  # Legion daemons' stand-in answers and publishes, from before the pre-window phase, whose step 3
+  # replays the day's writes with the worker stopped, and the window's first count.
+  file_store_rewrite "$name"
+  stub_legion_start "$name" "$rate"
+  # The pre-window phase, steps 0 to 7, whose step 6 is the window's start count.
+  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
 
   # The server's two test hooks, before the run (--fault-delay, --fault-plant).
   replay_mix_hooks "$name"
 
-  # Every background loop's owed work counted, before the window.
-  replay_background "$name" start
+  # Every background loop's owed work counted, before the window, unless the phase counted it.
+  [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
 
   # Follow each Dispatch pod's log for its final metrics lines, from before the window.
   replay_logs_follow "$name" "$dir"
 
   # The per-process sampler (no credential) and loadgen pg-statements (the copy's DSN), from the
-  # window's start to the drain's end / the window's end.
+  # window's start to the drain's end / the window's end. The sampler reads the window's start from
+  # the meta.json loadgen run writes before its window opens.
   note "replay-mix $name: starting the per-process sampler (loadgen scrape-processes)"
   runner_start "scrape-$name" /work/loadgen scrape-processes \
     -targets "dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
-    -pods "/work/steps/$name/pods.json" -out "/work/steps/$name/envoy-processes.jsonl"
+    -pods "/work/steps/$name/pods.json" -meta "/work/steps/$name/meta.json" -out "/work/steps/$name/envoy-processes.jsonl"
   endpoints "pg-$name"
   local pg_secrets=$JOB_SECRETS
   note "replay-mix $name: starting loadgen pg-statements at the window's start"
@@ -7788,12 +8538,21 @@ replay_mix_run() {
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
   run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  # Every pod of the run as the window opens, against which the end listing counts restarts.
+  replay_pods_listing "$name" "$dir" start
+  stand_in_served "$name" start
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
+  # -step-parts names the parts this step runs whose files the judge reads, so a missing one reads
+  # as unmeasured, never as 0.
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
-    -rng-seed 1 -build-commit "$(state .dispatch_commit)" ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+    -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts pod_restarts,pg_statements \
+    ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+  # The webhook sender, through the warm-up and the window, at the run's rate multiple.
+  [ -z "${OPT[webhook-rates]:-}" ] ||
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((30 + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
 
   # The timed arms fire while the run drives the copy.
   replay_mix_arms_fire "$name"
@@ -7801,6 +8560,11 @@ replay_mix_run() {
   local rc
   rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
+  if [ -n "${OPT[webhook-rates]:-}" ]; then
+    rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
+    [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
+  fi
+  stand_in_served "$name" end
 
   # pg-statements gets its SIGTERM at the measured window's end, before the drain, so the drain's
   # statements are out (loadtest/vm/vm.sh pg_collect_end).
@@ -7814,9 +8578,11 @@ replay_mix_run() {
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
 
-  # pods.json before the sampler's SIGTERM, then the sampler stopped.
+  # pods.json before the sampler's SIGTERM, then the sampler stopped; the window's end listing of
+  # every pod beside it, before any Dispatch Deployment is scaled to 0.
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
+  replay_pods_listing "$name" "$dir" end
   note "replay-mix $name: stopping the per-process sampler"
   runner_stop "scrape-$name" TERM || note "replay-mix $name: stopping the sampler returned non-zero"
 
@@ -7835,9 +8601,8 @@ replay_mix_run() {
     fi
   done
   replay_logs_stop
-  if [ -n "${OPT[background-multiple]:-}" ]; then
-    runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
-  fi
+  runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
+  runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
 
   # The step's files collected, the database's CPU read from the Postgres pod's samples while the
   # pod is there, then judge-input and job-files run in the runner (the Job's log).
@@ -8027,7 +8792,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds profile manifest upload-issue keep-for" "keep no-migrate-job" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record profile manifest upload-issue keep-for" "keep no-migrate-job" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
@@ -8124,8 +8889,8 @@ all_exit() {
 
 # run-job: the run's Job manifest for INFRA's controller to submit (dispatch://INFRA-7159, the access
 # probe). It prints, never applies, a v1 List in --namespace carrying a batch/v1 Job -- and, when the
-# cluster.sh args after -- name local --mix, --reuse-copy, --chat-sample, --gateway-sample or
-# --merge-window-sample files, a ConfigMap holding each. The Job
+# cluster.sh args after -- name local --mix, --reuse-copy, --chat-sample, --gateway-sample,
+# --merge-window-sample, --identity-sample, --webhook-rates or --background-base files, a ConfigMap holding each. The Job
 # runs cluster.sh <args...> in in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with POD_UID from the
 # downward API (metadata.uid) and LEGION_ISSUE from this printing shell, so up's lock names its
 # holder. serviceAccountName dispatch-scratch-runner -- the one manifest that names a ServiceAccount
@@ -8134,8 +8899,8 @@ all_exit() {
 # evict to scale a node down (safe-to-evict false, as every pod of the copy), the --image carrying
 # cluster.sh, kubectl, jq and a static loadgen, and resources for cluster.sh alone (it drives the
 # other pods). The ConfigMap is mounted read-only and the command line is rewritten to the mounted
-# paths; a file over the ConfigMap's 1 MiB limit is refused. The output holds no Secret value: the
-# images and the DSN Secret's name reach it, no Secret value does.
+# paths; files over the ConfigMap's 1 MiB limit, alone or together, are refused. The output holds no
+# Secret value: the images and the DSN Secret's name reach it, no Secret value does.
 cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
@@ -8161,14 +8926,16 @@ cmd_run_job() {
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   # Each local file the cluster.sh args name (--mix, --reuse-copy, --chat-sample, --gateway-sample,
-  # --merge-window-sample) is carried in a ConfigMap mounted read-only; the arg is rewritten to the
-  # mounted path. A file over the ConfigMap's 1 MiB limit is refused.
+  # --merge-window-sample, --identity-sample, --broker-sample, --embed-sample, --webhook-rates,
+  # --background-base) is carried in a ConfigMap mounted read-only; the arg is rewritten to the
+  # mounted path. Kubernetes holds the sum of a ConfigMap's values to 1 MiB, so a file over it, and
+  # files over it together, are refused.
   local mountdir=/etc/loadtest-run-job cmname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=()
-  local i flag f size
+  local i flag f size total=0 sizes=""
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample)
+      --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --webhook-rates | --background-base)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -8178,11 +8945,15 @@ cmd_run_job() {
           die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
         found_flags+=("$flag")
         found_files+=("$f")
+        sizes+="${sizes:+, }${inner[i]} '$f' $size bytes"
+        total=$((total + size))
         rewritten[i + 1]=$mountdir/$flag
         ((i++))
         ;;
     esac
   done
+  ((total <= 1048576)) ||
+    die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
   local args_json
   args_json=$(printf '%s\n' "${rewritten[@]}" | jq -R . | jq -sc .) || die "run-job: could not render the cluster.sh args"
   local has_files=0
@@ -8308,7 +9079,7 @@ reuse_check_complete() {
 # the copy of production's size at TENFOLD_CLAIM_MULTIPLE with 30% free, and the baselines to the
 # read of production's counts.
 cmd_tenfold() {
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start reuse-copy seed-multiple seed-image name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple stub-embed-latency" "$UP_BOOLEAN_FLAGS seed" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point run-start reuse-copy seed-multiple seed-image name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency phase-duration embed-pending background-base webhook-rates" "$UP_BOOLEAN_FLAGS seed" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} snapshot
@@ -8321,6 +9092,8 @@ cmd_tenfold() {
   valid step "$name" || die "tenfold: --name '$name' may hold only letters, digits, '.', '_' and '-'"
   # replay-mix's flags, validated as cmd_replay_mix validates them.
   replay_mix_check_opts tenfold
+  [ -n "${OPT[legion-sample]:-}" ] ||
+    die "tenfold: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"
   [ -z "${OPT[merges-per-day]:-}" ] || [ -n "${OPT[github-fake]:-}" ] ||
     die "tenfold: --merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake"
   if [ -n "$seed" ]; then

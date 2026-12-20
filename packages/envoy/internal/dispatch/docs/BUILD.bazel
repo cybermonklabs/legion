@@ -437,6 +437,7 @@ go_test(
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
         "resume_lease_test.go",
+        "retire_broker_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",
         "retire_socket_test.go",

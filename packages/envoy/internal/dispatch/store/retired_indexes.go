@@ -153,7 +153,7 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // ErrIndexRetirementDeferred, naming the builds, for a later try: the build may own an index the
 // catalog reads as not valid, and a drop queued behind it would end it (retireIndex says how).
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
-	owed, err := s.indexRetirementOwed(ctx)
+	owed, err := IndexRetirementOwed(ctx, s.Pool)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -186,12 +186,12 @@ const indexRetirementOwedSQL = `select exists (
 	  and (c.relname = $2
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
-// indexRetirementOwed reads, on a connection of the shared pool, whether any retired index or a
-// leftover of one stands.
-func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
+// IndexRetirementOwed reads, through q, whether any retired index or a leftover of one stands:
+// whether RetireIndexes has work to do.
+func IndexRetirementOwed(ctx context.Context, q Queryer) (bool, error) {
 	for _, index := range retiredIndexes {
 		var owed bool
-		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
+		if err := q.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
 		}
 		if owed {

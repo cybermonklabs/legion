@@ -56,7 +56,8 @@
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
 # pg/data) exits 0, and that process ended on SIGINT. The four local commands print help before
-# touching the root, even with invalid CPU lists.
+# touching the root, even with invalid CPU lists, and so does stack.sh after each command of its own
+# command table but loadgen, whose -h is loadgen's, running no go.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -94,6 +95,36 @@ for script in "$here/stack.sh" "$run_step" "$run_series" "$restart_step" \
   done
 done
 printf 'PASS: stack, step, series, restart, polls and results-load help exits 0 on stdout without touching the root\n'
+
+# stack.sh COMMAND -h and --help: the commands are those of stack.sh's command table (its case on
+# the first argument that ends in usage), each giving stack.sh's help, nothing on stderr, no root and
+# no go call (a go on PATH that records any call and fails).
+stack_commands=$(awk '
+  /^case \$\{1:-\} in$/ { n = 0; usage = 0; inblock = 1; next }
+  inblock && /^esac$/ { if (usage) for (i = 1; i <= n; i++) print names[i]; inblock = 0; next }
+  inblock && /^  \*\) usage ;;$/ { usage = 1; next }
+  inblock && match($0, /^  [a-z][a-z-]*\) /) { names[++n] = substr($0, 3, RLENGTH - 4) }' "$here/stack.sh")
+grep -qx setup <<<"$stack_commands" && grep -qx loadgen <<<"$stack_commands" ||
+  { printf 'FAIL: the command table read from stack.sh lacks setup or loadgen, so its reading is broken: %s\n' "$stack_commands" >&2; exit 1; }
+mkdir -p "$temporary_dir/help-bin"
+printf '#!/bin/sh\nprintf "go %%s\\n" "$*" >>"%s"\nexit 1\n' "$temporary_dir/help-go-calls" >"$temporary_dir/help-bin/go"
+chmod +x "$temporary_dir/help-bin/go"
+LOADTEST_ROOT=$temporary_dir/help-root "$here/stack.sh" --help >"$temporary_dir/stack-help.out"
+for stack_command in $stack_commands; do
+  [ "$stack_command" != loadgen ] || continue
+  for flag in --help -h; do
+    rc=0
+    PATH="$temporary_dir/help-bin:$PATH" LOADTEST_ROOT=$temporary_dir/help-root LOADTEST_SERVER_CPUS=invalid \
+      "$here/stack.sh" "$stack_command" "$flag" >"$temporary_dir/help.out" 2>"$temporary_dir/help.err" || rc=$?
+    { ((rc == 0)) && cmp -s "$temporary_dir/help.out" "$temporary_dir/stack-help.out" && [ ! -s "$temporary_dir/help.err" ] &&
+      [ ! -e "$temporary_dir/help-root" ] && [ ! -e "$temporary_dir/help-go-calls" ]; } ||
+      { printf 'FAIL: stack.sh %s %s did not print stack.sh'"'"'s help on stdout and exit 0 before touching the root (exit %d, stderr: %s, root made: %s, go called: %s)\n' \
+        "$stack_command" "$flag" "$rc" "$(head -c 300 "$temporary_dir/help.err")" "$([ -e "$temporary_dir/help-root" ] && echo yes || echo no)" \
+        "$(cat "$temporary_dir/help-go-calls" 2>/dev/null || echo no)" >&2; exit 1; }
+  done
+done
+printf 'PASS: stack.sh COMMAND --help and -h print stack.sh'"'"'s help on stdout and exit 0 before touching the root, for each command of its table but loadgen (%s)\n' \
+  "$(grep -vx loadgen <<<"$stack_commands" | paste -sd' ' -)"
 
 mkdir -p "$fake_bin_dir"
 cat >"${fake_bin_dir}/go" <<'EOF'

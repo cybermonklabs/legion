@@ -3,25 +3,31 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubfake",
     srcs = [
+        "apps.go",
         "command.go",
         "githubfake.go",
         "graphql.go",
         "graphql_parse.go",
+        "heads.go",
         "routes.go",
+        "runs.go",
         "sample.go",
     ],
     embedsrcs = ["github-latency.json"],
     importpath = "github.com/sjawhar/envoy/loadtest/githubfake",
     visibility = ["//visibility:public"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
 )
 
 go_test(
     name = "githubfake_test",
     srcs = [
         "apibase_test.go",
+        "cancel_test.go",
         "credential_test.go",
         "githubfake_test.go",
         "graphql_test.go",
+        "heads_test.go",
         "hub_test.go",
         "sample_test.go",
         "servercode_test.go",
@@ -47,5 +53,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/mergegroupcancel",
     ],
 )

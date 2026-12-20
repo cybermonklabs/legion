@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
+	"github.com/sjawhar/envoy/loadtest/signin"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -238,12 +239,11 @@ func ciReadBack(ctx context.Context, client *http.Client, dispatch, token string
 		if err != nil {
 			return 0, err
 		}
+		// Without a token, the read is the person loadgen copy writes the probe projects as.
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
-		} else {
-			// The copy's Dispatch takes a trusted identity header (cluster/manifests/dispatch.yaml),
-			// the identity loadgen copy writes the probe projects as.
-			req.Header.Set("X-Dispatch-User", "dispatch-copy")
+		} else if err := setPerson(ctx, req.Header, dispatch, copyDefaultServiceUser, false); err != nil {
+			return 0, err
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -279,7 +279,7 @@ func runCIRevisionsSeed(args []string) error {
 	maxBytes := fs.Int64("max-bytes", 8<<30, "the copy's byte limit of the revisions stream, below its NATS file store")
 	wait := fs.Duration("wait", 30*time.Minute, "how long the seed waits for Dispatch's durable to acknowledge every revision")
 	dispatch := fs.String("dispatch", "", "Dispatch's URL, whose results reads of the heads' issues must answer from the copy (required)")
-	tokenFile := fs.String("token-file", "", "the file of a Dispatch token the results reads carry; without it they name the copy's trusted identity header (X-Dispatch-User: dispatch-copy)")
+	tokenFile := fs.String("token-file", "", "the file of a Dispatch token the results reads carry; without it they are the person "+copyDefaultServiceUser+"'s (in the X-Dispatch-User header, or signed in with "+signin.IssuerEnv+" set)")
 	readBack := fs.Int("read-back", 200, "how many issues of the heads, the seeded ones first, the read-back reads")
 	out := fs.String("out", "", "where ci-revisions-seed.json is written (required)")
 	fs.Usage = func() {

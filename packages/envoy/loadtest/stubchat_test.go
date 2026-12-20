@@ -136,7 +136,7 @@ func TestStubChatPlaysASampledRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.answerTime.Answers != 2 || *opts.answerTime.P50Seconds != 0.06 || *opts.answerTime.P95Seconds != 0.08 {
+	if opts.answerTime.Answers != 2 || opts.answerTime.P50Seconds != 0.06 || opts.answerTime.P95Seconds != 0.08 {
 		t.Errorf("the sample's answer time is %+v, want 2 answers, p50 0.06 and p95 0.08", opts.answerTime)
 	}
 	server := httptest.NewServer(&stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
@@ -196,6 +196,37 @@ func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
 	}
 	if outcome == nil || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer || going.SpentTokens(usage) != 3300 {
 		t.Errorf("the run's outcome is %+v, want the stand-in's answer after 1000 + 1100 + 1200 tokens", outcome)
+	}
+}
+
+// TestStubChatMakesNoCallOfGoingsOwnSteps: a sampled run whose steps hold the answerer's own
+// search, a wait of its pacer and a model call that left no reply, beside one search the model
+// asked for, makes the server's answerer search once beyond its own first search and make two
+// model calls, the second waiting the no-reply call's time too, so the run takes the sampled calls'
+// whole time and searches what production's run searched.
+func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
+	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="search 0-0; model 0-30 drew 900 spent 1000; pacer 30-45; ` +
+		contracts.GoingSearchTool + ` 45-50; model 50-90 drew 900 no reply; model 90-120 drew 900 spent 1100" calls=3 ended=answered`
+	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "a test", line)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.runs) != 1 || len(opts.runs[0]) != 2 || !reflect.DeepEqual(opts.runs[0][0].tools, []string{contracts.GoingSearchTool}) ||
+		len(opts.runs[0][1].tools) != 0 || opts.runs[0][1].took != 70*time.Millisecond {
+		t.Fatalf("the sample read as %+v, want two calls with a reply, the first followed by the search alone, the second taking the no-reply call's 40ms and its own 30ms", opts.runs)
+	}
+	server := httptest.NewServer(&stubChat{token: stubChatTestToken, runs: opts.runs, lg: log.New(io.Discard, "", 0)})
+	t.Cleanup(server.Close)
+	started := time.Now()
+	outcome, _, searches, steps := stubChatAsk(t, server.URL, stubChatTestToken, "What is the route for in DEMO?")
+	if outcome == nil || outcome.Final == nil || outcome.Final.Answer != stubChatAnswer {
+		t.Fatalf("the run's outcome is %+v, want the stand-in's answer", outcome)
+	}
+	if len(searches) != 2 || !strings.Contains(steps, "calls=2") {
+		t.Errorf("the run searched %q in %s, want its own search and the one the sample's model asked for, in two model calls", searches, steps)
+	}
+	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
+		t.Errorf("the run took %s, less than the sampled calls' 30ms, 40ms and 30ms", elapsed)
 	}
 }
 
@@ -378,7 +409,7 @@ func TestStubChatServesTheServersRewriteAndDefine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := opts.gatewayAnswerTime; a.AnswerTime != "sample" || a.Day != day || a.Answers != 3 || *a.P50Seconds != 0.08 || *a.P95Seconds != 0.12 {
+	if a := opts.gatewayAnswerTime; a.AnswerTime != "sample" || a.Day != day || a.Answers != 3 || a.P50Seconds != 0.08 || a.P95Seconds != 0.12 {
 		t.Errorf("the sample's answer time is %+v, want 3 answers (the rewrite's 80ms, its refine's 120ms, the Define's 60ms), p50 0.08 and p95 0.12", a)
 	}
 	var logged lockedBuffer

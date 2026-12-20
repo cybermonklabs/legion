@@ -111,25 +111,20 @@ var backgroundDrains = []struct {
 	{name: "the related check's term statistics rebuild", loop: "term statistics refresh", pkg: "internal/dispatch/api", function: "server.ensureSearchTermStats"},
 }
 
-// inventoryClasses is each loop's classes in background.go: one entry for each class a listing of
-// it gives, and "" for a listing that gives none.
+// inventoryClasses is each loop's classes in background.go: one entry for each listing of it, its
+// class (backgroundClass's name), and "" for a listing that gives none or a class with no reason
+// where its class needs one. A re-mark loop with no raise, or a raise on another class, is no class.
 func inventoryClasses() map[string][]string {
 	classes := map[string][]string{}
 	for _, def := range backgroundLoops {
-		var of []string
-		if def.raise != nil {
-			of = append(of, "covered, re-marked")
+		class := def.class.String()
+		switch {
+		case (def.class == classReMark) != (def.raise != nil):
+			class = ""
+		case def.class != classReMark && strings.TrimSpace(def.why) == "":
+			class = ""
 		}
-		if def.phase != "" {
-			of = append(of, "covered, by the pre-window phase")
-		}
-		if def.out != "" {
-			of = append(of, "out")
-		}
-		if len(of) == 0 {
-			of = []string{""}
-		}
-		classes[def.name] = append(classes[def.name], of...)
+		classes[def.name] = append(classes[def.name], class)
 	}
 	for _, out := range backgroundOutLoops {
 		class := "out"
@@ -192,8 +187,8 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 	}
 	reasons := map[string]string{}
 	for _, def := range backgroundLoops {
-		if def.out != "" {
-			reasons[def.name] = def.out
+		if def.class == classOut || def.class == classUngated {
+			reasons[def.name] = def.why
 		}
 	}
 	for _, out := range backgroundOutLoops {
@@ -218,7 +213,8 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 		if !found {
 			t.Errorf("the in-process drain %q names %s.%s, which the server does not declare", drain.name, drain.pkg, drain.function)
 		}
-		if of := classes[drain.loop]; len(of) != 1 || !strings.HasPrefix(of[0], "covered") {
+		if i := slices.IndexFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == drain.loop }); i < 0 || !backgroundLoops[i].class.covered() {
+			of := classes[drain.loop]
 			t.Errorf("the in-process drain %q drains %s, classed %q, which is no covered loop", drain.name, drain.loop, of)
 		}
 	}

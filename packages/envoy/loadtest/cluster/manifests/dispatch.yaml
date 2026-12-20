@@ -24,9 +24,8 @@
 #
 # No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
 # names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
-# copy's own, without auth), header identity instead of cookies, and no GitHub App, secrets broker,
-# embedder or answerer's model but the run's own fakes. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in
-# production.
+# copy's own, without auth), and no GitHub App, secrets broker, embedder, answerer's model or
+# Google sign-in but the run's own stand-ins. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production.
 # DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its own: the key is
 # the same in every pod of the run, so HOME keeps nothing a pod recreated between steps needs, and
 # HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the pprof sidecar forwards
@@ -109,6 +108,12 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # The host of production's sign-in issuer is the stand-in's Service (manifests/stub-identity.yaml)
+      # in this pod alone: boot takes a Workspace domain under Google's issuer only, so no setting
+      # points the sign-in elsewhere, and the host moves instead.
+      hostAliases:
+        - ip: "__SIGN_IN_ISSUER_IP__"
+          hostnames: [accounts.google.com]
       # Production's by default: the preStop wait below plus the 30 s Dispatch builds its shutdown
       # for (cluster.sh up --grace-seconds, default 35).
       terminationGracePeriodSeconds: __GRACE_SECONDS__
@@ -182,10 +187,24 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
-            - name: DISPATCH_IDENTITY
-              value: header:X-Dispatch-User
-            - name: DISPATCH_IDENTITY_HEADER_TRUSTED
-              value: "1"
+            # People sign in with Google, as production's do (its DISPATCH_SIGNIN_* settings, which
+            # infra/gcp's dispatch_kube.go renders for agent-infra dispatch/Pulumi.prod.yaml's
+            # signIn, signInClientId and signInDomain): production's issuer, whose host this pod
+            # alone resolves to loadgen stub-identity (hostAliases below), and the client, its
+            # secret and the Workspace domain the stand-in signs the run's people in for, the
+            # secret from the run's Secret. The stand-in's certificate is its own root, mounted
+            # below from ConfigMap stub-identity-cert, which SSL_CERT_DIR names beside stub-chat's.
+            - name: DISPATCH_SIGNIN_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: SIGN_IN_CLIENT_SECRET
+            - name: DISPATCH_SIGNIN_ISSUER
+              value: https://accounts.google.com
+            - name: DISPATCH_SIGNIN_CLIENT_ID
+              value: dispatch-copy
+            - name: DISPATCH_SIGNIN_DOMAIN
+              value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
             - name: DISPATCH_SERVER_URL
@@ -238,7 +257,7 @@ spec:
             - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
               value: grok-4.7=1000000
             - name: SSL_CERT_DIR
-              value: /var/run/stub-chat
+              value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store
             # Rewrite and Define's model group calls the same stand-in, on its Messages route, in
             # place of production's model gateway: production's kind, deployment and
             # tokens-per-minute ceiling (agent-infra dispatch/Pulumi.prod.yaml's rewriteDefineModel*),
@@ -255,6 +274,37 @@ spec:
               value: /var/run/secrets/stub-chat/token
             - name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE
               value: "200000"
+            # The secrets broker is loadgen stub-broker in the runner pod, behind the Service
+            # stub-broker (manifests/stub-broker.yaml), which cluster.sh up starts on every run,
+            # since production's Dispatch calls its broker from routes of every day's mix
+            # (loadtest/broker-calls-2026-11-30.json). Dispatch presents the run's throwaway token,
+            # mounted below from the run's Secret, as its account token, and the stand-in checks it.
+            - name: DISPATCH_AGENT_SECRETS_URL
+              value: http://stub-broker.__NAMESPACE__.svc:8781
+            - name: DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/stub-broker/token
+            # The run's file store is loadgen stub-file-store in the runner pod, behind the Service
+            # storage (manifests/stub-file-store.yaml), on every run, in place of production's
+            # bucket: Dispatch's own Cloud Storage client in a universe of the copy's own, whose
+            # endpoint https://storage.<universe>/ is that Service, with the run's throwaway
+            # service-account file of that universe, mounted below from Secret
+            # stub-file-store-account, with which it signs its own token. The stand-in's
+            # certificate is its own root, mounted below from ConfigMap stub-file-store-cert, the
+            # last directory SSL_CERT_DIR names.
+            - name: DISPATCH_FILE_STORE_BUCKET
+              value: gs://dispatch-copy-files
+            - name: GOOGLE_CLOUD_UNIVERSE_DOMAIN
+              value: __NAMESPACE__.svc.cluster.local
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /var/run/secrets/stub-file-store/account.json
+            # The run's Legion daemons are loadgen stub-legion in the runner pod, behind the Service
+            # stub-legion (manifests/stub-legion.yaml), which replay-mix names in each project's
+            # Legion setting. Each project's bearer is the run's throwaway one, a file of Secret
+            # stub-legion-tokens mounted below, bound to the stand-in's URL alone; a run given no
+            # --legion-sample has neither, and its binding line is left out.
+            - name: DISPATCH_LEGION_STATE_TOKEN_DIR
+              value: /var/run/secrets/legion-state
+            - {name: DISPATCH_LEGION_STATE_TOKEN_URLS, value: "__LEGION_STATE_TOKEN_URLS__"}
             # @githubfake
             # The run's GitHub is the fake (manifests/github-fake.yaml), with the run's throwaway App
             # from the run's Secret. No DISPATCH_DEV_SIGNIN, so the base names the fake's Service.
@@ -283,12 +333,30 @@ spec:
             - {name: DISPATCH_MERGE_WINDOW_WORKER_URL, value: "__MERGE_WINDOW_WORKER_URL__"}
             - {name: DISPATCH_MERGE_BOT_MODES, value: "__MERGE_BOT_MODES__"}
             - {name: DISPATCH_MERGE_BOT_GROUP_SIZES, value: "__MERGE_BOT_GROUP_SIZES__"}
+            # Production's merge-group cancel for its workflows of the repositories the fake serves
+            # (agent-infra dispatch/Pulumi.prod.yaml's mergeGroupCancels), left out until cluster.sh
+            # has read the repositories from the fake's heads, under a throwaway cancel App of the
+            # run's Secret at production's cancelAppId, whose calls the fake counts apart.
+            - {name: DISPATCH_MERGE_GROUP_CANCELS, value: "__MERGE_GROUP_CANCELS__"}
+            - name: DISPATCH_CANCEL_APP_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_CANCEL_APP_CLIENT_ID
+            - name: DISPATCH_CANCEL_APP_PEM_B64
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_CANCEL_APP_PEM_B64
+            - name: DISPATCH_CANCEL_APP_ID
+              value: "5341240"
             # @end
             # @stubembed
-            # The run's embedder is loadgen stub-embed in the runner pod, behind the Service
-            # stub-embed (manifests/stub-embed.yaml), with the run's throwaway key from the run's
-            # Secret, at production's quota. Its certificate is its own root, mounted below from
-            # ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
+            # From the start of each replay-mix (cluster.sh stub_embed_start), the run's embedder is
+            # loadgen stub-embed in the runner pod, behind the Service stub-embed
+            # (manifests/stub-embed.yaml), with the run's throwaway key from the run's Secret, at
+            # production's quota; up, seed and copy render without it. Its certificate is its own
+            # root, mounted below from ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
             - name: DISPATCH_EMBEDDER
               value: azure
             - name: DISPATCH_AZURE_EMBED_ENDPOINT
@@ -338,6 +406,19 @@ spec:
             - name: stub-chat-token
               mountPath: /var/run/secrets/stub-chat
               readOnly: true
+            - name: stub-identity-cert
+              mountPath: /var/run/stub-identity
+            - name: stub-broker-token
+              mountPath: /var/run/secrets/stub-broker
+            - name: stub-file-store-cert
+              mountPath: /var/run/stub-file-store
+              readOnly: true
+            - name: stub-file-store-account
+              mountPath: /var/run/secrets/stub-file-store
+              readOnly: true
+            - name: legion-state-tokens
+              mountPath: /var/run/secrets/legion-state
+              readOnly: true
             # @stubembed
             - name: stub-embed-cert
               mountPath: /var/run/stub-embed
@@ -380,6 +461,25 @@ spec:
             items:
               - key: STUB_CHAT_KEY
                 path: token
+        - name: stub-identity-cert
+          configMap:
+            name: stub-identity-cert
+        - name: stub-broker-token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: STUB_BROKER_KEY
+                path: token
+        - name: stub-file-store-cert
+          configMap:
+            name: stub-file-store-cert
+        - name: stub-file-store-account
+          secret:
+            secretName: stub-file-store-account
+        - name: legion-state-tokens
+          secret:
+            secretName: stub-legion-tokens
+            optional: true
         # @stubembed
         - name: stub-embed-cert
           configMap:

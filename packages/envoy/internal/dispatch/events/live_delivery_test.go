@@ -115,7 +115,7 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	const id = 41
 	committing.committed([]int64{id})
 	fake.Advance(100 * time.Millisecond)
-	framing.Delivered(DeliveredSocket, id, framing.Now())
+	framing.Delivered(DeliveredSocket, id, time.Time{}, framing.Now())
 	if waiting := framing.Waiting(); waiting != 1 {
 		t.Fatalf("the frame written before its stamp came: %d deliveries wait, want 1", waiting)
 	}
@@ -168,7 +168,7 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 		return totals
 	}
 
-	d.Delivered(DeliveredSocket, 7, d.Now())
+	d.Delivered(DeliveredSocket, 7, time.Time{}, d.Now())
 	fake.Advance(StampWait - time.Millisecond)
 	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 0 {
 		t.Fatalf("a frame 1 ms short of its wait is observed already: %+v", series)
@@ -186,8 +186,8 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 		t.Fatalf("a stamp that came after the frame's wait observed it again: %+v", series)
 	}
 
-	d.Delivered(DeliveredSocket, 8, d.Now())
-	d.Delivered(DeliveredBus, 9, d.Now())
+	d.Delivered(DeliveredSocket, 8, time.Time{}, d.Now())
+	d.Delivered(DeliveredBus, 9, time.Time{}, d.Now())
 	fake.Advance(StampWait)
 	if bus := deliverySeriesOf(t, registry, DeliveredBus); bus.count != 1 || bus.buckets["+Inf"] != 1 || bus.buckets["60"] != 0 {
 		t.Fatalf("a publish that waited 60 s for its stamp: %+v, want one observation in +Inf", bus)
@@ -333,7 +333,7 @@ func TestAnEventCommittedThroughABrokerWithNoTimerIsTimedByAServingProcess(t *te
 		t.Fatalf("the transaction sent %d notifications on %s, in %q; want one, right after its commit", notices, store.CommitsChannel, sent)
 	}
 	for _, event := range appended {
-		framing.Delivered(DeliveredSocket, event.ID, framing.Now())
+		framing.Delivered(DeliveredSocket, event.ID, time.Time{}, framing.Now())
 	}
 	testwait.Until(t, "the serving process to hear the stamps of the commit", func() (int, bool) {
 		waiting := framing.Waiting()
@@ -383,7 +383,7 @@ func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
 	runSender(t, committing, func(ctx context.Context, payloads []string) error {
 		return store.NotifyCommits(ctx, database.Pool, payloads)
 	})
-	framing.Delivered(DeliveredSocket, appended[0].ID, framing.Now())
+	framing.Delivered(DeliveredSocket, appended[0].ID, time.Time{}, framing.Now())
 	testwait.Until(t, "the serving process to hear the stamp from the committing process's sender", func() (int, bool) {
 		waiting := framing.Waiting()
 		return waiting, waiting == 0
