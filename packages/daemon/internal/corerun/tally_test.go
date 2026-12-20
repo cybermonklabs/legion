@@ -113,7 +113,7 @@ func (tally) ComposedStep(_ context.Context, _ pgx.Tx, _ string, s tallyState, e
 	return next, effects, nil
 }
 
-func (tally) SaveAt(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, was, next tallyState) error {
+func (tally) SaveAt(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, was, next tallyState, _ []tallyEffect) error {
 	if next.Total != was.Total {
 		if _, err := tx.Exec(ctx, `insert into corerun_tallies (subject, total) values ($1, $2)
 			on conflict (subject) do update set total = excluded.total`, subject, next.Total); err != nil {
