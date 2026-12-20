@@ -271,6 +271,67 @@ func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
 	}
 }
 
+// A `jj workspace add` of the virtual working copy that is interrupted after it wrote the
+// workspace's .jj but before the shared clone registered the workspace leaves a partial .jj. A
+// finishing retry would set a bookmark in a workspace the clone does not track and fail; the next
+// provision instead removes that partial .jj and adds the workspace from nothing, registering it
+// again and setting its bookmark. The leftover is made with `jj workspace forget`, which leaves
+// the workspace's .jj while the clone no longer tracks it. The control is the un-recovered path,
+// which this provision took on the previous code and failed at the bookmark.
+func TestVirtualRecoversAPartialWorkspaceAdd(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := newVirtualRig(t)
+	first := r.provision()
+	mount := r.onlyMount()
+	name := filepath.Base(first.Dir)
+
+	// The interrupted-add leftover: the workspace's .jj on disk with no entry in the shared clone,
+	// no creation record, and no bookmark the add had not yet set.
+	runSetup(t, first.Clone, "jj", "workspace", "forget", name, "--ignore-working-copy", "-R", first.Clone)
+	runSetup(t, first.Clone, "jj", "bookmark", "delete", exactName(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
+	entries, err := os.ReadDir(first.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == ".jj" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(first.Dir, entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(first.Dir, ".jj", createdFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(first.Dir, ".jj")); err != nil {
+		t.Fatalf("the interrupted add left no .jj to recover from: %v", err)
+	}
+
+	// vwsd keeps F mounted, so the retry reads the mounted commit and reaches workspace registration.
+	r.mu.Lock()
+	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, r.virtualDir()+" is mounted already")
+	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+		State:  vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.WorkspacePath, CommitId: mount.CommitId}},
+	}}})
+	r.mu.Unlock()
+
+	second := r.provision()
+	if second.Dir != first.Dir {
+		t.Fatalf("recovery returned %q, want %q", second.Dir, first.Dir)
+	}
+	registered, err := workspaceRegistered(ctx, r.run, second.Clone, name)
+	if err != nil || !registered {
+		t.Fatalf("after recovery the clone registers %q = %v, %v; want it registered", name, registered, err)
+	}
+	rows, err := readBookmark(ctx, r.run, second, second.Bookmark)
+	if err != nil || !rows.local.present {
+		t.Fatalf("recovery bookmark = %+v, %v; want a local issue bookmark", rows, err)
+	}
+}
+
 // history is a git clone of the remote that stands in for GitHub, in which a test makes the commits
 // of the default branch and of the issue's branch and pushes them.
 type history struct {

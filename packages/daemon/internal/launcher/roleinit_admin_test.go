@@ -49,12 +49,12 @@ func TestRoleCannotReachAdminSocket(t *testing.T) {
 			t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
 		}
 	}
-	for _, key := range []string{"agent-unsafe-issue admin", "agent-unsafe-task admin"} {
+	for _, key := range []string{"agent-unsafe-issue admin", "agent-unsafe-task admin", "agent-unmasked-issue admin", "agent-unmasked-task admin"} {
 		if _, ok := report[key]; ok {
 			t.Errorf("%s was reported: the role started without an admin cover\n%s", key, output)
 		}
 	}
-	for _, key := range []string{"stage-unsafe-issue role-init", "stage-unsafe-task role-init"} {
+	for _, key := range []string{"stage-unsafe-issue role-init", "stage-unsafe-task role-init", "stage-unmasked-issue role-init", "stage-unmasked-task role-init"} {
 		if got := report[key]; got != "exit status 71" {
 			t.Errorf("%s = %q, want a role setup failure\n%s", key, got, output)
 		}
@@ -99,7 +99,7 @@ func (s *microVMStage) admin() error {
 	if err != nil {
 		return err
 	}
-	start := func(role, workspace string, agent microVMAgentPlan, virtualPod bool) (*stagedGeneration, error) {
+	start := func(role, workspace string, agent microVMAgentPlan, virtualPod bool, vpaths []byte) (*stagedGeneration, error) {
 		agent.Case, agent.Role, agent.Cover, agent.Run, agent.Deadline = "admin", role, s.cover, run, s.plan.Deadline
 		if agent.Label == "" {
 			agent.Label = "agent-" + role
@@ -109,14 +109,14 @@ func (s *microVMStage) admin() error {
 			return nil, err
 		}
 		process, err := s.startShimInPod(role, 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(paths)}, virtualPod)
+			[]string{microVMAgentEnv + "=" + string(body), "LEGION_WORKSPACE=" + workspace, roleInitVirtualEnv + "=" + string(vpaths)}, virtualPod)
 		if err != nil {
 			return nil, err
 		}
 		return running("stage-"+role, process), nil
 	}
 
-	roleA, err := start("a", virtual, microVMAgentPlan{Control: control}, true)
+	roleA, err := start("a", virtual, microVMAgentPlan{Control: control}, true, paths)
 	if err != nil {
 		return err
 	}
@@ -147,17 +147,37 @@ func (s *microVMStage) admin() error {
 	}
 	roleA.finish()
 	finished = true
-	task, err := start("b", checkout, microVMAgentPlan{Label: "agent-task"}, true)
+	task, err := start("b", checkout, microVMAgentPlan{Label: "agent-task"}, true, paths)
 	if err != nil {
 		return err
 	}
 	task.finish()
 
-	roleB, err := start("b", checkout, microVMAgentPlan{}, false)
+	roleB, err := start("b", checkout, microVMAgentPlan{}, false, paths)
 	if err != nil {
 		return err
 	}
 	roleB.finish()
+
+	// A role of a virtual pod whose admin directory is reachable rather than masked refuses to
+	// start: role-init verifies the mask before the role's shim, so a cover that never took effect
+	// fails the generation. The admin socket is still served here, so a role that wrongly started
+	// would reach it. The control runs for the issue workspace and a task on the issue disk.
+	unmasked, err := json.Marshal(roleInitVirtualPaths{Root: workspaces, Admin: admin, Unmasked: true})
+	if err != nil {
+		return err
+	}
+	for _, tc := range []struct{ role, dir, label string }{
+		{"a", virtual, "unmasked-issue"},
+		{"b", checkout, "unmasked-task"},
+	} {
+		role, err := start(tc.role, tc.dir, microVMAgentPlan{Label: "agent-" + tc.label}, true, unmasked)
+		if err != nil {
+			return err
+		}
+		role.who = "stage-" + tc.label
+		role.finish()
+	}
 	stopAdmin()
 	if err := os.Rename(admin, admin+"-unavailable"); err != nil {
 		return err
@@ -166,7 +186,7 @@ func (s *microVMStage) admin() error {
 		{"a", virtual, "unsafe-issue"},
 		{"b", checkout, "unsafe-task"},
 	} {
-		role, err := start(tc.role, tc.dir, microVMAgentPlan{Label: "agent-" + tc.label}, true)
+		role, err := start(tc.role, tc.dir, microVMAgentPlan{Label: "agent-" + tc.label}, true, paths)
 		if err != nil {
 			return err
 		}

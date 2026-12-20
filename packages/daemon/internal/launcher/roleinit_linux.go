@@ -1279,10 +1279,17 @@ func hideAdminSocket(virtualPod bool) error {
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("hide vwsd's admin socket: %s is not a directory: %v", vwsAdminDir, err)
 	}
-	if err := unix.Mount("tmpfs", vwsAdminDir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555"); err != nil {
+	if err := coverAdminDir(); err != nil {
 		return fmt.Errorf("hide vwsd's admin socket from the role: cover %s: %w", vwsAdminDir, err)
 	}
 	return verifyAdminSocketCover()
+}
+
+// coverAdminDir mounts the empty read-only filesystem hideAdminSocket puts over vwsd's admin
+// directory. It is a variable so a test can leave the directory reachable and prove role-init
+// refuses to start the role on an unmasked admin directory (verifyAdminSocketCover).
+var coverAdminDir = func() error {
+	return unix.Mount("tmpfs", vwsAdminDir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 
 func verifyAdminSocketCover() error {

@@ -231,15 +231,20 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	}
 
 	steps.Begin("workspace-registration")
+	present := true
 	if _, err := os.Lstat(filepath.Join(workspace.Dir, ".jj")); errors.Is(err, fs.ErrNotExist) {
-		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
-			return "", err
-		}
+		present = false
 	} else if err != nil {
 		return "", err
-	} else if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
+	}
+	registered, err := workspaceRegistered(ctx, run, workspace.Clone, filepath.Base(workspace.Dir))
+	if err != nil {
 		return "", err
-	} else {
+	}
+	if present && registered {
+		if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
+			return "", err
+		}
 		_, recorded, err := Created(workspace.Dir)
 		if err != nil {
 			return "", err
@@ -257,6 +262,20 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"}); err != nil {
 				return "", err
 			}
+		}
+	} else {
+		// `jj workspace add` was interrupted after it wrote the workspace's .jj but before the
+		// shared clone registered it: a jj that finds a .jj there stops a fresh add, and finishing
+		// the registration would set the bookmark in a workspace the clone does not track, so the
+		// partial .jj is removed before the add starts from nothing. A workspace the clone still
+		// registers whose directory is gone is re-added through addWorkspace's own forget.
+		if present {
+			if err := rolefile.RemoveTree(filepath.Join(workspace.Dir, ".jj")); err != nil {
+				return "", fmt.Errorf("remove the interrupted workspace registration in %s: %w", workspace.Dir, err)
+			}
+		}
+		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+			return "", err
 		}
 	}
 

@@ -47,6 +47,9 @@ const (
 type roleInitVirtualPaths struct {
 	Root  string `json:"root"`
 	Admin string `json:"admin"`
+	// Unmasked leaves the admin directory reachable, so a case can prove role-init refuses to
+	// start the role when the mask is absent (TestRoleInitHelper, coverAdminDir).
+	Unmasked bool `json:"unmasked"`
 }
 
 // coverRoleInitTemporaries is what role-init does first where roleInitOwnTemporariesEnv is set:
@@ -231,6 +234,9 @@ func TestRoleInitHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		virtualRoot, vwsAdminDir = paths.Root, paths.Admin
+		if paths.Unmasked {
+			coverAdminDir = func() error { return nil }
+		}
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
