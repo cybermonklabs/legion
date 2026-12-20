@@ -57,10 +57,8 @@ func (r *Refusal) Error() string {
 // server/jetstream_api.go:1560-1567 of v2.15.4), so the write may have been made, and a later read
 // that finds the store as declared cannot tell it from one the hub held.
 type UnansweredWrite struct {
-	// Changes are the changes the write carried.
 	Changes []Change
-	// Err is the write's error.
-	Err error
+	Err     error
 }
 
 func (e *UnansweredWrite) Error() string { return e.Err.Error() }
@@ -150,7 +148,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
-				return changes, nil, err
+				return changes, nil, unanswered(err, Change{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			changes = append(changes, change)
 		}
@@ -198,7 +196,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		}
 		change, err := makeConsumer(ctx, conn, stream, consumer)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, unanswered(err, Change{Stream: stream, Consumer: durable})
 		}
 		return []Change{change}, nil, nil
 	}
@@ -245,7 +243,7 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 		err = request(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body, nil)
 	}
 	if err != nil {
-		return Change{}, unanswered(fmt.Errorf("make %s: %w", named(stream, config.Durable), err), Change{Stream: stream, Consumer: config.Durable})
+		return Change{}, fmt.Errorf("make %s: %w", named(stream, config.Durable), err)
 	}
 	return Change{Stream: stream, Consumer: config.Durable}, nil
 }

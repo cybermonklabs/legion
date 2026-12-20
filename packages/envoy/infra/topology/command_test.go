@@ -822,8 +822,8 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		})
 	}
 	// A create answered "temporarily unavailable" may have been made: its change counts once a later
-	// run is taken, which finds the stream made and reports nothing for it, and not where the wait
-	// ends on an error.
+	// run is taken, which finds the stream made and reports nothing for it, and where the wait ends
+	// on an error only when a later run made the stream itself.
 	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{revisions}, Err: fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
 	for _, row := range []struct {
@@ -833,6 +833,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	}{
 		{"an unanswered create, then a run taken", applyRun{made: []reconcile.Change{durable}}, []reconcile.Change{revisions, durable}},
 		{"an unanswered create, then a refusal", applyRun{made: []reconcile.Change{durable}, err: refusal}, []reconcile.Change{durable}},
+		{"an unanswered create, made by the run that ends on a refusal", applyRun{made: []reconcile.Change{revisions, durable}, err: refusal}, []reconcile.Change{revisions, durable}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

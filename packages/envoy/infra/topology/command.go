@@ -271,13 +271,13 @@ type waitClock interface {
 // otherwise or ctx ends. A positive bound also ends it once bound has passed on c since the first
 // such end, a last pause ending where the bound does; 0 sets no bound, since a span of its own
 // would let a loaded machine, which delays a member's STATSZ, decide the result. It returns the
-// changes of every run, each once, in the order they were first made, and the last run's error,
-// its refusals among them. A write the hub answered "temporarily unavailable"
+// changes of every run, each once, in the order they were first made or tried, and the last run's
+// error, its refusals among them. A write the hub answered "temporarily unavailable"
 // (reconcile.UnansweredWrite) may have been made, so its changes count where a later run is taken,
-// which leaves each store as declared, and not where the wait ends on an error. A ctx that ends
-// during a pause, or as it ends, adds ctx's error to that one; a ctx that ends during a later run,
-// which then fails, adds the last such answer to that run's error, so an answer that lasts until
-// the caller's signal is named either way.
+// which leaves each store as declared, and where the wait ends on an error only those a later run
+// made. A ctx that ends during a pause, or as it ends, adds ctx's error to that one; a ctx that
+// ends during a later run, which then fails, adds the last such answer to that run's error, so an
+// answer that lasts until the caller's signal is named either way.
 //
 // Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
 // so a store one run made the next compares as one the hub held, and sends it nothing where it

@@ -136,31 +136,51 @@ func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject stri
 	return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)}, nil
 }
 
-// A create the hub answers "temporarily unavailable" ends Apply with an UnansweredWrite that carries
-// the change the create would have made, the stream's or its durable's, beside the changes made
-// before it.
+// A create or an update the hub answers "temporarily unavailable" ends Apply with an
+// UnansweredWrite that carries the changes the write would have made, the stream's, its durable's
+// or the update's own, which an Apply on a twin hub with no such answer reports, beside the changes
+// made before it.
 func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
 	row := revisionsRow(t)
+	stores := []topology.Store{row}
 	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.DispatchCIRevisionsDurable}
 	for _, tc := range []struct {
 		name, prefix, contains string
 		made, carried          []reconcile.Change
+		prepare                func(t *testing.T, h *hub)
 	}{
 		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name(), carried: []reconcile.Change{stream}},
 		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, made: []reconcile.Change{stream}, carried: []reconcile.Change{durable}},
+		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), prepare: func(t *testing.T, h *hub) {
+			h.applied(t, stores)
+			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			carried := tc.carried
+			if tc.prepare != nil {
+				twin := startHub(t)
+				tc.prepare(t, twin)
+				changes, err := twin.apply(t, stores)
+				if err != nil || len(changes) == 0 {
+					t.Fatalf("Apply on the twin hub returned %v and changes %v, want the update's changes", err, changes)
+				}
+				carried = changes
+			}
 			h := startHub(t)
+			if tc.prepare != nil {
+				tc.prepare(t, h)
+			}
 			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
-			changes, err := h.apply(t, []topology.Store{row})
+			changes, err := h.apply(t, stores)
 			var write *reconcile.UnansweredWrite
 			if !errors.As(err, &write) || !reconcile.IsMomentary(err) {
 				t.Fatalf("Apply with the %s answered temporarily unavailable returned %v, want an UnansweredWrite", tc.name, err)
 			}
-			if !slices.Equal(write.Changes, tc.carried) || !slices.Equal(changes, tc.made) {
-				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, tc.carried)
+			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
+				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
 			}
 		})
 	}
