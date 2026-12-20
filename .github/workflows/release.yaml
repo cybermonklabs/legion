@@ -122,7 +122,7 @@ env:
     --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
-    --patch-path skills/plain-words/
+    --patch-path skills/plain-words/ --patch-path skills/spec-statement-review/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
     --patch-path skills/using-dispatch/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
@@ -131,7 +131,7 @@ env:
     packages/cipher-client/
     skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
-    skills/plain-words/
+    skills/plain-words/ skills/spec-statement-review/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
     skills/using-dispatch/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
