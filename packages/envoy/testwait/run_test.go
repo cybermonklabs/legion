@@ -33,12 +33,12 @@ func TestAlarmSpanShortensTheTimeoutToWhatIsLeftOfTheOuterDeadline(t *testing.T)
 	}
 }
 
-// OuterDeadline is LEGION_DEADLINE_END, the moment deadline.sh sends TERM, less AlarmLead, and none
+// OuterDeadline is LEGION_DEADLINE_END, the end of the budget deadline.sh gives the work, and none
 // where the variable is unset.
-func TestOuterDeadlineIsTheTermLessTheAlarmLead(t *testing.T) {
+func TestOuterDeadlineIsTheEndOfTheBudget(t *testing.T) {
 	t.Setenv(deadlineEndVariable, "1766246400")
 	end, set := OuterDeadline()
-	if want := time.Unix(1766246400, 0).Add(-5 * time.Second); !set || !end.Equal(want) {
+	if want := time.Unix(1766246400, 0); !set || !end.Equal(want) {
 		t.Fatalf("OuterDeadline() = %s, %t; want %s, true", end, set, want)
 	}
 }
@@ -68,9 +68,9 @@ func TestOuterDeadlinePanicsOnAValueThatIsNotEpochSeconds(t *testing.T) {
 // ByOuterDeadline takes the outer deadline where it is sooner than the flag's, or the flag sets
 // none, and the flag's deadline otherwise or where no outer deadline is set.
 func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
-	term := time.Unix(1766246400, 0)
-	outer := term.Add(-AlarmLead)
-	t.Setenv(deadlineEndVariable, strconv.FormatInt(term.Unix(), 10))
+	outer := time.Unix(1766246400, 0)
+	term := outer.Add(5 * time.Second)
+	t.Setenv(deadlineEndVariable, strconv.FormatInt(outer.Unix(), 10))
 	for _, tc := range []struct {
 		name     string
 		deadline time.Time

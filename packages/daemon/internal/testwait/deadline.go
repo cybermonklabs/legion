@@ -128,8 +128,8 @@ func (d *standInDeadline) end(err, cause error, passedAt time.Time) {
 }
 
 // BinaryDeadline is the deadline go test's -timeout gives this test binary, reckoned from now, or
-// the outer deadline where that is sooner (shared.ByOuterDeadline: bazel/sh/deadline.sh's TERM less
-// shared.AlarmLead, to which Run shortens go test's alarm), and false under -timeout 0 with no
+// the outer deadline where that is sooner (shared.ByOuterDeadline: the end of bazel/sh/deadline.sh's
+// budget for the work, to which Run shortens go test's alarm), and false under -timeout 0 with no
 // outer deadline. It is for a TestMain, which has no test to ask (testing.T.Deadline): the
 // TestMains that give every bound registered with programbound this deadline
 // (programbound.SetDeadline) read it here. A TestMain calls it before Run, which starts go test's

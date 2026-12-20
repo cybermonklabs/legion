@@ -2,6 +2,8 @@
 // internal/testwait packages share, and Run, through which every TestMain of the repository's Go
 // modules runs its tests so that go test's alarm rings before bazel/sh/deadline.sh's TERM (the
 // tools module's TestMains call it here; Envoy's and the daemon's through their own testwait.Run).
+// In a test binary that deadline.sh runs, it also prints every goroutine's stack 2 s past the end
+// of deadline.sh's budget, for a TestMain's setup or teardown that hangs outside go test's alarm.
 // It imports only the standard library: a program that links a testwait package, such as
 // internal/testnats's natsd, links no test-support package through it.
 // It is public, rather than under internal/, so the daemon and the tools module import one body
