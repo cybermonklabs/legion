@@ -36,6 +36,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
+		"Delegation": true, "DelegationState": true, "DelegationRead": true,
 	}
 	excluded := map[string]string{
 		"Description":          "the declaration's prose",
@@ -96,6 +97,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			hold(route, row.policy(), row.Query, row.Body, row.Shape.Response)
 		}
 	}
+	for _, route := range served.routes() {
+		hold(route, route.policy(), route.Query, route.Body, route.Shape.Response)
+	}
 	if walked == 0 {
 		t.Fatal("the walk held no route")
 	}
@@ -125,10 +129,13 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		registries.v1Legacy.defaults = defaults
 		return registries
 	}
-	refusal := registerRefusalOf(t, withDefaults(Policy{Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1}))
-	for _, field := range []string{"Auth", "NoRequestKey"} {
+	refusal := registerRefusalOf(t, withDefaults(Policy{
+		Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
+	}))
+	for _, field := range []string{"Auth", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
-			t.Errorf("Register refused a default setting Auth, NoRequestKey, VariesOnAsks and Freshness with %q, want it to name %q", refusal, want)
+			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}
 	}
 	for _, field := range []string{"VariesOnAsks", "Freshness"} {

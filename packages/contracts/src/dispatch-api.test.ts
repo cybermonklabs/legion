@@ -29,6 +29,7 @@ import {
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
+  CommentSchema,
   type CreateAgentMessageInput,
   type CreateCommentInput,
   type CreateMessageInput,
@@ -53,6 +54,9 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  InboundActorSchema,
+  InboundBySchema,
+  InboundWriterSchema,
   type IssueClaimEventPayload,
   IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
@@ -68,6 +72,7 @@ import {
   type MessageDeliveryMode,
   MessageEventPayloadSchema,
   type MessageReplyInput,
+  MessageSchema,
   type MyAnswersResponse,
   type MyRepliesResponse,
   NO_ROUTE_RETRY_DELAYS_MS,
@@ -87,7 +92,10 @@ import {
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
   WrittenArtifactReviewEventPayloadSchema,
+  WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenMessageEventPayloadSchema,
+  WrittenReplyBlockSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -418,6 +426,277 @@ test("reads the proven mark of an actor and of its act's session, only as true",
   expect(
     ActorSchema.safeParse({ kind: "system", id: "architecture-importer", proven: true }).success
   ).toBe(false);
+});
+
+describe("delegated actor wire readers", () => {
+  // The comment author, event actor and event payload author that Dispatch's real delegated write
+  // returned in its TestDelegationAttributionConsumers capture (all three are this one actor).
+  const actor = {
+    kind: "session",
+    id: "acme-agent",
+    owner: "agent@example.com",
+    project: "ACME",
+    act: { session: "legion-daemon:ACME", session_proven: true },
+    proven: true,
+  } as const satisfies Actor;
+  const identities = {
+    kind: "session",
+    id: "acme-agent",
+    proven: true,
+    act: { session: "legion-daemon:ACME", session_proven: true },
+  } as const;
+  const comment = {
+    id: "11111111-1111-4111-8111-111111111111",
+    issue_key: "ACME-1",
+    artifact_id: null,
+    author: actor,
+    body: "The answer is in the issue.",
+    anchor: null,
+    reply_to: null,
+    answers: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    suggestion: null,
+    created_at: "2026-12-01T00:00:00Z",
+    mentions: [],
+    deliveries: [],
+    reply_block: null,
+  } satisfies Comment;
+  const message = {
+    id: "22222222-2222-4222-8222-222222222222",
+    issue_key: "ACME-1",
+    broadcast_id: null,
+    author: actor,
+    body: "The answer is in this thread.",
+    target: null,
+    in_reply_to: "message-question",
+    deliveries: [],
+    created_at: "2026-12-01T00:00:00Z",
+    edited_at: null,
+    deleted_at: null,
+    deleted_by: null,
+    reply_block: null,
+  } satisfies Message;
+
+  test("the strict session actor preserves a delegated act and both proven marks", () => {
+    expect(ActorSchema.parse(actor)).toEqual(actor);
+    const service = {
+      kind: "session",
+      id: "ses_delegated",
+      service: "system:serviceaccount:example-agents:worker",
+      project: "ACME",
+      proven: true,
+      act: { session: "legion-daemon:ACME", session_proven: true },
+    } as const satisfies Actor;
+    expect(ActorSchema.parse(service)).toEqual(service);
+  });
+
+  test("the strict delegated actor still refuses unknown fields and false proof marks", () => {
+    for (const invalid of [
+      { ...actor, future_actor_field: true },
+      { ...actor, proven: false },
+      { ...actor, act: { ...actor.act, session_proven: false } },
+      { ...actor, act: { ...actor.act, future_act_field: true } },
+    ]) {
+      expect(ActorSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  test("inbound actor, writer and by readers keep the delegated identities", () => {
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(actor)).toMatchObject(identities);
+      expect(schema.parse({ kind: "historical-writer", id: "old-session" }).kind).toBe(
+        "historical-writer"
+      );
+    }
+  });
+
+  test("inbound delegated readers keep their stripping, passthrough and optional-id rules", () => {
+    const future = { ...actor, future_actor_field: "retained by writers" };
+    expect(InboundActorSchema.parse(future)).not.toHaveProperty("future_actor_field");
+    expect(InboundWriterSchema.parse(future)).toEqual(future);
+    expect(InboundBySchema.parse(future)).toEqual(future);
+    const withoutID = {
+      kind: "session",
+      proven: true,
+      act: { session: "legion-daemon:ACME", session_proven: true },
+    } as const;
+    expect(InboundBySchema.parse(withoutID)).toEqual(withoutID);
+    expect(InboundActorSchema.safeParse(withoutID).success).toBe(false);
+    expect(InboundWriterSchema.safeParse(withoutID).success).toBe(false);
+  });
+
+  test("inbound readers take every proof mark and scope word the API's Actor declares", () => {
+    // OpenAPI's Actor and ActorAct declare boolean proof marks and string scope words; keyed
+    // write answers are read through these schemas, so a narrower reading loses the answer.
+    const declared = {
+      kind: "session",
+      id: "acme-agent",
+      proven: false,
+      act: { session: "legion-daemon:ACME", session_proven: false, scopes: ["future-scope"] },
+    };
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(declared)).toEqual(declared);
+    }
+    expect(ActorSchema.safeParse(declared).success).toBe(false);
+  });
+
+  test("a real v2 comment read parses with each delegated author kept", () => {
+    // GET /api/v2/comments/{id} as TestDelegationAttributionConsumers logged it
+    // (DELEGATION_V2_READ_CAPTURE) after two real broker-issued delegated writes.
+    const { replies, ...thread } = JSON.parse(
+      `{"id":"a49b1d2d-37d3-4ba8-9771-d7903841427b","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-agent","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject one retained its identity /api/v2","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.732266Z","mentions":[],"deliveries":[],"reply_block":null,"replies":[{"id":"a7ae750b-bb7c-4f40-8385-b63ca6729bfa","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-independent-writer","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject two has independent words /api/v2","anchor":null,"reply_to":"a49b1d2d-37d3-4ba8-9771-d7903841427b","answers":"a49b1d2d-37d3-4ba8-9771-d7903841427b","ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.962644Z","mentions":[],"deliveries":[],"reply_block":null}]}`
+    ) as { replies: { author: unknown }[]; author: unknown };
+    expect(replies).toHaveLength(1);
+    for (const raw of [thread, ...replies]) {
+      const read = CommentSchema.parse(raw);
+      expect(raw.author).toEqual(read.author);
+      expect(InboundActorSchema.parse(read.author)).toMatchObject({
+        proven: true,
+        act: { session: "legion-daemon:ACME", session_proven: true },
+      });
+    }
+  });
+
+  test("comment reads and written events preserve the delegated author and resolver", () => {
+    expect(CommentSchema.parse(comment).author).toEqual(actor);
+    const resolved = {
+      ...comment,
+      resolved: true,
+      resolved_by: actor,
+      resolved_at: "2026-12-01T00:01:00Z",
+    };
+    expect(CommentSchema.parse(resolved).resolved_by).toEqual(actor);
+    const payload = { ...resolved, artifact_name: "" };
+    expect(WrittenCommentEventPayloadSchema.parse(payload)).toMatchObject({
+      author: actor,
+      resolved_by: actor,
+    });
+  });
+
+  test("comment event framing and its parsed payload preserve the delegated identities", () => {
+    const event = DispatchEventSchema.parse({
+      id: 41,
+      seq: 1,
+      issue_key: "ACME-1",
+      type: "comment.created",
+      actor,
+      created_at: "2026-12-01T00:00:00Z",
+      notify: false,
+      payload: { ...comment, artifact_name: "" },
+    });
+    expect(event.actor).toEqual(actor);
+    expect(CommentEventPayloadSchema.parse(event.payload).author).toMatchObject(identities);
+  });
+
+  test("message reads and written events preserve the delegated author", () => {
+    expect(MessageSchema.parse(message).author).toEqual(actor);
+    expect(WrittenMessageEventPayloadSchema.parse(message).author).toEqual(actor);
+  });
+
+  test("message event framing and its parsed payload preserve the delegated identities", () => {
+    const event = DispatchEventSchema.parse({
+      id: 42,
+      seq: 2,
+      issue_key: "ACME-1",
+      type: "message.created",
+      actor,
+      created_at: "2026-12-01T00:00:00Z",
+      notify: false,
+      payload: message,
+    });
+    expect(event.actor).toEqual(actor);
+    expect(MessageEventPayloadSchema.parse(event.payload).author).toMatchObject(identities);
+  });
+
+  test("a targeted comment payload preserves the delegated author", () => {
+    expect(
+      DispatchTargetedCommentPayloadSchema.parse({ ...comment, artifact_name: "" }).author
+    ).toMatchObject(identities);
+  });
+
+  test("a targeted message payload preserves the delegated author", () => {
+    expect(
+      DispatchTargetedMessagePayloadSchema.parse({
+        ...message,
+        target: "session:ses_recipient",
+      }).author
+    ).toMatchObject(identities);
+  });
+
+  test("a nested reply-block reader preserves the delegated deleting actor's proof", () => {
+    const block = {
+      node: "comment/comment-previous#b1",
+      block_id: "b1",
+      text: "",
+      removed: true,
+      deleted_at: "2026-12-01T00:00:00Z",
+      deleted_by: actor,
+    };
+    expect(ReplyBlockSchema.parse(block).deleted_by).toEqual(actor);
+    expect(WrittenReplyBlockSchema.parse(block).deleted_by).toEqual(actor);
+    expect(CommentSchema.parse({ ...comment, reply_block: block }).reply_block).toEqual(block);
+    expect(MessageSchema.parse({ ...message, reply_block: block }).reply_block).toEqual(block);
+    expect(
+      CommentEventPayloadSchema.parse({ ...comment, reply_block: block }).reply_block?.deleted_by
+    ).toEqual(actor);
+    expect(
+      MessageEventPayloadSchema.parse({ ...message, reply_block: block }).reply_block?.deleted_by
+    ).toEqual(actor);
+    const parsed = ReplyBlockSchema.parse({
+      ...block,
+      future_block_field: true,
+      deleted_by: {
+        ...actor,
+        future_actor_field: true,
+        act: { ...actor.act, future_act_field: true },
+      },
+    });
+    expect(parsed).toEqual(block);
+  });
+
+  test("an ordinary owned-session self-act remains distinct from a delegated act", () => {
+    const self = {
+      kind: "session",
+      id: "ses_delegated",
+      owner: "ada@example.com",
+      project: "ACME",
+      proven: true,
+      act: { session: "ses_delegated", session_proven: true },
+    } as const satisfies Actor;
+    expect(ActorSchema.parse(self)).toEqual(self);
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(self)).toMatchObject({
+        kind: "session",
+        id: "ses_delegated",
+        proven: true,
+        act: { session: "ses_delegated", session_proven: true },
+      });
+    }
+  });
+
+  test("an ordinary person-agent act still credits the person and names their agent", () => {
+    const person = {
+      kind: "user" as const,
+      id: "ada@example.com",
+      proven: true,
+      act: { session: "ses_delegated", session_proven: true, scopes: ["person" as const] },
+    } satisfies Actor;
+    expect(ActorSchema.parse(person)).toEqual(person);
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(person)).toMatchObject({
+        kind: "user",
+        id: "ada@example.com",
+        act: { session: "ses_delegated", session_proven: true, scopes: ["person"] },
+      });
+    }
+  });
 });
 
 test("keeps what an issue write changed, its ancestors and its thread logins, and accepts an event without them", () => {
