@@ -6,7 +6,9 @@
  * two documents say what changed.
  *
  * Each textblock is one block: its path, the element names and attributes from the root to it,
- * and its text, each character with its marks. An inline element is one character of its block.
+ * and its text, each character with its marks. An inline element is one character of its block,
+ * followed by the text inside it: a list a refused update left inside a requirement's text holds
+ * the person's typing, which reads as text (`tokenize`).
  * Neither the editor's authorship mark (`AUTHORSHIP_MARK`) nor an attribute the editor writes
  * itself counts: a stamp, a derived attribute, or a schema default (`stampsAttribute`,
  * `derivesAttribute`, `writesDefault` in `./sync-wire.mjs`). A change of the margin's records
@@ -133,25 +135,7 @@ function render(doc: Y.Doc): Block[] {
         continue;
       }
       const tokens: Token[] = [];
-      for (const each of children) {
-        if (each instanceof Y.XmlText) {
-          const delta = each.toDelta() as {
-            insert: unknown;
-            attributes?: Record<string, unknown>;
-          }[];
-          for (const { attributes, insert } of delta) {
-            const marks = marksOf(attributes);
-            if (typeof insert !== "string") {
-              tokens.push({ key: OBJECT, marks });
-              continue;
-            }
-            for (const character of insert) tokens.push({ key: character, marks });
-          }
-        } else if (each instanceof Y.XmlElement) {
-          const key = `${OBJECT}${each.nodeName}${attributesOf(each.nodeName, each.getAttributes())}`;
-          tokens.push({ key, marks: "" });
-        }
-      }
+      tokenize(children, tokens);
       blocks.push({
         ancestors,
         path: own,
@@ -163,6 +147,34 @@ function render(doc: Y.Doc): Block[] {
   };
   walk(doc.getXmlFragment(FRAGMENT_NAME), [], "");
   return blocks;
+}
+
+/** Adds to `tokens` those of a textblock's `children`: each character of its text with the marks
+ *  it carries, each embed as one object, and each element as one object followed by the text
+ *  inside it. An element the editor draws as one object where it lands - a list inside a
+ *  requirement's text, which only an update the server refuses leaves there - still holds the
+ *  person's typing, and that reads as text the entry inserts. */
+function tokenize(children: readonly unknown[], tokens: Token[]): void {
+  for (const each of children) {
+    if (each instanceof Y.XmlText) {
+      const delta = each.toDelta() as {
+        insert: unknown;
+        attributes?: Record<string, unknown>;
+      }[];
+      for (const { attributes, insert } of delta) {
+        const marks = marksOf(attributes);
+        if (typeof insert !== "string") {
+          tokens.push({ key: OBJECT, marks });
+          continue;
+        }
+        for (const character of insert) tokens.push({ key: character, marks });
+      }
+    } else if (each instanceof Y.XmlElement) {
+      const key = `${OBJECT}${each.nodeName}${attributesOf(each.nodeName, each.getAttributes())}`;
+      tokens.push({ key, marks: "" });
+      tokenize(each.toArray(), tokens);
+    }
+  }
 }
 
 /** The margin's records, as one string whose key order does not depend on the document. */

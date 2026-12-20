@@ -321,6 +321,37 @@ test("an entry whose rows need an earlier entry's rows does not apply alone", ()
   expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
 });
 
+// A refused row can type text inside an element the editor cannot draw where it lands - a list
+// inside a requirement's text, as the server's refusal of a bullet list in a requirement leaves
+// one. Read against the live document, that element is one object in its textblock, and the text
+// inside it is the person's typing all the same: the entry shows it, to read and copy.
+test("text a row types inside an element nested in a block of text shows, read against the document", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [
+    (browser) => {
+      const block = browser.getXmlFragment("prosemirror").get(0);
+      if (!(block instanceof Y.XmlElement)) throw new Error("the first block is a paragraph");
+      const list = new Y.XmlElement("bullet_list");
+      const item = new Y.XmlElement("list_item");
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("A second listed line.")]);
+      item.insert(0, [paragraph]);
+      list.insert(0, [item]);
+      block.insert(block.length, [list]);
+    },
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(
+    keptEntries(rows, current).map((entry) => [
+      entry.summary.exact,
+      entry.summary.insertsText,
+      entry.summary.insertedText,
+    ])
+  ).toEqual([[true, true, "A second listed line."]]);
+});
+
 // The server stored the rows' edits and their receipts never reached the page; a restore brings
 // them back. Applying them again would add nothing, so no Apply is offered, and the entry says the
 // document holds its edits.
