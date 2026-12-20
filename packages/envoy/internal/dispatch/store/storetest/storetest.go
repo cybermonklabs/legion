@@ -137,12 +137,14 @@ func Open(t testing.TB) *store.Store {
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
-// embedded set, runs each of templateSteps on it, in order (migrateTemplate), and then builds the
-// search indexes (store.Store.BuildSearchIndexesOn), as a boot does after its migrations on a table
-// this small: a build of Open's template. So every clone of it, and every Filled and Built copy,
-// holds them, and a search of the present reads them as on a booted server; templateForm names
-// their statements. The templates of a database history (migrateWith's callers) hold none, as a
-// boot of that history left them, and the later Migrate a test runs over one builds none either.
+// embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
+// search indexes (store.Store.BuildSearchIndexesOn) and drops the indexes this release retires
+// (store.Store.RetireIndexes), as a boot does after its migrations on a table this small and once
+// it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
+// holds the search indexes and no retired index, and a search reads them as on a booted server;
+// templateForm names both steps. The templates of a database history (migrateWith's callers) hold
+// no search index and every index their migrations built, as a boot of that history left them, and
+// the later Migrate a test runs over one builds and drops none either.
 // The migrations and search index builds run on one clock whose bounds end at the test binary's
 // give-up (testwait.MainGiveUpAt, templateClock). Their lock_timeout and the migration retry budget
 // end there too; transactional statements' statement_timeout ends testwait.CleanupShare after it
@@ -174,6 +176,9 @@ func migrateWithThisTree(databaseURL string) error {
 		}
 		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
+		}
+		if _, err := database.RetireIndexes(ctx); err != nil {
+			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
 		return nil
 	})
@@ -420,8 +425,8 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // Meaning search's plan follows those statistics, and the plan decides its answer. Autovacuum
 // analyzes a clone when its own schedule reaches it, which it did inside one unloaded run of a
 // test a few seconds long. An analyze that lands after a test has written its windows and before
-// their vectors reads every row as holding none, and the planner then takes every meaning arm
-// through embeddings_cosine, pgvector's approximate HNSW index, which can miss an item an exact
+// their vectors reads every row as holding none, and the planner then takes each meaning arm
+// through its kind's HNSW graph, pgvector's approximate index, which can miss an item an exact
 // scan and sort of a table this small finds. A test whose subject is the planner's choice
 // analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
