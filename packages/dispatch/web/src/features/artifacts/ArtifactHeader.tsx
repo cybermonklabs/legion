@@ -36,6 +36,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { formatArtifactBytes } from "./file-words";
 
 export function artifactVersionUrl(
   artifactID: string,
@@ -46,19 +47,6 @@ export function artifactVersionUrl(
 ): string {
   const url = `/api/v1/artifacts/${encodeURIComponent(artifactID)}/versions/${version}`;
   return options.download === true ? `${url}?download=true` : url;
-}
-
-export function formatArtifactBytes(bytes: number | undefined): string {
-  if (bytes === undefined) {
-    return "Size unavailable";
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function versionLabel(version: Version): string {

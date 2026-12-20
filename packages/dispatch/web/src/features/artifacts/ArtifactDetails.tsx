@@ -19,12 +19,8 @@ import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import {
-  artifactVersionUrl,
-  formatArtifactBytes,
-  versionLabel,
-  versionsNewestFirst,
-} from "./ArtifactHeader";
+import { artifactVersionUrl, versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { formatArtifactBytes } from "./file-words";
 
 // A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
 // text diff. A document's compare diffs two texts and nothing else: a side that holds none says

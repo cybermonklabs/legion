@@ -43,7 +43,7 @@ import {
 import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
+import { artifactVersionUrl, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
@@ -56,6 +56,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { formatArtifactBytes } from "./file-words";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
   const common = {

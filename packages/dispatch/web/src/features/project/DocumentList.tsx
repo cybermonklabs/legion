@@ -20,7 +20,8 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { formatArtifactBytes } from "../artifacts/file-words";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
