@@ -381,7 +381,7 @@ export function threadSendKey(threadId: string): readonly unknown[] {
 function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined): DwellRef {
   return useMarkThreadRead({
     // A row the reader has already read needs no mark, and reads no unread set to decide it.
-    enabled: thread.unread,
+    enabled: false,
     newestShownAt: thread.reply.created_at,
     owner,
     threadId: thread.thread_id,
