@@ -393,23 +393,29 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // the reviewer's completion (roundOpens, LEGION 2026-12-17 23:07Z). S3 changes three things: a round
 // stuck on any cause is told once for each head and cause (stuckRound, N2); a request for changes on
 // work that is on main (onMain, LEGION 2026-12-18 00:51Z and 03:00Z) returns nothing, the reviewer is
-// told once that the failure is main's (tellRejection, 22:48Z and 22:52Z), and the step passes (N4,
-// 23:05Z; R7: "its step passes"); and the round of a review step that runs again at the merge ends
-// there with no move of the task (point 2 of 23:31Z). At such a rerun "its step passes" means that
-// run passes, so the rerun is read before the work on main (LEGION 2026-12-18 15:32Z): the rejected
-// rerun on work already on main is rerunPassed, the reviewer is still told once that the failure is
-// main's, the next stale step runs, and the merger is told only once every stale step passed again
-// (R24's order; A8).
+// told once that the failure is main's (tellRejection, 22:48Z and 22:52Z), and at the reviewer's
+// completion the step passes (N4, 23:05Z; R7: "its step passes"), while at any other fact nothing
+// moves, as main's engine applied no such rejection; and the round of a review step that runs again
+// at the merge ends there with no move of the task (point 2 of 23:31Z). At such a rerun "its step
+// passes" means that run passes, so the rerun is read before the work on main (LEGION 2026-12-18
+// 15:32Z): the rejected rerun on work already on main is rerunPassed, the reviewer is still told
+// once that the failure is main's, the next stale step runs, and the merger is told only once every
+// stale step passed again (R24's order; A8).
 func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
 		if onMain(t) {
-			// The failure is main's, so the run passes. At a rerun that is rerunPassed: the next stale
-			// step runs, and the merger is told once they all passed (LEGION 2026-12-18 15:32Z).
-			// Elsewhere the task moves on (N4).
-			st.tellRejection(t, row, r.other)
+			// The failure is main's. Outside the reviewer's completion nothing moves, as main's engine
+			// applied no such rejection (2b8147d7 workflow/attestation.go:541-575): the reviewer is told
+			// once, approves, then passes the step. At the completion the run passes: at a rerun that is
+			// rerunPassed, the next stale step runs, and the merger is told once they all passed (LEGION
+			// 2026-12-18 15:32Z); elsewhere the task moves on (N4).
+			st.tellRejection(t, row, r.other, by)
+			if by != byCompletion {
+				return
+			}
 			if reviewRerun(t) {
 				st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
 				return
@@ -418,7 +424,7 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			return
 		}
 		if !st.rejectedAttestation(t, row) {
-			st.tellRejection(t, row, r.other)
+			st.tellRejection(t, row, r.other, by)
 			st.roundOpens(ti, by, worked)
 			return
 		}
@@ -732,19 +738,26 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 }
 
 // tellRejection tells t's reviewer once what rejectionTell says of a rejection of t's round that
-// returns nothing: the clarification by tellClarification (the engine's clarifyAttestationFailure at
-// 3e5132c7, which its rejectedAttestation called where it returned no work,
-// workflow/attestation.go:449-455), the other kinds by tellReviewerOnce.
-func (st *stepping) tellRejection(t Task, row Row, other int) {
+// returns nothing; by names the fact that settles the round (settleRound's by). At the reviewer's
+// completion it tells as main's core does (2b8147d7 core/workflow/review.go:518-552): a role message
+// of the failure on main or of the undecided linked pull request, and no clarification. At any other
+// fact (a review, or the round's re-ask at a pull-request fact) it tells what main's engine told
+// there, which S3 deletes (2b8147d7 workflow/attestation.go:541-575 rejectionReturnsWork and 757-776
+// clarifyAttestationFailure): the failure on main and the clarification as a prompt to the
+// reviewer's claim (EffectTell, carried as a cap prompt), and the undecided linked pull request as
+// the core's role message, which main's engine never told.
+func (st *stepping) tellRejection(t Task, row Row, other int, by string) {
 	kind, failed, tells := rejectionTell(st.s, t, row, other)
 	if !tells {
 		return
 	}
 	if kind == ToldFailureClarification {
-		st.tellClarification(t, row, failed)
+		if by != byCompletion {
+			st.tellClarification(t, row, failed)
+		}
 		return
 	}
-	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
+	st.tellReviewerOnce(t, row, other, kind, kind == ToldFailureOnMain && by != byCompletion, func(pull, head string) string {
 		if kind == ToldLinkedUndecided {
 			return linkedUndecidedWords(pull, head, t.ID)
 		}
@@ -766,7 +779,8 @@ func clarificationWords(task, head string, inputs []string) string {
 // failed input of the round, which reads inputs (clarificationWords). Its told record is of kind
 // ToldFailureClarification, keyed on the issue, its generation, t, the entry of t's reviewer run, t's
 // join attempt and the head of the reviewer row's decision, and a second rejection with the same key
-// tells nothing. The role message goes where tellReviewerOnce's does.
+// tells nothing. The prompt goes to the reviewer's claim, as the engine's cap prompt did (EffectTell),
+// where the issue's key is an issue key.
 func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
 	told := Told{Kind: ToldFailureClarification, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry,
@@ -776,16 +790,17 @@ func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	}
 	st.s.Told = putTold(st.s.Told, told)
 	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: clarificationWords(t.ID, row.Decision.Head, inputs)}})
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: Reviewer, Task: t.ID, Why: clarificationWords(t.ID, row.Decision.Head, inputs)}})
 	}
 }
 
 // tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head
 // (rejectedPull): the told record of kind is keyed on the issue, its generation, t, the entry of t's
 // reviewer run, t's join attempt, the pull request and the head, and a second rejection with the same
-// key tells nothing. The role message goes where tellStuckMergeState's does: to the reviewer's claim,
-// where the issue's key is an issue key.
-func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
+// key tells nothing. The words go to the reviewer's claim, where the issue's key is an issue key: as
+// a prompt (EffectTell, main's engine's cap prompt) where prompt, else as a role message, where
+// tellStuckMergeState's goes.
+func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, prompt bool, words func(pull, head string) string) {
 	pull, head := rejectedPull(st.s, t, row, other)
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
 	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
@@ -793,9 +808,15 @@ func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, wo
 		return
 	}
 	st.s.Told = putTold(st.s.Told, told)
-	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})
+	reviewer := reviewerClaim(st.s, t)
+	if reviewer == "" || !isIssueKey(st.s.Issue) {
+		return
 	}
+	if prompt {
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: Reviewer, Task: t.ID, Why: words(pull, head)}})
+		return
+	}
+	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})
 }
 
 // rejectedPull is the pull request a rejected round names and the head of the decision that rejected

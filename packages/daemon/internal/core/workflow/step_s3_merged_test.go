@@ -54,7 +54,8 @@ func mergedAtMerge() State {
 
 // A person's request for changes after the round, at the merge, on work already on main sends
 // nothing back (S1's merged-never-back over S3; LEGION 22:52Z): the reviewer is told the failure is
-// main's, the task stays at its merge, and no step ends failed.
+// main's, by the prompt main's engine sent at a review (EffectTell), the task stays at its merge,
+// and no step ends failed.
 func TestARequestForChangesAtTheMergeOnWorkOnMainSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	start := mergedAtMerge()
@@ -66,7 +67,7 @@ func TestARequestForChangesAtTheMergeOnWorkOnMainSendsNothingBack(t *testing.T) 
 		t.Fatalf("after a request for changes on merged work the task is at %d, %s, emitting %v; want it running at its merge (6) and no step ended failed",
 			task.At, task.State, effectKinds(effects))
 	}
-	if !slices.Contains(effectKinds(effects), EffectRoleMessage) {
+	if !slices.Contains(effectKinds(effects), EffectTell) {
 		t.Fatalf("after a request for changes on merged work the effects are %v, want the reviewer told the failure is main's", effectKinds(effects))
 	}
 }

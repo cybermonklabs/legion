@@ -584,7 +584,7 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 			}
 			st.startApproval(ReviewDecision{}, rv)
 			if onMain(t) {
-				st.tellRejection(t, rowAt(st.s.Rows, t.ID, place, Reviewer), 0)
+				st.tellRejection(t, rowAt(st.s.Rows, t.ID, place, Reviewer), 0, byOtherReview)
 				return
 			}
 			merger, _ := entryRun(st.s.Runs, t.ID, t.At, Merger)
