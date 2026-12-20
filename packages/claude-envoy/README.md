@@ -439,7 +439,7 @@ and does not register.
   Otherwise, also beside another thread's plugin server, it starts a separate standby and waits for its entry with a five-second startup deadline.
   If the app server exits first, the owner deregisters the threads.
   Expiry reports the missing publication instead of waiting indefinitely.
-  If the app server still runs then, another thread's plugin server takes over; with none, the owner deregisters the threads.
+  If the app server still runs then, the threads stay registered for the standby, which may still be starting, or for another thread's plugin server, either of which registers them anew when it takes over; with neither, the owner deregisters the threads.
   Child failure or no remaining loaded threads also ends this wait, and the owner then deregisters the threads.
   An ended thread deregisters without waiting for a successor that only its loaded siblings need.
   Shared-record scans read one record or end marker at a time. Only the elected owner's

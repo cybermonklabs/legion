@@ -481,7 +481,9 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
-  async function ownerFixture(name: string, initialMode: Mode) {
+  /** `holdStandby`: the standby the owner starts does nothing until the owner has left the
+   *  election, as one that load slows past the owner's whole shutdown does. */
+  async function ownerFixture(name: string, initialMode: Mode, holdStandby = false) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
     const bundle = join(directory, "dist", "envoy-channel.js")
@@ -601,6 +603,18 @@ describe("a shared owner's standby startup failures", () => {
           path === "/proc/${process.pid}/cmdline" ? "codex\\0app-server\\0" : readFile(path, ...rest),
         )
         if (process.argv[2] === "--codex-standby") {
+          if (${JSON.stringify(holdStandby)}) {
+            // The owner removes its entry only after its shutdown, its registry writes among it.
+            const servers = ${JSON.stringify(codexServersDirectory(stateDirectory, process.pid))}
+            const left = Promise.withResolvers()
+            const look = () => {
+              if (!fs.readdirSync(servers).some((name) => /^\\d+\\.json$/.test(name))) left.resolve()
+            }
+            const watcher = fs.watch(servers, look)
+            look()
+            await left.promise
+            watcher.close()
+          }
           await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
         } else {
           let now = 0
@@ -911,10 +925,19 @@ describe("a shared owner's standby startup failures", () => {
     expect(run.registrations).toHaveLength(1)
   }, 30_000)
 
-  for (const inFlight of [false, true]) {
-    test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable`, async () => {
+  for (const [inFlight, holdStandby] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const) {
+    test(`shutdown bypasses standby backoff${inFlight ? " after an in-flight normal provision" : ""} and keeps a loaded thread reachable${holdStandby ? " through a standby that publishes only after the owner left" : ""}`, async () => {
       useRowGuard(30_000)
-      const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw")
+      const run = await ownerFixture(
+        `shutdown-backoff-${inFlight}-${holdStandby}`,
+        "throw",
+        holdStandby,
+      )
       expect(run.first.attempts).toEqual([0])
       expect(run.registrations).toEqual([run.thread])
       await waitFor(
@@ -932,6 +955,7 @@ describe("a shared owner's standby startup failures", () => {
       const stopped = await run.shutdown(inFlight)
       expect(stopped.stopped).toBe(true)
       expect(stopped.attempts).toEqual([0, 250])
+      if (holdStandby) expect(run.stderr()).toContain("shutdown startup deadline")
       await waitFor(
         async () => run.registrations.length === 2,
         "the real shutdown successor to register the loaded thread",
@@ -970,7 +994,7 @@ describe("a shared owner's standby startup failures", () => {
     }, 30_000)
   }
 
-  test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
+  test("shutdown bounds a live standby that never publishes, reports it, and keeps the loaded thread registered for it", async () => {
     useRowGuard(30_000)
     const run = await ownerFixture("shutdown-never-publishes", "throw")
     await waitFor(
@@ -993,6 +1017,28 @@ describe("a shared owner's standby startup failures", () => {
     expect(run.stderr()).toContain("Codex Envoy standby did not publish")
     expect(run.stderr()).toContain("shutdown startup deadline")
     expect(run.registrations).toEqual([run.thread])
+    // The standby may still take over, and registers the thread anew when it does.
+    expect(run.registeredInstance()).toBe(firstInstance)
+    expect(run.deregistrations).toEqual([])
+  }, 30_000)
+
+  test("shutdown deregisters a loaded thread whose standby exited before it published", async () => {
+    useRowGuard(30_000)
+    const run = await ownerFixture("shutdown-standby-exited", "throw")
+    await waitFor(
+      () =>
+        run.whoami().then(
+          () => true,
+          () => false,
+        ),
+      "the original runtime before its successor's failed start",
+      () => run.stderr(),
+    )
+    const firstInstance = run.registeredInstance()
+    if (firstInstance === undefined) throw new Error("the original thread has no registration")
+    const stopped = await run.shutdown(false, "exit")
+    expect(stopped.stopped).toBe(true)
+    expect(stopped.attempts).toEqual([0, 250])
     expect(run.registeredInstance()).toBeUndefined()
     expect(run.deregistrations).toEqual([
       {

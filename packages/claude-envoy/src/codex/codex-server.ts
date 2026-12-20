@@ -1146,8 +1146,13 @@ async function runSharedCodexOwner(
     process.stderr.write(
       `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
     )
-    // A sibling is trusted only once the app server outlives the deadline.
-    return appServerRuns(codexPid, started) && (await hasStandbyServer(serversDirectory, owner))
+    // The standby still starting, or a sibling, is trusted only once the app server outlives the
+    // deadline. Either registers the loaded threads anew when it takes over, so a DELETE now would
+    // leave them unregistered until then.
+    return (
+      appServerRuns(codexPid, started) &&
+      (standby !== undefined || (await hasStandbyServer(serversDirectory, owner)))
+    )
   }
   const stopThreads = (): void => {
     shutdownStandby ??= findShutdownStandby().catch((error: unknown) => {
