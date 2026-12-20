@@ -120,9 +120,7 @@ test("the rail draws the one read's number plus the credential request, and its 
 
   const navigation = await screen.findByRole("navigation", { name: "Navigation" });
   await waitFor(() =>
-    expect(within(navigation).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName(
-      "Inbox 6"
-    )
+    expect(within(navigation).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName("Inbox 6")
   );
   expect(within(navigation).getByRole("link", { name: /^Agents/ })).toHaveAccessibleName("Agents");
 });
@@ -146,9 +144,7 @@ test("the navigation drawer's rail draws the same number", async () => {
   await user.click(screen.getByRole("button", { name: "Open navigation" }));
   const navigation = await screen.findByRole("navigation", { name: "Navigation" });
   await waitFor(() =>
-    expect(within(navigation).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName(
-      "Inbox 6"
-    )
+    expect(within(navigation).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName("Inbox 6")
   );
   expect(within(navigation).getByRole("link", { name: /^Agents/ })).toHaveAccessibleName("Agents");
 });

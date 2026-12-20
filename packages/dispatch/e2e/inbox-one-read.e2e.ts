@@ -20,8 +20,6 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { openInboxDrawer } from "./pick-writes";
-import { sql } from "./psql";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -33,11 +31,17 @@ import {
   sidebarInbox,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
+import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** The reads the one read replaces, none of which the page may send. */
-const REPLACED = [/\/api\/v1\/inbox(\?|$)/, /\/api\/v1\/me\/replies(\?|$)/, /\/me\/asks\/waiting-count/];
+const REPLACED = [
+  /\/api\/v1\/inbox(\?|$)/,
+  /\/api\/v1\/me\/replies(\?|$)/,
+  /\/me\/asks\/waiting-count/,
+];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
 interface Seeded {
@@ -66,7 +70,11 @@ async function seed(): Promise<Seeded> {
   const blocked = await createIssue(
     {
       project: "CORE",
-      spec: ["# Order", "", ...decisionBlock("order-one", "Which service moves first?", ["Ledger", "Mirror"])].join("\n"),
+      spec: [
+        "# Order",
+        "",
+        ...decisionBlock("order-one", "Which service moves first?", ["Ledger", "Mirror"]),
+      ].join("\n"),
       title: "Rollout order",
     },
     { login: "alice" }
@@ -75,7 +83,11 @@ async function seed(): Promise<Seeded> {
     { project: "CORE", spec: "# Runbook\n\nThe draft.\n", title: "Runbook" },
     { login: "alice" }
   );
-  const approval = await requestApproval(runbook.primary_artifact_id, { summary: "The draft." }, asSession());
+  const approval = await requestApproval(
+    runbook.primary_artifact_id,
+    { summary: "The draft." },
+    asSession()
+  );
   const his = await createIssue({ project: "CORE", title: "Bob's migration" }, { login: "bob" });
   const bobs = await createAsk(his.key, { question: "Drop the legacy column?" }, asSession());
   const theirs = await createIssue({ project: "CORE", title: "Carol's audit" }, { login: "carol" });
@@ -87,7 +99,10 @@ async function seed(): Promise<Seeded> {
   await createComment(closing.key, { body: "Green now.", reply_to: closedThread }, asSession());
   // A mention of alice by bob, written as the mention's own Inbox row (decision 6 of the plan):
   // the row a write that names a person inserts, unread from the mention.
-  const mentioned = await createIssue({ project: "CORE", title: "Bob's question" }, { login: "bob" });
+  const mentioned = await createIssue(
+    { project: "CORE", title: "Bob's question" },
+    { login: "bob" }
+  );
   const mention = await createComment(
     mentioned.key,
     { body: "[@Alice](dispatch://person/alice), can you check this?" },
@@ -118,7 +133,7 @@ async function seed(): Promise<Seeded> {
   return {
     agent,
     answeredThread,
-    approval: approval.id,
+    approval: approval.approval.ask_id ?? "",
     bobs: bobs.id,
     carols: carols.id,
     closedThread,
@@ -170,12 +185,17 @@ test("a cold load of the Inbox sends the one read alone, and the rail draws its 
     await expect.poll(() => railNumber(page)).toBe(answer.counts.needs_you);
     // Every read the page made while it settled: the one read once, and nothing it replaces.
     await page.waitForTimeout(1_000);
-    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([expect.not.stringMatching(/limit=/)]);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.not.stringMatching(/shape=counts/),
+    ]);
     expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
 
     // Leaving the Inbox: the number stays, and no count read goes out until an event moves it.
     sent.length = 0;
-    await page.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Agents/ }).click();
+    await page
+      .getByRole("navigation", { name: "Navigation" })
+      .getByRole("link", { name: /^Agents/ })
+      .click();
     await expect(page).toHaveURL(/\/agents$/);
     await page.waitForTimeout(1_500);
     expect(sent.filter((path) => ONE_READ.test(path))).toEqual([]);
@@ -200,9 +220,13 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
     const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
     await openInboxDrawer(page);
     const answer = (await (await answered).json()) as { counts: { needs_you: number } };
-    await expect(page.getByTestId(`ask-${seeded.question}`).or(rowOf(page, seeded.question)).first()).toBeVisible();
+    await expect(
+      page.getByTestId(`ask-${seeded.question}`).or(rowOf(page, seeded.question)).first()
+    ).toBeVisible();
     await page.waitForTimeout(1_000);
-    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([expect.not.stringMatching(/limit=/)]);
+    expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
+      expect.not.stringMatching(/shape=counts/),
+    ]);
     expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
     expect(await railNumber(page)).toBe(answer.counts.needs_you);
   } finally {
@@ -240,7 +264,8 @@ test("the rows and the six Type views are the page's own, the mention and the cl
     for (const [type, listed, unlisted] of views) {
       await page.goto(`/?type=${type}`);
       for (const id of listed) await expect(rowOf(page, id), `${type} lists ${id}`).toHaveCount(1);
-      for (const id of unlisted) await expect(rowOf(page, id), `${type} leaves out ${id}`).toHaveCount(0);
+      for (const id of unlisted)
+        await expect(rowOf(page, id), `${type} leaves out ${id}`).toHaveCount(0);
     }
   } finally {
     await context.close();
@@ -269,7 +294,7 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
     for (const id of [seeded.question, seeded.carols, ...ownThreads]) {
       await expect(rowOf(page, id)).toHaveCount(0);
     }
-    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("limit="))).toEqual([
+    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("shape=counts"))).toEqual([
       expect.stringContaining("waiting_on=bob"),
     ]);
     expect(await railNumber(page)).toBe(number);
@@ -281,13 +306,20 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
     for (const id of [seeded.question, seeded.decision, seeded.approval, ...ownThreads]) {
       await expect(rowOf(page, id)).toHaveCount(0);
     }
-    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("limit="))).toEqual([
+    expect(sent.filter((path) => ONE_READ.test(path) && !path.includes("shape=counts"))).toEqual([
       expect.stringContaining("waiting_on=anyone"),
     ]);
     expect(await railNumber(page)).toBe(number);
 
     await page.goto("/?assignee=everyone");
-    for (const id of [seeded.question, seeded.decision, seeded.approval, seeded.bobs, seeded.carols, ...ownThreads]) {
+    for (const id of [
+      seeded.question,
+      seeded.decision,
+      seeded.approval,
+      seeded.bobs,
+      seeded.carols,
+      ...ownThreads,
+    ]) {
       await expect(rowOf(page, id)).toHaveCount(1);
     }
     expect(await railNumber(page)).toBe(number);
@@ -301,7 +333,11 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
 }) => {
   const seeded = await seed();
   const phone = test.info().project.name === "iphone";
-  const context = await asUser(browser, "alice", phone ? {} : { viewport: { height: 950, width: 1440 } });
+  const context = await asUser(
+    browser,
+    "alice",
+    phone ? {} : { viewport: { height: 950, width: 1440 } }
+  );
   try {
     const page = await context.newPage();
     await page.goto("/");

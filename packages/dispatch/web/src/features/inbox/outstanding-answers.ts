@@ -1,4 +1,9 @@
-import { type QueryClient, useMutationState, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -12,7 +17,7 @@ import {
 } from "react";
 
 import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -37,12 +42,14 @@ import {
  *  pressed (`outstandingAnswerWrite`), which `useAsksTakenOut` reads the presses by. */
 const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 
-/** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
- *  puts them back, and when the write landed, which `useAsksTakenOut` reads. Undefined where the
- *  write left the Inbox alone - a change to an answer the server has already recorded, whose ask
- *  has no open row there, or an Inbox Send, which waits for the server's read of the Inbox - and
- *  so kept nothing. */
-type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
+/** The asks each Inbox read (one per `waiting_on`) held before the write took its ask's row out,
+ *  kept so a refused write puts them back, and when the write landed, which `useAsksTakenOut`
+ *  reads. Undefined where the write left the Inbox alone - a change to an answer the server has
+ *  already recorded, whose ask has no open row there, or an Inbox Send, which waits for the
+ *  server's read of the Inbox - and so kept nothing. */
+type InboxRowsBefore =
+  | { readonly lists: readonly [QueryKey, InboxRow[] | undefined][]; landedAt?: number }
+  | undefined;
 
 /** What a press keeps from its `onMutate` to its answer: the rows it took out of the Inbox's
  *  read, and the press it began under (`pressOfWrite`), which a hold after its answer takes. */
@@ -145,7 +152,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   return {
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removes(press) ? [inboxQuery().queryKey] : [],
+      keys: removes(press) ? inboxAsksKeys(queryClient) : [],
     }),
     inline: true,
     mutationKey: OUTSTANDING_ANSWER_KEY,
@@ -171,23 +178,24 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       const focus = pressOfWrite();
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
-      await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
-      const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
+      await queryClient.cancelQueries({ queryKey: inboxKey });
+      const lists = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
+      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { before: { rows }, focus };
+      return { before: { lists }, focus };
     },
     onError: (error, press, attempt) => {
       const before = attempt?.before;
       if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        for (const [key, rows] of before.lists) queryClient.setQueryData(key, rows);
+        void queryClient.invalidateQueries({ queryKey: inboxKey });
       }
       surfaceOf(press).onError?.(error, press, before);
     },
     onSettled: (_data, _error, press) => {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       surfaceOf(press).onSettled?.();
     },
     // The press's own record keeps when it landed, so a list read before then is known to hold

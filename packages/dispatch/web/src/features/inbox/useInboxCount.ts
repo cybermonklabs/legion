@@ -9,20 +9,15 @@ import {
 import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
 
-import {
-  inboxKey,
-  myInboxCountQuery,
-  sessionAskCountsQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { inboxKey, myInboxCountQuery, sessionAskCountsQuery, whoAmIQuery } from "../../api/queries";
 import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
-import { routeIsInbox } from "../refs/page-routes";
 import {
   type CredentialRequests,
   credentialPendingQuery,
   credentialRequestsOf,
 } from "../credentials/pending";
+import { routeIsInbox } from "../refs/page-routes";
 
 /** The options of a read that starts no fetch on mount while its query holds data, and sets no
  *  poll of its own. */
@@ -80,7 +75,10 @@ function useInboxListDrawn(): boolean {
     [client]
   );
   const observed = useSyncExternalStore(subscribe, () =>
-    client.getQueryCache().findAll({ queryKey: inboxKey }).some((query) => query.isActive())
+    client
+      .getQueryCache()
+      .findAll({ queryKey: inboxKey })
+      .some((query) => query.isActive())
   );
   return observed || (pathname !== undefined && routeIsInbox(pathname));
 }

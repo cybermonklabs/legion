@@ -1276,7 +1276,6 @@ function statesOfList(
     });
 }
 
-
 /** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at. */
 export interface MyInboxRead {
   readonly answer: MeInbox;
@@ -1919,9 +1918,9 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
-   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
-   *  below. */
+  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. No page reads it any
+   *  more: the Inbox reads `getMyInbox`. The unit suite answers the one read from it
+   *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }
@@ -1929,21 +1928,28 @@ export class DispatchApiClient {
   /** `GET /api/v2/me/inbox`: the one Inbox read - the asks waiting on `waiting_on` (`me`, the
    *  default, one person's email or login, or `anyone`) with each ask's thread, every thread and
    *  agent conversation in the caller's Inbox, and the counts the Inbox number adds up
-   *  (`counts.needs_you`). `limit: 0` answers the counts alone. The time the answer was read at
-   *  comes in the `Dispatch-As-Of` header, so an unchanged re-read keeps its ETag and is answered
-   *  304. The Inbox page, its drawer and the Inbox number read it, and nothing else does. */
+   *  (`counts.needs_you`). `shape: "counts"` answers the counts alone. The time the answer was
+   *  read at comes in the `Dispatch-As-Of` header, so an unchanged re-read keeps its ETag and is
+   *  answered 304. The Inbox page, its drawer and the Inbox number read it, and nothing else
+   *  does. */
   getMyInbox(
-    query: { readonly waiting_on?: string; readonly limit?: number } = {}
+    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
   ): Promise<MyInboxRead> {
-    return this.exchange(routeUrl("/api/v2/me/inbox", {}, query), {}, undefined, async (response) => ({
-      answer: (await response.json()) as MeInbox,
-      asOf: response.headers.get("Dispatch-As-Of") ?? undefined,
-    }));
+    return this.exchange(
+      routeUrl("/api/v2/me/inbox", {}, query),
+      {},
+      undefined,
+      async (response) => ({
+        answer: (await response.json()) as MeInbox,
+        asOf: response.headers.get("Dispatch-As-Of") ?? undefined,
+      })
+    );
   }
 
   /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
-   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
-   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
+   *  `waitingOnYou` applies to the Inbox's rows, and no ask row. No page reads it any more: the
+   *  Inbox number reads `getMyInbox`'s counts. The unit suite answers those counts from it
+   *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
   getAsksWaitingCount() {
     return this.read("/api/v1/me/asks/waiting-count", {});
   }

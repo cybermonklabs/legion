@@ -18,8 +18,6 @@ import {
   railHoverBg,
   railHoverText,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railSecondaryText,
 } from "../../theme/shell-classes";
 import { useLiveViews } from "../agent-view/live-views";

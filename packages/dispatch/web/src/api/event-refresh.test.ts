@@ -113,7 +113,9 @@ test("the viewer's own thread and agent state events refresh the one read", () =
     const [event] = eventsOf(type);
     if (event === undefined) throw new Error(`no event built for ${type}`);
     const targets = eventRefreshTargets(event, VIEWER);
-    expect({ type, refreshed: targets.some(({ queryKey }) => startsWith(queryKey, ME_INBOX)) })
-      .toEqual({ type, refreshed: true });
+    expect({
+      type,
+      refreshed: targets.some(({ queryKey }) => startsWith(queryKey, ME_INBOX)),
+    }).toEqual({ type, refreshed: true });
   }
 });

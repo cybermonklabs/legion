@@ -1,21 +1,19 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  hashKey,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
   queryOptions,
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-} from "../features/inbox/one-read";
+import { INBOX_WAITING_ON_ME, inboxAsksOf, inboxThreadsOf } from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
@@ -58,7 +56,7 @@ export const whoAmIQuery = () =>
  *  (`api/event-refresh.ts`). */
 export const myInboxKey = ["me-inbox"] as const;
 
-/** The Inbox number's parts from the one read's counts alone (`limit=0`): the asks waiting on the
+/** The Inbox number's parts from the one read's counts alone (`shape=counts`): the asks waiting on the
  *  reader, their unread threads, agent conversations among them, and `needs_you`, their sum,
  *  which `useInboxCount` adds the credential requests to. Each list read writes the counts it
  *  answered here as well (`readMyInbox`), so while the Inbox's list is drawn this read is never
@@ -67,7 +65,7 @@ export const myInboxKey = ["me-inbox"] as const;
 export const myInboxCountQuery = () =>
   queryOptions({
     queryKey: [...myInboxKey, "count"],
-    queryFn: async () => (await api.getMyInbox({ limit: 0 })).answer.counts,
+    queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -90,7 +88,9 @@ const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
  * read after that write, as before. A threads half names no `waitingOn` (the threads and the
  * counts are always the reader's own) and takes whichever read the turn sends, the reader's own
  * where none other is asked for. Each answer's counts are written to the count read
- * (`myInboxCountQuery`), so the Inbox number moves with the list.
+ * (`myInboxCountQuery`), so the Inbox number moves with the list, unless the count read changed
+ * after the request left - a write's own optimistic count, or a newer read - which is newer than
+ * what the answer knows.
  */
 function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRead> {
   let pending = pendingInboxReads.get(client);
@@ -103,19 +103,23 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
       const readOf = (who: string): Promise<MyInboxRead> => {
         const started = reads.get(who);
         if (started !== undefined) return started;
+        const countKey = myInboxCountQuery().queryKey;
+        const sentAt = Date.now();
         const read = api
           .getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
           .then((answered) => {
-            client.setQueryData(myInboxCountQuery().queryKey, answered.answer.counts);
+            if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
+              client.setQueryData(countKey, answered.answer.counts);
+            }
             return answered;
           });
         reads.set(who, read);
         return read;
       };
-      for (const { waitingOn: who } of batch.callers) if (who !== undefined) readOf(who);
-      const anyRead = reads.values().next().value ?? readOf(INBOX_WAITING_ON_ME);
+      // A threads half takes the first read an asks half asks for, or the reader's own.
+      const anyWho = batch.callers.find(({ waitingOn: who }) => who !== undefined)?.waitingOn;
       for (const { settle, waitingOn: who } of batch.callers) {
-        settle(who === undefined ? anyRead : readOf(who));
+        settle(readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME));
       }
     });
     pending = batch;
@@ -147,6 +151,18 @@ export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
       }
     },
   });
+
+/** The exact key of every read of the Inbox's asks: the reader's own list, read yet or not, and
+ *  each other `waiting_on` the cache holds. A write holds back reads by exact key
+ *  (`holdBackReads`), so one that moves an ask names each of them. */
+export function inboxAsksKeys(client: QueryClient): QueryKey[] {
+  const own = inboxQuery().queryKey;
+  const keys = new Map<string, QueryKey>([[hashKey(own), own]]);
+  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+    keys.set(query.queryHash, query.queryKey);
+  }
+  return [...keys.values()];
+}
 
 /** The viewer's per-issue read/pin/dismiss state. */
 export const userStateQuery = () =>

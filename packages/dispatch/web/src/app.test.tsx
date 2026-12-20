@@ -15,7 +15,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import * as liveSocket from "./api/live-socket";
 import { liveSocketFor } from "./api/live-socket";
-import { myRepliesCountQuery } from "./api/queries";
+import { myInboxCountQuery } from "./api/queries";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
@@ -83,14 +83,20 @@ test("an answer of the Inbox number's reads draws the number again and not the s
   );
   try {
     await screen.findByText(wholeText("Signed in as alice"));
+    // On the Inbox route the number comes from the list's read, which writes its counts.
     await waitFor(() =>
-      expect(queryClient.getQueryData(myRepliesCountQuery().queryKey)).toBeDefined()
+      expect(queryClient.getQueryData(myInboxCountQuery().queryKey)).toBeDefined()
     );
     expect(shellDraws).toHaveBeenCalled();
     const drawn = shellDraws.mock.calls.length;
-    const unread = queryClient.getQueryData<number>(myRepliesCountQuery().queryKey) ?? 0;
+    const counts = queryClient.getQueryData(myInboxCountQuery().queryKey);
     act(() => {
-      queryClient.setQueryData(myRepliesCountQuery().queryKey, unread + 7);
+      queryClient.setQueryData(myInboxCountQuery().queryKey, {
+        asks_waiting: counts?.asks_waiting ?? 0,
+        by_type: {},
+        needs_you: (counts?.needs_you ?? 0) + 7,
+        threads_unread: (counts?.threads_unread ?? 0) + 7,
+      });
     });
     expect(shellDraws).toHaveBeenCalledTimes(drawn);
   } finally {

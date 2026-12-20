@@ -1,0 +1,151 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
+
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
+import type { DispatchEvent, InboxRow } from "../../api/types";
+import { replyRow } from "../threads/replies-fixture";
+import { issueAsk } from "./inbox-fixture";
+
+/**
+ * The Inbox keeps its asks (`inboxQuery`) and its threads (`inboxThreadsQuery`) as two cache
+ * entries in the shapes the page and its writes read, and both are filled from the one read,
+ * `GET /api/v2/me/inbox`: one response fills both, and the refresh an answer's event makes reads
+ * both again in one request, so neither half shows what the other no longer does.
+ */
+
+const restores: { mockRestore(): void }[] = [];
+afterEach(() => {
+  for (const spy of restores.splice(0)) spy.mockRestore();
+});
+
+function answerOf(
+  asks: readonly InboxRow[],
+  threads: readonly ReturnType<typeof replyRow>[]
+): MeInbox {
+  const items: MeInboxEntry[] = [
+    ...asks.map(
+      (ask): MeInboxEntry => ({
+        ask: ask as unknown as MeInboxEntry["ask"],
+        at: ask.created_at,
+        kind: "ask",
+        type: "question",
+      })
+    ),
+    ...threads.map(
+      (thread): MeInboxEntry => ({
+        at: thread.reply?.created_at ?? "",
+        kind: "thread",
+        thread: thread as unknown as MeInboxEntry["thread"],
+        type: "thread",
+      })
+    ),
+  ];
+  const unread = threads.filter((thread) => thread.unread).length;
+  return {
+    counts: {
+      asks_waiting: asks.length,
+      by_type: {},
+      needs_you: asks.length + unread,
+      threads_unread: unread,
+    },
+    items,
+    total: items.length,
+  };
+}
+
+test("one response of the one read fills the asks and the threads, and the count", async () => {
+  const ask = issueAsk({ id: "ask-1" });
+  const thread = replyRow("thread-1");
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: answerOf([ask], [thread]),
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  const [asks, threads] = await Promise.all([
+    client.fetchQuery(inboxQuery()),
+    client.fetchQuery(inboxThreadsQuery()),
+  ]);
+
+  expect(getMyInbox).toHaveBeenCalledTimes(1);
+  expect(getMyInbox).toHaveBeenCalledWith({});
+  expect(asks.map((row) => row.id)).toEqual(["ask-1"]);
+  expect(threads.rows?.map((row) => row.thread_id)).toEqual(["thread-1"]);
+  expect(threads.as_of).toBe("2026-12-20T00:00:00Z");
+  const counts: unknown = client.getQueryData(myInboxCountQuery().queryKey);
+  expect(counts).toEqual({
+    asks_waiting: 1,
+    by_type: {},
+    needs_you: 2,
+    threads_unread: 1,
+  });
+});
+
+test("an Assignee choice reads its own waiting_on, and the threads join that one request", async () => {
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1")]),
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  await Promise.all([client.fetchQuery(inboxQuery("bob")), client.fetchQuery(inboxThreadsQuery())]);
+
+  expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
+});
+
+test("an answer's event reads both halves again in one request, and both show the answer", async () => {
+  const ask = issueAsk({ id: "ask-1" });
+  const answeredThread = replyRow("ask-1", { kind: "ask", unread: true });
+  const getMyInbox = spyOn(api, "getMyInbox")
+    .mockResolvedValueOnce({ answer: answerOf([ask], []), asOf: "2026-12-20T00:00:00Z" })
+    .mockResolvedValueOnce({
+      answer: answerOf([], [answeredThread]),
+      asOf: "2026-12-20T00:01:00Z",
+    });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const asksObserver = new QueryObserver(client, inboxQuery());
+  const threadsObserver = new QueryObserver(client, inboxThreadsQuery());
+  const stops = [asksObserver.subscribe(() => {}), threadsObserver.subscribe(() => {})];
+  try {
+    await waitFor(() =>
+      expect(asksObserver.getCurrentResult().data?.map((row) => row.id)).toEqual(["ask-1"])
+    );
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
+
+    const answered = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-20T00:00:30Z",
+      id: 2,
+      issue_key: "CORE-1",
+      notify: true,
+      payload: { id: "ask-1", kind: "question", thread_logins: ["alice"] },
+      project: "CORE",
+      seq: 2,
+      type: "ask.answered",
+    } as unknown as DispatchEvent;
+    refreshQueries(client, eventRefreshTargets(answered, "alice"));
+
+    await waitFor(() => expect(asksObserver.getCurrentResult().data).toEqual([]));
+    await waitFor(() =>
+      expect(threadsObserver.getCurrentResult().data?.rows?.map((row) => row.thread_id)).toEqual([
+        "ask-1",
+      ])
+    );
+    expect(getMyInbox).toHaveBeenCalledTimes(2);
+    const counts: unknown = client.getQueryData(myInboxCountQuery().queryKey);
+    expect(counts).toMatchObject({
+      asks_waiting: 0,
+      threads_unread: 1,
+    });
+  } finally {
+    for (const stop of stops) stop();
+  }
+});

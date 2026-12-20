@@ -9,7 +9,7 @@
  * Nothing here is a hook or reads a query, so `api/queries.ts` reads it.
  */
 
-import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 
 import type { InboxRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { EVERYONE_FILTER_VALUE, UNASSIGNED_FILTER_VALUE } from "./sections";
@@ -33,7 +33,10 @@ export function inboxAsksOf(answer: MeInbox): InboxRow[] {
 
 /** The Reply and Agent rows an answer lists, newest write first, as one unpaged page of the
  *  threads read (`GET /api/v1/me/replies?state=inbox`) would answer them. */
-export function inboxThreadsOf({ answer, asOf }: {
+export function inboxThreadsOf({
+  answer,
+  asOf,
+}: {
   readonly answer: MeInbox;
   readonly asOf: string | undefined;
 }): MyRepliesResponse {
@@ -72,4 +75,17 @@ export function inboxWaitingOn(
     return INBOX_WAITING_ON_ANYONE;
   }
   return only;
+}
+
+/** `counts` as a press that reads or dismisses `unread` of the reader's unread threads leaves
+ *  them: the unread threads and `needs_you`, which counts them, drop by as many, and never below
+ *  zero. The optimistic writes (Mark all read, Dismiss) apply it to the count read; the read their
+ *  answer triggers brings the server's own counts. */
+export function withUnreadTaken(counts: MeInboxCounts, unread: number): MeInboxCounts {
+  const taken = Math.min(unread, counts.threads_unread);
+  return {
+    ...counts,
+    needs_you: Math.max(0, counts.needs_you - taken),
+    threads_unread: counts.threads_unread - taken,
+  };
 }

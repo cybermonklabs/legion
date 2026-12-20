@@ -25,7 +25,7 @@ import {
   issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
@@ -212,7 +212,7 @@ const READS = {
     key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
-  replies: { key: myRepliesCountQuery().queryKey },
+  replies: { key: myInboxCountQuery().queryKey },
   // CORE-1's checks and results, which its Verification tab reads.
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },

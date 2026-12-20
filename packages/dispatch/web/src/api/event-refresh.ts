@@ -12,9 +12,10 @@ import {
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxKey,
-  myInboxKey,
   inboxThreadsKey,
+  inboxThreadsQuery,
   myAsksKey,
+  myInboxKey,
   myRepliesKey,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
@@ -2621,12 +2622,20 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
-  // The one Inbox read and its count (`myInboxKey`) move with every Inbox row and count they
-  // hold: whatever refreshes the Inbox's asks, the reader's ask counts or their threads refreshes
-  // them too, so the Inbox number moves with the rows it counts.
+  // The one Inbox read moves with every Inbox row and count it holds: whatever refreshes the
+  // Inbox's asks, the reader's ask counts or their threads refreshes the whole read - its count
+  // (`myInboxKey`), every list of its asks and its threads, which one request answers
+  // (`readMyInbox`). A row test of the asks alone cannot stand in: a list of the reader's own
+  // asks holds no row of an ask that has just come to wait on them.
   const movesInbox = targets.some(({ queryKey }) =>
     [inboxKey, myAsksKey, myRepliesKey].some((prefix) => partialMatchKey(queryKey, prefix))
   );
-  if (movesInbox) targets.push({ queryKey: myInboxKey });
+  if (movesInbox) {
+    targets.push(
+      { queryKey: myInboxKey },
+      { queryKey: inboxKey },
+      { exact: true, queryKey: inboxThreadsQuery().queryKey }
+    );
+  }
   return targets;
 }

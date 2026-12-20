@@ -5,7 +5,7 @@
  * The Inbox number follows the reader's threads in every tab with no reload
  * (dispatch://INFRA-1152, plan task t-b1-page; check c-b1-page): a second person's comment in a
  * thread of the reader raises it in both of the reader's tabs, and reading the thread in one tab
- * lowers it in the other. The count is a conditional read of `GET /api/v2/me/inbox?limit=0`: a
+ * lowers it in the other. The count is a conditional read of `GET /api/v2/me/inbox?shape=counts`: a
  * re-read that names the answer's ETag, with nothing changed, is answered 304.
  */
 
@@ -49,7 +49,7 @@ test("another person's comment raises the number in both tabs, and reading it in
     await expect.poll(() => railNumber(first)).toBe(before + 1);
     await expect.poll(() => railNumber(second)).toBe(before + 1);
     // The number moved by the one read's count, and by no read it replaces.
-    expect(reads).toContain("/api/v2/me/inbox?limit=0");
+    expect(reads).toContain("/api/v2/me/inbox?shape=counts");
     expect(
       reads.filter((path) => /\/api\/v1\/me\/replies|\/me\/asks\/waiting-count/.test(path))
     ).toEqual([]);
@@ -66,11 +66,11 @@ test("another person's comment raises the number in both tabs, and reading it in
 test("an unchanged re-read of the count is answered 304", async ({ browser }) => {
   const context = await asUser(browser, "alice");
   try {
-    const first = await context.request.get("/api/v2/me/inbox?limit=0");
+    const first = await context.request.get("/api/v2/me/inbox?shape=counts");
     expect(first.status()).toBe(200);
     const etag = first.headers().etag;
     expect(etag).toBeTruthy();
-    const again = await context.request.get("/api/v2/me/inbox?limit=0", {
+    const again = await context.request.get("/api/v2/me/inbox?shape=counts", {
       headers: { "If-None-Match": etag ?? "" },
     });
     expect(again.status()).toBe(304);

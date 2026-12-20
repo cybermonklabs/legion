@@ -61,10 +61,10 @@ import {
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
-  asksWaitingCountQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
+  myInboxCountQuery,
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -9521,9 +9521,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   });
   const { queryClient, unmount } = renderInbox();
   // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -9573,9 +9571,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const { queryClient, unmount } = renderInbox();
   // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
