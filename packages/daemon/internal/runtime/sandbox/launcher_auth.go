@@ -39,7 +39,7 @@ type launcherCredentials struct {
 
 // credentialRetry is how long after a launcher Secret's read, or a binding of a pod's launcher
 // Secrets at a hello, failed a hello needing it is refused without another (heldOffCalls).
-// Repeated hellos during that interval do not start another read.
+// Repeated hellos during that interval do not start another call.
 const credentialRetry = 10 * time.Second
 
 // heldOffCalls are calls a hello needs, single-flight, each outliving the hello that began it: the
@@ -346,10 +346,9 @@ func bindable(s *sandbox, pod *corev1.Pod) bool {
 // launch turn: a launcher's hellos join the flight its first began, and each flight checks its own
 // hello's token against the role's Secret before it writes anything (bindCurrentPod), so no hello
 // joins a flight another role's or token's check began. Flights of one pod run one at a time under
-// its launch turn: the first writes every Secret of the pod not yet bound to it, one that overlaps
-// it finds the turn held and is declined, and that launcher's next hello, a second later, finds
-// the pod bound. A binding that failed holds the pod off for credentialRetry, whatever role or
-// token says hello next.
+// its launch turn: the first writes every Secret of the pod not yet bound to it; one that overlaps
+// finds the turn held and is declined, and a later hello can find the pod bound. A binding that
+// failed holds the pod off for credentialRetry, whatever role or token says hello next.
 func (r *Runtime) bindAtHello(ctx context.Context, s *sandbox, pod *corev1.Pod, role claim.Role, hash [sha256.Size]byte) error {
 	if !bindable(s, pod) {
 		return errNotBindable

@@ -115,12 +115,10 @@ type Config struct {
 	GHDir string
 }
 
-// reconnectDelay is the pause after the first failure since the daemon last accepted a role's
-// connection, the end of that connection among them, so a role is back a second after its daemon
-// restarts. Each failure after it doubles the pause, up to reconnectCap, which bounds how long a
-// role stays away once its daemon is back against a dial that often from each role of each pod
-// while it is not. A lost connection never stops the child: a daemon restart re-adopts the role
-// process the launcher still owns.
+// reconnectDelay is the pause after the first failure since start or the last accepted connection;
+// the end of that connection counts as a failure. Each later failure doubles the pause up to
+// reconnectCap, bounding the wait between dials while the daemon is away. A lost connection never
+// stops the child: a daemon restart re-adopts the role process the launcher still owns.
 const (
 	reconnectDelay = time.Second
 	reconnectCap   = 30 * time.Second
