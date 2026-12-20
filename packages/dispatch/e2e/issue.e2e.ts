@@ -366,7 +366,7 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
     await expect(subscribedAgents.locator("[title='e2e-session']")).toHaveCount(1);
     // Without GitHub App credentials the link still reads as the reference, never the raw address.
-    await expect(page.getByRole("link", { name: "#815 sjawhar/legion" })).toHaveAttribute(
+    await expect(page.getByRole("link", { name: /^sjawhar\/legion\s*#815$/ })).toHaveAttribute(
       "title",
       "GitHub details are unavailable for this repository."
     );

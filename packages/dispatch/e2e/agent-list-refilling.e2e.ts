@@ -432,8 +432,9 @@ test("an empty list that starts refilling never says nobody is connected", async
     const issuePage = await alice.newPage();
     await openIssueConversation(issuePage, fixture.issueKey);
     await expectFollowing(issuePage, 1);
+    // The head says a route that reaches nobody in the design's sentence (11.1 row 7).
     await expect(issuePage.getByTestId("issue-route-unreachable")).toContainText(
-      "Nobody holds it right now"
+      "Messages on this issue reach nobody"
     );
     const before = await openReferencePicker(issuePage);
     // A complete, empty list: the picker offers no agent and no role of its own, and says
