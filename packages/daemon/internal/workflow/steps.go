@@ -379,6 +379,10 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	s.run = run.Ref
+	// The pull request the run worked on is the run's as the store opened it (the start's
+	// decision, else the own pull request of its branch), so it is read off the run the start
+	// returned, not built into the kept start, which the release before decodes.
+	write.StepPullRequest = record.RunPullRequestOf(run)
 	if step.place.Kind == record.PlaceRetro {
 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
 			return err
@@ -445,6 +449,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	write := identity(ended)
+	write.StepPullRequest = record.RunPullRequestOf(ended)
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -495,6 +500,7 @@ func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, re
 	}
 	write := stepWrite(issue, drawn, run.Ref.Place(), role, typ, string(run.Claim), run.Ref.Starts())
 	write.Report = new(report)
+	write.StepPullRequest = record.RunPullRequestOf(run)
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 

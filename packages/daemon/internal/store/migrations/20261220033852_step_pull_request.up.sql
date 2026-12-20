@@ -1,0 +1,23 @@
+-- 20261220033852_step_pull_request.up.sql — the release that names the pull request of each step's
+-- run. It changes no table, and carries that release's way back.
+--
+-- Each step record this release queues names the pull request its run worked on under the payload's
+-- keys `repo` and `pull_request` (record.StepRecord.StepPullRequest): the one given to the run,
+-- else the own pull request of its branch the run names (record.RunPullRequestOf), both left out
+-- for a run that names none. The daemon sends them on the record's own write
+-- (PUT /api/v1/issues/{key}/steps/{id}), and keeps neither in step_starts.record. The release
+-- before decodes a step_record row strictly (record.DecodeOutboxPayload, DisallowUnknownFields) and
+-- knows neither key, so a row left queued with them fails its decode at every attempt.
+--
+-- The way back below is one transaction, so a run that fails changes nothing, and each of its
+-- statements runs again with no error. Run it with every daemon of the database stopped, in a
+-- rollback to a release that does not hold this migration, in its place among the ways back of the
+-- rollback ("The ways back a rollback runs" in docs/kubernetes.md). The update takes the two keys
+-- off each queued step_record row and leaves every other key; such a row's write then reaches
+-- Dispatch without the pull request, as the release before writes it. The delete makes the roll
+-- forward apply this migration again, which changes nothing.
+--
+-- begin;
+-- update outbox set payload = payload - 'repo' - 'pull_request' where kind = 'step_record' and payload ?| array['repo', 'pull_request'];
+-- delete from schema_version where version = 20261220033852;
+-- commit;

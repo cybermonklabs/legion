@@ -152,6 +152,21 @@ func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }
 
+// RunPullRequestOf is the pull request run worked on, as its step records name it
+// (StepRecord.StepPullRequest): the one given to the run where its entry names one
+// (RunEntry.GivenPull, known and naming a repository and a number), else the own pull request of
+// its branch the run names (Run.PullRequest), and nil where it names neither. A given selection
+// that is a known absence names none, so the run's own pull request stands then.
+func RunPullRequestOf(run Run) *StepPullRequest {
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	if own := run.PullRequest; own != nil {
+		return &StepPullRequest{Repo: own.Repo, Number: own.Number}
+	}
+	return nil
+}
+
 // PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
 // them (Store.TaskPullRequestRows), that named, a run's pull request (Run.PullRequest), names: the
 // row PullRequestRowOfRun reads for that run, taken from rows already read. It is nil where named

@@ -634,6 +634,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	// the daemon, refused where it is queued rather than found by a warning after the completion
 	// that carried it committed. The experiment and the variant of the record's issue are held
 	// whole for the same reason: they are one value, which a row naming one of them alone breaks.
+	// So are the repository and the number of the pull request the run worked on, whose number
+	// Dispatch takes from 1 alone.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -656,6 +658,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.StepExperiment != nil && (value.StepExperiment.Experiment == "" || value.StepExperiment.Variant == "") {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
+		}
+		if pull := value.StepPullRequest; pull != nil && (pull.Repo == "" || pull.Number < 1) {
+			return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
+				pull.Repo, pull.Number)
 		}
 		// Dispatch refuses a whole write whose set model or answers break its rules (400
 		// STEP_INPUT), which ends the row, and the step's end would never land. The workflow
