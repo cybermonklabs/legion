@@ -8,6 +8,8 @@ body: |-
   program can decide. It finds the statements, the checks and the terms in the document by the forms
   that the form check reads. It also names a text in a form that the form check does not read, such
   as prose outside those texts, or a name beside the letters of a script that writes no space
-  between words.
+  between words. `claude-envoy:dispatch-writing-specs` now tells the author of a spec under a root
+  of The Spec to have a fresh reviewer run it before the approval request, and to fix or record each
+  finding in the spec.
 custom:
     Issue: pr4210
