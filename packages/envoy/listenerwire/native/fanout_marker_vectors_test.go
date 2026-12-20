@@ -39,13 +39,14 @@ type fanoutMarkerInput struct {
 	GapLoss               string `json:"gap_loss"`
 	FencePartition        string `json:"fence_partition"`
 	FenceSeq              string `json:"fence_seq"`
+	ExpectedSeq           string `json:"expected_seq"`
 	Nonce                 string `json:"nonce"`
 }
 
 // fanoutMarker is in as the builder takes it, or an error naming a sequence no uint64 holds.
 func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
-	var seqs [5]uint64
-	for i, text := range []string{in.SourceSeq, in.GapFirstSeq, in.FencePartition, in.FenceSeq, in.RegistrationRevision} {
+	var seqs [6]uint64
+	for i, text := range []string{in.SourceSeq, in.GapFirstSeq, in.FencePartition, in.FenceSeq, in.RegistrationRevision, in.ExpectedSeq} {
 		if text == "" {
 			continue
 		}
@@ -71,14 +72,15 @@ func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
 		GapLoss:               in.GapLoss,
 		FencePartition:        seqs[2],
 		FenceSeq:              seqs[3],
+		ExpectedSeq:           seqs[5],
 		Nonce:                 in.Nonce,
 	}, nil
 }
 
-// idInputs is in without the inputs a marker's id does not read: its fence, its mailbox stream
-// identity and its nonce.
+// idInputs is in without the inputs a marker's id does not read: its fence, a term marker's
+// expected sequence, its mailbox stream identity and its nonce.
 func (in fanoutMarkerInput) idInputs() fanoutMarkerInput {
-	in.FencePartition, in.FenceSeq, in.MailboxStreamID, in.Nonce = "", "", "", ""
+	in.FencePartition, in.FenceSeq, in.ExpectedSeq, in.MailboxStreamID, in.Nonce = "", "", "", "", ""
 	return in
 }
 
@@ -118,12 +120,13 @@ func withoutSourceLines(pairs [][2]string) [][2]string {
 // TestFanoutMarkerHeaderVectors runs the committed fan-out marker vectors. Each marker of every
 // kind fan-out writes is built byte for byte: its block opens with the lines BuildFanoutCopyHeader
 // opens a copy with (Nats-TTL 72h, Nats-Msg-Id envoy-fanout: and the marker's id, the mailbox
-// fence pair), keeps CopyHeaderMaxBytes(1), and with the vector's republish lines decodes as the
-// marker of its kind, a registration marker naming its registration record and a context_unknown
-// marker its context and loss. Each id is the vector's, and two markers share an id exactly when
-// they differ only in fence, mailbox stream identity and nonce. Each refused input is refused, and
-// a marker's frame without a registration marker's source, or with a source on a rebuild_complete
-// marker, is refused for that source alone.
+// fence pair, or a term marker's condition on its own mailbox subject), keeps CopyHeaderMaxBytes(1),
+// and with the vector's republish lines decodes as the marker of its kind, a registration marker
+// naming its registration record and a context_unknown marker its context and loss. Each id is the
+// vector's, and two markers share an id exactly when they differ only in fence, expected sequence,
+// mailbox stream identity and nonce. Each refused input is refused, and a marker's frame without a
+// registration marker's source, or with a source on a rebuild_complete marker, is refused for that
+// source alone.
 func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	t.Parallel()
 	var vectors fanoutMarkerVectors
@@ -162,6 +165,10 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 				{native.HeaderNatsExpectedLastSubjectSequence, native.FormatSequence(marker.FenceSeq)},
 				{native.HeaderNatsExpectedLastSubjectSequenceSubject, native.MailboxFenceSubject(marker.FencePartition)},
 			}
+			if marker.Kind == native.MarkerTerm {
+				writer[2] = [2]string{native.HeaderNatsExpectedLastSubjectSequence, native.FormatSequence(marker.ExpectedSeq)}
+				writer[3] = [2]string{native.HeaderNatsExpectedLastSubjectSequenceSubject, marker.MailboxSubject}
+			}
 			if got := pairsOf(headers); len(got) < len(writer) || !slices.Equal(got[:len(writer)], writer) {
 				t.Fatalf("the block opens with %q, want the writer lines %q", got, writer)
 			}
@@ -184,9 +191,9 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 				if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRegistration || item.MarkerSource == nil || *item.MarkerSource != want {
 					t.Fatalf("the registration marker decodes to %+v, want a registration marker of %+v", item, want)
 				}
-			case native.MarkerRebuildComplete:
-				if item.Type != native.ItemTypeMarker || item.Marker != native.MarkerRebuildComplete || item.MarkerSource != nil {
-					t.Fatalf("the rebuild_complete marker decodes to %+v, want one naming no source", item)
+			case native.MarkerRebuildComplete, native.MarkerTerm:
+				if item.Type != native.ItemTypeMarker || item.Marker != marker.Kind || item.MarkerSource != nil {
+					t.Fatalf("the %s marker decodes to %+v, want one naming no source", marker.Kind, item)
 				}
 			case native.GapKindContextUnknown:
 				if item.Type != native.ItemTypeGap || item.Gap == nil || item.Gap.Kind != marker.Kind || item.Gap.Context != marker.GapContext || item.Gap.Loss != marker.GapLoss || item.Gap.Digest != "" {
@@ -201,7 +208,7 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 			received[vector.Name] = frameHeaders
 		})
 	}
-	for _, kind := range []string{native.MarkerRegistration, native.MarkerRebuildComplete, native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown} {
+	for _, kind := range []string{native.MarkerRegistration, native.MarkerRebuildComplete, native.MarkerTerm, native.GapKindRetention, native.GapKindStreamReplaced, native.GapKindRepositoryWithheld, native.GapKindContextUnknown} {
 		if !kinds[kind] {
 			t.Errorf("no fan-out marker vector of kind %s was built", kind)
 		}
