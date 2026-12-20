@@ -19,8 +19,8 @@
 # what the Bazel target reserves (cpu:4); a machine with more CPUs would otherwise start more of the
 # largest files together than their memory was measured for. Each process may map 4 GiB
 # (ulimit -v): ShellCheck's runtime fits its heap in that and exits 251, "out of memory", for a
-# file that needs more. The largest peak over the whole tree was 1.4 GiB resident, for
-# .github/scripts/go_cpu_record.test.sh, since deleted (/usr/bin/time over each file, 2026-12-15).
+# file that needs more. The largest peak over the whole tree was 1.4 GiB resident (/usr/bin/time
+# over each file, 2026-12-15).
 #
 # Fails with xargs's status 123 when ShellCheck reports an error in a file or exits otherwise, which
 # also prints an ::error line naming the file; and exits 2 when BASE is unset, the shell class lists
