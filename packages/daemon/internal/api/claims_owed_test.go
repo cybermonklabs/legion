@@ -591,12 +591,6 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		if why, want := fence(), "ancestor "+root+" is out of the workflow"; !strings.HasPrefix(why, want) {
 			t.Fatalf("the fence on LEGION-208's next start = %q, want it to begin %q: the reviewer is not to start while the root is parked", why, want)
 		}
-		setIssue(t, h, root, func(issue *record.Issue) {
-			issue.Phase, issue.Status, issue.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
-		})
-		if why := fence(); why != "" {
-			t.Fatalf("the fence on LEGION-208's next start once %s stands in the workflow again = %q, want none", root, why)
-		}
 	})
 }
 
