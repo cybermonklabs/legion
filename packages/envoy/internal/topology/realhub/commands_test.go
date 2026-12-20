@@ -103,15 +103,26 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
 		require.Contains(t, invalid.stderr, `"Fresh"`)
 	})
-	// The apply's three-copy creates come right after n2's route pools register again on its
-	// peers, while each holds n2's record with no statistics (internal/topology's IsPeerOffline).
-	// Each peer holds the larger of the two pool sizes (effectivePoolSize, server/route.go:2196 of
-	// v2.15.4), so 4, against nats-server's default of 3 (DEFAULT_ROUTE_POOL_SIZE).
+	// The apply's three-copy creates come right after member i's route pools register again on
+	// its peers, while each holds i's record with no statistics until i's next STATSZ
+	// (internal/topology's IsPeerOffline). Each peer holds the larger of the two pool sizes
+	// (effectivePoolSize, server/route.go:2196 of v2.15.4), so 4, against nats-server's default of 3
+	// (DEFAULT_ROUTE_POOL_SIZE). Member i is then stopped for 15 s, longer than the 10 s cap of a
+	// server's STATSZ heartbeat (statsHBInterval, server/events.go:102), so the meta leader holds
+	// i's record with no statistics through the whole hold, however loaded the machine, and apply
+	// is taken only by waiting on that answer until i continues and its STATSZ comes. i is never the
+	// meta leader, whose stop would end every answer, and apply connects through the other two
+	// members alone.
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
-		const n2, poolSize = 1, 4
+		const poolSize, hold = 4, 15 * time.Second
 		h := newHub(t, bin, false)
-		h.reloadPoolSize(t, n2, poolSize)
-		h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
+		i := h.follower(t)
+		h.reloadPoolSize(t, i, poolSize)
+		require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
+		h.holdStopped(t, i, hold)
+		applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), "apply", user("topology"), "")
+		applied.want(t, 0, madeLines...)
+		require.Contains(t, applied.stderr, "no suitable peers for placement, peer offline", "apply never met the stopped member's offline record")
 	})
 
 	for _, control := range []struct {

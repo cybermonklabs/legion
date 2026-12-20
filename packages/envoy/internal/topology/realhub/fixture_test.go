@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -297,6 +298,60 @@ func (h *hub) monitor(i int, path string, into any) error {
 		return fmt.Errorf("monitor returned %s", response.Status)
 	}
 	return json.NewDecoder(response.Body).Decode(into)
+}
+
+// metaLeader is the server name of the JetStream meta leader, as member from's /jsz names it.
+func (h *hub) metaLeader(t *testing.T, from int) string {
+	t.Helper()
+	var info struct {
+		Meta struct {
+			Leader string
+		} `json:"meta_cluster"`
+	}
+	require.NoError(t, h.monitor(from, "/jsz", &info))
+	require.NotEmpty(t, info.Meta.Leader, "member n%d's /jsz names no meta leader", from+1)
+	return info.Meta.Leader
+}
+
+// follower is the first member that is not the meta leader member n1 names.
+func (h *hub) follower(t *testing.T) int {
+	t.Helper()
+	leader := h.metaLeader(t, 0)
+	for i := range h.monitors {
+		if fmt.Sprintf("n%d", i+1) != leader {
+			return i
+		}
+	}
+	t.Fatalf("every member is the meta leader %s", leader)
+	return -1
+}
+
+// holdStopped stops member i (SIGSTOP) and continues it (SIGCONT) once hold has passed, or as t
+// ends if that comes first, so the member's own cleanup never meets a stopped process. A stopped
+// member sends nothing, its STATSZ included, and answers nothing, but its peers keep its routes: a
+// peer closes a route as stale only at its third ping with no answer, at least 60 s after the route
+// registers (firstPingInterval, routeMaxPingInterval and processPingTimer, server/server.go:57,
+// server/route.go:144 and server/client.go:6230 of v2.15.4).
+func (h *hub) holdStopped(t *testing.T, i int, hold time.Duration) {
+	t.Helper()
+	process := h.members[i].Cmd.Process
+	require.NoError(t, process.Signal(syscall.SIGSTOP))
+	t.Logf("$ kill -STOP <member n%d>, continued in %s", i+1, hold)
+	var once sync.Once
+	resume := func() {
+		once.Do(func() {
+			if err := process.Signal(syscall.SIGCONT); err != nil {
+				t.Errorf("continue member n%d: %v", i+1, err)
+				return
+			}
+			t.Logf("$ kill -CONT <member n%d>", i+1)
+		})
+	}
+	timer := time.AfterFunc(hold, resume)
+	t.Cleanup(func() {
+		timer.Stop()
+		resume()
+	})
 }
 
 // route is one route connection of a member's /routez, with the fields this fixture reads.
@@ -721,7 +776,13 @@ func calloutFlags(t *testing.T, path string) []string {
 // topology runs every apply/check through the shipped program, with exactly one credential file.
 func (h *hub) topology(t *testing.T, word string, id identity, mode string, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(h.urls, ",")}
+	return h.topologyThrough(t, h.urls, word, id, mode, extra...)
+}
+
+// topologyThrough is topology with --servers naming servers alone.
+func (h *hub) topologyThrough(t *testing.T, servers []string, word string, id identity, mode string, extra ...string) result {
+	t.Helper()
+	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {

@@ -5233,7 +5233,7 @@ it logs each way a held stream or durable differs from its row and uses it as th
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
-  --token-file /var/run/secrets/topology/token --admit-wait 15m
+  --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
 envoy-infra topology check --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token
 envoy-infra topology list --json
@@ -5267,7 +5267,9 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
-When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers for a moment after a member's route pool registers again, `apply` runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one nats-server STATSZ interval and one pause (`peerOfflineWait` in `infra/topology/command.go`), a bound that holds for any pause longer than one run. It logs each such answer with the time on stderr, prints each item made once, and past that wait exits 1 with the answer.
+When a run's only failure is a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader, `apply` runs again after each pause of 1 second, a chosen length, until a run is taken, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
+It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the topology user can neither read nor cause it, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
+It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
 "No suitable peers" for any other reason, every other failed request, and that answer beside another refusal end `apply` at once.
 
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
@@ -5288,6 +5290,10 @@ On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
 At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
+
+`--placement-wait <duration>` bounds `apply`'s wait on a peer offline, from its first such answer, and defaults to `0`, no bound of its own.
+A caller that sets no bound needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
+`check` refuses the flag.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
