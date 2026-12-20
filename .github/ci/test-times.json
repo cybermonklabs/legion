@@ -2329,10 +2329,6 @@
       "uncached_seconds": 37.4,
       "uncached_runs": ["49384048764"]
     },
-    "//tools/quality/internal/busy:busy_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
     "//tools/quality/internal/census:census_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
@@ -2343,6 +2339,10 @@
     },
     "//tools/quality/internal/gitx:gitx_test": {
       "uncached_seconds": 1.2,
+      "uncached_runs": ["49384048764"]
+    },
+    "//tools/quality/internal/jobstart:jobstart_test": {
+      "uncached_seconds": 0,
       "uncached_runs": ["49384048764"]
     },
     "//tools/quality/internal/plant:plant_test": {
