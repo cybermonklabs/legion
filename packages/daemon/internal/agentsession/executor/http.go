@@ -35,6 +35,7 @@ const (
 	codeFenced    = "fenced"
 	codeStale     = "stale"
 	codeHasRecord = "has_record"
+	codeCancelled = "cancelled"
 )
 
 type failure struct {
@@ -43,7 +44,8 @@ type failure struct {
 }
 
 // Handler serves c over HTTP: POST /run, /kill and /reconcile, each taking its command as JSON. A
-// refusal answers 409 with the code a Client reads; any other failure answers 500.
+// Run whose call's turn was cancelled answers 410; any other refusal answers 409; either carries
+// the code a Client reads. Any other failure answers 500.
 func Handler(c Commander) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /run", serve(func(ctx context.Context, r Run) (any, error) { return nil, c.Run(ctx, r) }))
@@ -74,10 +76,16 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeStale
 		case errors.Is(err, ErrHasRecord):
 			f.Code = codeHasRecord
+		case errors.Is(err, sessionlog.ErrCancelled):
+			f.Code = codeCancelled
 		}
 		f.Error = err.Error()
 		status := http.StatusInternalServerError
-		if f.Code != "" {
+		switch f.Code {
+		case "":
+		case codeCancelled:
+			status = http.StatusGone
+		default:
 			status = http.StatusConflict
 		}
 		reply(w, status, f)
@@ -154,6 +162,8 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", ErrStale, f.Error)
 	case codeHasRecord:
 		return fmt.Errorf("%w: %s", ErrHasRecord, f.Error)
+	case codeCancelled:
+		return fmt.Errorf("%w: %s", sessionlog.ErrCancelled, f.Error)
 	}
 	return fmt.Errorf("executor %s: %s", path, f.Error)
 }

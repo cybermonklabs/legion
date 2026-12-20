@@ -90,7 +90,7 @@ func TestACopyStartedAsToolwrapRunsAsToolwrap(t *testing.T) {
 // workspace of their own, writing to a test log where the test plays the driver of one session.
 type rig struct {
 	t     *testing.T
-	log   testLog
+	log   *pgLog
 	dir   string
 	work  string
 	sid   uuid.UUID
@@ -101,8 +101,14 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, log: newTestLog(t), dir: t.TempDir(), work: t.TempDir(), sid: uuid.New(), epoch: 1}
-	r.log.lease(t, r.sid, r.epoch)
+	return newRigIn(t, t.TempDir(), nil)
+}
+
+// newRigIn is a rig whose tools run in work as user, nil for the executor's own.
+func newRigIn(t *testing.T, work string, user *Identity) *rig {
+	t.Helper()
+	log := newTestLog(t)
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -223,6 +229,13 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
 	r := newRig(t)
 	const lines = 64 << 20 / 16
+	// The tool prints a file of the output, so all 64 MiB lands within about one poll of the
+	// follower rather than at the pace of the program that writes it.
+	write := exec.Command("sh", "-c", fmt.Sprintf("seq -f '%%015.0f' 0 %d > lines.txt", lines-1))
+	write.Dir = r.work
+	if out, err := write.CombinedOutput(); err != nil {
+		t.Fatalf("write the output's file: %v: %s", err, out)
+	}
 	runtime.GC()
 	base := heapInUse()
 	var peak atomic.Uint64
@@ -240,7 +253,7 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 			}
 		}
 	}()
-	r.run("burst", fmt.Sprintf("seq -f '%%015.0f' 0 %d", lines-1))
+	r.run("burst", "cat lines.txt")
 	res := r.result("burst")
 	close(sampling)
 	<-sampled
@@ -267,8 +280,8 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 		!strings.Contains(got, fmt.Sprintf("[%d bytes of output left out here", 64<<20-2*HeadTail)) || len(got) > 2*HeadTail+200 {
 		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around the line that counts the rest", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail)
 	}
-	if grew := int64(peak.Load()) - int64(base); grew > 24<<20 {
-		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 24 MiB", grew>>20)
+	if grew := int64(peak.Load()) - int64(base); grew > 16<<20 {
+		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 16 MiB", grew>>20)
 	}
 	t.Logf("heap: %d MiB before, %d MiB at most while 64 MiB went to the log", base>>20, peak.Load()>>20)
 }
@@ -432,6 +445,9 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("long", waitForGo)
+		if state := r.record("long").State; state != StateRunning {
+			t.Fatalf("Run returned with the record %s: the session's next command could find a half-started call", state)
+		}
 		_ = r.e.Close()
 		r.e = r.open()
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"long"}})
@@ -507,10 +523,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("kept", waitForGo)
-		rec := testwait.Until(t, "the running record", func() (*Record, bool) {
-			rec := r.record("kept")
-			return rec, rec.State == StateRunning
-		})
+		rec := r.record("kept")
 		r.log.lease(t, r.sid, 2)
 		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"kept"}})
 		if err != nil || len(got.Live) != 1 {
@@ -550,7 +563,7 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	if err := client.Kill(ctx, Kill{Session: r.sid, Call: "remote", Epoch: 1}); !errors.Is(err, ErrStale) {
 		t.Fatalf("a stale Kill answered %v, want ErrStale", err)
 	}
-	if err := client.Run(ctx, r.command("fenced", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
+	if err := client.Run(ctx, r.command("stale", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
 		t.Fatalf("a Run at epoch 1 after epoch 2 answered %v, want ErrStale", err)
 	}
 	r.epoch = 2
@@ -562,5 +575,14 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	}
 	if res := r.result("remote"); res.Status != event.StatusCancelled {
 		t.Fatalf("result %+v, want cancelled", res)
+	}
+	r.log.lease(t, r.sid, 2)
+	run := r.command("cancelled", shellArgs{Command: `touch cancelled-ran`})
+	r.log.cancel(t, r.sid, 1)
+	if err := client.Run(ctx, run); !errors.Is(err, sessionlog.ErrCancelled) {
+		t.Fatalf("a Run of a call whose turn was cancelled answered %v, want ErrCancelled", err)
+	}
+	if fileExists(r.file("cancelled-ran")) || r.record("cancelled") != nil {
+		t.Fatal("a Run of a cancelled turn's call ran its tool or left its record")
 	}
 }

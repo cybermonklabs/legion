@@ -34,11 +34,13 @@ type Spec struct {
 	Grace    int64     `json:"grace_ms"`
 }
 
-// ready is toolwrap's one line on its standard output: the held tool's pid, which is also its
-// process group, or why there is none.
+// ready is a line of toolwrap's on its standard output: first the held tool's pid, which is also
+// its process group, or why there is none; then, after the go line, Running once the record says
+// running and the tool is released.
 type ready struct {
-	PID   int    `json:"pid,omitempty"`
-	Error string `json:"error,omitempty"`
+	PID     int    `json:"pid,omitempty"`
+	Running bool   `json:"running,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 // goLine is the line the executor sends toolwrap once tool_started has committed. Standard input
@@ -57,10 +59,11 @@ const killBound = 5 * time.Second
 
 // Toolwrap is `legion harness toolwrap`, the supervisor of one tool process. It reads its Spec
 // from in, starts the tool held at the gate in a process group of its own, fills the record and
-// answers the tool's pid on out; then it waits for the go line, releases the tool, and records its
-// exit. It kills the tool's group at the deadline, and on SIGTERM, which is how the executor's
-// Kill reaches it. It writes nothing to out after its ready line: the executor that reads it may
-// be gone by then, and toolwrap outlives it. The answer is toolwrap's exit status.
+// answers the tool's pid on out; then it waits for the go line, makes the record running,
+// releases the tool, says so on out, and records its exit. It kills the tool's group at the
+// deadline, and on SIGTERM, which is how the executor's Kill reaches it. It writes nothing to out
+// after the release: toolwrap outlives the executor that reads it. The answer is toolwrap's exit
+// status.
 func Toolwrap(in io.Reader, out io.Writer) int {
 	signal.Ignore(syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
 	terms := make(chan os.Signal, 1)
@@ -87,7 +90,10 @@ func Toolwrap(in io.Reader, out io.Writer) int {
 	}
 	if err := w.release(); err != nil {
 		fmt.Fprintf(os.Stderr, "toolwrap: %v\n", err)
+		w.abort()
+		return 3
 	}
+	answer(ready{PID: w.cmd.Process.Pid, Running: true})
 	w.supervise(terms)
 	return 0
 }
@@ -188,16 +194,16 @@ func (w *wrapped) abort() {
 }
 
 // release makes the record running, then opens the gate. In that order, a record still starting
-// always means a tool that has not run.
+// always means a tool that has not run; a record that cannot be written leaves the gate closed.
 func (w *wrapped) release() error {
 	w.rec.State = StateRunning
 	if w.spec.Deadline > 0 {
 		w.rec.DeadlineAt = time.Now().Add(time.Duration(w.spec.Deadline) * time.Millisecond).UTC()
 	}
-	err := writeRecord(w.spec.Record, &w.rec)
-	if _, werr := w.gate.WriteString("\n"); err == nil {
-		err = werr
+	if err := writeRecord(w.spec.Record, &w.rec); err != nil {
+		return err
 	}
+	_, err := w.gate.WriteString("\n")
 	_ = w.gate.Close()
 	return err
 }
