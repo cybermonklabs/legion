@@ -207,7 +207,7 @@ function AgentExchangeReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -283,9 +283,7 @@ function AgentTargetedMessage({
           </QuotableText>
         </>
       }
-      canAside={capabilitiesForTarget(read.message.target, liveAgents)?.includes("aside") !== false}
-      canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
-      canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
+      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
       deleted={postDeletion(read.message)}
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],
@@ -1528,7 +1526,7 @@ export function AgentsPage(): ReactNode {
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
    *  which can drop focus to the document. Focus follows the row to where it lands, or to its
-   *  group's heading when the row is hidden there, as `IssueBoard`'s `focusAfterMove` lands on a
+   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
    *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
    *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
    *  into, which takes the focus where the moved row's own control ends out of the reader's

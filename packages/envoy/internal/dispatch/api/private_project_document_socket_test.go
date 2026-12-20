@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,18 +36,15 @@ import (
 // access list, and a person whose project is made private, lose their open sockets at the first
 // heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
 // frame. The owner's socket stays open through that heartbeat and the ones after it. The heartbeats
-// are on the server's clock, a fake the test moves one heartbeat at a time (driveHeartbeats). The
-// server arms a socket's next heartbeat before its check runs, so the heartbeats the test moved
-// through can still be reading who sees the project when driveHeartbeats returns; the access
-// changes only once every check of those heartbeats has read it (accessReads), so the first check
-// that can see the change is the next heartbeat's.
+// are on the server's clock, a fake the test moves one heartbeat at a time; the access changes only
+// once every check of the heartbeats it moved through has returned (checkedThrough), so the first
+// check that can see the change is the next heartbeat's.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 250 * time.Millisecond
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	reads := &accessReads{}
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat, tracer: reads})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -64,12 +60,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	before := reads.done.Load()
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
-	testwait.Until(t, "the three sockets' checks of the two heartbeats to read who sees the project (the reads returned)", func() (int64, bool) {
-		returned := reads.done.Load() - before
-		return returned, returned >= 2*3
-	})
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -94,11 +85,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		{"the socket of the person taken off the private project's list", listed},
 		{"the unlisted person's socket of the project made private", public},
 	} {
-		select {
-		case <-closing.peer.Ended:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s stayed open past the heartbeat after its person stopped reading the project", closing.what)
-		}
+		testwait.Receive(t, closing.what+" to close at the heartbeat after its person stopped reading the project", closing.peer.Ended)
 		dropped, err := closing.peer.DroppedWithoutCloseFrame()
 		if code := closing.peer.CloseFrame(); code != 0 || !dropped {
 			t.Errorf("%s closed with a close frame of %d (its last read: %v), want none, as a sign-in that no longer resolves closes it", closing.what, code, err)
@@ -109,27 +96,6 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	case <-owner.Ended:
 		t.Fatal("the owner's socket closed, though the owner reads the project")
 	default:
-	}
-}
-
-// accessReads counts the reads of who sees which project (access.VisibleProjectsSQL) that have
-// returned, on every connection of the server.
-type accessReads struct {
-	done atomic.Int64
-}
-
-type accessReadKey struct{}
-
-func (reads *accessReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL") {
-		return context.WithValue(ctx, accessReadKey{}, true)
-	}
-	return ctx
-}
-
-func (reads *accessReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ctx.Value(accessReadKey{}) != nil {
-		reads.done.Add(1)
 	}
 }
 

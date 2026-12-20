@@ -240,7 +240,7 @@ func socketRoom(r *http.Request) string {
 // place (admitDeleteFence): a page with the capability that sends a count (the query's
 // delete_count) below the document's, or none at a count above 0, is closed with
 // documentDeletedCloseCode, and a malformed count is refused 400; a resident room instance that is
-// behind the document's count, or that has dropped an update the gate refused, is closed, and the
+// behind the document's count, or that holds an update the store never will, is closed, and the
 // socket with it, so that it connects again to a room loaded from the store. The socket's token
 // step reads the count again (authorizeSchemaVersion).
 //
@@ -335,9 +335,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A page that read the document at a lower count of deletes than the document's is closed with
-	// documentDeletedCloseCode, and a room instance that is behind the document's count or has
-	// dropped an update is closed and kept from the socket (admitDeleteFence), before anything else
-	// is taken for it.
+	// documentDeletedCloseCode, and a room instance that is behind the document's count or holds an
+	// update the store never will is closed and kept from the socket (admitDeleteFence), before
+	// anything else is taken for it.
 	deletes, refused := s.admitDeleteFence(w, r, query, room, earlier, earlierDeletes)
 	if refused {
 		return
@@ -727,9 +727,10 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // a document deleted or gone since, closes the socket before any answer (countClose): its context
 // is cancelled with the close's cause and the answer is read-only, which the socket's end keeps
 // from the page, so the page reads the close and no answer, on which it neither applies nor prunes
-// what it saved. A room that has dropped an update the gate refused since the admission looked
-// takes nothing more of the socket all the same: the gate refuses every run of that instance
-// (gateAppend, errRoomDroppedRefusal), and the next admission refuses it (admitDeleteFence).
+// what it saved. A room that has come to hold an update the store never will since the admission
+// looked - one the gate refused, or one ygo logged unobserved - takes nothing more of the socket
+// all the same: the gate refuses every run of that instance (gateAppend, errRoomDroppedRefusal),
+// and the next admission refuses it (admitDeleteFence).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	admission := socketAdmissionOf(ctx)
 	if admission == nil {

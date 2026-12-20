@@ -27,6 +27,9 @@ import (
 // hand-off started; the count is the instance's, and the wait covers it whoever took it. A failed
 // append fails the entry's instance as a failed commit append does (appendFailed): its room's
 // close, with 4412, drops the messages that waited for it.
+// A frame that leaves a part waiting is answered 0 (Server.AnswerParkedNotApplied); once the part
+// applies, the room asks the page for its state again and answers the resync 1 when stored
+// (parked_resync.go).
 
 // errFailNextAppend is the failure the safe-delete switch fail_next_append gives the room's next
 // append (safedeletehooks.Switches.FailNextAppend).
@@ -141,15 +144,18 @@ func (s *Service) appendParked(room string, state *roomState) {
 // whenever the room took them (observedBeforeClose), and once the document is deleted. On either
 // refusal (ErrIssueClosed, ErrDocumentDeleted), and on any other failed append, appendFailed fails
 // the instance, as StoreUpdateStored's failure of a browser update does. Such a refusal drops bytes
-// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped). Bytes of an
-// instance whose persistence has marked it are dropped unstored, as every later update of it is:
-// the read here only spares the append its transaction, and the append reads the mark again once
-// it holds the document's lock (appendRoomTx), where it stores nothing and answers version 0. An
-// entry left unstored here is never counted stored (storedParked): the room's failure, or the
-// refusal that marked the instance, fails the instance, and its SyncStatus messages with it. Bytes
-// wait for an edit the room lacks and can build on the update the gate refused as well; the
-// browser that reconnects to the room loaded after the close sends them again with the edit they
-// wait for.
+// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped). Bytes of a
+// marked instance are dropped unstored, as every later update of it is: the read here only spares
+// the append its transaction, and the append reads the mark again once it holds the document's
+// lock (appendRoomTx), where it stores nothing and answers version 0. The refusal that marks the
+// instance takes the mark under that lock. The drain that marks an instance for a commit ygo
+// logged unobserved does so without that lock (classifyDrained): that commit queues no bytes, and
+// the drain marks the instance before it queues any later bytes of it, so the read here finds the
+// mark for each of them. An entry left unstored here is never counted stored (storedParked): the
+// room's failure, or the refusal that marked the instance, fails the instance, and its SyncStatus
+// messages with it. Bytes wait for an edit the room lacks and can build on the update the store
+// never takes as well; the browser that reconnects to the room loaded after the close sends them
+// again with the edit they wait for.
 func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return

@@ -79,6 +79,9 @@ type roomRendering struct {
 	// instance is that same room instance, whose commit position the note records and whose
 	// classified position each drain moves (send_hold.go); nil where cursor is.
 	instance *roomInstance
+	// sizeHolds is the counts the room's page update check admits as held (heldSizes), set by the
+	// load before it arms the note, which keeps them current; nil for a rendering state no load made.
+	sizeHolds *heldSizes
 
 	// rendering is the room's markdown, layout and block offsets as its last commit left them
 	// (layoutRendering), nil while its state does not render, after a panic of the note, and
@@ -496,6 +499,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		}
 	}
 	if inFragment {
+		r.sizeHolds.noteCommit(view, fragment)
 		r.moveGeneration()
 	}
 	moved = true

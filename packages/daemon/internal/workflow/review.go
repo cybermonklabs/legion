@@ -724,6 +724,13 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // ciMessageEnd is the sentence that ends the CI message tellChecks sends.
 const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 
+// settlementUnnamedLine is the line tellChecks writes, on the commit, for each recipient it leaves
+// out because the daemon cannot name the claim that would take its message (addressRoles'
+// unnamable policy): one with no task, whose role works open runs on several claims. It names the
+// recipient left out, not a role that heard nothing: each running step at the phase the issue
+// stands in is named by its task, so where the role's workers stand there, each is told.
+const settlementUnnamedLine = "workflow: a CI settlement left out a recipient whose claim the daemon cannot name"
+
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The message names
@@ -732,10 +739,13 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // check ran nothing where the line names one (skippedClause) between the two parts, and then
 // ciMessageEnd. The settlement reaches the task whose branch the pull request is on. Each step's
 // stored worker and the task's implementation worker are told, with the owning architect. Another
-// task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
-// tells nobody: what is new is the settlement's line, which names no App and no run id, so a
-// settlement that changes an App alone tells nobody again. Linger holds a member of a closed tree
-// where it stood (record.TreeLingers): every role of the tree is suspended there, so
+// task's agent of the same role hears nothing. A pull request no one task holds (a link of the
+// issue, or a branch no task holds) reaches the whole issue, as before tasks held branches of their
+// own: each running step at the phase the issue stands in is told, by its task, and the
+// implementation agent, which names no task, is the role's one worker. A repeated settlement that
+// changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
+// no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
+// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -775,9 +785,14 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // nothing either, and every other claim — a live one, and one the wake did not reach — is told as
 // before.
 //
-// A holder this daemon cannot name is an error here, and with it the settlement's whole
-// transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
-// the next settlement of the head asks again.
+// A recipient this daemon cannot name is left out, with one line on the commit that names its
+// role, the pull request, the head and why (settlementUnnamedLine), and the settlement is recorded
+// and told to the rest. Such a refusal is the record's own: the implementation agent of a pull
+// request no one task holds names no task, so it is the role's one worker (RoleWorker), and where
+// two tasks run steps of that role on claims of their own there is none. Every delivery of the fact
+// meets the same record, so a refusal here would fail each one until the intake gives the fact up,
+// an hour later, with the head's CI never recorded. Each running step at the phase the issue
+// stands in is named by its task, so its worker is told all the same.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
@@ -882,7 +897,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			}
 		}
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
+	unnamable := e.logUnnamable(ctx, settlementUnnamedLine, "repo", pr.Repo, "pullRequest", pr.Number, "head", now.head)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, unnamable, nil)
 	if err != nil {
 		return err
 	}

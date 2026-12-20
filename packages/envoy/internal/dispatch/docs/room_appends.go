@@ -41,13 +41,16 @@ import (
 // call returns, and ygo answers a browser's edit 1 only once what the room integrated of it is
 // reported stored (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo
 // hands the room's persistence only what a commit integrated, and the room's appender stores the
-// parked bytes on their own (parked_appender.go); the store hold keeps the frame's SyncStatus back
-// until they are stored (send_hold.go, "The receipt"). StoreUpdateStored reports stored
+// parked bytes on their own (parked_appender.go). The store hold keeps the frame's SyncStatus back
+// until they are stored (send_hold.go, "The receipt"). A frame that leaves a part waiting is
+// answered 0 (Server.AnswerParkedNotApplied); once that part applies, the room asks the page for
+// its state again and answers the resync 1 once it is stored (parked_resync.go).
+// StoreUpdateStored reports stored
 // when its own append committed, and when another writer's committed transaction holds the
 // update: the update's class is marked stored, or a suppression slot whose writer stored it takes
 // an update with no class. It reports not stored when the room has failed (its roomFailed
-// checks), when the update took a slot its writer discarded, when its instance has dropped an
-// update the gate refused (roomCursor.refusalDropped), when the gate refuses the update
+// checks), when the update took a slot its writer discarded, when its instance holds an update the
+// store never will (roomCursor.refusalDropped), when the gate refuses the update
 // (ErrIssueClosed, ErrDocumentDeleted) or cuts it (RoomFlush.cut), and when its append fails or a
 // fresh copy cannot decode it, which fail the room (failRoom) before the call returns the error.
 // StoreUpdateContext returns only the error, so its nil return is either report.
@@ -160,17 +163,21 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // room's queue only when its call returns (StoreUpdateStored), so a writer that takes the
 // document's lock the unlock gives back finds the mark when it meets the gate. The mark can also
 // be taken with no update dropped: a writer that finds an instance loaded before a delete the
-// document has had since marks it too (Service.dropOutlivedInstance). Whoever took the mark starts
-// the instance's close: the call of the update the instance dropped, when it returns
-// (StoreUpdateStored, appendFailed), or the writer that found the instance outlived, at once. A
-// run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
-// commit parked (storeParkedEntry), which are given with the instance's cursor - is refused by the
-// gate (errRoomDroppedRefusal) and dropped here: nothing is stored, no error is returned and no
-// version is answered, since the call of the update the instance dropped is dropping it already.
-// That close does not begin before that call returns, so a run of the marked instance can reach
-// the gate, and a writer can take the lock, before the close has begun. The reads of the mark
-// that come before this append (StoreUpdateStored, storeParkedEntry) only spare it the connection
-// and the lock; this one decides.
+// document has had since marks it too (Service.dropOutlivedInstance), and so does the room's drain
+// for an instance whose commit ygo logged unobserved (classifyDrained), under the room's deliver
+// and without the document's lock: that commit is never queued, and the drain marks the instance
+// before it queues any later class of it, so no writer finds a later class of the instance without
+// the mark. Whoever took the mark starts the instance's close: the call of the update the instance
+// dropped, when it returns (StoreUpdateStored, appendFailed), the writer that found the instance
+// outlived, at once, or the drain, which fails the room at once (failRoom). A run of a marked
+// instance - a flush's, or the bytes a commit parked (storeParkedEntry), which are given with the
+// instance's cursor - is refused by the gate (errRoomDroppedRefusal) and dropped here: nothing is
+// stored, no error is returned and no version is answered, since the instance's close is owed
+// already, by the call of the update the instance dropped or by the room's failure. A refusal's
+// close does not begin before that call returns, so a run of the marked instance can reach the
+// gate, and a writer can take the lock, before the close has begun. The reads of the mark that
+// come before this append (StoreUpdateStored, storeParkedEntry) only spare it the connection and
+// the lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
 //
@@ -314,9 +321,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		var replaced bool
 		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, cursor, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
-			// The gate refused the run for the mark its instance holds: the update that took it
-			// was refused and dropped before, so this run is dropped as it was, and it fails no
-			// room and starts no close of its own.
+			// The gate refused the run for the mark its instance holds: the update that took it is
+			// one the store never takes - the gate refused it and its call dropped it, or ygo logged
+			// it unobserved and the drain failed the room (classifyDrained) - so this run is dropped,
+			// and it fails no room and starts no close of its own.
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
 			}

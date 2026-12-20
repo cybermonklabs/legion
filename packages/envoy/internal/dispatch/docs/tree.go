@@ -174,6 +174,7 @@ var roomFailureClasses = [...]struct {
 	{"room_reloading", errRoomReloading},
 	{"store_late", errStoreLate},
 	{"store_dropped", errStoreDropped},
+	{"unobserved_commit", errUnobservedCommit},
 	{"service_unavailable", ErrServiceUnavailable},
 	{"document_unloadable", ErrDocumentUnloadable},
 	{"document_too_large", ErrDocumentTooLarge},
