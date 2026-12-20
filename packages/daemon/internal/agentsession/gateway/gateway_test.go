@@ -486,6 +486,32 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	}
 }
 
+// A session/cancel after a prompt line the SDK refuses before its handler runs (its prompt is no
+// list of content blocks) commits at once: the refusal's answer ends the cancel's wait for that
+// prompt, rather than its bound.
+func TestACancelAfterARefusedPromptDoesNotWait(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentEnd, clientEnd := net.Pipe()
+	go func() { _ = r.g.ServeStdio(r.ctx, agentEnd, agentEnd) }()
+	t.Cleanup(func() { _ = clientEnd.Close(); _ = agentEnd.Close() })
+	go func() { _, _ = io.Copy(io.Discard, clientEnd) }()
+	lines := `{"jsonrpc":"2.0","id":"refused","method":"session/prompt","params":{"sessionId":"` + sid.String() + `","prompt":"not a list"}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"` + sid.String() + `"}}` + "\n"
+	start := time.Now()
+	if _, err := clientEnd.Write([]byte(lines)); err != nil {
+		t.Fatal(err)
+	}
+	r.waitEvent(sid, event.KindCancelRequested, nil)
+	if waited := time.Since(start); waited > promptCommitWait/2 {
+		t.Fatalf("the cancel committed %s after a refused prompt; it waited for the prompt's bound", waited)
+	}
+}
+
 // A driver in the same process streams token deltas before the reply commits, and the client
 // gets the reply's text once. An attempt that failed part way is followed by a notice before the
 // next model's text, since the client keeps what it already shows. The reply's tool calls show as

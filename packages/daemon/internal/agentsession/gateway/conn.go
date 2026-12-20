@@ -44,9 +44,23 @@ type conn struct {
 	authed bool
 	// arrivals counts the prompt and cancel lines the connection read, in the order it read them;
 	// uncommitted holds, by session id, the prompts read whose input has not committed yet, by
-	// arrival (ordered).
+	// arrival (ordered); promptIDs finds one of them by its JSON-RPC id (responseWatch).
 	arrivals    int64
-	uncommitted map[string]map[int64]chan struct{}
+	uncommitted map[string]map[int64]*pendingPrompt
+	promptIDs   map[string]promptRef
+}
+
+// pendingPrompt is a prompt read whose input has not committed: done closes when it has, or when
+// it never will.
+type pendingPrompt struct {
+	done chan struct{}
+	id   string
+}
+
+// promptRef names a pending prompt: its session and its arrival.
+type promptRef struct {
+	sid     string
+	arrival int64
 }
 
 var (
@@ -59,7 +73,7 @@ func newConn(ctx context.Context, g *Gateway, token []byte) *conn {
 	ctx, cancel := context.WithCancel(ctx)
 	return &conn{
 		g: g, id: uuid.New(), token: token, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
-		streams: map[uuid.UUID]*stream{}, uncommitted: map[string]map[int64]chan struct{}{},
+		streams: map[uuid.UUID]*stream{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
 	}
 }
 
@@ -102,25 +116,30 @@ func (c *conn) optedIn() bool {
 const arrivalKey = "dev.theorem.legion.gateway/arrival"
 
 // promptCommitWait bounds how long a cancel waits for the inputs of the prompts that arrived before
-// it to commit: a prompt the SDK refused before its handler ran never commits.
+// it to commit. Every prompt the SDK answers is cleared at once (responded), so the bound holds
+// only for a prompt that gets no answer at all.
 const promptCommitWait = 10 * time.Second
 
 // arrive records a prompt or cancel line for session sid as the reader reads it, and answers its
-// arrival. A prompt stays uncommitted until its handler calls committed.
+// arrival. A prompt, of JSON-RPC id id, stays uncommitted until its handler calls committed or the
+// SDK answers it (responded).
 //
 // The SDK runs each request on a goroutine of its own and notifications on another queue, so a
 // session/cancel sent right after a session/prompt can reach the log before the prompt's input,
 // and cancel no turn. A prompt is the one input whose answer does not tell the client that it
 // committed, so a client cannot wait for that; the cancel waits instead (awaitPrompts).
-func (c *conn) arrive(method, sid string) int64 {
+func (c *conn) arrive(method, sid, id string) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.arrivals++
 	if method == acp.AgentMethodSessionPrompt {
 		if c.uncommitted[sid] == nil {
-			c.uncommitted[sid] = map[int64]chan struct{}{}
+			c.uncommitted[sid] = map[int64]*pendingPrompt{}
 		}
-		c.uncommitted[sid][c.arrivals] = make(chan struct{})
+		c.uncommitted[sid][c.arrivals] = &pendingPrompt{done: make(chan struct{}), id: id}
+		if id != "" {
+			c.promptIDs[id] = promptRef{sid: sid, arrival: c.arrivals}
+		}
 	}
 	return c.arrivals
 }
@@ -129,12 +148,39 @@ func (c *conn) arrive(method, sid string) int64 {
 func (c *conn) committed(sid string, arrival int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if done, ok := c.uncommitted[sid][arrival]; ok {
-		close(done)
-		delete(c.uncommitted[sid], arrival)
-		if len(c.uncommitted[sid]) == 0 {
-			delete(c.uncommitted, sid)
-		}
+	c.clearLocked(sid, arrival)
+}
+
+// responded says the SDK answered the request of JSON-RPC id id. The answer to a prompt comes
+// after its handler returned, or instead of the handler, when the SDK refused the request before
+// it, so either way the prompt commits nothing more.
+func (c *conn) responded(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ref, ok := c.promptIDs[id]; ok {
+		c.clearLocked(ref.sid, ref.arrival)
+	}
+}
+
+// pendingPrompts says whether any prompt read has not committed.
+func (c *conn) pendingPrompts() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.promptIDs) > 0
+}
+
+func (c *conn) clearLocked(sid string, arrival int64) {
+	p, ok := c.uncommitted[sid][arrival]
+	if !ok {
+		return
+	}
+	close(p.done)
+	delete(c.uncommitted[sid], arrival)
+	if len(c.uncommitted[sid]) == 0 {
+		delete(c.uncommitted, sid)
+	}
+	if ref, ok := c.promptIDs[p.id]; ok && ref == (promptRef{sid: sid, arrival: arrival}) {
+		delete(c.promptIDs, p.id)
 	}
 }
 
@@ -143,9 +189,9 @@ func (c *conn) committed(sid string, arrival int64) {
 func (c *conn) awaitPrompts(ctx context.Context, sid string, arrival int64) {
 	c.mu.Lock()
 	var earlier []chan struct{}
-	for a, done := range c.uncommitted[sid] {
+	for a, p := range c.uncommitted[sid] {
 		if a < arrival {
-			earlier = append(earlier, done)
+			earlier = append(earlier, p.done)
 		}
 	}
 	c.mu.Unlock()

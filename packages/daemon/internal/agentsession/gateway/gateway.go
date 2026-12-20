@@ -216,7 +216,7 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) erro
 func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token []byte) error {
 	c := newConn(ctx, g, token)
 	defer c.close()
-	side := acp.NewAgentSideConnection(c, out, newDeliveryReader(in, c.id, c.arrive, c.ready))
+	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.ready))
 	side.SetLogger(g.opts.Logger)
 	c.side = side
 	close(c.ready)
@@ -226,6 +226,37 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token 
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// responseWatch is the writer the SDK sends the client's messages through. While a prompt waits to
+// commit, it reads each message, and a response to the prompt's JSON-RPC id clears the wait
+// (conn.responded). The SDK writes one whole message per Write (acp-go-sdk v0.20.0,
+// Connection.sendMessage).
+type responseWatch struct {
+	w io.Writer
+	c *conn
+}
+
+func (r responseWatch) Write(p []byte) (int, error) {
+	if r.c.pendingPrompts() {
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Method *string         `json:"method"`
+		}
+		if json.Unmarshal(p, &msg) == nil && msg.Method == nil && len(msg.ID) > 0 {
+			r.c.responded(jsonRPCID(msg.ID))
+		}
+	}
+	return r.w.Write(p)
+}
+
+// jsonRPCID is a JSON-RPC id in one form, whichever spacing the message wrote it with.
+func jsonRPCID(raw json.RawMessage) string {
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return string(raw)
+	}
+	return compact.String()
 }
 
 // maxLine is the longest message the SDK reads (its own maxBufSize); a longer line ends the
@@ -246,7 +277,7 @@ const maxLine = 10 << 20
 type deliveryReader struct {
 	lines   *bufio.Scanner
 	conn    uuid.UUID
-	arrive  func(method, sid string) int64
+	arrive  func(method, sid, id string) int64
 	open    <-chan struct{}
 	pending []byte
 }
@@ -259,7 +290,7 @@ var (
 	deliveryInParams = []string{legionacp.MethodSubmit, legionacp.MethodCompact, legionacp.MethodClose, legionacp.MethodWorkspace}
 )
 
-func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid string) int64, open <-chan struct{}) *deliveryReader {
+func newDeliveryReader(in io.Reader, conn uuid.UUID, arrive func(method, sid, id string) int64, open <-chan struct{}) *deliveryReader {
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
 	return &deliveryReader{lines: lines, conn: conn, arrive: arrive, open: open}
@@ -309,9 +340,12 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 	}
 	var err error
 	if ordered {
-		var sid string
+		var sid, id string
 		_ = json.Unmarshal(params["sessionId"], &sid)
-		if meta[arrivalKey], err = json.Marshal(r.arrive(method, sid)); err != nil {
+		if len(msg["id"]) > 0 {
+			id = jsonRPCID(msg["id"])
+		}
+		if meta[arrivalKey], err = json.Marshal(r.arrive(method, sid, id)); err != nil {
 			return out
 		}
 	}
