@@ -65,6 +65,7 @@ const (
 // (includeDeletedQuery). Its access line names include_deleted=true where the request asks it
 // (readShape).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
