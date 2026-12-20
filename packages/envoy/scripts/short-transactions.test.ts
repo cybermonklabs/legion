@@ -79,10 +79,12 @@ import {
   COLD_KEPT_FRACTION,
   COLD_RESET_LIMITS,
   COLD_TARGETS,
+  COLD_TRIES,
   COMPLETION_HELD,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type ColdReset,
+  type ColdSteps,
   type ColdTarget,
   type CommentListBuild,
   type CommentListIO,
@@ -91,7 +93,6 @@ import {
   call,
   caseReasons,
   caseSpelling,
-  caseStorage,
   catalogIndex,
   changedWindowMarkdown,
   chooseKeptList,
@@ -101,9 +102,11 @@ import {
   cohortBackends,
   cohortBoot,
   cohortChunks,
+  coldGate,
+  coldGates,
   coldJudged,
-  coldProof,
   coldQualification,
+  coldReset,
   commentListFormPair,
   commentListKept,
   commentListReach,
@@ -161,6 +164,7 @@ import {
   LONGEST_WRITER_BOUND_S,
   type LoadSpanRead,
   type LoggedWindow,
+  lengthJudged,
   livenessCase,
   lockWaitBudget,
   lockWaitOwners,
@@ -170,10 +174,12 @@ import {
   MAIN_WAITS_REFUSAL,
   MAIN_WAITS_TRY_SITES,
   MEANING_CASE_IDS,
+  MEANING_CASE_ORDER,
   MEANING_DEFAULT_HOLD,
   MEANING_HOLDS,
   MEANING_ONLY_SITES,
-  MEANING_WINDOW_MIN_BLOCKS,
+  MEANING_REPAIR_PASS_OWNERS,
+  MEANING_REPAIR_QUEUE_MAX_PASSES,
   type MeaningCatalog,
   type MeaningFigures,
   type MeaningVectorsRead,
@@ -200,6 +206,7 @@ import {
   owedDriveSpec,
   owedRetryDriveSpec,
   ownerlessRefusals,
+  PAGE_CACHE_MS_PER_BLOCK,
   type ParkedRead,
   PLANNING_CATALOGS,
   type PrewarmReading,
@@ -217,6 +224,7 @@ import {
   probeSend,
   productionPathTableProblems,
   R3_OBSERVER_PATHS,
+  READAHEAD_CAUSE,
   RECONCILE_HEAD_REFUSAL,
   RECONCILE_HEADS,
   RECORD_WATCH_REFUSAL,
@@ -243,6 +251,8 @@ import {
   refusedAfterMs,
   renewDriveSpec,
   repairArrivals,
+  repairBacklogCase,
+  repairQueueWaitS,
   restageUntilStopped,
   restartAuxServer,
   retireCohort,
@@ -334,13 +344,13 @@ import {
   windowErrors,
   windowInvocations,
   windowOwnerId,
-  windowReads,
   windowRowAttempts,
   windowRowCase,
   withCommitTimes,
   withinBound,
   withPostWindowStorage,
   withSamplerCoverage,
+  withXactStatus,
   writeLockWaits,
   writeRelay,
   writerDriveProof,
@@ -354,6 +364,25 @@ import {
 // starts, and a busy node stretches them: in whole-file runs there, tests of several analyses passed
 // bun's 5 s default and a test of one took 18 s.
 setDefaultTimeout(30_000);
+
+/** One turn of the event loop: every reaction already queued runs before it ends. */
+function turn(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  return promise;
+}
+
+/**
+ * untilHolds waits for the fact holds reads, asking it again each turn of the event loop rather
+ * than after a span of the clock, and answers whether it held before byMs (performance.now()).
+ */
+async function untilHolds(holds: () => boolean, byMs = Number.POSITIVE_INFINITY): Promise<boolean> {
+  while (!holds()) {
+    if (performance.now() >= byMs) return false;
+    await turn();
+  }
+  return true;
+}
 
 test("the production path table covers every driven moved-wait site", () => {
   expect(productionPathTableProblems()).toEqual([]);
@@ -10818,9 +10847,7 @@ test("the lock-wait phase bound ends a site that never finishes, and a late reje
   const late = Promise.withResolvers<string>();
   expect(await withinBound(late.promise, 0)).toBe("phase bound");
   late.reject(new Error("connection closed"));
-  const turn = Promise.withResolvers<void>();
-  setImmediate(() => turn.resolve());
-  await turn.promise;
+  await turn();
   // Within the bound the site's own record is the answer, and an infinite bound changes nothing.
   expect(await withinBound(Promise.resolve("record"), 1000)).toBe("record");
   expect(await withinBound(Promise.resolve("record"), Number.POSITIVE_INFINITY)).toBe("record");
@@ -16584,10 +16611,11 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   // swap of the fixture's staged graph under a 60 s statement bound, a cold reset, its 120 s PATCH
   // and its 200 s wait for the write (680); B6's cold reset and 600 s span (900); B3's cold reset
   // and 360 s span, the index pass's minute, the drain of SEED1's rows and the attach (660); B5's
-  // 780 s span, within which B7 runs, the longest writer's 780 s bound past it and the commit's
-  // 200 s (1,760); eleven statement logs, each two 10 s reloads and three 5 s settling reads (385);
-  // and 30 statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(17067);
+  // 780 s span, within which B7 runs, the longest writer's 780 s bound past it, B7's wait for the
+  // repair queue of at most ten 70 s repair passes (700) and the commit's 200 s (2,460); eleven
+  // statement logs, each two 10 s reloads and three 5 s settling reads (385); and 30 statements of
+  // 60 s (1,800).
+  expect(bounds.meaning_cases_s).toBe(17767);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -17417,10 +17445,16 @@ test("R10-1: a parked mention's site records its outbox publisher hold kept thro
   // The duty_holds row as the recipe's statements find it: each renewal's and the release's
   // reading of whether the row was still the recipe's and live, or no row at all.
   const drive = async (renewal: { live: boolean }[], release: { live: boolean }[]) => {
+    // Resolved a microtask after the stub answers the first renewal, so the renewal's own handler
+    // has counted it before the cleanups read the hold.
+    const { promise: renewed, resolve: onRenewal } = Promise.withResolvers<void>();
     const stage = (async (strings: TemplateStringsArray) => {
       const text = strings.join("$");
       if (text.includes("insert into duty_holds")) return [{ holder: "h" }];
-      if (text.includes("with before as")) return renewal;
+      if (text.includes("with before as")) {
+        queueMicrotask(onRenewal);
+        return renewal;
+      }
       if (text.includes("delete from duty_holds")) return release;
       throw new Error(`unexpected statement: ${text}`);
     }) as unknown as Parameters<typeof holdOutboxPublisher>[0];
@@ -17429,7 +17463,7 @@ test("R10-1: a parked mention's site records its outbox publisher hold kept thro
     };
     const cleanups: (() => void | Promise<void>)[] = [];
     await holdOutboxPublisher(stage, { reach_limit_s: 1, poll_ms: 10 }, record, cleanups);
-    await Bun.sleep(1150);
+    await renewed;
     await runSiteCleanups(record, cleanups);
     return record;
   };
@@ -17719,7 +17753,6 @@ test("R11b-1: a stopped auxiliary server's copy-rule read that ends after the se
   // The setup takes its baseline once the drain is done, and the probe's first try and one
   // parked retry come after.
   const before = calls;
-  await Bun.sleep(200);
   calls += 2;
   const read = { others: 0, pending: true, claimed: true };
   expect(parkedState({ ...read, calls }, before)).toBe("waiting");
@@ -17884,17 +17917,16 @@ function processesOf(dir: string): number[] {
  * directory is gone, and answers those still alive after 5 s.
  */
 async function endProcessesOf(dir: string): Promise<number[]> {
-  for (let tries = 0; tries < 100; tries++) {
+  const ended = await untilHolds(() => {
     const live = processesOf(dir);
-    if (live.length === 0) return [];
     for (const pid of live) {
       try {
         process.kill(pid, "SIGKILL");
       } catch {}
     }
-    await Bun.sleep(50);
-  }
-  return processesOf(dir);
+    return live.length === 0;
+  }, performance.now() + 5000);
+  return ended ? [] : processesOf(dir);
 }
 
 afterAll(async () => {
@@ -18131,7 +18163,7 @@ test("R11d-2: a copy-rule boot whose LISTEN connection carries another name, as 
     );
     expect(phase.aux).toBeNull();
     // The stopped server's own backend ends its read 400 ms after the server exits.
-    await Bun.sleep(700);
+    await untilHolds(() => standIn.counted().length > 0);
     expect(standIn.counted()).toEqual(["short-transactions-aux"]);
   } finally {
     survivors = await standIn.end();
@@ -19479,6 +19511,7 @@ function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): Mean
     blocks_read: 100,
     read_ms: 100,
     ms_per_block_read: 1,
+    page_cache_blocks: 0,
     blocks_touched: 1000,
     unsized: [],
     started_ms: 1000,
@@ -19819,7 +19852,7 @@ test("R13 cold: the server's fill batch is read from its own transaction, its si
 
 test("R13 cold: the cold reset's page-cache hint names its command first, as short-transactions.sh reads it, and --postgres-control after it", () => {
   const tools = { recipeSh: "/r/st.sh", control: "/scratch/ctl", data: "/pg", work: "/w" };
-  const argv = pageCacheArgv(tools, "16384", "/w/r.json", "/w/o.json");
+  const argv = pageCacheArgv(tools, "16384", "/w/r.json", "/w/o.json", false);
   expect(argv.slice(0, 6)).toEqual([
     "bash",
     "/r/st.sh",
@@ -19840,10 +19873,65 @@ test("R13 cold: the cold reset's page-cache hint names its command first, as sho
     "--out",
     "/w/o.json",
   ]);
-  expect(pageCacheArgv({ ...tools, control: "" }, "1", "r", "o").slice(2, 4)).toEqual([
+  expect(pageCacheArgv({ ...tools, control: "" }, "1", "r", "o", false).slice(2, 4)).toEqual([
     "postgres-act",
     "page-cache",
   ]);
+  expect(pageCacheArgv(tools, "16384", "/w/r.json", "/w/o.json", true).slice(6, 10)).toEqual([
+    "--running",
+    "true",
+    "--named-only",
+    "true",
+  ]);
+});
+
+test("RS3 cold: the page-cache hint of a running cluster's named relations alone walks each of their files, forks and segments, and no other file of the database, and needs --running true", () => {
+  const data = join(work, `page-cache-named-${runs++}`);
+  const database = join(data, "base", "16384");
+  mkdirSync(database, { recursive: true });
+  for (const name of ["16400", "16400.1", "16400_fsm", "16500"])
+    writeFileSync(join(database, name), "x".repeat(8192));
+  const relations = join(data, "relations.json");
+  writeFileSync(relations, JSON.stringify([{ relation: "public.embeddings", filenode: "16400" }]));
+  const hint = (flags: string[]) => {
+    const out = join(data, `out-${runs++}.json`);
+    const run = Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "page-cache",
+      "--data",
+      data,
+      "--database-oid",
+      "16384",
+      "--relations",
+      relations,
+      ...flags,
+      "--out",
+      out,
+    ]);
+    return {
+      exit: run.exitCode,
+      stderr: run.stderr.toString(),
+      record: existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null,
+    };
+  };
+  expect(hint(["--running", "true", "--named-only", "true"]).record).toMatchObject({
+    named_only: true,
+    synced_files: 3,
+    database: { files: 3 },
+    relations: { "public.embeddings": { files: 3 } },
+  });
+  // The undo control: the database's own walk takes every file of it, the unnamed one too.
+  expect(hint(["--running", "true"]).record).toMatchObject({
+    named_only: false,
+    synced_files: 4,
+    database: { files: 4 },
+    relations: { "public.embeddings": { files: 3 } },
+  });
+  const refused = hint(["--named-only", "true"]);
+  expect(refused.exit).toBe(2);
+  expect(refused.stderr).toContain("--named-only true needs --running true");
+  expect(refused.record).toBeNull();
 });
 
 test("R13 14: a sampled request whose own transaction the statement log shows refused within 1 s is a bounded refusal, the try's 1 ms backstop at work; one refused later, one not refused and one with no backend start are not", () => {
@@ -21121,7 +21209,7 @@ st_ts=short-transactions.ts st_root=$root st_self=$root/short-transactions.sh
 st_case="" st_case_pgbin="" st_case_dir="" st_event_at=60 st_reconnect_limit=300
 st_stub_pid="" st_key_fill_pid="" st_tokens_per_minute=1000000 st_postgres_control="" st_postgres_data=""
 st_sampler_pid="" st_clock_pid="" st_lock_sampler_pid="" st_backlog_pid=""
-st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
+st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try
 declare -A st_log_names=()
 st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
@@ -21295,7 +21383,7 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "clock-sample",
     "lock-sample",
     "timeout 2700s",
-    "lock-waits meaning-owner-window-write,meaning-task-progress-try",
+    "lock-waits meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try",
     "psql pg_buffercache",
     "timeout 19632s",
     "meaning-cases measured.log",
@@ -21367,10 +21455,12 @@ test("the meaning cases' smoke summary passes only where every meaning case ran 
     reasons: [],
   });
   const all = MEANING_CASE_IDS.map(passed);
-  expect(meaningSummary({ cases: all })).toEqual({
+  expect(meaningSummary({ cases: all, order: MEANING_CASE_ORDER })).toEqual({
     counts_for: "no check",
     verdict: "pass",
     reasons: [],
+    order: MEANING_CASE_ORDER,
+    cold_gates: [],
     cases: all,
   });
   const short = [
@@ -21668,19 +21758,162 @@ test("R16 6: a cold reset qualifies only where its hint applied to every file an
     verdict: "pass",
     reasons: [],
   };
-  const slow = caseStorage([{ blocks_read: 2000, read_ms: 2000 }], 0.687);
-  expect(coldJudged(passed, [reset(true)], slow)).toMatchObject({
+  // Read at 1 ms a block, slower than production's 0.687 ms, so the gate projects nothing.
+  const slow = [meaningFigures("7@1#3/1", { blocks_read: 2000, read_ms: 2000 })];
+  expect(coldJudged(passed, [reset(true)], slow, 5000, 0.687)).toMatchObject({
     verdict: "pass",
     reasons: [],
-    witness: { storage: slow },
+    witness: { cold_gate: { blocks_read: 2000, ms_per_block_read: 1, projections: [] } },
   });
-  expect(coldJudged(passed, [reset(true), reset(false)], slow)).toMatchObject({
+  expect(coldJudged(passed, [reset(true), reset(false)], slow, 5000, 0.687)).toMatchObject({
     verdict: "unproven",
     reasons: ["its cold reset did not qualify: pg_class kept 3 of its 200 pages in shared buffers"],
   });
   expect(
-    coldJudged({ ...passed, verdict: "fail", reasons: ["late"] }, [reset(false)], slow).verdict
+    coldJudged({ ...passed, verdict: "fail", reasons: ["late"] }, [reset(false)], slow, 5000, 0.687)
+      .verdict
   ).toBe("fail");
+});
+
+test("RS4 cold: a cold reset evicts every shared buffer again after its page-cache hint, reads each target's buffers at once and then drops and reads the targets' page cache, up to COLD_TRIES times; every try stays in the record and the qualification rule is unchanged", async () => {
+  expect(COLD_TRIES).toBe(5);
+  const relations = [
+    { relation: "pg_catalog.pg_class", filenode: "1259", pages: 20, catalog: true },
+    { relation: "public.embeddings", filenode: "16400", pages: 200, catalog: false },
+  ];
+  // A server whose other backend reads 3 pages of pg_class, into shared buffers and the page
+  // cache, where readsAt says so: after a hint has read the page cache, or after an eviction.
+  const server = (readsAt: (step: "walk" | "named" | "evicted", hints: number) => boolean) => {
+    const buffers = new Map<string, number>();
+    const cache = new Map<string, number>();
+    let hints = 0;
+    const read = (step: "walk" | "named" | "evicted") => {
+      if (!readsAt(step, hints)) return;
+      buffers.set("1259", 3);
+      cache.set("pg_catalog.pg_class", 3);
+    };
+    const steps: ColdSteps = {
+      evict: async () => {
+        buffers.clear();
+        read("evicted");
+        return { buffers_evicted: 1 };
+      },
+      buffersLeft: async () =>
+        [...buffers].map(([filenode, count]) => ({ filenode, buffers: count })),
+      hint: async (namedOnly) => {
+        const tallies = Object.fromEntries(
+          relations.map((one) => {
+            cache.set(one.relation, 0);
+            return [
+              one.relation,
+              {
+                files: 1,
+                pages: one.pages,
+                resident_before: 0,
+                resident_after: 0,
+                unmeasured_files: 0,
+              },
+            ];
+          })
+        );
+        hints++;
+        read(namedOnly ? "named" : "walk");
+        return { applied: true, record: { applied: true, relations: tallies }, stderr: "" };
+      },
+    };
+    return steps;
+  };
+  const kept =
+    "pg_catalog.pg_class kept 3 of its 20 pages in shared buffers (a planning catalog's target may keep none)";
+  const tries = (...why: string[][]) => ({ record: { tries: why.map((one) => ({ why: one })) } });
+  const later = performance.now() + 60_000;
+  // The meaning smoke's resets: another backend read the catalogs while the database's walk ran.
+  const duringWalk = await coldReset(
+    server((step) => step === "walk"),
+    relations,
+    later
+  );
+  expect(duringWalk).toMatchObject({ applied: true, qualified: true, ...tries([]) });
+  // Bun.spawnSync refuses a timeout that is not a whole number of milliseconds, and the bound
+  // comes from performance.now(), which is fractional.
+  const asked: number[] = [];
+  const timed = server((step) => step === "evicted");
+  await coldReset(
+    {
+      ...timed,
+      hint: (namedOnly, timeoutMs) => {
+        asked.push(timeoutMs);
+        return timed.hint(namedOnly, timeoutMs);
+      },
+    },
+    relations,
+    later
+  );
+  expect(asked.length).toBeGreaterThan(1);
+  expect(asked.filter((ms) => !Number.isInteger(ms))).toEqual([]);
+  // The undo control: one eviction before the walk and the buffers read after it keep the pages
+  // that backend read.
+  const before = server((step) => step === "walk");
+  await before.evict();
+  await before.hint(false, 1000);
+  const left = await before.buffersLeft();
+  expect(
+    coldQualification(
+      true,
+      relations.map((one) => ({
+        ...one,
+        buffers_left: left.find((row) => row.filenode === one.filenode)?.buffers ?? 0,
+        page_cache: {
+          files: 1,
+          pages: one.pages,
+          resident_before: 0,
+          resident_after: 0,
+          unmeasured_files: 0,
+        },
+      }))
+    )
+  ).toEqual([kept]);
+  // A read right after the first try's eviction fails that try; the second qualifies.
+  const once = await coldReset(
+    server((step, hints) => step === "evicted" && hints === 1),
+    relations,
+    later
+  );
+  expect(once).toMatchObject({ qualified: true, ...tries([kept], []) });
+  expect(once.detail).toStartWith(`the reset qualified at its try 2 of ${COLD_TRIES}:`);
+  // A read after every eviction never lets it qualify: the rule holds after the last try.
+  const always = await coldReset(
+    server((step) => step === "evicted"),
+    relations,
+    later
+  );
+  expect(always).toMatchObject({
+    applied: true,
+    qualified: false,
+    detail: `${kept} (its last of ${COLD_TRIES} tries)`,
+    ...tries(...Array.from({ length: COLD_TRIES }, () => [kept])),
+  });
+  // Past its bound it tries once.
+  const late = await coldReset(
+    server((step) => step === "evicted"),
+    relations,
+    performance.now() - 1
+  );
+  expect(late).toMatchObject({ qualified: false, ...tries([kept]) });
+  const unapplied = server(() => false);
+  const failing: ColdSteps = {
+    ...unapplied,
+    hint: async (namedOnly, timeoutMs) => {
+      const run = await unapplied.hint(namedOnly, timeoutMs);
+      return namedOnly ? run : { ...run, applied: false, stderr: "fdatasync failed" };
+    },
+  };
+  expect(await coldReset(failing, relations, later)).toMatchObject({
+    applied: false,
+    qualified: false,
+    detail:
+      "the page-cache hint did not apply to every file (its last of 5 tries): fdatasync failed",
+  });
 });
 
 test("R16 7: a meaning case's start is the activity sampler's: the xact_start it saw, else the first logged message less its 100 ms interval; a gap past the interval in the case leaves every start unproven, and no other transaction's start stands in", async () => {
@@ -21756,12 +21989,16 @@ test("R16 7: a meaning case's start is the activity sampler's: the xact_start it
   expect(stopped.gaps).toContainEqual({ from_us: 1_100_000, to_us: 1_400_000 });
 });
 
-test("R16 9: a meaning-only drive's lock-wait sites are the window write's and the task-progress publish's drives, under their own bound, and lock-waits asks for a listener or NATS only for sites it drives", () => {
-  expect(MEANING_ONLY_SITES).toEqual(["meaning-owner-window-write", "meaning-task-progress-try"]);
+test("R16 9: a meaning-only drive's lock-wait sites are the window write's, the task-progress publish's and the owner repair's drives, under their own bound, and lock-waits asks for a listener or NATS only for sites it drives", () => {
+  expect(MEANING_ONLY_SITES).toEqual([
+    "meaning-owner-window-write",
+    "meaning-task-progress-try",
+    "meaning-repair-try",
+  ]);
   expect(readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8")).toContain(
     `readonly st_meaning_only_sites=${MEANING_ONLY_SITES.join(",")}\n`
   );
-  expect(postWindowBounds().meaning_only_sites_s).toBe(2700);
+  expect(postWindowBounds().meaning_only_sites_s).toBe(3600);
   const dir = join(work, `meaning-only-sites-${runs++}`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "inputs.json"), JSON.stringify(inputs));
@@ -21940,10 +22177,12 @@ test("R17 2: a case's starts stand only where its sampler, stopped and finalized
   // A stand-in database answers three reads, 50 ms apart, then fails every one: the stop counts
   // the stretch since the last answer as a gap, and answers the same record however often called.
   let reads = 0;
+  const { promise: sixthRead, resolve: onSixthRead } = Promise.withResolvers<void>();
   const fake = {
     unsafe: async (query: string) => {
       if (query === ACTIVITY_LOCKS) {
         reads++;
+        if (reads === 6) onSixthRead();
         if (reads > 3) throw new Error("connection lost");
         return [{ from_us: reads * 50_000, held: "[]" }];
       }
@@ -21952,7 +22191,7 @@ test("R17 2: a case's starts stand only where its sampler, stopped and finalized
   } as unknown as SQL;
   const sampler = startActivitySampler(fake);
   await sampler.firstRead(5_000);
-  while (reads < 6) await Bun.sleep(20);
+  await sixthRead;
   const stopped = await sampler.stop();
   expect(await sampler.stop()).toBe(stopped);
   expect(stopped).toMatchObject({
@@ -24585,8 +24824,10 @@ test("F34 21: the backlog sampler goes on through a database it cannot reach, as
       stderr: "pipe",
     }
   );
-  const by = Date.now() + 20_000;
-  while (!existsSync(ready) && sampler.exitCode === null && Date.now() < by) await Bun.sleep(50);
+  await untilHolds(
+    () => existsSync(ready) || sampler.exitCode !== null,
+    performance.now() + 20_000
+  );
   expect(existsSync(ready)).toBe(true);
   sampler.kill("SIGTERM");
   expect(await sampler.exited).toBe(0);
@@ -24969,19 +25210,22 @@ test("A-moves A1b: the check-states expiry site holds the head row, stages its d
   let running = 0;
   let most = 0;
   let runs = 0;
+  const { promise: secondRun, resolve: onSecondRun } = Promise.withResolvers<void>();
   const restage = restageUntilStopped(async () => {
     running++;
     most = Math.max(most, running);
-    await Bun.sleep(5);
+    await turn();
     running--;
     runs++;
+    if (runs === 2) onSecondRun();
   }, 10);
-  await Bun.sleep(80);
+  await secondRun;
   const times = await restage.stop();
   expect(times).toBe(runs);
   expect(times).toBeGreaterThan(1);
   expect(most).toBe(1);
-  await Bun.sleep(40);
+  // The stop answers once its loop has returned, so no run can follow it.
+  await turn();
   expect(runs).toBe(times);
 
   // The linked issues' links: eight spellings of one pull request's URL, each its own text.
@@ -24996,10 +25240,12 @@ test("A-moves A1b: the check-states expiry site holds the head row, stages its d
   );
   expect(caseSpelling("github.com", 0b101)).toBe("GiThub.com");
 
+  const { promise: refused, resolve: onRefused } = Promise.withResolvers<void>();
   const failing = restageUntilStopped(async () => {
+    onRefused();
     throw new Error("the mark was refused");
   }, 5);
-  await Bun.sleep(30);
+  await refused;
   await expect(failing.stop()).rejects.toThrow("the mark was refused");
 });
 
@@ -26045,7 +26291,8 @@ test("MH6: B7's writers relay: a writer's interval closes only once another's is
   const leaving = relay.leave().then(() => {
     first = true;
   });
-  await Bun.sleep(20);
+  // Only an enter or the stop wakes a leave, so a turn of the event loop shows whether it waits.
+  await turn();
   // The undo control: round 18's writers committed as soon as their sleep ended.
   expect(first).toBe(false);
   relay.enter();
@@ -26056,7 +26303,7 @@ test("MH6: B7's writers relay: a writer's interval closes only once another's is
   const last = relay.leave().then(() => {
     second = true;
   });
-  await Bun.sleep(20);
+  await turn();
   expect(second).toBe(false);
   running = false;
   relay.stop();
@@ -26071,7 +26318,7 @@ test("MH6: B7's writers relay: a writer's interval closes only once another's is
   const after = other.leave().then(() => {
     third = true;
   });
-  await Bun.sleep(20);
+  await turn();
   expect(third).toBe(false);
   other.enter();
   await after;
@@ -26092,118 +26339,149 @@ test("MH8: the project-key fill's drive waits for the first boot's logs as long 
   expect(shell).toContain('printf \'%s\\n\' "$baseline_work/logs" >"$key_fill.logs"');
 });
 
-test("MH9: a meaning case is judged by its measured lengths only on the cache a qualifying reset evicted and on its own windows' storage no faster per block than production's; a fast window, one of too few blocks, an unqualified reset or none leaves a pass unproven and a failure standing", () => {
-  expect(MEANING_WINDOW_MIN_BLOCKS).toBe(1000);
-  // Each transaction's own plans: a nested plan a top plan holds counts once, an AFTER trigger's
-  // plan, which no top plan holds, counts.
+test("MH9: a meaning case's gate judges its own judged transactions alone: each that read faster than production's time per block read is projected at it, its blocks read at 0.687 ms each plus its measured time less its read time; a projection at its bound fails the case, a measured length at it fails the case though every projection fits, and the gate names the measured speed, the page-cache share, the readahead cause and the projections", () => {
+  expect(PAGE_CACHE_MS_PER_BLOCK).toBe(0.02);
+  // A transaction's own plans: a plan read at 0.01 ms a block came from the page cache; a nested
+  // plan a top plan holds counts once, an AFTER trigger's own plan counts.
   expect(
-    windowReads([
+    txFigures(
       serverTx({
         plans: [
-          serverPlan("a", { blocks_read: 600, read_ms: 600 }),
-          serverPlan("b", { nested: true, blocks_read: 400, read_ms: 400 }),
-          serverPlan("c", { nested: true, own_pages: true, blocks_read: 100, read_ms: 50 }),
+          serverPlan("a", { blocks_read: 600, read_ms: 6 }),
+          serverPlan("b", { nested: true, blocks_read: 400, read_ms: 1 }),
+          serverPlan("c", { nested: true, own_pages: true, blocks_read: 400, read_ms: 120 }),
         ],
       }),
-      serverTx({ plans: [serverPlan("d", { blocks_read: 300, read_ms: 300 })] }),
-    ])
-  ).toEqual({ blocks_read: 1000, read_ms: 950 });
-  const storage = caseStorage(
-    [
-      { blocks_read: 600, read_ms: 480 },
-      { blocks_read: 400, read_ms: 207 },
-    ],
-    0.687
-  );
-  expect(storage).toEqual({
-    blocks_read: 1000,
-    read_ms: 687,
-    ms_per_block_read: 0.687,
-    min_ms_per_block: 0.687,
-    min_blocks: 1000,
-  });
+      "a commit"
+    )
+  ).toMatchObject({ blocks_read: 1000, read_ms: 126, page_cache_blocks: 600 });
+  const bounded = (figures: MeaningFigures[]) =>
+    meaningBoundedCase("meaning-repair-cold", "s", figures, 5000, 0.687, MEANING_INVOCATION, {});
   const qualified: ColdReset = {
     applied: true,
     qualified: true,
     detail: "kept none",
     record: null,
   };
-  const unqualified: ColdReset = {
-    applied: true,
-    qualified: false,
-    detail: "pg_class kept 1 of its 9 pages in shared buffers",
-    record: null,
-  };
-  // At production's own time per block read, after a qualifying reset, the lengths are a cold cache's.
-  expect(coldProof([qualified], storage)).toEqual([]);
-  expect(coldProof([], storage)).toEqual(["no cold reset came before it"]);
-  expect(coldProof([qualified, unqualified], storage)).toEqual([
-    "its cold reset did not qualify: pg_class kept 1 of its 9 pages in shared buffers",
-  ]);
-  const fast = caseStorage([{ blocks_read: 1000, read_ms: 686 }], 0.687);
-  const fastWhy =
-    "its windows read 1000 blocks at 0.686 ms a block, faster than production's 0.687 ms, so its lengths understate a cold read";
-  expect(coldProof([qualified], fast)).toEqual([fastWhy]);
-  expect(coldProof([qualified], caseStorage([{ blocks_read: 999, read_ms: 9990 }], 0.687))).toEqual(
-    ["its windows read 999 blocks, under the 1000 that show its storage's time per block read"]
-  );
-  expect(coldProof([qualified], caseStorage([], 0.687))).toEqual([
-    "its windows read 0 blocks, under the 1000 that show its storage's time per block read",
-  ]);
-  const passed: SmallCase = {
-    id: "meaning-commit-graphs",
-    fixture_state: "",
-    invocation: MEANING_INVOCATION,
-    witness: { largest_estimate_ms: 9000 },
+  const unqualified: ColdReset = { ...qualified, qualified: false, detail: "pg_class kept 1" };
+  // Two repair batches read at readahead's speed, as the meaning smoke's B6 read at 0.111 ms.
+  const fast = [
+    meaningFigures("7@1#3/1", {
+      blocks_read: 2000,
+      read_ms: 222,
+      page_cache_blocks: 1500,
+      length_ms: 1500,
+    }),
+    meaningFigures("7@1#3/2", { blocks_read: 1000, read_ms: 120, length_ms: 900 }),
+  ];
+  const passed = coldJudged(bounded(fast), [qualified], lengthJudged(fast), 5000, 0.687);
+  // The undo control: the window rule left this case unproven on any node faster than 0.687 ms.
+  expect(passed).toMatchObject({
     verdict: "pass",
     reasons: [],
-  };
-  // An upper estimate past the bound fails nothing: it is a figure beside the storage.
-  expect(coldJudged(passed, [qualified], storage)).toMatchObject({
+    witness: {
+      cold_gate: {
+        transactions: 2,
+        blocks_read: 3000,
+        read_ms: 342,
+        ms_per_block_read: 0.114,
+        min_ms_per_block: 0.687,
+        page_cache_share: 0.5,
+        readahead: READAHEAD_CAUSE,
+        projections: [
+          { key: "7@1#3/1", ran_ms: 1500, projected_ran_ms: 2652, projected_length_ms: 2652 },
+          { key: "7@1#3/2", ran_ms: 900, projected_ran_ms: 1467, projected_length_ms: 1467 },
+        ],
+      },
+    },
+  });
+  // A transaction that read no faster than production's is judged by its measured length alone.
+  const slow = [meaningFigures("7@1#3/0", { blocks_read: 1000, read_ms: 687, length_ms: 4000 })];
+  expect(coldJudged(bounded(slow), [qualified], slow, 5000, 0.687)).toMatchObject({
     verdict: "pass",
-    reasons: [],
-    witness: { largest_estimate_ms: 9000, storage },
+    witness: { cold_gate: { readahead: null, projections: [], page_cache_share: 0 } },
   });
-  expect(coldJudged(passed, [qualified], fast)).toMatchObject({
-    verdict: "unproven",
-    reasons: [fastWhy],
-  });
-  expect(coldJudged(passed, [], storage)).toMatchObject({ verdict: "unproven" });
-  const late = "7@1#3/1 took 5100 ms, not under 5000 ms";
+  // Control: a projected transaction at its bound fails the gate, its measured 1,000 ms passing.
+  const projectedLong = [
+    ...fast,
+    meaningFigures("7@1#3/3", { blocks_read: 7000, read_ms: 700, length_ms: 1000 }),
+  ];
+  expect(bounded(projectedLong).verdict).toBe("pass");
   expect(
-    coldJudged({ ...passed, verdict: "fail", reasons: [late] }, [unqualified], fast)
+    coldJudged(bounded(projectedLong), [qualified], lengthJudged(projectedLong), 5000, 0.687)
   ).toMatchObject({
     verdict: "fail",
     reasons: [
-      late,
-      "its cold reset did not qualify: pg_class kept 1 of its 9 pages in shared buffers",
-      fastWhy,
+      "7@1#3/3 would take 5109 ms at production's 0.687 ms a block read (7000 blocks read in 700 ms of its 1000 ms measured), not under 5000 ms",
     ],
   });
+  // Control: a measured transaction at its bound fails though every projection fits: read at
+  // 2 ms a block, it is projected at nothing, and the fast ones' projections stay under 5 s.
+  const measuredLong = [
+    ...fast,
+    meaningFigures("7@1#3/4", { blocks_read: 1000, read_ms: 2000, length_ms: 5100 }),
+  ];
+  const failed = coldJudged(
+    bounded(measuredLong),
+    [qualified],
+    lengthJudged(measuredLong),
+    5000,
+    0.687
+  );
+  expect(failed).toMatchObject({
+    verdict: "fail",
+    reasons: ["7@1#3/4 took 5100 ms, not under 5000 ms"],
+  });
+  expect(coldGate(lengthJudged(measuredLong), 5000, 0.687).failures).toEqual([]);
+  // A projection past the bound only from the upper end leaves it unproven.
+  const upper = [
+    meaningFigures("7@1#3/5", { blocks_read: 6000, read_ms: 600, ran_ms: 1000, length_ms: 1600 }),
+  ];
+  expect(coldJudged(bounded(upper), [qualified], upper, 5000, 0.687)).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      "7@1#3/5's upper end, the next line its backend logged, would come 5122 ms after its start at production's 0.687 ms a block read, not under 5000 ms",
+    ],
+  });
+  // An unqualified reset, or none, leaves a pass unproven; a failure stands.
+  expect(coldJudged(bounded(fast), [qualified, unqualified], fast, 5000, 0.687)).toMatchObject({
+    verdict: "unproven",
+    reasons: ["its cold reset did not qualify: pg_class kept 1"],
+  });
+  expect(coldJudged(bounded(fast), [], fast, 5000, 0.687)).toMatchObject({
+    verdict: "unproven",
+    reasons: ["no cold reset came before it"],
+  });
+  expect(coldJudged(bounded(measuredLong), [], measuredLong, 5000, 0.687).verdict).toBe("fail");
+  // The summary's list: each case's gate with its id and verdict.
+  expect(coldGates([passed, failed, { ...passed, id: "x", witness: null }])).toMatchObject([
+    {
+      id: "meaning-repair-cold",
+      verdict: "pass",
+      page_cache_share: 0.5,
+      readahead: READAHEAD_CAUSE,
+    },
+    { id: "meaning-repair-cold", verdict: "fail", transactions: 3 },
+  ]);
 });
 
-test("MH10: every meaning case with a bound is judged on its own cold reset and the storage of its own windows: B1 over every kind's, B2, B6 and B3 over their case log's, and B7 after a reset made before its writers start", () => {
-  const script = readFileSync(SCRIPT, "utf8");
-  const cases = script.slice(script.indexOf("async function runMeaningCases("));
-  expect(cases).toContain("        b1Windows.push(windowReads(transactions));\n");
-  expect(cases).toMatch(
-    /coldJudged\(\s*\{[\s\S]*?\},\s*b1Colds,\s*caseStorage\(b1Windows, floorMs\)\s*\)/
-  );
-  for (const id of ["meaning-commit-graphs", "meaning-repair-cold", "meaning-attach-move"]) {
-    const own = cases.slice(cases.indexOf(`const judged = meaningBoundedCase(\n        "${id}"`));
-    expect(own.slice(0, own.indexOf("} catch (error) {"))).toMatch(
-      /coldJudged\(\s*judged,\s*\[cold\],\s*caseStorage\(\[windowReads\(transactions\)\], floorMs\)\s*\)/
-    );
-  }
-  expect(cases).not.toContain("requireCold");
-  const drive = script.slice(script.indexOf("async function attachLivenessDrive("));
-  const reset = drive.indexOf("const cold = await makeCold(\n      reader,");
-  // The undo control: round 19's B7 had no reset, so its lengths were a warm cache's.
-  expect(reset).toBeGreaterThan(0);
-  expect(reset).toBeLessThan(drive.indexOf("    writing = true;\n"));
-  expect(drive).toMatch(
-    /return coldJudged\(\s*\{ \.\.\.judged, witness: \{ \.\.\.\(judged\.witness as object\), cold: cold\.record \} \},\s*\[cold\],\s*caseStorage\(\[windowReads\(transactions\)\], floorMs\)\s*\);/
-  );
+test("RS5: B7 waits for the owner repair queue to empty before its staging, a repair pass for each 100 owners the pass could take and one more, at most ten passes, and is unproven, naming the backlog, where the queue stays", () => {
+  expect(MEANING_REPAIR_PASS_OWNERS).toBe(100);
+  expect(MEANING_REPAIR_QUEUE_MAX_PASSES).toBe(10);
+  expect(WRITER_BOUNDS.repair.bound_s).toBe(70);
+  expect([0, 1, 100, 101, 800, 801].map(repairQueueWaitS)).toEqual([70, 140, 140, 210, 630, 700]);
+  // B3's drain queues one repair per owner of SEED1: such a backlog gets ten passes, no more.
+  expect(repairQueueWaitS(10_000)).toBe(700);
+  expect(
+    repairBacklogCase({ queued: 12000, wait_s: 700, left: 11300 }, MEANING_INVOCATION)
+  ).toMatchObject({
+    id: "meaning-attach-liveness",
+    verdict: "unproven",
+    witness: { repair_queue: { queued: 12000, wait_s: 700, left: 11300 } },
+    reasons: [
+      "the owner repair queue still held 11300 owners the server's repair pass could take after B7 waited 700 s for it to empty (12000 when it began; the pass takes at most 100 a minute, oldest first), so B7's repairs would wait behind that backlog, past the attach interval and the one repair pass its copy check allows",
+    ],
+  });
 });
 
 test("MH11: the owed retry's stage changes the title in a statement of its own and then settles the row at a hash of the unique text, in one transaction, so the title's trigger cannot leave the row pending at the owed text and the owed claim claims the issue", () => {
@@ -26281,13 +26559,22 @@ test("MH13: the commit and the attach each get a staged drive: the commit under 
 
 test("MH14: a meaning-only drive waits for the block-index window arm to drain the backlog the boot left, as long as it drains, and gives up, naming the stall, once it has drained nothing for a census reach", () => {
   expect(BLOCK_INDEX_WINDOW_BATCH).toBe(200);
-  const s = (atS: number, owed: number) => ({ at_us: atS * 1_000_000, owed });
+  const s = (atS: number, owed: number, marked = owed) => ({
+    at_us: atS * 1_000_000,
+    owed,
+    marked,
+  });
   expect(windowBacklogState([], 900)).toBe("draining");
   expect(windowBacklogState([s(0, 8000), s(5, 7800)], 900)).toBe("draining");
   expect(windowBacklogState([s(0, 8000), s(5, 200)], 900)).toBe("drained");
   // The backlog may stand still between ticks; only a census reach with no new least stalls.
   expect(windowBacklogState([s(0, 8000), s(10, 7800), s(909, 7800)], 900)).toBe("draining");
   expect(windowBacklogState([s(0, 8000), s(10, 7800), s(910, 7900)], 900)).toBe("stalled");
+  // While the text arm indexes a boot's backlog, owed rises past its first read as the window
+  // arm clears marks: that drains, and only marks left standing a census reach stall.
+  const rising = [s(0, 86_383, 120_000), s(720, 119_336, 110_000), s(905, 110_388, 104_000)];
+  expect(windowBacklogState(rising, 900)).toBe("draining");
+  expect(windowBacklogState([...rising, s(1805, 110_000, 104_000)], 900)).toBe("stalled");
   // Each item kind is counted as the arm's own read selects it.
   for (const [state, blocks, item] of [
     ["comment_block_state", "comment_blocks", "comment_id"],
@@ -26314,6 +26601,7 @@ test("MH15: B2 builds no graph: it takes the fixture's staged copy of its projec
     "delete from only public.meaning_vectors_default where project_key = 'SEED1'",
     'alter table public.short_transactions_meaning_graph rename to "meaning_vectors_p_seed1"',
     'alter index public.short_transactions_meaning_graph_hnsw rename to "meaning_vectors_p_seed1_hnsw"',
+    'alter index public.short_transactions_meaning_graph_owner_seek rename to "meaning_vectors_p_seed1_owner_seek"',
     "alter table public.meaning_vectors attach partition public.\"meaning_vectors_p_seed1\" for values in ('SEED1')",
   ]);
   const script = readFileSync(SCRIPT, "utf8");
@@ -26352,6 +26640,60 @@ test("MH15: B2 builds no graph: it takes the fixture's staged copy of its projec
     ") as no_vector\nfrom public.embeddings e where e.project_key = :'project';\n"
   );
   expect(shell).toContain('  stage-meaning-graph) st_stage_meaning_graph "$@" ;;\n');
+});
+
+test("MH15: stage-meaning-graph builds, on the server's columns, the owner seek index B2's swap gives the server's name, so an owner repair batch on the taken-in partition seeks rather than refuses with 55P03", () => {
+  const part = "meaning_vectors_p_seed1";
+  const seek = stagedGraphSwap("SEED1", part)
+    .map((statement) => /^alter index public\.(\w+) rename to "(.+)"$/.exec(statement))
+    .find((match) => match?.[2] === `${part}_owner_seek`);
+  expect(seek?.[1]).toBe(`${STAGED_GRAPH}_owner_seek`);
+  const dir = join(work, `mh15-${runs++}`);
+  mkdirSync(join(dir, "migrations"), { recursive: true });
+  writeFileSync(join(dir, "fixture.json"), "{}");
+  // The stage copies meaning_vectors_owner out of the migration that makes it; this one's body is
+  // a stand-in, since psql below runs nothing.
+  writeFileSync(
+    join(dir, "migrations", "20261212052520_meaning_vectors.up.sql"),
+    [
+      "create function public.meaning_vectors_owner(p_kind text, p_id text)",
+      "returns table (project_key text, owner_id text, author_kind text)",
+      "language sql stable as $$",
+      "  select null::text, null::text, null::text",
+      "$$;",
+      "",
+    ].join("\n")
+  );
+  const sent = join(dir, "stage.sql");
+  // psql stands in for PostgreSQL and keeps the script the stage sends; bun answers fixture.json's
+  // two keys.
+  const body = `require_commands() { :; }
+st_log() { :; }
+bun() {
+  case "$*" in
+    *"--key database") echo fixture_db ;;
+    *"--key project") echo SEED1 ;;
+    *) return 1 ;;
+  esac
+}
+psql() { cat >"$ST_SENT"; }
+st_stage_meaning_graph --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" --migrations "$ST_MIGRATIONS"`;
+  const ran = recipeShell(
+    ["st_stage_meaning_graph", "st_value", "st_positive", "st_refuse", "st_die"],
+    body,
+    [],
+    {
+      ST_ADMIN: "postgres://stage",
+      ST_FIXTURE: dir,
+      ST_SENT: sent,
+      ST_MIGRATIONS: join(dir, "migrations"),
+    }
+  );
+  expect(ran.stderr.toString()).toBe("");
+  expect(ran.exitCode).toBe(0);
+  expect(readFileSync(sent, "utf8").split("\n")).toContain(
+    `create index ${seek?.[1]} on public.${STAGED_GRAPH} (kind, owner_id, id);`
+  );
 });
 
 let leftByMH16: string | undefined;
@@ -26420,4 +26762,52 @@ test("MH17: B3 judges every transaction of the server's drain of the default par
   );
   expect(own3).toMatch(/const figures = \[\s*\.\.\.drains\.map\(/);
   expect(own3).toMatch(/return allEnded\(\[\.\.\.own\.drains, \.\.\.own\.attaches\]\);/);
+});
+
+test("RS1: a case transaction the log shows no end of takes its xid's status, and one that rolled back is judged by its length, not left unknown", () => {
+  const tx = (key: string, xid: string | null, outcome: ServerTransaction["outcome"]) =>
+    ({ key, xid, outcome }) as ServerTransaction;
+  const settled = withXactStatus(
+    [
+      tx("a", "900", "unknown"),
+      tx("b", "901", "unknown"),
+      tx("c", "902", "unknown"),
+      tx("d", "903", "committed"),
+      tx("e", null, "unknown"),
+    ],
+    new Map([
+      ["900", "aborted"],
+      ["901", "committed"],
+      ["902", "in progress"],
+      ["903", "aborted"],
+    ])
+  );
+  expect(settled.map((one) => one.outcome)).toEqual([
+    "rolled back",
+    "committed",
+    "unknown",
+    "committed",
+    "unknown",
+  ]);
+  const judged = (figures: MeaningFigures[]) =>
+    meaningBoundedCase("meaning-repair-cold", "s", figures, 2500, 0.687, MEANING_INVOCATION, {});
+  const rolledBack = (change: Partial<MeaningFigures> = {}) =>
+    meaningFigures("7@1#3/2", { error: "its outcome is rolled back", ...change });
+  expect(judged([meaningFigures("7@1#3/1"), rolledBack()])).toMatchObject({
+    verdict: "pass",
+    reasons: [],
+  });
+  expect(
+    judged([meaningFigures("7@1#3/1"), rolledBack({ ran_ms: 2600, length_ms: 2700 })])
+  ).toMatchObject({ verdict: "fail" });
+  // The control: an end the status did not settle still leaves the case unproven.
+  expect(
+    judged([meaningFigures("7@1#3/1"), rolledBack({ error: "its outcome is unknown" })]).reasons
+  ).toContain("a transaction (7@1#3/2) did not commit: its outcome is unknown");
+});
+
+test("RS2: the owed retry's throttle arm digests the owed text as the client sends it, cut to the embedder's 32,000 runes", () => {
+  expect(OWED_TEXT_DIGEST.replace(/\s+/g, " ")).toContain(
+    "convert_to(left( issue_embedding_text(i.title, issue_embedding_spec(i.key)), 32000), 'UTF8')"
+  );
 });
