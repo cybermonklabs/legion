@@ -274,7 +274,7 @@ func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 		t.Fatalf("#13's files were listed %d times in the first pass; want none, the six slow lists took the pass", reached)
 	}
 	var failed []int
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_attempts where repo = 'acme/widgets'`).Scan(&failed); err != nil {
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(failed, []int{7, 8, 9, 10, 11}) {
@@ -334,9 +334,9 @@ func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
 	if complete := windowReviewsRead(t, r, "acme/other"); !complete["acme/other"] {
 		t.Fatal("after the rate-limited pass acme/other has no complete read; want one, since file reads come after every repository's read")
 	}
-	var attempts int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_file_attempts where repo = 'acme/widgets' and number = 8`).Scan(&attempts); err != nil || attempts != 0 {
-		t.Fatalf("after the rate-limited pass acme/widgets#8 has %d failed reads recorded (%v); want none, a rate limit is not its own failure", attempts, err)
+	var failures int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_file_failures where repo = 'acme/widgets' and number = 8`).Scan(&failures); err != nil || failures != 0 {
+		t.Fatalf("after the rate-limited pass acme/widgets#8 has %d failed reads recorded (%v); want none, a rate limit is not its own failure", failures, err)
 	}
 }
 
@@ -402,7 +402,7 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	}
 	requireSlowFilesRead(t, r, "the pass whose repository read took 238 s", "acme/widgets", []int{8}, []int{7})
 	var failed []int
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_attempts where repo = 'acme/widgets'`).Scan(&failed); err != nil {
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(failed, []int{7}) {

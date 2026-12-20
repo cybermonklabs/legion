@@ -824,12 +824,12 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.readCodeOwners(ctx, repo, queue.base, rules, cost); err != nil {
 		return err
 	}
-	// The checks of a head that is no open pull request's head are kept only as long as a late
-	// push could still make it one.
 	stage = "prune files"
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
 		return err
 	}
+	// The checks of a head that is no open pull request's head are kept only as long as a late
+	// push could still make it one.
 	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_checks c

@@ -37,8 +37,8 @@ const (
 	// about 0.8 s each. It is below windowFileReadsTimeout, the least time a pass's file reads have,
 	// so the first read of every pass meets its own bound before their end: a list that never fits,
 	// such as 300 pages of 10 files or pages GitHub answers slowly, then records its failed read
-	// (merge_window_file_attempts) and goes behind the pull requests not yet tried, rather than
-	// taking the whole of the file reads' time in every pass.
+	// (merge_window_file_failures) and goes behind the pull requests whose read never failed at their
+	// head, rather than taking the whole of the file reads' time in every pass.
 	windowFileReadTimeout = 40 * time.Second
 )
 
@@ -75,10 +75,10 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	return err
 }
 
-// pruneWindowFiles forgets the files, and the file read attempts, of each pull request of repo that
+// pruneWindowFiles forgets the files, and the failed file reads, of each pull request of repo that
 // is no longer open, whatever the rules.
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
-	for _, table := range []string{"pull_request_window_files", "merge_window_file_attempts"} {
+	for _, table := range []string{"pull_request_window_files", "merge_window_file_failures"} {
 		if _, err := r.pool.Exec(ctx, `
 			delete from `+table+` f where f.repo = $1
 				and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
@@ -108,7 +108,6 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	ctx, cancel := r.clock.WithDeadline(outer, end)
 	defer cancel()
 	type chosen struct {
-		full  string
 		repo  windowRepo
 		heads []PullRequestHead
 	}
@@ -122,7 +121,7 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 			}
 			continue
 		}
-		batches = append(batches, chosen{full, repo, heads})
+		batches = append(batches, chosen{repo, heads})
 	}
 	for i, b := range batches {
 		if ctx.Err() != nil {
@@ -131,8 +130,8 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 			}
 			break
 		}
-		if err := r.readHeadsFiles(cost.requests.Observe(ctx, b.full), b.repo, b.heads, cost); err != nil && ctx.Err() == nil {
-			errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", b.full, err))
+		if err := r.readHeadsFiles(cost.requests.Observe(ctx, b.repo.full), b.repo, b.heads, cost); err != nil && ctx.Err() == nil {
+			errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", b.repo.full, err))
 		}
 	}
 	return errs
@@ -142,7 +141,7 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 // reads (ReadWindow) with none recorded at its head and base, at most windowFileReads of them,
 // where full's recorded rules require a code owner's review in review mode; first those whose own
 // read never failed at that head and base, in number order, then the least recently failed
-// (merge_window_file_attempts). A pull request the end of the reads leaves unread keeps its code
+// (merge_window_file_failures). A pull request the end of the reads leaves unread keeps its code
 // owners unread until a later read, and its place.
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, error) {
 	repo, err := settingRepo(full)
@@ -156,7 +155,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	if err != nil {
 		return repo, nil, err
 	}
-	rows, err := r.pool.Query(ctx, `select number, head_sha, base_ref, attempted_at from merge_window_file_attempts where repo = $1`, full)
+	rows, err := r.pool.Query(ctx, `select number, head_sha, base_ref, failed_at from merge_window_file_failures where repo = $1`, full)
 	if err != nil {
 		return repo, nil, err
 	}
@@ -337,21 +336,21 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 // one at another head or base, records nothing, so a later read reads the files again. The whole
 // read takes at most windowFileReadTimeout; one it cuts short records no list. capped is whether it
 // recorded the list as unread. A read that fails on its own, its bound among the reasons but neither
-// a rate limit nor the end of outer, records its attempt at head's head and base
-// (merge_window_file_attempts), which puts that pull request behind those whose read never failed
+// a rate limit nor the end of outer, records its failure at head's head and base
+// (merge_window_file_failures), which puts that pull request behind those whose read never failed
 // there (passFileHeads).
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead) (capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
 	defer func() {
 		if err != nil && !windowReadEnds(outer, err) {
-			if _, attemptErr := r.pool.Exec(outer, `
-				insert into merge_window_file_attempts (repo, number, head_sha, base_ref, attempted_at)
+			if _, failureErr := r.pool.Exec(outer, `
+				insert into merge_window_file_failures (repo, number, head_sha, base_ref, failed_at)
 				values ($1, $2, $3, $4, clock_timestamp())
 				on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
-					attempted_at = excluded.attempted_at`,
-				repo.full, head.Number, head.HeadSHA, head.BaseRef); attemptErr != nil {
-				err = errors.Join(err, fmt.Errorf("record the failed read's attempt: %w", attemptErr))
+					failed_at = excluded.failed_at`,
+				repo.full, head.Number, head.HeadSHA, head.BaseRef); failureErr != nil {
+				err = errors.Join(err, fmt.Errorf("record the failed read: %w", failureErr))
 			}
 		}
 	}()
