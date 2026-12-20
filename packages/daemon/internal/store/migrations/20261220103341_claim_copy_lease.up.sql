@@ -5,14 +5,17 @@
 -- confirmed stopped, a turn's end or the agent's answer that it is in no prompt with nothing of the
 -- lease open, or a send that wrote no frame (supervise's CopyLease). copy_lease holds it, written in
 -- the claim write that comes before the send's goroutine starts, so a daemon start and a rebuild
--- after a refused claim write read it back. '{}' is no lease, and so is every row an earlier
--- release wrote: that release held no lease.
+-- after a refused claim write read it back. '{}' is no lease, and every row an earlier release
+-- wrote reads back so: a daemon of this release starts the lease of such a claim that is in a turn
+-- or holds a prompt its process acknowledged (supervise's buildOver), as that release held them.
 --
 -- An older daemon does not read the column, and its upsert names its own columns, so it leaves
 -- this one as it stands. A lease left standing holds its copies against the claims of a daemon of
--- this release only until that daemon's sweep finds the lease's process stopped or its agent in no
--- prompt. To roll back, stop every daemon on the database and run this way back before starting
--- older ones. A repeated way back is safe.
+-- this release only until that daemon ends it: the runtime's report that the lease's process is
+-- gone, which the daemon asks at the probe interval in every claim state while the claim records
+-- another process or none, or, for the process the claim records, the end of its turn or the
+-- agent's answer that it is in no prompt. To roll back, stop every daemon on the database and run
+-- this way back before starting older ones. A repeated way back is safe.
 --
 -- begin;
 -- alter table claims drop column if exists copy_lease;

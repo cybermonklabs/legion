@@ -388,8 +388,6 @@ var rebuildFields = map[string]string{
 	"fresh":                  "kept: where the row records the process memory holds, which this daemon launched (rebuild)",
 	"freshTakenBy":           "kept: with fresh",
 	"leasePrompt":            "kept: where the row records the process memory holds and its read mark names none: a prompt of the lease whose turn may still start (rebuild)",
-	"leasePromptWritten":     "kept: with leasePrompt",
-	"leasePromptAcked":       "kept: with leasePrompt",
 	"leaseSends":             "kept: sends whose goroutine still runs report to it (fenceOutcome)",
 	"reserved":               "kept: a copy a check reserved at the daemon, which the next unlock that publishes lets go of",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
@@ -756,8 +754,8 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 
 // takePrompt reaches ready and has the agent take the prompt of a phase task: its acknowledgement
 // marks the task read (Delivery.DeliveredAt) and no turn confirms it. It answers the branch of the
-// task's working copy, which the taken prompt holds against another claim's adoption from then until
-// the claim's row records that prompt's turn (ClaimView.TurnIn).
+// task's working copy, which the claim's lease holds against another claim's adoption from then
+// until a fact ends the lease (CopyLease).
 func (h *harness) takePrompt() string {
 	h.t.Helper()
 	h.reach(StateReady)
@@ -768,7 +766,7 @@ func (h *harness) takePrompt() string {
 		h.t.Fatalf("the pending task is %+v, want it read and confirmed by no turn", p)
 	}
 	at := p.BranchOf(h.claim().Issue)
-	if !h.m.View().TurnIn(at) {
+	if !h.m.View().holds(at) {
 		h.t.Fatalf("the prompt the agent took holds no copy, want %s held until its turn", at)
 	}
 	return at
@@ -794,7 +792,7 @@ func TestARefusedWriteKeepsTheCopyOfATakenPromptHeld(t *testing.T) {
 	if view.State != StateReady || view.Locator == nil || process == nil || *view.Locator != *process {
 		t.Fatalf("the rebuilt claim is %s over process %+v, want ready over the row's process %+v", view.State, view.Locator, process)
 	}
-	if !view.TurnIn(at) {
+	if !view.holds(at) {
 		t.Fatalf("the rebuilt claim holds %s = false, want it held by the taken prompt", at)
 	}
 }
@@ -829,8 +827,8 @@ func TestATakenPromptsCopyStaysHeldThroughTheRestartQuestion(t *testing.T) {
 	if !slices.Contains(asked, "get_state") || slices.ContainsFunc(asked, func(a string) bool { return strings.HasPrefix(a, "prompt ") }) {
 		t.Fatalf("the agent was asked %v, want its state asked and no prompt sent while another claim's turn holds the copy", asked)
 	}
-	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
-		t.Fatalf("after the question the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", view.SendInFlight, at, view.TurnIn(at))
+	if view := h.m.View(); sendInFlight(h.m) || !view.holds(at) {
+		t.Fatalf("after the question the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", sendInFlight(h.m), at, view.holds(at))
 	}
 }
 
@@ -847,7 +845,7 @@ func TestARestartKeepsTheCopyOfATakenPromptHeld(t *testing.T) {
 	if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("the restored task is %+v, want it read and confirmed by no turn", p)
 	}
-	if !h.m.View().TurnIn(at) {
+	if !h.m.View().holds(at) {
 		t.Fatalf("the restored claim holds %s = false, want it held by the taken prompt", at)
 	}
 }
@@ -862,11 +860,11 @@ func TestARestoredTakenPromptsHoldEndsWithItsProcess(t *testing.T) {
 
 	h.restart()
 	h.conns.Remove(h.token)
-	if !h.m.View().TurnIn(at) {
+	if !h.m.View().holds(at) {
 		t.Fatalf("the restored claim with no connection holds %s = false, want it held by the taken prompt", at)
 	}
 	h.dies()
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("the claim is %s with its process gone = %v and holds %s, want it free once the runtime found the process gone", view.State, view.ProcessGone, at)
 	}
 }
@@ -895,7 +893,7 @@ func TestARebuildOverARecordedProcessEndHoldsNothing(t *testing.T) {
 	if view.ProcessEndedAt().IsZero() {
 		t.Fatalf("the rebuilt claim records no end of its process %+v, want the row's", view.Locator)
 	}
-	if view.TurnIn(at) {
+	if view.holds(at) {
 		t.Fatalf("the rebuilt claim holds %s over a process its row records ended, want it free", at)
 	}
 }
@@ -931,8 +929,8 @@ func TestAResendThatWritesNoPromptKeepsTheTakenPromptsCopyHeld(t *testing.T) {
 	if asked := conn.take(); slices.ContainsFunc(asked, func(a string) bool { return strings.HasPrefix(a, "prompt ") }) {
 		t.Fatalf("the agent was asked %v, want no prompt written by a resend whose adoption failed", asked)
 	}
-	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
-		t.Fatalf("after the resend failed the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", view.SendInFlight, at, view.TurnIn(at))
+	if view := h.m.View(); sendInFlight(h.m) || !view.holds(at) {
+		t.Fatalf("after the resend failed the claim's send in flight = %v and it holds %s = %v, want it held by the taken prompt", sendInFlight(h.m), at, view.holds(at))
 	}
 }
 
@@ -958,9 +956,9 @@ func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 	if !p.DeliveredAt.IsZero() || h.state() != StateReady {
 		t.Fatalf("after the compaction the claim is %s with %+v pending, want ready with the task unread", h.state(), p)
 	}
-	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+	if view := h.m.View(); sendInFlight(h.m) || !view.holds(at) {
 		t.Fatalf("after the compaction the claim's send in flight = %v and it holds %s = %v, want it held by the prompt the handoff held",
-			view.SendInFlight, at, view.TurnIn(at))
+			sendInFlight(h.m), at, view.holds(at))
 	}
 
 	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
@@ -968,11 +966,11 @@ func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 		t.Fatalf("the turn start returned %v, want the store's refusal", err)
 	}
 	s.refuseWhere(func(string, Claim) bool { return false })
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("the rebuilt claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("the rebuilt claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.holds(at))
 	}
 	h.goneInTheWindow()
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
 	}
 }
@@ -996,8 +994,8 @@ func TestAPromptACompactionHeldPassesItsCopyToAnUnansweredResend(t *testing.T) {
 	h.m.Wait()
 	p := h.pending()
 	at := p.BranchOf(h.claim().Issue)
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("after the compaction the claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("after the compaction the claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.holds(at))
 	}
 	prompts := len(gated.Prompts())
 
@@ -1007,9 +1005,9 @@ func TestAPromptACompactionHeldPassesItsCopyToAnUnansweredResend(t *testing.T) {
 	if n := len(gated.Prompts()); n <= prompts {
 		t.Fatalf("the connection was given %d prompts after the wait ran out, want the task sent again: more than %d", n, prompts)
 	}
-	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+	if view := h.m.View(); sendInFlight(h.m) || !view.holds(at) {
 		t.Fatalf("once the wait ran out with the agent in no prompt and the resend's frame went unanswered, the claim's send in flight = %v and it holds %s = %v, want it held",
-			view.SendInFlight, at, view.TurnIn(at))
+			sendInFlight(h.m), at, view.holds(at))
 	}
 }
 
@@ -1050,12 +1048,12 @@ func TestAReplacementProcessHoldsNoCopyForThePromptTheProcessBeforeItTook(t *tes
 	if view.Locator == nil || *view.Locator == took || view.Pending == nil || view.Pending.DeliveredAt.IsZero() {
 		t.Fatalf("after the relaunch the claim runs %+v with %+v pending, want a new process and the task's read mark kept", view.Locator, view.Pending)
 	}
-	if view.SendInFlight || view.TurnIn(at) {
-		t.Fatalf("the replacement's send in flight = %v and it holds %s = %v, want it free: the replacement took no prompt", view.SendInFlight, at, view.TurnIn(at))
+	if sendInFlight(h.m) || view.holds(at) {
+		t.Fatalf("the replacement's send in flight = %v and it holds %s = %v, want it free: the replacement took no prompt", sendInFlight(h.m), at, view.holds(at))
 	}
 
 	h.restart()
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("the restored claim over the replacement holds %s, want it free: the row's read mark is the process before's", at)
 	}
 }
@@ -1063,7 +1061,7 @@ func TestAReplacementProcessHoldsNoCopyForThePromptTheProcessBeforeItTook(t *tes
 // A daemon start reads where the claim's agent works off the read mark of the task the row holds
 // (Machine.agentCopy, build), but only a mark that the process the row records set says so. A
 // relaunch keeps the task's mark and forgets the copy (letGo): the process it starts took no prompt
-// of the task, so its machine knows no copy it works in (MayWorkIn), and a turn of a process a
+// of the task, so its machine knows no copy it works in (AgentCopy), and a turn of a process a
 // daemon start found running holds every copy of the issue the record names for it (CopyLease,
 // placement). A daemon start over that row must know no more than the machine that wrote it.
 // Here the replacement's resend fails at its adoption of the working copy and writes no prompt.
@@ -1086,7 +1084,7 @@ func TestADaemonStartPlacesAReplacementInNoCopyForTheMarkTheProcessBeforeItSet(t
 	}
 
 	h.restart()
-	if view := h.m.View(); view.AgentCopy != "" || !view.MayWorkIn("legion/LEGION-209.other") {
+	if view := h.m.View(); view.AgentCopy != "" {
 		t.Fatalf("the restored claim places its agent in %q, want no copy known: the row's read mark is the process before's", view.AgentCopy)
 	}
 }
@@ -1106,7 +1104,7 @@ func TestAProcessALaunchReplacesHoldsItsCopyUntilItsStop(t *testing.T) {
 			return
 		}
 		select {
-		case held <- h.m.View().TurnIn(at):
+		case held <- h.m.View().holds(at):
 		default:
 		}
 	})
@@ -1125,8 +1123,8 @@ func TestAProcessALaunchReplacesHoldsItsCopyUntilItsStop(t *testing.T) {
 	h.relaunched()
 	h.settle(h.m)
 	h.m.Wait()
-	if view := h.m.View(); view.SendInFlight || view.TurnIn(at) {
-		t.Fatalf("once the replaced process was stopped the claim's send in flight = %v and it holds %s = %v, want it free", view.SendInFlight, at, view.TurnIn(at))
+	if view := h.m.View(); sendInFlight(h.m) || view.holds(at) {
+		t.Fatalf("once the replaced process was stopped the claim's send in flight = %v and it holds %s = %v, want it free", sendInFlight(h.m), at, view.holds(at))
 	}
 }
 
@@ -1159,11 +1157,11 @@ func TestARefusedAcknowledgementWriteKeepsTheTakenPromptsCopyHeld(t *testing.T) 
 		t.Fatalf("the rebuilt claim holds %+v, want the row's task with no read mark", view.Pending)
 	}
 	at := view.Pending.BranchOf(view.Issue)
-	if view.SendInFlight || !view.TurnIn(at) {
-		t.Fatalf("the rebuilt claim's send in flight = %v and it holds %s = %v, want it held by the prompt the agent acknowledged", view.SendInFlight, at, view.TurnIn(at))
+	if sendInFlight(h.m) || !view.holds(at) {
+		t.Fatalf("the rebuilt claim's send in flight = %v and it holds %s = %v, want it held by the prompt the agent acknowledged", sendInFlight(h.m), at, view.holds(at))
 	}
 	h.goneInTheWindow()
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
 	}
 }

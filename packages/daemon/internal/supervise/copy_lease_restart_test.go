@@ -51,11 +51,11 @@ func TestALeaseOfAnUnansweredPromptSurvivesADaemonStart(t *testing.T) {
 	gated.release <- struct{}{}
 	h.settle(h.m)
 	h.m.Wait()
-	if p := h.pending(); !p.DeliveredAt.IsZero() || !h.m.View().TurnIn(at) {
-		t.Fatalf("control: the unanswered prompt left the task %+v and the claim holding %s = %v, want it unread and held", p, at, h.m.View().TurnIn(at))
+	if p := h.pending(); !p.DeliveredAt.IsZero() || !h.m.View().holds(at) {
+		t.Fatalf("control: the unanswered prompt left the task %+v and the claim holding %s = %v, want it unread and held", p, at, h.m.View().holds(at))
 	}
 	h.restart()
-	if view := h.m.View(); !view.TurnIn(at) {
+	if view := h.m.View(); !view.holds(at) {
 		t.Fatalf("the restored claim holds %s = false, want it held by the lease its row keeps: the unanswered prompt may still run", at)
 	}
 }
@@ -75,12 +75,97 @@ func TestARestoredLeaseOverAProcessTheRowNoLongerRecordsEndsWhenTheRuntimeFindsI
 		t.Fatalf("write the row with a lease over the process before: %v", err)
 	}
 	h.restart()
-	if !h.m.View().TurnIn(leaseOwnCopy) {
+	if !h.m.View().holds(leaseOwnCopy) {
 		t.Fatalf("control: the restored claim holds %s = false, want it held by the lease its row keeps", leaseOwnCopy)
 	}
 	h.rt.ScriptProbeOf(h.token, fake.ProbeResult{Kind: runtime.Gone})
 	h.observe(runtime.Alive)
-	if view := h.m.View(); view.TurnIn(leaseOwnCopy) {
+	if view := h.m.View(); view.holds(leaseOwnCopy) {
 		t.Fatalf("the sweep found the lease's process gone, yet the claim holds %s", leaseOwnCopy)
+	}
+}
+
+// The first start of this release reads rows an earlier release wrote, whose copy_lease is the
+// migration's default, no lease. A claim in a turn there still holds where its agent may be: the
+// build starts its lease (buildOver). The control: a row this release wrote keeps its own lease.
+func TestAClaimInATurnOnARowAnEarlierReleaseWroteHoldsItsCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		earlier bool
+	}{
+		{"control: the row this release wrote", false},
+		{"the row an earlier release wrote", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateWorking)
+			row := h.store.load(h.token)
+			if !row.CopyLease.Held() {
+				t.Fatalf("control: the row of a claim in its turn holds no lease: %+v", row.CopyLease)
+			}
+			if tc.earlier {
+				row.CopyLease = CopyLease{}
+				if err := h.store.PutClaim(h.ctx, row); err != nil {
+					t.Fatalf("write the row as an earlier release wrote it: %v", err)
+				}
+			}
+			h.restart()
+			if v := h.m.View(); v.State != StateWorking || !v.holds(leaseOwnCopy) {
+				t.Fatalf("the claim restored in its turn is %s and holds %s = %v, want it working and held: its turn runs there",
+					v.State, leaseOwnCopy, v.holds(leaseOwnCopy))
+			}
+		})
+	}
+}
+
+// A lease a daemon start read back over a process the row no longer records also covers what the
+// process the row records added to it: here a prompt that process acknowledged, whose turn may
+// still start. The runtime's report that the earlier process is gone ends that process's part
+// alone, so the lease stays over the process the row records while its prompt is open. The
+// control: a lease over the process the row records, which the sweep asks the runtime nothing of,
+// stays held by the open prompt.
+func TestAnEarlierProcessesStopKeepsTheCurrentProcessesPromptHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		old  bool
+	}{
+		{"control: the lease over the process the row records", false},
+		{"the lease over a process the row no longer records", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			over := h.locator()
+			if tc.old {
+				over.Incarnation += "-before"
+			}
+			row := h.store.load(h.token)
+			row.CopyLease = CopyLease{Since: h.clock.Now(), Process: over, Copies: []string{leaseOwnCopy}}
+			if err := h.store.PutClaim(h.ctx, row); err != nil {
+				t.Fatalf("write the row's lease: %v", err)
+			}
+			h.restart()
+			h.must(RequestDeliver{Claim: h.token, Task: "read the record and go on"})
+			h.settle(h.m)
+			p := h.claim().Pending
+			if v := h.m.View(); v.State != StateReady || !v.holds(leaseOwnCopy) || p == nil || p.DeliveredAt.IsZero() {
+				t.Fatalf("control: want the claim ready with an acknowledged prompt and %s held; state %s, held %v, pending %+v",
+					leaseOwnCopy, v.State, v.holds(leaseOwnCopy), p)
+			}
+			h.rt.ScriptProbeOf(h.token, fake.ProbeResult{Kind: runtime.Gone})
+			h.observe(runtime.Alive)
+			v := h.m.View()
+			if v.State != StateReady {
+				t.Fatalf("control: after the sweep the claim is %s, want ready", v.State)
+			}
+			if !v.holds(leaseOwnCopy) {
+				t.Fatalf("the agent of the process the row records acknowledged a prompt whose turn has not started, yet once the runtime reported a process gone the claim holds %s = false (lease %+v)",
+					leaseOwnCopy, v.CopyLease)
+			}
+		})
 	}
 }

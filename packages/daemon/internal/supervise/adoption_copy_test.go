@@ -22,7 +22,7 @@ const (
 // phase task of task a in the issue's own working copy, and the tester, whose phase task adopts
 // the working copy its branch names. The tester's machine reads the implementer's published view
 // as the daemon reads each machine of the issue (internal/daemon's claimInTurn and
-// claimBackgroundWork), through the same allocation-free snapshot reads (Machine.AdoptionTurn,
+// claimBackgroundWork), through the same allocation-free snapshot reads (Machine.AdoptionHold,
 // Machine.AdoptionClaim). running is the report of background work the implementer's session
 // sent; each copy decision and each adoption and prompt is a real machine's.
 type copyRig struct {
@@ -39,7 +39,8 @@ func newCopyRig(t *testing.T) *copyRig {
 		return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}, nil
 	}
 	r.tester.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
-		return r.implementer.m.AdoptionTurn(adoption)
+		token, in := r.implementer.m.AdoptionHold(adoption)
+		return token, in != NotInCopy
 	}
 	r.tester.deps.IssueBackgroundWork = r.background
 	r.tester.restart()
@@ -158,8 +159,9 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 				t.Fatal(err)
 			}
 			waitFor(t, "the implementer's send of task a", gated.entered)
-			if v := r.implementer.m.View(); !v.SendInFlight || v.SendCopy != issueCopy {
-				t.Fatalf("the implementer's view sends %v in %q, want task a's send in flight in %q", v.SendInFlight, v.SendCopy, issueCopy)
+			if v := r.implementer.m.View(); !sendInFlight(r.implementer.m) || !v.holds(issueCopy) {
+				t.Fatalf("the implementer's send in flight = %v and its lease holds %q = %v, want task a's send in flight and %q held",
+					sendInFlight(r.implementer.m), issueCopy, v.holds(issueCopy), issueCopy)
 			}
 
 			r.deliverTesterTask(tc.branch)
@@ -180,7 +182,7 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 // after task a's turn ended and its task retired, holds the tester's phase task of the issue's own
 // copy until the session reports that nothing runs, and holds no phase task of task b's copy. An
 // agent of a process this daemon launched that has taken no phase task is in the issue's own copy,
-// where the process started (ClaimView.Fresh): its job holds that copy and not task b's.
+// where the process started (ClaimView.JobCopies): its job holds that copy and not task b's.
 func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -193,7 +195,7 @@ func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testi
 		{name: "task a's copy, under a job of task a's", took: true, held: true, agentIn: issueCopy},
 		{name: "the issue's copy, beside a retired task b's job", took: true, agentIn: taskBCopy},
 		{name: "task b's copy, under a retired task b's job", branch: taskBCopy, took: true, held: true, agentIn: taskBCopy},
-		{name: "the issue's copy, beside a job of an agent that has taken no phase task", held: true},
+		{name: "the issue's copy, under a job of an agent that has taken no phase task", held: true},
 		{name: "task b's copy, beside a job of an agent that has taken no phase task", branch: taskBCopy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,7 +364,7 @@ func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testi
 		r.implementer.restart()
 		r.implementer.wantAgentCopy("", "after rebuilding a claim whose task retired")
 		adoption := AdoptionCopy{Issue: testerClaim().Issue, Branch: taskBCopy, Claim: testerToken}
-		if token, held := r.implementer.m.AdoptionTurn(adoption); held {
+		if token, in := r.implementer.m.AdoptionHold(adoption); in != NotInCopy {
 			t.Fatalf("idle rebuilt claim %s held adoption with no turn or send", token)
 		}
 		r.running = true

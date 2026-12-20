@@ -41,6 +41,19 @@ func (h *harness) pendingCopy() string {
 	return p.BranchOf(h.claim().Issue)
 }
 
+// holds is whether the claim's lease holds the working copy whose branch is branch, or may where
+// its agent's placement is unknown (HeldIn).
+func (v ClaimView) holds(branch string) bool {
+	return v.HeldIn(branch) != NotInCopy
+}
+
+// sendInFlight is whether m's claim has a send whose outcome its machine has not yet decided.
+func sendInFlight(m *Machine) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.send != nil
+}
+
 // The control of every case: a phase task's lease holds its copy from the send through the
 // acknowledgement and the turn, and the end of that turn, with nothing else outstanding, ends it
 // and wakes the issue exactly once.
@@ -50,13 +63,13 @@ func TestALeaseEndsAtItsTurnsEndAndWakesTheIssueOnce(t *testing.T) {
 	h, _ := leaseHarness(t, &released)
 	at := h.takePrompt()
 	h.must(StreamTurnStart{Claim: h.token})
-	if view := h.m.View(); view.State != StateWorking || !view.TurnIn(at) || released.Load() != 0 {
+	if view := h.m.View(); view.State != StateWorking || !view.holds(at) || released.Load() != 0 {
 		t.Fatalf("control: in its turn the claim is %s, holds %s = %v, and woke the issue %d times; want it working there with no wake",
-			view.State, at, view.TurnIn(at), released.Load())
+			view.State, at, view.holds(at), released.Load())
 	}
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.settle(h.m)
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("once its turn ended the claim is %s and holds %s, want it free", view.State, at)
 	}
 	if n := released.Load(); n != 1 {
@@ -64,7 +77,7 @@ func TestALeaseEndsAtItsTurnsEndAndWakesTheIssueOnce(t *testing.T) {
 	}
 }
 
-// M1. A prompt of no phase runs where the agent works, and its acknowledgement is no sign that its
+// A prompt of no phase runs where the agent works, and its acknowledgement is no sign that its
 // turn has begun: the pinned Oh My Pi acknowledges at admission, before its pre-turn work. So the
 // lease its send took holds the agent's copy through the acknowledgement until the turn's end.
 func TestALeaseHoldsAPromptOfNoPhaseFromItsAcknowledgementToItsTurnsEnd(t *testing.T) {
@@ -77,8 +90,8 @@ func TestALeaseHoldsAPromptOfNoPhaseFromItsAcknowledgementToItsTurnsEnd(t *testi
 		t.Fatalf("deliver: %v", err)
 	}
 	waitFor(t, "the send", gated.entered)
-	if view := h.m.View(); !view.SendInFlight || !view.TurnIn(leaseOwnCopy) {
-		t.Fatalf("control: the send of a prompt of no phase: in flight = %v, holds %s = %v", view.SendInFlight, leaseOwnCopy, view.TurnIn(leaseOwnCopy))
+	if view := h.m.View(); !sendInFlight(h.m) || !view.holds(leaseOwnCopy) {
+		t.Fatalf("control: the send of a prompt of no phase: in flight = %v, holds %s = %v", sendInFlight(h.m), leaseOwnCopy, view.holds(leaseOwnCopy))
 	}
 	gated.release <- struct{}{}
 	h.settle(h.m)
@@ -86,20 +99,20 @@ func TestALeaseHoldsAPromptOfNoPhaseFromItsAcknowledgementToItsTurnsEnd(t *testi
 	if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || h.state() != StateReady {
 		t.Fatalf("control: the claim is %s with %+v pending, want ready with the task read and unconfirmed", h.state(), p)
 	}
-	if view := h.m.View(); !view.TurnIn(leaseOwnCopy) || released.Load() != 0 {
+	if view := h.m.View(); !view.holds(leaseOwnCopy) || released.Load() != 0 {
 		t.Fatalf("the agent acknowledged a prompt of no phase whose turn has not started; the claim holds %s = %v (agent copy %q) and woke the issue %d times, want it held with no wake",
-			leaseOwnCopy, view.TurnIn(leaseOwnCopy), view.AgentCopy, released.Load())
+			leaseOwnCopy, view.holds(leaseOwnCopy), view.AgentCopy, released.Load())
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.settle(h.m)
-	if view := h.m.View(); view.TurnIn(leaseOwnCopy) || released.Load() != 1 {
+	if view := h.m.View(); view.holds(leaseOwnCopy) || released.Load() != 1 {
 		t.Fatalf("once the prompt's turn ended the claim holds %s = %v and woke the issue %d times, want it free and woken once",
-			leaseOwnCopy, view.TurnIn(leaseOwnCopy), released.Load())
+			leaseOwnCopy, view.holds(leaseOwnCopy), released.Load())
 	}
 }
 
-// M2. A prompt frame that was written and whose answer did not come in time may still run
+// A prompt frame that was written and whose answer did not come in time may still run
 // (runtime.ErrPromptUnanswered), compaction or not, so the lease holds the task's copy past that
 // outcome.
 func TestALeaseHoldsAnUnansweredPromptsCopyOutsideACompaction(t *testing.T) {
@@ -114,7 +127,7 @@ func TestALeaseHoldsAnUnansweredPromptsCopyOutsideACompaction(t *testing.T) {
 	}
 	waitFor(t, "the send", gated.entered)
 	at := h.pendingCopy()
-	if !h.m.View().TurnIn(at) {
+	if !h.m.View().holds(at) {
 		t.Fatalf("control: the send in flight holds %s = false", at)
 	}
 	gated.release <- struct{}{}
@@ -126,13 +139,13 @@ func TestALeaseHoldsAnUnansweredPromptsCopyOutsideACompaction(t *testing.T) {
 	if p := h.pending(); p.SendFailures != 1 || h.state() != StateReady {
 		t.Fatalf("control: the claim is %s with %d failed sends, want ready with 1", h.state(), p.SendFailures)
 	}
-	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) || released.Load() != 0 {
+	if view := h.m.View(); sendInFlight(h.m) || !view.holds(at) || released.Load() != 0 {
 		t.Fatalf("the prompt frame was written and went unanswered outside a compaction; the claim's send in flight = %v, it holds %s = %v and woke the issue %d times, want it held with no wake",
-			view.SendInFlight, at, view.TurnIn(at), released.Load())
+			sendInFlight(h.m), at, view.holds(at), released.Load())
 	}
 }
 
-// M3. A refused claim write while a phase task's send is in flight rebuilds the machine from the
+// A refused claim write while a phase task's send is in flight rebuilds the machine from the
 // row, which forgets the send, while the send's goroutine still adopts the copy and writes the
 // prompt. The lease holds the copy through the rebuild.
 func TestALeaseHoldsASendsCopyThroughARebuildAfterARefusedWrite(t *testing.T) {
@@ -146,7 +159,7 @@ func TestALeaseHoldsASendsCopyThroughARebuildAfterARefusedWrite(t *testing.T) {
 	}
 	waitFor(t, "the send", gated.entered)
 	at := h.pendingCopy()
-	if !h.m.View().TurnIn(at) {
+	if !h.m.View().holds(at) {
 		t.Fatalf("control: the send in flight holds %s = false", at)
 	}
 	s.refuseWhere(func(method string, _ Claim) bool {
@@ -155,7 +168,7 @@ func TestALeaseHoldsASendsCopyThroughARebuildAfterARefusedWrite(t *testing.T) {
 	err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
 	s.refuseWhere(func(string, Claim) bool { return false })
 	view := h.m.View()
-	held, sending, told := view.TurnIn(at), view.SendInFlight, released.Load()
+	held, sending, told := view.holds(at), sendInFlight(h.m), released.Load()
 	for range 4 {
 		gated.release <- struct{}{}
 	}
@@ -170,7 +183,7 @@ func TestALeaseHoldsASendsCopyThroughARebuildAfterARefusedWrite(t *testing.T) {
 	}
 }
 
-// M4. A launch that replaces a running process lets it go in its first write and stops it after.
+// A launch that replaces a running process lets it go in its first write and stops it after.
 // In the window after a refused claim write that write waits, and so does the stop, held on the
 // owed mark; the process meanwhile can still start the turn of the prompt it took. The lease holds
 // that prompt's copy until the stop has run.
@@ -185,8 +198,8 @@ func TestALeaseHoldsAProcessALaunchLetGoInTheWriteWindowUntilItsStopRuns(t *test
 		t.Fatalf("control: the turn start returned %v, want the store's refusal", err)
 	}
 	s.refuseWhere(func(string, Claim) bool { return false })
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("control: the rebuilt claim is %s and holds %s = %v, want it ready and held by the taken prompt", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("control: the rebuilt claim is %s and holds %s = %v, want it ready and held by the taken prompt", view.State, at, view.holds(at))
 	}
 	before, stops := released.Load(), len(h.rt.CallsOf("Suspend"))
 	held := make(chan bool, 1)
@@ -195,7 +208,7 @@ func TestALeaseHoldsAProcessALaunchLetGoInTheWriteWindowUntilItsStopRuns(t *test
 			return
 		}
 		select {
-		case held <- h.m.View().TurnIn(at):
+		case held <- h.m.View().holds(at):
 		default:
 		}
 	})
@@ -207,9 +220,9 @@ func TestALeaseHoldsAProcessALaunchLetGoInTheWriteWindowUntilItsStopRuns(t *test
 		t.Fatalf("control: after the stale address in the window the claim runs %+v and the runtime was asked %d stops, want the process let go and its stop held for the window's end",
 			view.Locator, len(h.rt.CallsOf("Suspend"))-stops)
 	}
-	if !view.TurnIn(at) || released.Load() != before {
+	if !view.holds(at) || released.Load() != before {
 		t.Fatalf("the launch let the running process go and holds its stop for the window's end; the claim holds %s = %v and woke the issue %d times, want it held with no wake",
-			at, view.TurnIn(at), released.Load()-before)
+			at, view.holds(at), released.Load()-before)
 	}
 
 	h.advance(testProbe)
@@ -222,7 +235,7 @@ func TestALeaseHoldsAProcessALaunchLetGoInTheWriteWindowUntilItsStopRuns(t *test
 	default:
 		t.Fatal("control: the window's end never stopped the process the launch let go")
 	}
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("once the process the launch let go was stopped the claim holds %s, want it free", at)
 	}
 	if n := released.Load() - before; n != 1 {
@@ -230,7 +243,7 @@ func TestALeaseHoldsAProcessALaunchLetGoInTheWriteWindowUntilItsStopRuns(t *test
 	}
 }
 
-// PR2, case 2. A worker's exit retires its claim in one write and releases its process after it
+// A worker's exit retires its claim in one write and releases its process after it
 // (retire, releaseOwed): from that write the claim records no process, while the one it ran goes on
 // in its turn, in its task's copy, until the runtime's release returns. The lease holds that copy
 // until the release returns, and the release's return ends it and wakes the issue once.
@@ -240,8 +253,8 @@ func TestALeaseHoldsAWorkerThatExitsInItsTurnUntilItsProcessIsReleased(t *testin
 	h, _ := leaseHarness(t, &released)
 	at := h.takePrompt()
 	h.must(StreamTurnStart{Claim: h.token})
-	if view := h.m.View(); view.State != StateWorking || !view.TurnIn(at) {
-		t.Fatalf("control: in its turn the claim is %s and holds %s = %v, want it working there", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateWorking || !view.holds(at) {
+		t.Fatalf("control: in its turn the claim is %s and holds %s = %v, want it working there", view.State, at, view.holds(at))
 	}
 	type during struct {
 		held bool
@@ -250,7 +263,7 @@ func TestALeaseHoldsAWorkerThatExitsInItsTurnUntilItsProcessIsReleased(t *testin
 	seen := make(chan during, 1)
 	h.rt.HoldRelease(func(runtime.Known) {
 		select {
-		case seen <- during{held: h.m.View().TurnIn(at), told: released.Load()}:
+		case seen <- during{held: h.m.View().holds(at), told: released.Load()}:
 		default:
 		}
 	})
@@ -266,13 +279,13 @@ func TestALeaseHoldsAWorkerThatExitsInItsTurnUntilItsProcessIsReleased(t *testin
 	default:
 		t.Fatal("control: the exit never released the claim's process")
 	}
-	if view := h.m.View(); view.TurnIn(at) || released.Load() != 1 {
+	if view := h.m.View(); view.holds(at) || released.Load() != 1 {
 		t.Fatalf("once the process was released the retired claim holds %s = %v and woke the issue %d times, want it free and woken once",
-			at, view.TurnIn(at), released.Load())
+			at, view.holds(at), released.Load())
 	}
 }
 
-// PR2, case 2, in the write window. An exit made in the window after a refused claim write writes
+// An exit made in the window after a refused claim write writes
 // nothing yet: its write, and the release that follows it, wait for the window's end
 // (errWritesWait, holdAfterRecord). The claim the decision leaves is retired with no process while
 // the process still runs, so the lease holds the copy until the window's end makes the release.
@@ -286,7 +299,7 @@ func TestALeaseHoldsAWorkerThatExitsInTheWriteWindowUntilItsReleaseIsMade(t *tes
 		t.Fatalf("control: the turn start returned %v, want the store's refusal", err)
 	}
 	s.refuseWhere(func(string, Claim) bool { return false })
-	if view := h.m.View(); !view.TurnIn(at) {
+	if view := h.m.View(); !view.holds(at) {
 		t.Fatalf("control: the rebuilt claim holds %s = false, want it held by the taken prompt", at)
 	}
 
@@ -294,9 +307,9 @@ func TestALeaseHoldsAWorkerThatExitsInTheWriteWindowUntilItsReleaseIsMade(t *tes
 	if made := len(h.rt.CallsOf("Release")); made != 0 {
 		t.Fatalf("control: the exit in the window released the process %d times, want its release held for the window's end", made)
 	}
-	if view := h.m.View(); view.State != StateRetired || !view.TurnIn(at) || released.Load() != 0 {
+	if view := h.m.View(); view.State != StateRetired || !view.holds(at) || released.Load() != 0 {
 		t.Fatalf("after the exit in the window the claim is %s, holds %s = %v and woke the issue %d times, want it retired and held with no wake: its process runs until the release",
-			view.State, at, view.TurnIn(at), released.Load())
+			view.State, at, view.holds(at), released.Load())
 	}
 
 	h.advance(testProbe)
@@ -304,72 +317,72 @@ func TestALeaseHoldsAWorkerThatExitsInTheWriteWindowUntilItsReleaseIsMade(t *tes
 	if made := len(h.rt.CallsOf("Release")); made == 0 {
 		t.Fatal("control: the window's end released nothing, want the exit's release made")
 	}
-	if view := h.m.View(); view.TurnIn(at) || released.Load() != 1 {
+	if view := h.m.View(); view.holds(at) || released.Load() != 1 {
 		t.Fatalf("once the window's end made the release the claim holds %s = %v and woke the issue %d times, want it free and woken once",
-			at, view.TurnIn(at), released.Load())
+			at, view.holds(at), released.Load())
 	}
 }
 
-// Final review 5, its control. The wait for the turn of a prompt a compaction held runs out, and
+// The wait for the turn of a prompt a compaction held runs out, and
 // the agent says it is streaming: it is in that prompt's pre-turn work, and the lease holds.
 func TestALeaseHoldsAHeldPromptsCopyWhenItsAgentSaysItIsStreaming(t *testing.T) {
 	t.Parallel()
 	h, gated, _, _ := heldPhasePrompt(t)
 	at := h.pendingCopy()
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.holds(at))
 	}
 	gated.SetStreaming(true)
 	h.advance(2 * testRPC)
-	if view := h.m.View(); !view.TurnIn(at) {
+	if view := h.m.View(); !view.holds(at) {
 		t.Fatalf("the agent said it is streaming at the wait's end, yet the claim is %s and holds %s = false", view.State, at)
 	}
 }
 
-// Final review 5. The same wait runs out with no connection to ask the agent on. Nothing says the
+// The same wait runs out with no connection to ask the agent on. Nothing says the
 // agent is in no prompt, so the lease holds the copy.
 func TestALeaseHoldsAHeldPromptsCopyWhenItsAgentCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	h, _, _, _ := heldPhasePrompt(t)
 	at := h.pendingCopy()
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.holds(at))
 	}
 	h.conns.Remove(h.token)
 	h.advance(2 * testRPC)
-	if lines := h.logs.lines("the prompt the handoff held started no turn"); len(lines) != 1 {
-		t.Fatalf("control: the held prompt's wait ran out %d times, want once", len(lines))
+	if got := h.outstanding(); len(got) != 0 {
+		t.Fatalf("control: the held prompt's wait ran out and left %v outstanding, want its held entry dropped", got)
 	}
-	if view := h.m.View(); !view.TurnIn(at) {
+	if view := h.m.View(); !view.holds(at) {
 		t.Fatalf("the held prompt's wait ran out with no connection to ask the agent on; the claim is %s with its send in flight = %v and holds %s = false, want it held",
-			view.State, view.SendInFlight, at)
+			view.State, sendInFlight(h.m), at)
 	}
 }
 
-// Final review 5, its end. The same wait runs out and the agent answers that it is in no prompt,
+// The same wait runs out and the agent answers that it is in no prompt,
 // while another claim's hold keeps the task from going again: that answer ends the lease, and the
 // copy is free.
 func TestALeaseEndsWhenAHeldPromptsAgentAnswersItIsInNoPrompt(t *testing.T) {
 	t.Parallel()
 	h, gated, _, otherInTurn := heldPhasePrompt(t)
 	at := h.pendingCopy()
-	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
-		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.TurnIn(at))
+	if view := h.m.View(); view.State != StateReady || !view.holds(at) {
+		t.Fatalf("control: after the compaction the claim is %s and holds %s = %v, want it ready and held", view.State, at, view.holds(at))
 	}
 	*otherInTurn = true
 	h.advance(2 * testRPC)
-	if lines := h.logs.lines("the prompt the handoff held started no turn"); len(lines) != 1 {
-		t.Fatalf("control: the held prompt's wait ran out %d times, want once", len(lines))
+	if got := h.outstanding(); len(got) != 0 {
+		t.Fatalf("control: the held prompt's wait ran out and left %v outstanding, want its held entry dropped", got)
 	}
 	if n := len(gated.Prompts()); n != 1 {
 		t.Fatalf("control: the connection was given %d prompts, want the first alone while another claim holds the copy", n)
 	}
-	if view := h.m.View(); view.TurnIn(at) {
+	if view := h.m.View(); view.holds(at) {
 		t.Fatalf("the agent answered that it is in no prompt, yet the claim is %s and holds %s", view.State, at)
 	}
 }
 
-// PR2, case 1, the machine's half. A phase task's last hold check reserves its copy at the daemon
+// A phase task's last hold check reserves its copy at the daemon
 // (Deps.ReserveCopy) and starts the claim's lease on it, and the reservation goes only once the
 // decision has published that lease: another claim's last check after the release, from any
 // trigger, reads the copy held. A task that waits instead lets the reservation go with no lease to
@@ -391,7 +404,7 @@ func TestAReservedCopyIsReleasedOnlyOnceTheLeaseThatCoversItIsPublished(t *testi
 			h, _ = refusingHarness(t, queuedClaim(), func(hh *harness) {
 				implementerIdentity(hh)
 				hh.deps.ReserveCopy = func(AdoptionCopy) (claim.Token, bool) { return "", false }
-				hh.deps.ReleaseCopy = func(claim.Token) { released <- h.m.View().TurnIn(leaseOwnCopy) }
+				hh.deps.ReleaseCopy = func(claim.Token) { released <- h.m.View().holds(leaseOwnCopy) }
 				hh.deps.WaitHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.waits, nil }
 			})
 			h.reach(StateReady)
@@ -409,5 +422,145 @@ func TestAReservedCopyIsReleasedOnlyOnceTheLeaseThatCoversItIsPublished(t *testi
 			h.settle(h.m)
 			h.m.Wait()
 		})
+	}
+}
+
+// A phase task whose last hold check reserves its copy and starts the claim's lease, and which
+// then waits instead of sending (Deps.WaitHolds), published no lease, so no other claim read it:
+// its end wakes no one. Two such claims of one issue would otherwise wake each other with no pause.
+// The control that a lease's end does wake the issue is
+// TestALeaseEndsAtItsTurnsEndAndWakesTheIssueOnce.
+func TestALeaseNoPublishShowedWakesNoClaimAtItsEnd(t *testing.T) {
+	t.Parallel()
+	var released atomic.Int32
+	h, _ := refusingHarness(t, queuedClaim(), func(hh *harness) {
+		implementerIdentity(hh)
+		hh.deps.ReserveCopy = func(AdoptionCopy) (claim.Token, bool) { return "", false }
+		hh.deps.ReleaseCopy = func(claim.Token) {}
+		hh.deps.WaitHolds = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+		hh.deps.HoldReleased = func(claim.Token) { released.Add(1) }
+	})
+	h.reach(StateReady)
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5}); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	h.settle(h.m)
+	if v := h.m.View(); sendInFlight(h.m) || v.CopyLease.Held() || h.claim().Pending == nil || h.claim().Pending.Prompted {
+		t.Fatalf("control: want the task pending, unsent, and no lease published; send in flight %v, lease %+v, pending %+v",
+			sendInFlight(h.m), v.CopyLease, h.claim().Pending)
+	}
+	atDelivery := released.Load()
+	for i := range 3 {
+		if err := h.m.Handle(h.ctx, IssueTurnEnded{Claim: h.token}); err != nil {
+			t.Fatalf("wake %d: %v", i, err)
+		}
+	}
+	h.settle(h.m)
+	if n := released.Load(); n != 0 {
+		t.Fatalf("the claim sent nothing and published no lease, yet it woke the issue's other claims %d times (%d at the delivery, %d for the 3 wakes it was given)",
+			n, atDelivery, n-atDelivery)
+	}
+}
+
+// A turn the daemon took for another prompt can run the pending one: its result then retires the
+// task (promptResulted), and the prompt of the lease is settled with it, so the lease ends where
+// nothing else of it is open. The control: the same walk with the turn named for the pending
+// prompt.
+func TestAResultOfATurnTakenForAnotherPromptEndsTheLease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		foreign bool
+	}{
+		{"control: the turn named for the pending prompt", false},
+		{"a turn named for another prompt that ran the pending one", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var released atomic.Int32
+			h, _ := leaseHarness(t, &released)
+			h.must(RequestDeliver{Claim: h.token, Task: "read the record and go on"})
+			h.settle(h.m)
+			p := h.claim().Pending
+			if p == nil || p.DeliveredAt.IsZero() || !h.m.View().holds(leaseOwnCopy) {
+				t.Fatalf("control: want an acknowledged prompt holding %s; pending %+v", leaseOwnCopy, p)
+			}
+			id := p.ID
+			if tc.foreign {
+				id = "another-prompt"
+			}
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: id})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.settle(h.m)
+			v := h.m.View()
+			if v.State == StateWorking || h.claim().Pending != nil {
+				t.Fatalf("control: after the turn's end and its result the claim is %s, want out of its turn with the task retired (pending %+v)", v.State, h.claim().Pending)
+			}
+			if v.holds(leaseOwnCopy) {
+				t.Fatalf("the turn ended and the prompt's result came, the claim is idle, yet it holds %s (lease %+v, wakes %d)",
+					leaseOwnCopy, v.CopyLease, released.Load())
+			}
+		})
+	}
+}
+
+// leaseArchitectClaim is an architect of the implementer's issue (queuedClaim), not its tree's root.
+func leaseArchitectClaim() Claim {
+	c := queuedClaim()
+	c.Token, c.Role = "legion-LEGION-209-architect", claim.RoleArchitect
+	return c
+}
+
+// An architect's turn holds no copy (turnHolds): its lease ends when its prompt's turn starts, also
+// where the machine learns of that turn from the agent's answer to a rebuilt machine's question
+// rather than from the turn's start (sendPending, askFirst). The control: the restored lease holds
+// the issue's copy until the agent answers.
+func TestAnArchitectsLeaseEndsWhenARestartsQuestionFindsItsPromptsTurn(t *testing.T) {
+	t.Parallel()
+	var released atomic.Int32
+	h := newHarnessOf(t, leaseArchitectClaim())
+	h.deps.HoldReleased = func(claim.Token) { released.Add(1) }
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "check on the issue"})
+	h.settle(h.m)
+	if p := h.pending(); p.DeliveredAt.IsZero() || !h.m.View().holds(leaseOwnCopy) {
+		t.Fatalf("control: the architect's prompt is %+v and its lease holds %s = %v, want it read and held", p, leaseOwnCopy, h.m.View().holds(leaseOwnCopy))
+	}
+	h.restart()
+	if !h.m.View().holds(leaseOwnCopy) {
+		t.Fatalf("control: the restored architect's lease holds %s = false, want it held until its prompt's turn", leaseOwnCopy)
+	}
+	h.conn.SetStreaming(true)
+	h.observe(runtime.Alive)
+	h.wantState(StateWorking)
+	if v := h.m.View(); v.holds(leaseOwnCopy) {
+		t.Fatalf("the agent's answer put the architect in its prompt's turn, yet its lease holds %s (lease %+v): an architect's turn holds no copy",
+			leaseOwnCopy, v.CopyLease)
+	}
+}
+
+// A turn the agent names (recordAgentTurn), here the turn of a prompt a compaction held, which the
+// agent is streaming when the wait for it runs out, settles that prompt: the turn holds from there
+// to its end, and its end ends the lease, also where the daemon never sees the turn's start. The
+// control: the claim is recorded working, and held, after the answer.
+func TestATurnTheAgentNamesEndsTheLeaseAtItsEndThoughItsStartWasNeverSeen(t *testing.T) {
+	t.Parallel()
+	h, gated, _, _ := heldPhasePrompt(t)
+	var released atomic.Int32
+	h.m.mu.Lock()
+	h.m.deps.HoldReleased = func(claim.Token) { released.Add(1) }
+	h.m.mu.Unlock()
+	at := h.pendingCopy()
+	gated.SetStreaming(true)
+	h.advance(2 * testRPC)
+	if v := h.m.View(); v.State != StateWorking || !v.holds(at) {
+		t.Fatalf("control: after the streaming answer the claim is %s and holds %s = %v, want it working and held", v.State, at, v.holds(at))
+	}
+	gated.SetStreaming(false)
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.settle(h.m)
+	if v := h.m.View(); v.holds(at) || released.Load() != 1 {
+		t.Fatalf("the turn the agent named ended, yet the claim is %s, holds %s = %v and woke the issue %d times, want it free and woken once",
+			v.State, at, v.holds(at), released.Load())
 	}
 }

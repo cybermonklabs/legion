@@ -411,12 +411,12 @@ func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 // Background work goes on in the working copy of the task whose turn started it after that task
 // retired, so the daemon's answer to which claim of an issue holds an adoption on background work
 // (claimBackgroundWork) names only another claim whose jobs may run in the working copy a phase
-// task adopts (supervise.ClaimView.JobsMayRunIn). The implementer's turn of
-// task a, in the issue's own working copy, has ended and its task retired: a report of its job
-// running, and the grace its turn's own report is owed, each hold the tester's task of that copy
-// and not its task of task b's copy, beside it. An implementer of a process this daemon launched
-// that has taken no phase task is in the issue's own copy (supervise.ClaimView.Fresh): its job
-// holds a task of that copy and not one of task b's.
+// task adopts (supervise.ClaimView.JobsIn). The implementer's turn of task a, in the issue's own
+// working copy, has ended and its task retired: a report of its job running, and the grace its
+// turn's own report is owed, each hold the tester's task of that copy and not its task of task b's
+// copy, beside it. An implementer of a process this daemon launched that has taken no phase task
+// is in the issue's own copy (supervise.ClaimView.JobCopies): its job holds a task of that copy and
+// not one of task b's.
 func TestBackgroundWorkHoldsOnlyAPhaseTaskOfAWorkingCopyItMayRunIn(t *testing.T) {
 	t.Parallel()
 	const taskB = "legion/LEGION-209.b"
@@ -709,7 +709,7 @@ func TestAJobOfAClaimWhoseWorkIsOverHoldsNoLaterPhaseTask(t *testing.T) {
 //
 // In each case the task goes at that turn's end, whatever copy it adopts, and the tester then
 // serves run 2. Where the task moves the tester to another copy, the copy it leaves stays one its
-// jobs may run in (supervise.ClaimView.JobsMayRunIn), so the control holds: the implementer's task
+// jobs may run in (supervise.ClaimView.JobsIn), so the control holds: the implementer's task
 // of the copy the tester left waits while the tester's job runs, and goes once its session reports
 // nothing running. The fault: the tester's own job held its task of run 2 for as long as its
 // session reported a job running, a watcher that starts its next turn each time it reports, with

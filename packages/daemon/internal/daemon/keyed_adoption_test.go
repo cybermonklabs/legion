@@ -322,7 +322,7 @@ func promptedWith(conn *fake.Conn, task string) bool {
 // lean's branch, which shares lean's copy, waits until lean's turn ends or its job stops.
 //
 // The fault (seen in production on legion-v30.25.4): a claim whose copy its machine did not know
-// held every copy of its issue (ClaimView.MayWorkIn), so each keyed agent's own turn held both
+// held every copy of its issue, so each keyed agent's own turn held both
 // other agents' phase tasks, and with one of the three always in a turn no task reached its claim
 // for hours.
 func TestAKeyedAgentHoldsNoTaskOfAnotherKeyedAgentsCopyOnceTheDaemonForgetsItsCopy(t *testing.T) {

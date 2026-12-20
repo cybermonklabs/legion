@@ -1756,14 +1756,29 @@ Notices, hooks, merge-forward messages and phase reminders reach the agent throu
 
 **A phase task waits for other claims that hold adoption in its working copy, for background work there, and for its own agent's turn.**
 A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
-The daemon does not send a phase task while another non-architect claim of the same issue is in a turn in that working copy.
-A prompt on its way to any other claim of that issue there also holds adoption.
-An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
-An architect's send in flight and any background work that the architect reports still hold adoption.
-A claim's agent works in the copy of the last phase task whose prompt it took, and its turns stay there after that task ends.
-Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
-Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+Each claim holds at most one copy lease on the working copies of its issue, and the daemon does not send a phase task while another claim's lease covers the copy that task adopts.
+The lease starts at the phase task's last check before its send, which reserves the copy, at the start of any send, and when the agent is seen or says it is in a turn the daemon did not send.
+It covers every copy the agent may be in, and it only grows until it ends:
+
+- the copy each phase task's send adopts;
+
+- at a turn, and at a send that adopts nothing, the agent's place: the issue's own copy for an architect; else the copy of the last phase task whose prompt the agent took; else each copy whose phase task the agent took since its process started, and the issue's own copy for a process this daemon launched that has taken no phase prompt yet;
+
+- for a process that a daemon restart found running, with no read mark of its own, the copies the record says its agent was sent to: the branch of each step of the issue's current run that the claim runs or ran, and the issue's own branch where it ran none; every copy when the record cannot say.
+
+Only three facts end a lease:
+
+- a turn ends, or the agent answers that it is in no prompt, with no send of the lease still running and no prompt of it whose turn may still start (a prompt the agent acknowledged stays open until its turn starts, its result comes or the agent refuses it);
+
+- the runtime confirms that the lease's process stopped: a stop or release returned, the start of the process that replaces it waited it out, or the runtime reports it gone;
+
+- a send's outcome shows that the agent runs no frame of it.
+
+An acknowledgement, a send whose frame was written and went unanswered, a refused claim write, a relaunch's let-go and a busy answer end nothing.
+An architect's turn holds no copy, so the architect can stay active while a phase worker runs: its lease covers its sends and the prompts sent under them, and ends when its prompt's turn starts.
+The lease is stored in `claims.copy_lease`, written before a send starts, so it survives a daemon restart and the rebuild after a refused claim write.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+Only a send that adopts its copy waits for another claim's lease: a prompt with no phase can still reach an agent while another claim's lease covers the copy that agent works in.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1771,7 +1786,7 @@ A daemon restart starts that wait clock again because no stored record dates the
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
 The notice does not release the hold.
-After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
+When the lease that held the task ends, the daemon wakes the issue's other claims, and adopts and sends the task at its next decision, unless another hold remains.
 
 The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
@@ -1783,10 +1798,8 @@ A job such as a watcher can run for as long as its session lives, and its report
 Its turns still hold adoption, and the end of each of them lets the held task go.
 The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
 When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
-From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
-The daemon keeps these copies in memory, for the claim's process.
-The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
-A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
+The copies the daemon counts for a claim's background work are those of its agent's place above, and, for a process that a daemon restart found running with no read mark of its own, the copies the record names for it, as for its lease.
+The daemon keeps them in memory, for the claim's process: a relaunch clears them, and a daemon restart starts them again from the acknowledged task the claim still holds.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.

@@ -393,7 +393,8 @@ func (m *Machine) giveBackHeld() {
 //   - workedCopies: kept where the row records the process memory holds, since that process's
 //     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
 //     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
-//   - fresh: kept where the row records the process memory holds, which this daemon launched.
+//   - fresh, freshTakenBy: kept where the row records the process memory holds, which this daemon
+//     launched.
 //   - the prompt of the claim's lease and the lease's sends still running (leasePrompt,
 //     leaseSends): kept where the row records the process memory holds, since memory may know of a
 //     frame written whose answer did not come, and a send whose goroutine still runs. The lease
@@ -437,11 +438,11 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if same {
 		freshTakenBy = m.freshTakenBy
 	}
-	prompt, written, acked := m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked
+	prompt := m.leasePrompt
 	m.buildOver(row, doubtEventRefusedWrite)
 	m.fresh, m.freshTakenBy = fresh, freshTakenBy
-	if same && m.leasePrompt == "" && prompt != "" {
-		m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked = prompt, written, acked
+	if same && m.leasePrompt.id == "" && prompt.id != "" {
+		m.leasePrompt = prompt
 	}
 	if ended := row.ProcessEnded; !ended.At.IsZero() {
 		m.leaseProcessStopped(ended.Incarnation, "the claim's row records the end of the lease's process")

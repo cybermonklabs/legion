@@ -144,6 +144,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
+- Each claim holds at most one copy lease on the working copies of its issue (`supervise.CopyLease`, stored in `claims.copy_lease`), and a phase task's send that adopts a copy waits while another claim's lease covers it.
+  The lease covers every copy the claim's agent may be in, starts at the last check before an adopting send or at a turn the daemon did not send, and only grows.
+  Only `endLease` ends it: at a turn's end or the agent's answer that it is in no prompt with nothing of the lease open, at the confirmed stop of its process, or at a send whose agent runs no frame of it; the issue's other claims are woken there.
+  A send that adopts no copy does not wait for another claim's lease.
+
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.

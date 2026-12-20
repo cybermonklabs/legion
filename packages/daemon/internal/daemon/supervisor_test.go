@@ -728,6 +728,12 @@ func (r *issueRig) handled(token claim.Token) {
 	testwait.Receive(r.t, "the machine of "+string(token)+" to handle what was posted to it", done)
 }
 
+// leaseHolds is whether v's lease holds the working copy whose branch is branch, or may where its
+// agent's placement is unknown (supervise.ClaimView.HeldIn).
+func leaseHolds(v supervise.ClaimView, branch string) bool {
+	return v.HeldIn(branch) != supervise.NotInCopy
+}
+
 // gatedPrompt holds every prompt at the door until the test lets it through, so a test can ask
 // what the issue's other claims read while a send is in flight and no turn has started.
 type gatedPrompt struct {
@@ -827,8 +833,9 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	}
 	testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
 	adoptions := rig.adoptions()
-	if view := writing.View(); view.State != supervise.StateReady || !view.SendInFlight {
-		t.Fatalf("the implementer is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
+	if view := writing.View(); view.State != supervise.StateReady || !leaseHolds(view, "legion/LEGION-209") {
+		t.Fatalf("the implementer is %s and its lease holds its task's copy = %v, want it ready with its send's lease on that copy",
+			view.State, leaseHolds(view, "legion/LEGION-209"))
 	}
 
 	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
@@ -870,8 +877,8 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 }
 
 // The tasks of a plan of several each work a working copy of their own and run at one time, so the
-// daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
-// or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
+// daemon's answer to which claim of an issue holds a copy (claimInTurn) names only a claim whose
+// lease covers the working copy a phase task adopts (supervise.ClaimView.HeldIn). The tester's
 // task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
 // copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
 // that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
@@ -997,9 +1004,9 @@ func TestASendInFlightHoldsOnlyTheCopiesItsAgentMayBeInThroughItsAcknowledgement
 				// while the send still waits for the prompt's answer.
 				rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
 				rig.handled(implementer)
-				if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
-					t.Fatalf("the implementer is %s with its send in flight = %v in copy %q, want it working with its send in flight in no known copy",
-						view.State, view.SendInFlight, view.AgentCopy)
+				if view := writing.View(); view.State != supervise.StateWorking || view.AgentCopy != "" {
+					t.Fatalf("the implementer is %s in copy %q, want it working, its send still at its prompt, in no known copy",
+						view.State, view.AgentCopy)
 				}
 			}
 			adoptions := rig.adoptions()
@@ -1029,9 +1036,8 @@ func TestASendInFlightHoldsOnlyTheCopiesItsAgentMayBeInThroughItsAcknowledgement
 
 			close(gated.release)
 			writing.Wait()
-			if view := writing.View(); view.SendInFlight || view.AgentCopy != "legion/LEGION-209" {
-				t.Fatalf("the implementer's send in flight = %v in copy %q after its acknowledgement, want no send and the issue's own copy",
-					view.SendInFlight, view.AgentCopy)
+			if view := writing.View(); view.AgentCopy != "legion/LEGION-209" {
+				t.Fatalf("the implementer works in copy %q after its acknowledgement, want the issue's own copy", view.AgentCopy)
 			}
 			requireHeld("once task a's prompt was acknowledged")
 			if !tc.turnFirst {
@@ -1094,8 +1100,8 @@ func TestAnAcknowledgedPromptHoldsItsCopyThroughAnotherClaimsWakeUntilItsTurn(t 
 	rig.handled(implementer)
 	close(planning.release)
 	plans.Wait()
-	if view := plans.View(); view.State == supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the planner is %s with its send in flight = %v after its acknowledgement, want its turn not started and no send", view.State, view.SendInFlight)
+	if view := plans.View(); view.State == supervise.StateWorking {
+		t.Fatalf("the planner is %s after its acknowledgement, want its turn not started", view.State)
 	}
 	close(implementing.release)
 	writing.Wait()
@@ -1141,8 +1147,8 @@ func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
 	}
 	writing.Wait()
 	launch := writing.Claim().Generation
-	if view := writing.View(); view.State == supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the implementer is %s with its send in flight = %v, want its prompt taken and its turn not started", view.State, view.SendInFlight)
+	if view := writing.View(); view.State == supervise.StateWorking {
+		t.Fatalf("the implementer is %s, want its prompt taken and its turn not started", view.State)
 	}
 	adoptions := rig.adoptions()
 	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test task a", ID: "outbox:2",
@@ -1279,8 +1285,8 @@ func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 		}
 	}
 	overseeing.Wait()
-	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the architect is %s with send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s, want it working", view.State)
 	}
 	adoptions := rig.adoptions()
 
@@ -1315,8 +1321,9 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	}
 	testwait.Receive(t, "the architect's send to reach its prompt", gated.entered)
 	adoptions := rig.adoptions()
-	if view := overseeing.View(); view.State != supervise.StateReady || !view.SendInFlight {
-		t.Fatalf("the architect is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
+	if view := overseeing.View(); view.State != supervise.StateReady || !leaseHolds(view, "legion/LEGION-209") {
+		t.Fatalf("the architect is %s and its lease holds the issue's copy = %v, want it ready with its send's lease on that copy",
+			view.State, leaseHolds(view, "legion/LEGION-209"))
 	}
 
 	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
@@ -1337,8 +1344,8 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
 		t.Fatalf("the architect's turn start: %v", err)
 	}
-	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the architect is %s with its send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s, want it working", view.State)
 	}
 
 	loc := planning.Claim().Locator

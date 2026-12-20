@@ -254,6 +254,13 @@ const (
 	// parked launch's wake takes its start out of the gate at the end of that decision, naming
 	// that end, and disarms it (endPodPark).
 	TimerPodStart TimerKind = "pod_start"
+	// TimerLeaseProbe is the next asking of the runtime about the process the claim's lease is held
+	// over where the claim records another process or none (leaseOverAnotherProcess,
+	// probeLeaseProcess): a let-go whose stop no decision saw return, a release the runtime refused,
+	// a lease a daemon start read back. The runtime's sweep reaches only a live claim's own process,
+	// so this timer is armed at the probe interval at the end of every decision and at the build
+	// while such a lease stands, in every state (armLeaseProbe).
+	TimerLeaseProbe TimerKind = "lease_probe"
 	// TimerReread is the next try of the read of the claim's row after a refused claim write
 	// whose read failed or found no row (settleRefusal): until a read lands, the machine decides
 	// nothing, and this timer tries the read at each probe interval (awaitRead). It is decided
@@ -1201,6 +1208,8 @@ const (
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod).
 	onPodStartTimer eventKind = timerPrefix + eventKind(TimerPodStart)
+	// The asking of the runtime about the process a claim's lease is held over (armLeaseProbe).
+	onLeaseProbeTimer eventKind = timerPrefix + eventKind(TimerLeaseProbe)
 	// The next try of the read after a refused write whose read failed (awaitRead).
 	onRereadTimer eventKind = timerPrefix + eventKind(TimerReread)
 	// The end of the window after a refused claim write, when a decision in it left a write owed
@@ -1615,6 +1624,14 @@ func fillTable(t *builder) {
 	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
 	t.ignore(onAdoptionRetryTimer, noSend, unready...)
 	t.ignore(onAdoptionRetryTimer, noSend, gone...)
+
+	// The runtime is asked of the process the claim's lease is held over where the claim records
+	// another process or none, in every state: a retired or suspended claim keeps such a lease
+	// until that process is found gone (leaseProbeDue, armLeaseProbe).
+	t.row(onLeaseProbeTimer, "ask the runtime of the process the claim's lease is held over, which the claim no longer records", leaseProbeDue,
+		nil, live...)
+	t.row(onLeaseProbeTimer, "ask the runtime of the process the claim's lease is held over, which the claim no longer records", leaseProbeDue,
+		nil, processless...)
 
 	// The probe judges what it finds (probe, judge), so a running verdict can give the claim back
 	// from a compaction a false death dropped, in ready or idle (returnDroppedCompaction).
@@ -2223,14 +2240,6 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	m.promptTaken(p.ID, true)
-	if m.claim.State == StateWorking {
-		// The acknowledgement places a turn begun before it (ackedInTurn): the prompt's turn has
-		// started, and the turn holds from here, or, for an architect, holds no copy.
-		m.promptSettled()
-		if m.claim.Role == claim.RoleArchitect {
-			m.endLeaseIfDone("an architect's turn holds no copy, and the turn of its prompt has started")
-		}
-	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		// The agent of a process this daemon launched leaves the issue's own copy for the task's
 		// (fresh); a take-back of this prompt puts it back (clearReadMark).
@@ -2238,6 +2247,11 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 			m.fresh, m.freshTakenBy = false, p.ID
 		}
 		m.workIn(at)
+	}
+	if m.claim.State == StateWorking {
+		// The acknowledgement places a turn begun before it (ackedInTurn): the prompt's turn has
+		// started.
+		m.leaseTurnStarted(true)
 	}
 	return p
 }
@@ -2780,18 +2794,16 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // after the agent stops streaming, by the stall backstop from the step written here, and by a
 // death.
 //
-// The turn the agent said it is in is one the daemon did not send, or one of a prompt it sent, so
-// the claim's lease holds every copy the agent may be in from here (growLease), as at any turn's
-// start of an agent other than an architect (beginTurn).
+// The turn the agent said it is in is a prompt's of the lease where one is open, since the pinned
+// Oh My Pi streams from a prompt's admission and refuses another while it streams, so the claim's
+// lease reads it at that turn's start (leaseTurnStarted).
 func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 	if state := m.claim.State; state != StateReady && state != StateIdle {
 		return nil
 	}
 	m.claim.State = StateWorking
 	m.busyTurn = true
-	if m.claim.Role != claim.RoleArchitect {
-		m.growLease()
-	}
+	m.leaseTurnStarted(true)
 	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
 	m.startTurn("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
@@ -2881,19 +2893,11 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		}
 		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
 	}
-	// The claim's lease (CopyLease): a turn of an agent other than an architect holds every copy
-	// its agent may be in from its start, a turn the daemon did not send among them (growLease).
-	// The start of the pending prompt's turn settles that prompt (promptSettled): the turn holds
-	// from here to its end. An architect's turn supervises and holds no copy, so the start of its
-	// prompt's turn ends its lease where nothing else under it is open.
-	if own {
-		m.promptSettled()
-	}
-	if m.claim.Role == claim.RoleArchitect {
-		m.endLeaseIfDone("an architect's turn holds no copy, and the turn of its prompt has started")
-	} else {
-		m.growLease()
-	}
+	// The claim's lease reads the turn at its start (leaseTurnStarted). The start of the pending
+	// prompt's turn settles that prompt, and so does the first turn after a prompt of the lease
+	// whose task was retired or replaced since: Oh My Pi runs one admitted prompt at a time, so that
+	// turn is the prompt's. A turn the daemon did not send is no prompt's of the lease.
+	m.leaseTurnStarted(own || (m.leasePrompt.id != "" && pendingID(p) != m.leasePrompt.id))
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
 	// would leave exactly that decision silent again. The delivery is named only where this start
@@ -3410,6 +3414,17 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if send := m.send; send != nil && send.id == r.DeliveryID {
 		send.resulted = true
 	}
+	// The prompt's result says the agent's work on it is over, run or refused: it starts no turn of
+	// the lease from here, so it is settled, and the lease ends once the decision leaves nothing of
+	// it open: no turn that holds copies (a busy answer records one), no other send or prompt.
+	if m.leasePrompt.id == r.DeliveryID {
+		m.promptSettled()
+	}
+	defer func() {
+		if m.claim.State != StateWorking {
+			m.endLeaseIfDone("the prompt's result came, and nothing of the lease is open")
+		}
+	}()
 	if !r.AgentInvoked {
 		m.completedTask = ""
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)

@@ -1520,10 +1520,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			// Claim.LastTurnStart), as turnStarted logs its own: a line written after the write
 			// would say nothing of the turn whose write failed.
 			m.claim.State = StateWorking
-			m.promptSettled()
-			if m.claim.Role != claim.RoleArchitect {
-				m.growLease()
-			}
+			m.leaseTurnStarted(true)
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
 			news, _ := m.turnAnswers(ctx)
@@ -2607,12 +2604,12 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}
-	send := &sending{id: d.ID, generation: generation, copy: at}
+	send := &sending{id: d.ID, generation: generation}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.leaseSends++
 	// A prompt of an earlier task of the lease whose frame may have been written keeps the lease
-	// open as this one's does (leasePromptWritten): Oh My Pi runs one admitted prompt at a time.
-	m.leasePrompt = d.ID
+	// open as this one's does (leasePrompt.written): Oh My Pi runs one admitted prompt at a time.
+	m.leasePrompt.id = d.ID
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2659,10 +2656,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		m.mu.Lock()
 		// An outcome that never reached its fence (fenceOutcome) still ends the send's goroutine.
-		if !send.fenced {
-			send.fenced = true
-			m.leaseSends--
-		}
+		m.sendAnswered(send)
 		m.goroutines--
 		m.idle.Broadcast()
 		m.mu.Unlock()
@@ -2805,11 +2799,11 @@ func (m *Machine) adopts(d Delivery, commits bool) bool {
 }
 
 // issueInTurn names another claim of this claim's issue whose lease holds this claim's adoption of
-// the working copy adoption is of, if any (ClaimView.TurnIn). Deps.IssueInTurn reads the holds off
+// the working copy adoption is of, if any (ClaimView.HeldIn). Deps.IssueInTurn reads the holds off
 // the machines' published claims, rather than a second record of who is in a turn. The last check
 // before the send (last) asks Deps.ReserveCopy, which also names a claim whose own reservation of
 // the copy stands, and reserves the copy for this claim where nothing holds it, so the lease this
-// decision starts on it (growLease) is the only hold until the decision publishes it and lets the
+// decision starts on it (leaseOn) is the only hold until the decision publishes it and lets the
 // reservation go (unlock, releaseCopy).
 func (m *Machine) issueInTurn(adoption AdoptionCopy, last bool) (claim.Token, bool) {
 	if adoption.Issue == "" {
@@ -3668,8 +3662,8 @@ func (m *Machine) markRead(p *Delivery) {
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.MarkedIn, p.Prompted = time.Time{}, "", "", true
 	m.markedThrough = 0
-	if m.leasePrompt == p.ID {
-		m.leasePromptWritten, m.leasePromptAcked = false, false
+	if m.leasePrompt.id == p.ID {
+		m.leasePrompt = leasedPrompt{id: p.ID}
 	}
 	if m.freshTakenBy == p.ID {
 		m.fresh, m.freshTakenBy = true, ""

@@ -1,14 +1,17 @@
 kind: Fixed
 body: >-
-    Two agents of one issue no longer work in one working copy at once. Each claim holds one lease on
-    the copies its agent may be in, from the last check before a send, which reserves the copy, or
-    from a turn the daemon did not send. The lease only grows, and only three facts end it: a turn's
-    end or the agent's word that it is in no prompt with nothing of the lease open, the confirmed stop
-    of its process, or a send that wrote no frame. The issue's other roles are woken at a lease's end
-    alone, and a role whose own send just failed is left to the sweep. A process a daemon start found
-    running with no place known holds only the copies its runs name, so keyed agents of one role no
-    longer hold each other's tasks. The store keeps the lease (claims.copy_lease) and which process
-    set a task's read mark (pending_task_deliveries.marked_in).
+    A phase task whose send adopts a working copy no longer starts while another agent of the issue
+    may be working in that copy; a send that adopts no copy still does not wait. Each claim holds one
+    lease on the copies its agent may be in, from the last check before a send, which reserves the
+    copy, or from a turn the daemon did not send, and a daemon start makes the lease of a claim in a
+    turn on a row an earlier release wrote. The lease only grows, and only three facts end it: a
+    turn's end or the agent's word that it is in no prompt with nothing of the lease open, the
+    confirmed stop of its process, or a send whose agent runs no frame of it. The issue's other roles
+    are woken at the end of a lease they could see, and a role whose own send just failed is left to
+    the sweep. A process a daemon start found running with no place known holds only the copies its
+    runs name, so keyed agents of one role no longer hold each other's tasks. The store keeps the
+    lease (claims.copy_lease) and which process set a task's read mark
+    (pending_task_deliveries.marked_in).
 time: 2026-12-20T07:53:29Z
 custom:
     Issue: INFRA-7964

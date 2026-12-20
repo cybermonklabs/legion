@@ -678,7 +678,7 @@ type Claim struct {
 	// columns beside them).
 	ProcessEnded EndedProcess
 	// CopyLease is the claim's hold on working copies of its issue against another claim's
-	// adoption (CopyLease, ClaimView.TurnIn): every copy its agent may be in from the moment the
+	// adoption (CopyLease, ClaimView.HeldIn): every copy its agent may be in from the moment the
 	// daemon decided to send into one, or saw a turn it did not send begin, until a fact ends it
 	// (endLease).
 	CopyLease CopyLease
@@ -1331,39 +1331,26 @@ type ClaimView struct {
 	// process retired and relaunched in one decision (chargePrompt, the registration deadline) is
 	// not stopping: its claim keeps its role.
 	Stopping bool
-	// SendInFlight is whether a prompt of the claim's pending task is on its way to the agent:
-	// the send's own goroutine is running, between startSend and the outcome that ends it
-	// (fenceOutcome), so its adoption of the working copy or its prompt frame may be running
-	// right now. The claim still reads ready or idle meanwhile, because the turn that prompt asks
-	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
-	// behind is already rewriting a working copy the issue's roles may share. So a reader
-	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
-	// the other as idle would otherwise adopt it at the same moment.
-	SendInFlight bool
-	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
-	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
-	// send is in flight, and for a send of a prompt that names no copy, which the agent takes
-	// where it works (AgentCopy).
-	SendCopy string
 	// AgentCopy is the working copy the claim's agent works in, by its branch, as far as its
 	// machine knows (Machine.agentCopy): the copy of the last phase task whose prompt the agent
 	// took. A turn of the agent's, and a job such a turn started, go on in that copy after the
-	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
-	// any working copy of the claim's issue (MayWorkIn). It is memory only.
+	// task retires, so it stays. "" is a copy the machine does not know: where the agent may be is
+	// then its machine's placement (Machine.placement). It is memory only.
 	AgentCopy string
 	// WorkedCopies is each working copy whose phase task's prompt the claim's agent took in the
 	// process it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
-	// job a turn started goes on in the copy it started in after the agent moves to another, so a
-	// reader of where the claim's background work may run takes each of them, beside AgentCopy
-	// (JobsMayRunIn). A daemon start knows only the copy of the acknowledged task the row holds,
-	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
-	// the machine, which never writes to a slice it has published.
+	// job a turn started goes on in the copy it started in after the agent moves to another, so
+	// each of them is among the copies the claim's jobs may run in (JobCopies). A daemon start
+	// knows only the copy of the acknowledged task the row holds, since it keeps nothing of the
+	// process's earlier tasks. It is memory only, and is shared with the machine, which never
+	// writes to a slice it has published.
 	WorkedCopies []string
-	// Fresh is whether the claim's process is one this machine's launch started whose agent has
-	// taken no phase prompt (Machine.fresh): it is in its issue's own copy, so that copy is among
-	// those its jobs may run in (JobsIn). It is memory only.
-	Fresh bool
+	// JobCopies is each working copy a job of the claim's agent may run in, by its branch, and
+	// JobsUnplaced whether its machine cannot say (Machine.jobCopies): the background-work hold
+	// reads them (JobsIn). Memory only; JobCopies may share WorkedCopies' array, which the machine
+	// never writes to once published.
+	JobCopies    []string
+	JobsUnplaced bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1657,10 +1644,10 @@ type Deps struct {
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
 	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose lease
-	// holds the working copy the adoption is of (CopyLease, ClaimView.TurnIn), and reports whether
+	// holds the working copy the adoption is of (CopyLease, ClaimView.HeldIn), and reports whether
 	// there is one. A working copy can be shared by the roles of an issue, so a task that would
 	// adopt it waits instead (sendPending). The daemon answers it from the claims its machines
-	// publish, read without waiting on any decision in flight (Machine.AdoptionTurn). nil holds no
+	// publish, read without waiting on any decision in flight (Machine.AdoptionHold). nil holds no
 	// delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// ReserveCopy is the last asking of IssueInTurn before a phase task's send starts
@@ -1684,7 +1671,7 @@ type Deps struct {
 	// one.
 	HoldReleased func(token claim.Token)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
-	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
+	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsIn) and
 	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
 	// adopting claim itself (Machine.AdoptionClaim). nil holds no delivery. A hold that awaits
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
@@ -2909,18 +2896,14 @@ type Machine struct {
 	// memory holds (rebuild). Memory only.
 	fresh        bool
 	freshTakenBy string
-	// leasePrompt is the prompt of a send under the claim's lease (CopyLease), by its delivery id,
-	// whose turn may still start; leasePromptWritten is whether its frame may have reached the
-	// agent, and leasePromptAcked whether the agent acknowledged it. The send's start names it
-	// (startSend); its acknowledgement, a frame written whose answer did not come and a frame a
-	// compaction held mark it written (promptTaken). The start of its turn, the end of the lease,
-	// a let-go and a build settle it (promptSettled); the agent's refusal of it unmarks it
-	// (clearReadMark); the agent's word that it is in no prompt settles one it never acknowledged
-	// (inNoPrompt). A daemon start reads it off the row's read mark of the process the row records
-	// (build). Memory only.
-	leasePrompt        string
-	leasePromptWritten bool
-	leasePromptAcked   bool
+	// leasePrompt is the prompt of a send under the claim's lease (CopyLease, leasedPrompt) whose
+	// turn may still start. The send's start names it (startSend); its acknowledgement, a frame
+	// written whose answer did not come and a frame a compaction held mark it written
+	// (promptTaken). The start of its turn, the end of the lease, a let-go and a build settle it
+	// (promptSettled); the agent's refusal of it unmarks it (clearReadMark); the agent's word that
+	// it is in no prompt settles one it never acknowledged (inNoPrompt). A daemon start reads it
+	// off the row's read mark of the process the row records (build). Memory only.
+	leasePrompt leasedPrompt
 	// leaseSends counts the sends whose goroutine may still adopt a copy or write a prompt: the
 	// start of a send adds one (startSend), and its outcome's fence takes it away, whether or not
 	// the machine still holds the send (fenceOutcome, sending.fenced), so a send a rebuild or a
@@ -2968,8 +2951,7 @@ type Machine struct {
 	// reader never waits on a decision in flight. It carries the place of the wake the pacing holds
 	// over the claim beside the claim (publishedView.place), so a reader takes that wake's moment
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
-	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
-	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
+	// decision is stopping the claim's process for good (ClaimView.Stopping).
 	view     atomic.Pointer[publishedView]
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
@@ -3019,11 +3001,10 @@ type answering struct {
 	written chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, whether an answer
-// has made its outcome moot (resulted), and the working copy it adopts and asks for a turn in,
-// "" for a prompt that names none (copy, Delivery.phaseCopy, ClaimView.SendCopy). What its prompt
-// carries of news of the approved design is the pending delivery's own while the id is the
-// pending one's (startSend says why), so the send keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
+// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
+// the pending delivery's own while the id is the pending one's (startSend says why), so the send
+// keeps no copy of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -3042,7 +3023,6 @@ type sending struct {
 	id         string
 	generation uint64
 	resulted   bool
-	copy       string
 	fenced     bool
 }
 
@@ -3212,7 +3192,10 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// no turn confirmed), or one a send under the lease put to it, whose frame may have been written
 	// (Delivery.Prompted) and whose answer the row does not hold. The sweep then asks the agent of
 	// the second kind, and the runtime of a lease over a process the row no longer records
-	// (askLeaseOver).
+	// (askLeaseOver). A row an earlier release wrote holds no lease (claims.copy_lease's default)
+	// while its claim may be in a turn, or hold a prompt its process acknowledged: the build starts
+	// the lease such a claim holds now (growLease), as that release held every copy its agent might
+	// be in. A row this release wrote never stands so: the turn's start and the send write the lease.
 	m.agentCopy, m.fresh, m.freshTakenBy, m.leaseEndUnwritten = "", false, "", false
 	m.promptSettled()
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
@@ -3224,8 +3207,11 @@ func (m *Machine) buildOver(c Claim, event string) {
 			m.promptTaken(p.ID, true)
 		}
 	}
-	if p := c.Pending; p != nil && c.CopyLease.Held() && m.leasePrompt == "" && p.Prompted && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() {
+	if p := c.Pending; p != nil && c.CopyLease.Held() && m.leasePrompt.id == "" && p.Prompted && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() {
 		m.promptTaken(p.ID, false)
+	}
+	if !m.claim.CopyLease.Held() && ((c.State == StateWorking && m.turnHolds()) || m.leasePrompt.open()) {
+		m.growLease()
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -3249,6 +3235,7 @@ func (m *Machine) buildOver(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.armLeaseProbe()
 }
 
 // Handle is one event: fenced, then looked up in the transition table, then acted on. A request
@@ -4461,12 +4448,10 @@ func StoredClaim(c Claim) Claim {
 // the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy,
-		WorkedCopies: m.workedCopies, Fresh: m.fresh},
+	jobs, jobsUnplaced := m.jobCopies()
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, AgentCopy: m.agentCopy,
+		WorkedCopies: m.workedCopies, JobCopies: jobs, JobsUnplaced: jobsUnplaced},
 		bootRelaunchOwed: m.bootRelaunchOwed}
-	if m.send != nil {
-		view.SendCopy = m.send.copy
-	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -4561,6 +4546,7 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.armRestoredResult()
+	m.armLeaseProbe()
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
@@ -4922,9 +4908,8 @@ func timesADelivery(kind TimerKind) bool {
 // An outcome that passes keeps what its send's start of the working copy answered (keepStarted),
 // whatever outcome: the working copy moved whether or not the prompt went.
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, started *runtime.StartedAt, send *sending, unsent bool) (bool, error) {
-	if send != nil && !send.fenced {
-		send.fenced = true
-		m.leaseSends--
+	if send != nil {
+		m.sendAnswered(send)
 	}
 	current := m.send
 	if current == nil {

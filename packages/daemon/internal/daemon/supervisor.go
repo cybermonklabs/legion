@@ -87,8 +87,7 @@ type supervisor struct {
 	pumping atomic.Bool
 	// reservations is each working copy a claim's phase task reserved at its last hold check, the
 	// start of that claim's lease on the copy, until its machine has published the lease
-	// (reserveCopy, releaseCopy). Its lock is a leaf: nothing taken under it takes another lock,
-	// and the machine that reserves holds its own.
+	// (reserveCopy, releaseCopy). Its locks are leaves below the machine that reserves.
 	reservations copyReservations
 
 	mu      sync.RWMutex
@@ -204,25 +203,33 @@ func (s *supervisor) inCopiesOf(ctx context.Context, issue string, token claim.T
 
 // copyReservations is each working copy a claim's phase task reserved at its last hold check
 // (reserveCopy), by the reserving claim, until its machine has published the lease that covers it
-// or its task waits again (releaseCopy).
+// or its task waits again (releaseCopy). mu guards both maps and is held only to read or write
+// them. issues holds one lock per issue, which serializes that issue's last checks: only claims of
+// one issue can hold each other's copies, so a slow check of one issue never holds another's. An
+// issue's lock stays for the daemon's life, one small mutex for each issue it has supervised.
 type copyReservations struct {
-	mu sync.Mutex
-	by map[claim.Token]supervise.AdoptionCopy
+	mu     sync.Mutex
+	by     map[claim.Token]supervise.AdoptionCopy
+	issues map[string]*sync.Mutex
 }
 
-// reserveCopy answers supervise's Deps.ReserveCopy, the last hold check of a phase task's adoption
-// before its send starts: another claim of the adoption's issue whose reservation of the same copy
-// stands holds it, and so does every claim the daemon's IssueInTurn names (claimInTurn). Where none
-// does, the copy is reserved for the adopting claim, whose machine starts its lease on the copy in
-// the same decision. The reads and the reservation are one step under the reservations' lock, and a
-// machine publishes the lease before it lets its reservation go, so of two claims whose last checks
-// meet, the second reads either the first's reservation or its published lease, and holds: the two
-// never both adopt the copy.
-//
-// The lock is a leaf. The machine asking holds its own lock, and nothing here takes another one:
-// claimInTurn reads the published views without any lock (supervised, Machine.AdoptionTurn).
-func (s *supervisor) reserveCopy(adoption supervise.AdoptionCopy) (claim.Token, bool) {
-	r := &s.reservations
+// issueLock is the lock that serializes the last checks of issue's claims (reserveCopy).
+func (r *copyReservations) issueLock(issue string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.issues == nil {
+		r.issues = map[string]*sync.Mutex{}
+	}
+	lock := r.issues[issue]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		r.issues[issue] = lock
+	}
+	return lock
+}
+
+// heldBy names another claim whose reservation of the copy adoption is of stands, if any.
+func (r *copyReservations) heldBy(adoption supervise.AdoptionCopy) (claim.Token, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for token, held := range r.by {
@@ -230,13 +237,45 @@ func (s *supervisor) reserveCopy(adoption supervise.AdoptionCopy) (claim.Token, 
 			return token, true
 		}
 	}
-	if token, held := s.deps.IssueInTurn(adoption); held {
-		return token, true
-	}
+	return "", false
+}
+
+// reserve records the adopting claim's reservation of the copy adoption is of.
+func (r *copyReservations) reserve(adoption supervise.AdoptionCopy) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.by == nil {
 		r.by = map[claim.Token]supervise.AdoptionCopy{}
 	}
 	r.by[adoption.Claim] = adoption
+}
+
+// reserveCopy answers supervise's Deps.ReserveCopy, the last hold check of a phase task's adoption
+// before its send starts: another claim of the adoption's issue whose reservation of the same copy
+// stands holds it, and so does every claim the daemon's IssueInTurn names (claimInTurn). Where none
+// does, the copy is reserved for the adopting claim, whose machine starts its lease on the copy in
+// the same decision. The reads and the reservation are one step under the issue's lock, and a
+// machine publishes the lease before it lets its reservation go, so of two claims whose last checks
+// meet, the second reads either the first's reservation or its published lease, and holds: the two
+// never both adopt the copy.
+//
+// The machine asking holds its own lock, and claimInTurn reads the published leases without one
+// (supervised, Machine.AdoptionHold). For a holder whose agent's placement its machine does not
+// know, though, claimInTurn reads the record (inCopiesOf, within claimCopiesBound), and that read
+// runs under the issue's lock: the issue's other last checks wait on it meanwhile, and no other
+// issue's.
+func (s *supervisor) reserveCopy(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	r := &s.reservations
+	issue := r.issueLock(adoption.Issue)
+	issue.Lock()
+	defer issue.Unlock()
+	if token, held := r.heldBy(adoption); held {
+		return token, true
+	}
+	if token, held := s.deps.IssueInTurn(adoption); held {
+		return token, true
+	}
+	r.reserve(adoption)
 	return "", false
 }
 
@@ -353,12 +392,11 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 // would not adopt the shared working copy for can send it now (supervise's IssueTurnEnded). It is
 // posted after the machine's decision rather than beside it, because a claim woken before that
 // decision published the release would read the copy as still held and hold the task until the
-// next sweep. The machine tells every decision that releases a hold (supervise.Deps.HoldReleased,
-// machineDeps): a turn's end, the acknowledgement that places a turn which held every copy in its
-// task's one, a send that ends with no prompt taken, a taken prompt that can no longer start its
-// turn. The feed (add) also posts this for every decision that recorded a turn's end, which the
-// machine counts (supervise.Machine.TurnsEnded): such an end changes the issue's background-work
-// holds as well (supervise.Deps.IssueBackgroundWork), which no machine's view shows.
+// next sweep. The machine tells it at each end of its claim's lease (supervise.CopyLease, endLease;
+// supervise.Deps.HoldReleased, machineDeps). The feed (add) also posts this for every decision that
+// recorded a turn's end, which the machine counts (supervise.Machine.TurnsEnded): such an end
+// changes the issue's background-work holds as well (supervise.Deps.IssueBackgroundWork), which no
+// machine's view shows.
 func (s *supervisor) wakeIssue(token claim.Token) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
