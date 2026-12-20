@@ -67,7 +67,9 @@ harness_main() {
       say "the harness stopped before its final assertion"
       rc=1
     fi
-    touch /coord/done
+    # The recovery test's cleanup already wrote /coord/done to stop the recovery sidecar, before
+    # rehearse() starts, so the rehearsal container stops on harness-done alone.
+    touch /coord/done /coord/harness-done
     if [ -f /coord/start-recovery ]; then
       for waited in {1..60}; do
         [ -f /coord/recovery-stopped ] && break
@@ -738,7 +740,7 @@ if rehearsal:
     # binding names the image, its digests, its source, this container and the pod.
     drive_script = r'''set -eu
 until [ -f /coord/rehearsal-start ]; do
-  if [ -f /coord/done ]; then exit 0; fi
+  if [ -f /coord/harness-done ]; then exit 0; fi
   sleep 2
 done
 printf '{"image":"%s","platform_digest":"%s","index_digest":"%s","source_commit":"%s","container":"rehearsal","pod_uid":"%s"}\n' \
