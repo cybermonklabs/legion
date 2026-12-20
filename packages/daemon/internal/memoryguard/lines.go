@@ -40,7 +40,7 @@ import (
 // the reading at the mark read that process's smaps (rereadHeld, startedSince, readOn), and for
 // every other kill the reading it is sent at. The line's reading is always the one the kill is sent
 // at. Its rule and sizes, which come before the executable so that the name stays last, say why
-// that process was first (INFRA-3531 R3 of spec version 31): rule is the tier of the order of ends
+// that process was first (INFRA-3531 R3 of spec version 31): rule is the measure of the order of ends
 // that put it first, or the urgent rule for a process ended beside the first at a reading at or
 // above the urgent share, one that grew over the window or, where the decision holds a process that
 // is not new to the stay, one of the sets the urgent rule ends for the stay, grown since the stay's
@@ -63,7 +63,7 @@ import (
 // not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
 // its parent's arguments, its parent being one the guard has read in this stay, its parent's size
 // at the guard's latest read of the parent, or its own size where that is less, so that size less
-// less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
+// less_parent is the size it ranked by where the order ranks it by size (candidate.lessParent); 0 for
 // every other process and for a process the guest kernel killed. The line's size is always the
 // process's own. An agent's ended line is still one stopped process to a reader that counts each
 // line matching `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's
@@ -85,7 +85,7 @@ import (
 // stay that the reads before it did not reach, up to one interval from the reading (readOn, spec
 // version 43): in the replay of `4g-t4latepool-r3` each of its six kills says `new_read=6:6`. So
 // `new_read=3:0` reads that the mark read three processes new to the stay, each a fork whose
-// parent's size covers its own, and the tiers below the new decided, and `new_read=0:0` that it
+// parent's size covers its own, and growth since the stay's first kill or size decided, and `new_read=0:0` that it
 // read none. It is `-` where the kill was decided on no read at the mark: a first kill on the
 // band's held reads alone, one of them having grown by them, below the urgent share, every kill on
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
@@ -279,20 +279,23 @@ const (
 	reasonNothingToEnd = "nothing to end"
 )
 
-// The ended line's rule, the tier of the order of ends (rank) that put the ended process first:
+// The ended line's rule, the measure of the order of ends (rank) that put the ended process first:
 // ruleGrew, it grew over growthWindow by growthNoise or more, the most of those that did; ruleNew,
-// none grew so, and it is the largest of the processes new to this stay in the band, read at most
-// once at the readings of the stay before the one decided on (candidate.newToStay), that hold
-// memory of their own: a fork whose parent's size covers its own ranks at nothing and is in the
-// tiers below, and its line names the one that put it first (candidate.inNewTier, INFRA-3531 R1 of
-// spec version 34); ruleGrewSinceKill, none grew or is new, and it grew the most since the first
-// kill of this stay in the band, a stay that a dip below the mark in the band does not end (spec
-// versions 34 and 37; candidate.sinceFirstKill); ruleLargest, none of these applies and it is the
-// largest. ruleUrgent is a process ended beside the first at a reading at or above the urgent
-// share, the mark plus half the distance from the mark to the limit, where the guard ends every
-// process the urgent rule ends (urgentEnds): each that grew over the window and, where the decision
-// holds a process that is not new to the stay, each of the sets of the stay (endsInStay), each with
-// its line, the first naming its own tier, or the warm-up rule for each of a warm-up set's batch
+// none grew so, and it added the most memory during this stay in the band as a process new to the
+// stay, read at most once at the readings of the stay before the one decided on
+// (candidate.newToStay), that holds memory of its own, by its rank size: a fork whose parent's size
+// covers its own ranks at nothing and does not count as new, and its line names the measure that
+// put it first (candidate.inNewTier, INFRA-3531 R1 of spec version 34); ruleGrewSinceKill, none
+// grew so, and it added the most memory during the stay as a process the stay read before, by its
+// growth since the first kill of this stay in the band, a stay that a dip below the mark in the
+// band does not end (spec versions 34 and 37; candidate.sinceFirstKill), the two ranked together by
+// what each added (candidate.addedInStay; dispatch://INFRA-9312, the owner's proxy's decision of
+// 2026-12-19 11:39Z); ruleLargest, none of these applies and it is the largest. ruleUrgent is a
+// process ended beside the first at a reading at or above the urgent share, the mark plus half the
+// distance from the mark to the limit, where the guard ends every process the urgent rule ends
+// (urgentEnds): each that grew over the window and, where the decision holds a process that is not
+// new to the stay, each of the sets of the stay (endsInStay), each with its line, the first naming
+// its own measure, or the warm-up rule for each of a warm-up set's batch
 // that went first (ruleWarmUp), and each other this rule (endUrgent, INFRA-3531 R1 of
 // spec versions 39, 41, 42 and 46, the last by INFRA-3368's architect's decisions of
 // 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z; `4g-latepool-4tpqx`, and `4g-r15latepool-r206`),
@@ -301,12 +304,12 @@ const (
 // the guard also ends by this rule, as it reads them again before the full read, the processes it
 // read at the reading before that grew since that kill, and after the first of those kills each
 // process it reads that the urgent rule ends (urgentEnds), but the first of its kills, whose line
-// names its own tier (endKnown, spec versions 43 and 46; the tester's run r17 at 41d4f45b). And
+// names its own rule of the order (endKnown, spec versions 43 and 46; the tester's run r17 at 41d4f45b). And
 // where, at such a reading, those sets are the one reason to act, the first kill goes to the first
 // process in the order that the urgent rule ends at that reading, one that grew over the window or
 // one of those sets, and not to a process the rule does not end, as a pool's parent flat since
 // before the stay's first kill; its line names this rule only where the order put such a process
-// before it, and its own tier otherwise (urgentFirst, spec version 46). Where every process is new
+// before it, and its own rule of the order otherwise (urgentFirst, spec version 46). Where every process is new
 // to the stay, it ends the window's growers alone beside the first.
 // ruleAgent is a role's agent, the Oh My Pi process its shim started, that an issue pod's guard
 // ended where it would otherwise give the rise up: where the processes it may end held less than

@@ -37,9 +37,8 @@ func TestThePhaseTakesItsCountsOfMovesBackWith20261110225246(t *testing.T) {
 	}
 	t.Logf("before the migration the count is refused: %v", err)
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the counts of moves back: %v", err)
-	}
+	// Through this migration alone: the round counts leave the record at 20261217084908.
+	migrateThrough(t, store, backwardMovesVersion)
 
 	var moves string
 	var capTold, rounds int

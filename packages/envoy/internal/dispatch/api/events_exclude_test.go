@@ -257,6 +257,32 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	}
 }
 
+// Both feeds read an exclude_types naming access_group.changed, the event each write of an access
+// group appends (access.PutGroup, access.DeleteGroup): contracts.DispatchEventTypes lists it, as it
+// lists every type Dispatch writes (the code rule eventtypes, internal/lint/eventtypes). A group's
+// event names no owner, so no feed holds one, and the page is the whole feed.
+func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "EXCLG", "Excluded group changes", "A spec")
+	createAdviceProject(t, handler, "EXCLH")
+	document := uploadDocument(t, handler, "/api/v1/projects/EXCLH", "notes.md", "# Notes\n\nOne.\n")
+	for _, feed := range []string{
+		"/api/v1/issues/" + issue.Key + "/events",
+		"/api/v1/artifacts/" + document.Artifact.ID + "/events",
+	} {
+		target := feed + "?exclude_types=access_group.changed"
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+			continue
+		}
+		if got, whole := decodeBody[[]pagedEvent](t, response), readFeed(t, handler, feed); !slices.Equal(got, whole) {
+			t.Errorf("GET %s answers\n\t%+v\nwant the whole feed:\n\t%+v", target, got, whole)
+		}
+	}
+}
+
 // The feed's validator covers exclude_types: a filtered page and the whole feed, or two different
 // sets of types, never share an ETag, and a reader holding one is answered the other whole, never
 // the bytes kept for it. Every spelling of one set, in any order and with repeats, is one page
