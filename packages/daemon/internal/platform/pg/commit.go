@@ -442,12 +442,26 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
+// Savepoint runs write under a savepoint of tx, a raw transaction of ctx's TransactRaw, so that a
+// part of a body that fails leaves the transaction as that part found it and the body can go on:
+// write's rows are rolled back and the hooks it registered on ctx's scope (OnCommit,
+// OnCommitOutcomeUnknown) are cut where it fails, and both are kept where it succeeds, as a joined
+// write's are (join). A rollback or a release that fails is answered beside write's error, and on
+// a scoped ctx it keeps the transaction from committing (ErrSavepointNotEnded).
+func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
+	scope := scopeOf(ctx)
+	if scope != nil && !scope.writing.Load() {
+		scope = nil
+	}
+	return inSavepoint(ctx, scope, tx, write)
+}
+
 // inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
 // savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
 // each on the commit's context (commitContext), as join says. scope, where not nil, is the open
 // transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
 // the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
-// transaction commits nothing. join and Tx.Savepoint run every savepoint through it.
+// transaction commits nothing. join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
