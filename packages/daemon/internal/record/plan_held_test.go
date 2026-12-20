@@ -223,6 +223,40 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 	})
 }
 
+// A passed task waits for the verifying of another task (StepWaitVerifying), since a moment, and
+// the move that rejoins it ends that wait; a running task's step does not wait for a verifying, and
+// a passed task waits for nothing else. The fault it catches is a record that refuses the core's
+// verifying wait (the check on plan_tasks.step_wait, or the running-only write), so the apply that
+// saves it fails.
+func TestAPassedTaskWaitsForAVerifyingAndItsRejoinEndsIt(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	inTx(t, st, func(tx pgx.Tx) {
+		heldPlanTasks(t, tx)
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskPassed))
+	})
+	t0 := planGivenAt.Add(time.Minute)
+	refusedEach(t, st, []refusedWrite{
+		{name: "a verifying wait of a running task", task: "c", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWait("verifying"), &t0)
+		}},
+		{name: "an agent wait of a passed task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAgent, &t0)
+		}},
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "a", StepWait("verifying"), &t0))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskPassed || a.StepWait != "verifying" || a.StepWaitSince == nil ||
+			!a.StepWaitSince.Equal(t0) {
+			t.Fatalf("passed task a waits for %q since %v in state %s, want the verifying since %v", a.StepWait, a.StepWaitSince, a.State, t0)
+		}
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.StepWait != StepWaitNone || a.StepWaitSince != nil {
+			t.Fatalf("task a rejoined still waits for %q since %v, want no wait", a.StepWait, a.StepWaitSince)
+		}
+	})
+}
+
 // The step that has waited longest for its agent is the one the agent goes to next: of the steps
 // of running tasks that wait for agent k, the one whose wait began first, and of two that began at
 // one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
