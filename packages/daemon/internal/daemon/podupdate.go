@@ -2649,7 +2649,7 @@ func (s *supervision) holdRoundMembers(ctx context.Context, round, operation str
 		}
 		m, ok := s.supervisor.supervisedMachine(c.Token)
 		if !ok {
-			return fmt.Errorf("%w: the %s has no machine", errReplacementNotDue, c.Role)
+			return fmt.Errorf("%w: the %s has no machine", errReplacementNotDue, roundClaimName(*c))
 		}
 		var opened time.Time
 		if c.UpdateRound == round && c.UpdateOpenedAt != nil {
@@ -2657,7 +2657,7 @@ func (s *supervision) holdRoundMembers(ctx context.Context, round, operation str
 		}
 		attempted = i + 1
 		if err := m.HoldForPodReplacement(ctx, round, opened, c.Locator.Incarnation, operation); err != nil {
-			return fmt.Errorf("%w: the %s's process cannot be held for the replacement: %w", errReplacementNotDue, c.Role, err)
+			return fmt.Errorf("%w: the %s's process cannot be held for the replacement: %w", errReplacementNotDue, roundClaimName(*c), err)
 		}
 	}
 	return nil
@@ -2888,7 +2888,7 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock roundClock) error {
 	for _, c := range group {
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
-			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, c.Role)
+			return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, roundClaimName(c))
 		}
 	}
 	if through, reached := podProcess(group, round); reached {

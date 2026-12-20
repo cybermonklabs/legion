@@ -170,9 +170,60 @@ func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
 		!strings.Contains(recorder.Body.String(), string(second)) {
 		t.Fatalf("spawn by role = %d %s, want 409 naming both claims", recorder.Code, recorder.Body)
 	}
+	want := "spawn refused: role implementer of LEGION-209 has claims " + string(second) + ", " + string(first) +
+		"; name the task with planTask, or act on one claim with `legion claims retry --claim <token>`. " +
+		"This request launched no agent and sent no task."
+	var answer map[string]any
+	decodeInto(t, recorder, &answer)
+	if len(answer) != 1 || answer["error"] != want {
+		t.Fatalf("spawn refusal = %v, want only error %q", answer, want)
+	}
 	for _, token := range []claim.Token{first, second} {
 		if got := h.stored(token).State; got != supervise.StateReady {
 			t.Errorf("%s changed to %s, want ready", token, got)
 		}
+	}
+}
+
+func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := retryHarness(t)
+	implementersOfTwoTasks(t, h, true)
+	readyPlanAgent(t, h, "impl-a")
+	readyPlanAgent(t, h, "implementer")
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
+		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer,
+		Prompt: "role prompt", PlanTask: "b",
+	})
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn naming task b beside two live implementer claims = %d %s, want 201", recorder.Code, recorder.Body)
+	}
+	var got OperatorClaim
+	decodeInto(t, recorder, &got)
+	if got.Token != implB {
+		t.Fatalf("spawn naming task b launched %s, want %s", got.Token, implB)
+	}
+}
+
+func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	implementersOfTwoTasks(t, h, true)
+	a := readyPlanAgent(t, h, "impl-a")
+	b := readyPlanAgent(t, h, "impl-b")
+	recorder := h.request(http.MethodPost, "/legion/v1/agents/stop", ClaimRequest{
+		GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209",
+		Role: string(claim.RoleImplementer), PlanTask: "b",
+	}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop naming task b beside two live implementer claims = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	if got := h.stored(b).State; got != supervise.StateRetired {
+		t.Fatalf("impl-b is %s, want retired", got)
+	}
+	if got := h.stored(a).State; got != supervise.StateReady {
+		t.Fatalf("impl-a is %s, want ready", got)
 	}
 }

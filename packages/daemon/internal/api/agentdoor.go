@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 )
 
 // ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
-// A role shared by multiple non-retired claims requires an explicit claim token.
+// A role shared by multiple non-retired claims requires a claim token or a plan task.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`
@@ -107,10 +108,9 @@ type claimTarget struct {
 
 // agentDoor is the door all six agent actions come through — the two recoveries
 // (claimFreshSession, claimCompact) and the four that stop, retry, suspend and resume an agent
-// (stopAgent, retryAgent, suspendAgent, resumeAgent): the agent is named by its issue and role
-// rather than by a token the caller never sees, and the caller is its project's controller rather
-// than the operator. It answers every refusal of the body, the grant and the lookup itself, and
-// reports false when it has; only the effect behind it differs between the six.
+// (stopAgent, retryAgent, suspendAgent, resumeAgent). The controller names an agent by issue and
+// role, optionally selecting its claim or plan task. The door answers every refusal of the body,
+// the grant and the lookup itself, and reports false when it has; only the effect differs.
 //
 // The controller's grant is the one grant it takes, and the controller reaches every agent of its
 // project. Every other grant, an architect's or a phase worker's, is refused 403
@@ -185,8 +185,18 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_TASK_NOT_OF_ROLE", notOfRole.Error())
 		return claimTarget{}, false
 	}
-	if req.Claim == "" && !s.unambiguousRole(w, r, req.Issue, role) {
-		return claimTarget{}, false
+	if req.Claim == "" && req.PlanTask == "" {
+		tokens, readErr := s.ambiguousRoleClaims(r.Context(), req.Issue, role)
+		if readErr != nil {
+			s.logFailure("api: read claims for role selection", "issue", req.Issue, "role", role, "error", readErr)
+			s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", readErr.Error())
+			return claimTarget{}, false
+		}
+		if len(tokens) > 0 {
+			s.writeFailure(w, r, http.StatusConflict, "CLAIM_REQUIRED", fmt.Sprintf(
+				"role %s of %s has multiple claims: %s; name the claim token", role, req.Issue, strings.Join(tokens, ", ")))
+			return claimTarget{}, false
+		}
 	}
 	switch {
 	case errors.As(err, &several) && req.Claim == "":
@@ -231,12 +241,15 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-func (s *server) unambiguousRole(w http.ResponseWriter, r *http.Request, issue string, role claim.Role) bool {
-	claims, err := s.supervisor.IssueClaims(r.Context(), issue)
+// ambiguousRoleClaims is the sorted tokens of role's non-retired claims of issue when there are
+// two or more. A server with no supervisor holds no claims, so no role of it is ambiguous.
+func (s *server) ambiguousRoleClaims(ctx context.Context, issue string, role claim.Role) ([]string, error) {
+	if s.supervisor == nil {
+		return nil, nil
+	}
+	claims, err := s.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
-		s.logFailure("api: read claims for role selection", "issue", issue, "role", role, "error", err)
-		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", err.Error())
-		return false
+		return nil, err
 	}
 	var tokens []string
 	for _, c := range claims {
@@ -245,12 +258,10 @@ func (s *server) unambiguousRole(w http.ResponseWriter, r *http.Request, issue s
 		}
 	}
 	if len(tokens) < 2 {
-		return true
+		return nil, nil
 	}
 	slices.Sort(tokens)
-	s.writeFailure(w, r, http.StatusConflict, "CLAIM_REQUIRED", fmt.Sprintf(
-		"role %s of %s has multiple claims: %s; name the claim token", role, issue, strings.Join(tokens, ", ")))
-	return false
+	return tokens, nil
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'

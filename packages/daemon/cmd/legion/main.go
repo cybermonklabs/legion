@@ -1372,9 +1372,9 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string

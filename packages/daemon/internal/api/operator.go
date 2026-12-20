@@ -125,8 +125,18 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
 		return
 	}
-	if !s.unambiguousRole(w, r, req.Issue, req.Role) {
-		return
+	if req.PlanTask == "" {
+		tokens, readErr := s.ambiguousRoleClaims(r.Context(), req.Issue, req.Role)
+		if readErr != nil {
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, readErr)
+			return
+		}
+		if len(tokens) > 0 {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+				"spawn refused: role %s of %s has claims %s; name the task with planTask, or act on one claim with `legion claims retry --claim <token>`. This request launched no agent and sent no task.",
+				req.Role, req.Issue, strings.Join(tokens, ", ")))
+			return
+		}
 	}
 	if errors.As(err, &several) {
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")

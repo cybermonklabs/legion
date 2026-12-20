@@ -1190,7 +1190,7 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
 		t.Fatalf("the last word refused %d and the runtime replaced %d, want 1 and 0: the deciding tester has not answered for a deletion", refused, made)
 	}
-	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", claim.RoleTester))
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", holdName(t, claim.RoleTester)))
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 

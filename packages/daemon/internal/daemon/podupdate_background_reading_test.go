@@ -9,8 +9,8 @@ package daemon
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -263,13 +263,29 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 				}
 				second.Token = token
 			}
+			firstName := fmt.Sprintf("%s (%s)", first.Token, first.Role)
+			secondName := fmt.Sprintf("%s (%s)", second.Token, second.Role)
+			wantRunning := map[string][]string{firstName: {"subagent"}}
+			wantUnreported := []string{secondName}
+			matches := func(hold backgroundHold) bool {
+				return maps.EqualFunc(hold.running, wantRunning, slices.Equal[[]string]) &&
+					slices.Equal(hold.unreported, wantUnreported)
+			}
 			hold := backgroundClaims([]supervise.Claim{first, second}, podUpdateRound)
-			for _, surface := range []string{fmt.Sprint(hold.attributes()), hold.refusal()} {
-				for _, c := range []supervise.Claim{first, second} {
-					if !strings.Contains(surface, string(c.Token)) || !strings.Contains(surface, string(c.Role)) {
-						t.Errorf("hold %q does not name claim %s and role %s", surface, c.Token, c.Role)
-					}
-				}
+			if !matches(hold) {
+				t.Errorf("hold = %+v, want running %v and unreported %v", hold, wantRunning, wantUnreported)
+			}
+			wantAttributes := []any{"background", wantRunning, "unreported", wantUnreported}
+			if got := hold.attributes(); !reflect.DeepEqual(got, wantAttributes) {
+				t.Errorf("hold attributes = %v, want %v", got, wantAttributes)
+			}
+			wantRefusal := firstName + " reports background work (subagent); " +
+				secondName + " has sent no report since its last turn"
+			if got := hold.refusal(); got != wantRefusal {
+				t.Errorf("hold refusal = %q, want %q", got, wantRefusal)
+			}
+			if matches(backgroundClaims([]supervise.Claim{second}, podUpdateRound)) {
+				t.Error("the second-only hold matched both claims")
 			}
 		})
 	}
@@ -281,11 +297,23 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	second := first
 	second.Token = claim.Token(string(first.Token) + "-2")
 	claims := []supervise.Claim{first, second}
-	for _, surface := range []string{fmt.Sprint(workingClaims(claims)), fmt.Sprint(namesOf(claims)), roleStates(claims)} {
-		for _, c := range claims {
-			if !strings.Contains(surface, string(c.Token)) || !strings.Contains(surface, string(c.Role)) {
-				t.Errorf("round list %q does not name claim %s and role %s", surface, c.Token, c.Role)
-			}
-		}
+	wantNames := []string{
+		fmt.Sprintf("%s (%s)", first.Token, first.Role),
+		fmt.Sprintf("%s (%s)", second.Token, second.Role),
+	}
+	if got := workingClaims(claims); !slices.Equal(got, wantNames) {
+		t.Errorf("working claims = %v, want %v", got, wantNames)
+	}
+	if got := namesOf(claims); !slices.Equal(got, wantNames) {
+		t.Errorf("claim names = %v, want %v", got, wantNames)
+	}
+	wantStates := fmt.Sprintf("%s %s (%s), %s %s (%s)",
+		first.Token, first.Role, first.State, second.Token, second.Role, second.State)
+	if got := roleStates(claims); got != wantStates {
+		t.Errorf("claim states = %q, want %q", got, wantStates)
+	}
+	if slices.Equal(workingClaims(claims[1:]), wantNames) ||
+		slices.Equal(namesOf(claims[1:]), wantNames) || roleStates(claims[1:]) == wantStates {
+		t.Error("the second-only list matched both claims")
 	}
 }

@@ -3824,19 +3824,85 @@ test("read_state's summary names every claim of the same role", async () => {
     });
     const { daemon } = recordingDaemon({ state });
     const lines = await summaryLinesOf(daemon);
-    for (const token of names) {
-      expect(lines.some((line) => line.includes(token) && line.includes("implementer"))).toBe(true);
+    const rows = lines.filter((line) => line.startsWith("  implementer "));
+    const want = names.map((token) => `  implementer ${token} working - -`);
+    expect(rows).toEqual(want);
+    if (names.length === 2) {
+      const secondOnly = rows.filter((line) => line !== want[0]);
+      expect(secondOnly).not.toEqual(want);
     }
   }
 });
 
+test("read_state omits retired claims under done and unrecorded issues", async () => {
+  const retired = "legion-legion-legion-201-implementer";
+  const live = "legion-legion-legion-202-implementer-2";
+  const waiting = "legion-legion-legion-203-implementer";
+  const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
+  const state = legionState({
+    issues: {
+      "LEGION-201": {
+        key: "LEGION-201",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
+        claims: { [retired]: claim("retired") },
+      },
+      "LEGION-202": {
+        key: "LEGION-202",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
+        claims: {
+          "legion-legion-legion-202-implementer": claim("retired"),
+          [live]: claim("working"),
+        },
+      },
+      "LEGION-203": {
+        key: "LEGION-203",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [waiting]: claim("ready") },
+      },
+      "LEGION-204": {
+        key: "LEGION-204",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { "legion-legion-legion-204-implementer": claim("retired") },
+      },
+    },
+  });
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const retiredOnly = lines.indexOf("LEGION-201 done done");
+  expect(retiredOnly).toBeGreaterThan(-1);
+  expect(lines[retiredOnly + 1]).toBe("LEGION-202 done done");
+  const mixed = lines.indexOf("LEGION-202 done done");
+  expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
+    "  gate 2 approved 2",
+    `  implementer ${live} working - -`,
+  ]);
+  expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
+    `  implementer ${live} working - -`,
+    `  implementer ${waiting} ready - -`,
+  ]);
+});
+
 test("the controller can stop the claim named in read_state", async () => {
-  const token = "legion-legion-legion-209-implementer-2";
-  const answer = { claim: token, state: "retired" };
+  const claimToken = "legion-legion-legion-209-implementer-2";
+  const answer = { claim: claimToken, state: "retired" };
   const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
   const result = await controllerTool(daemon, []).execute(
     "",
-    { op: "stop", issue: "LEGION-209", role: "implementer", claim: token },
+    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
     undefined,
     undefined,
     context("ses_controller")
@@ -3844,7 +3910,7 @@ test("the controller can stop the claim named in read_state", async () => {
   expect(result.details).toEqual(answer);
   expect(calls.at(-1)).toEqual([
     "stopAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: token },
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
   ]);
 });
 

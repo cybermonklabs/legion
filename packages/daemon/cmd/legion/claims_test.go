@@ -1011,6 +1011,7 @@ func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
 }
 
 func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
+	t.Parallel()
 	const first = "legion-legion-legion-209-implementer"
 	const second = "legion-legion-legion-209-implementer-2"
 	var issue api.Issue
@@ -1025,12 +1026,20 @@ func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
 		t.Fatal(err)
 	}
 	issues := map[string]api.Issue{"LEGION-209": issue}
-	for _, summary := range []string{roundsSummary(issues), openCallsSummary(issues)} {
-		for _, token := range []string{first, second} {
-			if !strings.Contains(summary, token) {
-				t.Errorf("summary %q does not name %s", summary, token)
-			}
-		}
+	wantRounds := "open update rounds: 1 — LEGION-209 on pod:round: implementer " + first + ", implementer " + second
+	wantCalls := "agents in a tool call: 2 — LEGION-209 implementer " + first +
+		` "bash one since 2026-12-01T00:00:00Z"; LEGION-209 implementer ` + second +
+		` "bash two since 2026-12-01T00:00:00Z"`
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+	delete(issue.Claims, legionclaim.Token(first))
+	issues["LEGION-209"] = issue
+	if roundsSummary(issues) == wantRounds || openCallsSummary(issues) == wantCalls {
+		t.Error("the second-only summary matched both claims")
 	}
 }
 

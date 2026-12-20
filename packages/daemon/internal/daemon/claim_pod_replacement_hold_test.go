@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +112,46 @@ func TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowle
 			}
 		})
 	}
+}
+
+func TestPodReplacementRefusalsNameTheClaim(t *testing.T) {
+	t.Parallel()
+	t.Run("no machine", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleTester))
+		missing := roundMember(t, claim.RoleImplementer, podUpdatePod)
+		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{missing})
+		want := fmt.Sprintf("%s (%s)", missing.Token, missing.Role)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s", err, want)
+		}
+	})
+	t.Run("hold refused", func(t *testing.T) {
+		fault := &preparationAckStore{prepare: true}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+			fault.Store = st
+			return fault
+		}}, readyWorker(claim.RoleTester))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(claim.RoleTester, podUpdateRound)
+		current := rig.claimOf(claim.RoleTester)
+		err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", []supervise.Claim{current})
+		want := fmt.Sprintf("%s (%s)", current.Token, current.Role)
+		if !errors.Is(err, errPreparationAck) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s and the failed hold", err, want)
+		}
+	})
+	t.Run("machine deciding", func(t *testing.T) {
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleTester))
+		current := rig.claimOf(claim.RoleTester)
+		release := rig.holdInDecision(claim.RoleTester)
+		defer release()
+		err := rig.s.issuePodKept([]supervise.Claim{current}, podUpdateRound, roundClock{now: podUpdateStart})
+		want := fmt.Sprintf("%s (%s)", current.Token, current.Role)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal = %v, want claim %s", err, want)
+		}
+	})
 }
 
 func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered(t *testing.T) {

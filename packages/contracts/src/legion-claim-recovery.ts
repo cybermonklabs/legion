@@ -61,12 +61,12 @@ export const legionStepRole = z.string().refine(isStepRole, {
  *
  * `claim` names an agent by its claim token, as `read_state` and `legion claims list` show it.
  * When two non-retired claims of the issue hold the same role, the daemon refuses a request
- * without `claim` (409 `CLAIM_REQUIRED`) and lists both tokens, even if it names `planTask`.
+ * without `claim` or `planTask` (409 `CLAIM_REQUIRED`) and lists the tokens.
  * A token that is not of the issue is `INVALID_CLAIM` (400); one the daemon does not supervise
  * is `NO_CLAIM` (404); one that holds another role is `CLAIM_NOT_OF_ROLE` (409).
  *
- * `planTask` names the task whose step of `role` the request reaches. A task not in the plan or
- * without a step of that role is refused `PLAN_TASK_NOT_OF_ROLE` (409), even with `claim`.
+ * Without `claim`, `planTask` names the task whose step of `role` the request reaches. A task not
+ * in the plan or without a step of that role is refused `PLAN_TASK_NOT_OF_ROLE` (409), even with `claim`.
  * With fewer than two non-retired claims and no selector, multiple open runs are refused
  * `TASK_REQUIRED` (409).
  * A daemon predating the agent-door-claim or claim-by-plan-task entry refuses the corresponding
