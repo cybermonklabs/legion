@@ -844,10 +844,31 @@ def rerunTask (t : Task) (reruns : List (MemberReport × String)) (clears : Bool
   { t with groupTaken := t.groupTaken.filter (fun p => !reruns.any (·.1.place == p)),
            groupReturnTo := if clears then 0 else t.groupReturnTo }
 
+/-- Go's `endRun` (`settle.go`) of a run with no start running it again (`starting` nil): the task still owed for `r`
+mooted as run end, then `r`'s `end_step`, stopped. `endOverRuns` writes the same for each run it ends. -/
+def endRunStopped (st : Stepping) (r : OpenRun) : Stepping :=
+  let st := if r.entry > 0 then
+      mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+    else st
+  (emit st { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }).2
+
+/-- Go's `endRerunRuns` (`group.go`): each open run of `task` at the place of a member of `reruns` ends, in the open
+runs' order (`endRunStopped`, which leaves the open runs as they are), and leaves the open runs, the others kept in
+their order. -/
+def endRerunRuns (st : Stepping) (task : String) (reruns : List (MemberReport × String)) : Stepping :=
+  let over := fun r : OpenRun => r.task == task && reruns.any (·.1.place == r.place)
+  let st := (st.s.openRuns.filter over).foldl endRunStopped st
+  { st with s.openRuns := st.s.openRuns.filter (fun r => !over r) }
+
 /-- Go's `rerunMembers`: each member of `stale`, whose report is of another head than `head` or whose review round no
 longer ends, starts again on `head`, and so does every other member whose failure the group keeps one step to return
 to for, where a stale member's failure is among them (`rerunsOf`): the group takes each such report back, and with a
-stale failure of that kind, the step (`rerunTask`). -/
+stale failure of that kind, the step (`rerunTask`). Each such member reported, so its run ends before it starts again
+(`endRerunRuns`): it holds its agent no more, and two members of one agent take turns. -/
 def rerunMembers (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) : Stepping :=
   let said := reports.map fun m => s!"step {m.place} ({m.step.role}) on {m.head}"
   let reason := if stale.any (·.invalidated) then
@@ -857,7 +878,7 @@ def rerunMembers (st : Stepping) (ti : Nat) (reports stale : List MemberReport) 
   let again := s!"a step that runs together with this one failed on another head than {head}, and the step their return goes back to is read from their reports on {head} alone, so this step reports its failure on {head} again"
   let reruns := rerunsOf reports stale reason again
   let t := rerunTask (st.s.tasks.getD ti default) reruns (stale.any namesReturn)
-  rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti reruns
+  rerunEach (endRerunRuns { st with s.tasks := putTask st.s.tasks ti t } t.id reruns) ti reruns
 
 /-- Go's `groupReportsOf`: the report of each member, in place order, the move the group makes carries
 (`Owe.groupReports`). -/

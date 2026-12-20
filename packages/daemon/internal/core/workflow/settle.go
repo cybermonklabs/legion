@@ -146,17 +146,25 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 		if st.endedInStep(r, settled) {
 			continue
 		}
-		restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
-			r.Role == starting.Role && r.Entry == starting.Entry
-		if r.Entry > 0 && !restarts {
-			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
-		}
-		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
-			Result: ResultStopped, Generation: r.Generation}})
+		st.endRun(r, starting)
 	}
 	if len(open) != len(st.s.OpenRuns) {
 		st.s.OpenRuns = open
 	}
+}
+
+// endRun ends r, a run that is over: it withdraws, as run end, the step obligation of the task still
+// owed for r, but for the run starting again at its own entry (starting, nil for none: the engine's
+// startAgainAt), whose new run carries that entry; then it writes r's end_step, stopped. It keeps r
+// in OpenRuns: its caller drops it.
+func (st *stepping) endRun(r OpenRun, starting *StartPlace) {
+	restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
+		r.Role == starting.Role && r.Entry == starting.Entry
+	if r.Entry > 0 && !restarts {
+		st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
+	}
+	st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
+		Result: ResultStopped, Generation: r.Generation}})
 }
 
 // runOver is the end rule (the engine's runOver) of r, a run of the issue's own, where starting, nil

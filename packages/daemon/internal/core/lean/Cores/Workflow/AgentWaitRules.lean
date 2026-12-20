@@ -291,7 +291,7 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
             · simp [hB]
           · simp [hA]
       have hm' : memberStanding t w.place = false := by simpa using hm
-      simp only [hm', Bool.false_eq_true, or_false, eq_self_iff_true, true_and]
+      simp only [hm, hm', Bool.false_eq_true, or_false, eq_self_iff_true, true_and]
       by_cases hk : KeepsWaitAt t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
         have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
@@ -299,15 +299,15 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
           rcases hk3 with h | h | h | h <;> simp [h]
         by_cases hw : WantsWait s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
-          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
+          simp only [hg, hm, hk1, hk2, hk3, hs, hw1, hw2, hw3, KeepsWaitAt, WantsWait, ne_eq, not_true_eq_false,
             ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false]
           by_cases he : w.episode = 0
-          · simp [he]
+          · simp [he, hm]
           · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
-            simp [he, a1, a2, a3, a4, a5, a6, a7]
+            simp [he, hm, a1, a2, a3, a4, a5, a6, a7]
         · have hkk : KeepsWaitAt t w.place := ⟨hk1, hk2, hk3⟩
-          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-            Bool.true_eq_false, not_true, or_self, false_or]
+          simp only [hg, hm, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
+            Bool.true_eq_false, not_true, or_self, false_or, or_false]
           unfold WantsWait at hw
           by_cases hA : (stepAt t w.place).snd = true
           · by_cases hB : (stepAt t w.place).fst.role = w.role
@@ -327,16 +327,16 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
             · simp [hB]
           · simp [hA]
       · have hkk := hk
-        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
+        simp only [hg, hm, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true, or_false]
         unfold KeepsWaitAt at hk
         by_cases hw1 : t.wait = WaitAgent
         · by_cases ha : t.«at» = w.place
           · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
                 t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
             simp only [not_or] at hs
-            simp [hw1, ha, hs]
-          · simp [ha]
-        · simp [hw1]
+            simp [hw1, ha, hs, hm]
+          · simp [ha, hm]
+        · simp [hw1, hm]
   · simp [hg]
 
 theorem taskWithId_any (s : State) (id : String) (f : Task → Bool) :
@@ -589,7 +589,7 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow

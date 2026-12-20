@@ -528,8 +528,8 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //   - a push is on its way from a reviewer's approved head: every report stays, and the group waits
 //     for the head the push brings;
 //   - a member's report is of another head than the group's (groupHead), or a reviewer's round no
-//     longer ends: each such member starts again on that head, and the group waits for it
-//     (rerunMembers);
+//     longer ends: the run of each such member ends, and it starts again on that head, and the
+//     group waits for it (rerunMembers);
 //   - a member before the active ones holds no pass of that head: the task enters the group again
 //     from the earliest such member (unreadyEarlier);
 //   - a member failed: the task returns once, to the earliest step the failed reports name
@@ -621,7 +621,10 @@ func (st *stepping) enterGroupAgain(ti int, place int64) {
 // completion is cleared, and its task says why. The group keeps one step to return to for the
 // failures of its members that are no reviewers (GroupReturnTo), so a stale one among them takes
 // that step back, and every other such failure the group took runs again on head with it
-// (namesReturn): the group then returns only to a step its reports on head name.
+// (namesReturn): the group then returns only to a step its reports on head name. The run of each
+// member that runs again reported, so it is over before the member starts again (endRerunRuns): it
+// holds its agent no more, and two members of one agent take turns (groupAgentRunning) rather than
+// each waiting for the other's ended run.
 func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head string) {
 	t := st.s.Tasks[ti]
 	said := make([]string, len(reports))
@@ -657,10 +660,27 @@ func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head str
 		t.GroupTaken = nil
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.endRerunRuns(t.ID, reasons)
 	for _, m := range reports {
 		if why, rerun := reasons[m.place]; rerun {
 			st.enterMember(st.s.Tasks[ti], m.place, false, Handoff{}, why, Notice{}, false, FailedInput{})
 		}
+	}
+}
+
+// endRerunRuns ends each open run of task at a place of reruns, the members rerunMembers starts
+// again, as endOverRuns ends a run that is over (endRun), and drops it from OpenRuns.
+func (st *stepping) endRerunRuns(task string, reruns map[int64]string) {
+	var open []OpenRun
+	for _, r := range st.s.OpenRuns {
+		if _, rerun := reruns[r.Place]; r.Task != task || !rerun {
+			open = append(open, r)
+			continue
+		}
+		st.endRun(r, nil)
+	}
+	if len(open) != len(st.s.OpenRuns) {
+		st.s.OpenRuns = open
 	}
 }
 

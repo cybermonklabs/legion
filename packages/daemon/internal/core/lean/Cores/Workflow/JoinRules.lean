@@ -332,13 +332,23 @@ theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : s
   try rfl
 
 /-- The rerun is each rerun member's entry again on the group's head, from the task the group writes for them
-(`rerunTask`). -/
+(`rerunTask`), after each such member's reported run ended (`endRerunRuns`). -/
 theorem rerunMembers_eq (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) :
     ∃ reason again, rerunMembers st ti reports stale head =
       let reruns := rerunsOf reports stale reason again
       let t := rerunTask (st.s.tasks.getD ti default) reruns (stale.any namesReturn)
-      rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti reruns :=
+      rerunEach (endRerunRuns { st with s.tasks := putTask st.s.tasks ti t } t.id reruns) ti reruns :=
   ⟨_, _, rfl⟩
+
+/-- A rerun member's run is over: every run `endRerunRuns` keeps open is of another task, or at a place no member that
+runs again stands at, so a run of a member that reported holds its agent no more (`groupAgentRunning` reads
+`openRuns`). -/
+theorem endRerunRuns_openRuns (st : Stepping) (task : String) (reruns : List (MemberReport × String)) :
+    ∀ r ∈ (endRerunRuns st task reruns).s.openRuns,
+      (!(r.task == task && reruns.any (·.1.place == r.place))) = true := by
+  intro r hr
+  simp only [endRerunRuns, List.mem_filter] at hr
+  exact hr.2
 
 /-- Rule 2, the members that run again: where a stale member failed as no reviewer, every member that failed as no
 reviewer runs again with it. -/
@@ -932,6 +942,114 @@ theorem completion_passes :
     (plannedRow.verdict == VerdictPass) = false ∧
     ((settled passState).s.tasks.getD 0 default).pass = 0 ∧
     ((settled passState).s.tasks.getD 0 default).state ≠ TaskRunning := by
+  decide +kernel
+
+/-! ## The restated agent-wait rules: witnesses with their controls -/
+
+/-- The state the reviewer's own wait starts from: `a` at its group (the tester at 2 taken), the reviewer, of the
+tester's agent `k`, waiting in the agent queue at its own place 3, `a` waiting for nothing. -/
+def memberWaiting : State := testerDone (reloaded entered)
+
+/-- The reviewer's held start, as the queue holds it. -/
+def reviewerWait : AgentWaiter := memberWaiting.agentWaiters.getD 0 default
+
+/-- An agent-available fact of generation 1 on `memberWaiting`. -/
+def availableOut : State × List Effect := agentAvailable memberWaiting 300 1 none
+
+#eval (reviewerWait.place, (memberWaiting.tasks.getD 0 default).«at», (memberWaiting.tasks.getD 0 default).wait,
+  staleWait memberWaiting reviewerWait, availableOut.2.map (·.kind),
+  (availableOut.2.filter (·.kind == EffectOweTask)).map (·.owe.place))
+
+/-- The restated `StartFrom`'s member case on a concrete state: the copy's agent-available fact starts the reviewer at
+its own place 3, from its wait (`fromAgentWait`), with the implementer's report, while `a` stays at 2 waiting for
+nothing; the old `StartFrom` stated the owe at the task's place 2, which the copy does not emit. -/
+theorem available_starts_member :
+    reviewerWait.place = 3 ∧ (memberWaiting.tasks.getD 0 default).«at» = 2 ∧
+    memberStanding (memberWaiting.tasks.getD 0 default) 3 = true ∧
+    (availableOut.2.filter (·.kind == EffectOweTask)).map (fun f => (f.owe.place, f.owe.report, f.owe.fromAgentWait)) =
+      [(3, work, true)] ∧
+    (availableOut.1.tasks.getD 0 default).«at» = 2 ∧ (availableOut.1.tasks.getD 0 default).wait = "" ∧
+    availableOut.1.agentWaiters = [] := by
+  decide +kernel
+
+/-- The control: the same wait, but as `a`'s own wait at its place 2 (`a` waits for its agent there, so no member
+stands at 3): the start owes at the task's place, as the old `StartFrom` stated for every start. -/
+def ownWaiting : State :=
+  { memberWaiting with
+    tasks := memberWaiting.tasks.map ({ · with «at» := 3, wait := WaitAgent }) }
+
+def ownOut : State × List Effect := agentAvailable ownWaiting 300 1 none
+
+#eval (memberStanding (ownWaiting.tasks.getD 0 default) 3, staleWait ownWaiting reviewerWait, ownOut.2.map (·.kind),
+  (ownOut.2.filter (·.kind == EffectOweTask)).map (·.owe.place))
+
+theorem available_starts_own :
+    memberStanding (ownWaiting.tasks.getD 0 default) 3 = false ∧
+    (ownOut.2.filter (·.kind == EffectOweTask)).map (·.owe.place) = [(ownWaiting.tasks.getD 0 default).«at»] := by
+  decide +kernel
+
+/-- The restated `staleWait` on a concrete state: the reviewer's own wait is fresh while its member stands, where the
+old rule (`KeepsWaitAt` alone: the task waits for its agent at the wait's place) called it superseded. The control:
+once `a` waits for its attestation, the member no longer stands and the wait is superseded. -/
+theorem staleWait_member :
+    staleWait memberWaiting reviewerWait = "" ∧
+    ¬ KeepsWaitAt (memberWaiting.tasks.getD 0 default) reviewerWait.place ∧
+    staleWait { memberWaiting with tasks := memberWaiting.tasks.map ({ · with wait := WaitAttestation }) }
+      reviewerWait = Core.EntrySuperseded := by
+  decide +kernel
+
+/-! ## Two stale members of one agent -/
+
+/-- Task `a` stands at its group of a tester and a reviewer joined, both of agent `k`; both reported at `h1`, the
+group took both reports and both runs stand (a member's run stands while its group runs); the pull request is at
+`h2`. -/
+def twoStaleTask : Task := { waitTask with groupTaken := [2, 3] }
+
+def twoStale : State :=
+  { waitState with
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", number := 12, task := "a" },
+    tasks := [twoStaleTask],
+    rows := [{ (default : Row) with task := "a", place := 2, role := Tester, claim := "t", commit := "h1",
+                 verdict := VerdictPass, summary := "passes", completed := 200 },
+             { (default : Row) with task := "a", place := 3, role := Reviewer, claim := "v", commit := "h1",
+                 completed := 210, decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h1" } }],
+    runs := [{ (default : Run) with task := "a", place := 2, role := Tester, claim := "t", entry := 1, given := true },
+             { (default : Run) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 1, given := true }],
+    openRuns := [{ (default : OpenRun) with task := "a", place := 2, role := Tester, claim := "t", entry := 1,
+                   generation := 1 },
+                 { (default : OpenRun) with task := "a", place := 3, role := Reviewer, claim := "v", entry := 1,
+                   generation := 1 }] }
+
+/-- The settle of the pull request's move to `h2`: both reports are of another head, so both members run again. -/
+def twoStaleSettled : Stepping := settleGroup { s := twoStale, effects := [], «at» := 400 } 0
+
+/-- The agent-available fact after it. -/
+def twoStaleAvailable : State × List Effect := agentAvailable twoStaleSettled.s 500 1 none
+
+#eval (owedPlaces twoStaleSettled, twoStaleSettled.s.agentWaiters.map (·.place),
+  twoStaleSettled.effects.map (·.kind), twoStaleAvailable.2.map (·.kind),
+  (twoStaleAvailable.2.filter (·.kind == EffectOweTask)).map (·.owe.place))
+
+/-- The planted fault, `rerunMembers` before `endRerunRuns`: the rerun members' reported runs stay open, so each
+member reads the other's ended run as holding their one agent (`groupAgentRunning`). -/
+def rerunNoEnd (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) : Stepping :=
+  let reruns := rerunsOf reports stale "r" "a"
+  let t := rerunTask (st.s.tasks.getD ti default) reruns (stale.any namesReturn)
+  rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti reruns
+
+def twoStaleStart : Stepping := { s := twoStale, effects := [], «at» := 400 }
+
+def twoStaleFault : Stepping :=
+  rerunNoEnd twoStaleStart 0 (reportsAt twoStaleStart 0) (staleAt twoStaleStart 0) (headAt twoStaleStart 0)
+
+/-- Two stale members of one agent take turns (R25, "a step whose agent does another step starts at that head when its
+agent is free"; Go's `TestTwoRerunMembersOfOneAgentTakeTurns`): the tester starts at once and the reviewer waits for
+their agent. The control, the planted fault `rerunNoEnd`: both wait for each other's ended run, and the next
+agent-available fact starts neither. -/
+theorem twoStale_take_turns :
+    owedPlaces twoStaleSettled = [2] ∧ twoStaleSettled.s.agentWaiters.map (·.place) = [3] ∧
+    owedPlaces twoStaleFault = [] ∧ twoStaleFault.s.agentWaiters.map (·.place) = [2, 3] ∧
+    ((agentAvailable twoStaleFault.s 500 1 none).2.filter (·.kind == EffectOweTask)).length = 0 := by
   decide +kernel
 
 /-- info: 'Workflow.JoinRules.waitMember_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
