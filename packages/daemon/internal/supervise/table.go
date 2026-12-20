@@ -140,8 +140,12 @@ type StreamPromptResult struct {
 	Generation   uint64
 }
 
-// StreamClosed is the claim's connection closing. It says nothing about the process by itself.
-type StreamClosed struct{ Claim claim.Token }
+// StreamClosed says nothing about the process by itself. Generation 0 leaves the generation
+// unknown, so the claim's process is still probed.
+type StreamClosed struct {
+	Claim      claim.Token
+	Generation uint64
+}
 
 // StreamLateRefusal is Oh My Pi refusing a prompt after it acknowledged it: a failed response for
 // the same request, following the successful one. Outcome is what the stream minted from the
@@ -2208,8 +2212,8 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
+// (workIn), since the agent took the prompt that puts it there. It records no news: what a turn of
+// the task is credited with is the one rule's (creditNews), read when the turn is credited. It
 // answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
@@ -2219,9 +2223,21 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
+		m.workIn(at)
 	}
 	return p
+}
+
+// workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
+// of a phase task's prompt puts it there (takeAck) and a build reads it off the acknowledged task
+// the row holds (build): agentCopy names it, and workedCopies holds it among the copies the
+// agent's jobs may run in, since a job it starts there stays there. A copy workedCopies does not
+// hold yet goes on a new slice, since a published view shares the old one.
+func (m *Machine) workIn(at string) {
+	m.agentCopy = at
+	if !slices.Contains(m.workedCopies, at) {
+		m.workedCopies = append(slices.Clip(m.workedCopies), at)
+	}
 }
 
 // ackedInTurn is the acknowledgement of a prompt whose turn the stream reported first: Oh My Pi's
@@ -2914,7 +2930,15 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 }
 
 // turnStartedWhileBusy is a turn starting in a claim that is already working. A claim working a
-// turn is in the turn it is already in and nothing moves, except in three claims.
+// turn is in the turn it is already in and nothing moves, except in three claims. Where this
+// daemon read that turn's start itself (Machine.turnStartRead), a new start that names no delivery
+// still writes the turn lines (logRunInOpenTurn), since the agent began a new run whose earlier
+// one's end never reached the daemon; a start that names one is the shim's replay of the running
+// turn's start, answering a send of its task again (shimwire's Dedupe), and is no new run. A claim
+// a restart restored in a turn writes none for the first start it reads, which may be the start of
+// the turn an earlier daemon recorded; that start is the one this daemon read, so a later one
+// writes them. Under a compaction this daemon took while a turn ran, a new run that names no
+// delivery closes the earlier one's line the same way before its own start line.
 //
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
@@ -2973,9 +2997,16 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logRunInOpenTurn()
+		}
+		m.turnStartRead = true
 		return nil
 	}
 	if m.compacting != nil {
+		if m.compacting.inTurn && m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+			m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
 		m.askFirst = false
@@ -2983,6 +3014,24 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
 	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+}
+
+// logRunInOpenTurn writes the turn lines of an agent_start that reaches a claim still in the turn
+// whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
+// that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
+// end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
+// over. The claim stays in its turn and nothing of it moves: the agent has been working throughout,
+// and that turn's date (Claim.LastTurnStart), its step record and whatever it confirmed stand.
+// Only the log follows the agent: the earlier turn's end line, naming what its start line named
+// and marked as an end the daemon did not read (endRead false), then this start's line. The new
+// run confirmed no task, so neither its start line nor its end line names a delivery
+// (Machine.turnsDelivery). Without these lines a turn the agent began while the daemon held
+// another open wrote no line at all, and a reader counting starts against ends read one turn as
+// long as several.
+func (m *Machine) logRunInOpenTurn() {
+	m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+	m.turnsDelivery = ""
+	m.logTurn(turnStartedLine, "", "inOpenTurn", true)
 }
 
 // busyTurnBegun is the line of the agent_start of a turn recorded from the agent's word
@@ -2997,6 +3046,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 	if delivery != "" {
 		m.turnsDelivery = delivery
 	}
+	m.turnStartRead = true
 	m.logTurn("supervise: the turn the agent reported has begun", delivery)
 }
 
@@ -3682,9 +3732,11 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // registrationDeadline is a process that has had its boot intervals and whose agent never became
-// ready — it never registered, or registered and never said it was ready. Without a held
-// suspension, it is retired, counted and relaunched under OutcomeNeverRegistered, whose charge is
-// the policy's (relaunchAfterFailure, Charges). A relaunch the tree lifecycle refuses is checked
+// ready — it never registered, or registered and never said it was ready. An older connection
+// holding its stream is outside this process's control, so that lock-out holds its deadline
+// without charge. Without a held suspension or lock-out, it is retired, counted and relaunched
+// under OutcomeNeverRegistered, whose charge is the policy's (relaunchAfterFailure, Charges).
+// A relaunch the tree lifecycle refuses is checked
 // before the retirement, so the process is kept and the deadline tried again at the probe
 // interval, as one whose stop fails is: that check asks whether the tree may launch at all, which
 // is no outcome question. A suspension that holds (an operator's or the controller's) retained
@@ -3716,6 +3768,23 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil && m.held.By.Holds() {
 		return m.suspendHeld(ctx)
+	}
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		// The time inside the lock-out is not the launch's: it gets its whole window from the
+		// older connection's close, however briefly the lock-out held and whenever it ended.
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
 	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {

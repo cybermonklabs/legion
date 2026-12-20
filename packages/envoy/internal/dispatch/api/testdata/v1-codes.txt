@@ -315,6 +315,7 @@ DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Def
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait
 DEFINITION_INPUT 400 # a person's Define names the words and where they are
 DEFINITION_NOT_FOUND 404 # a definition is kept for the person who asked for it alone
+DELEGATION_ONLY_TOKEN 403 # #9341, a token a daemon traded for its registered session reads and writes only the text answers its policy names
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
