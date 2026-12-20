@@ -359,6 +359,10 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}
 	}
 	st := &stepping{s: s, at: at}
+	if grouped(t) {
+		st.handGroup(ti, start)
+		return st.s, st.effects
+	}
 	if !startBusy(s, t, step, start.Claim) {
 		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim

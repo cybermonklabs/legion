@@ -13,15 +13,18 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
 //
-// A task that stands at a group takes the end of each reviewer member's round the event brings, and
-// settles the group (reviewGroup): the engine raises this event for such a task wherever a fact of
-// GitHub ends, invalidates or holds a joined reviewer's round.
+// A task that stands at a group of joined steps settles the group (settleGroup) on the pull request
+// as the event leaves it: the engine takes each end of a joined reviewer's round, as the attestation
+// of its inputs allows, as that member's report (its reportJoined) and raises this event, and raises
+// it too where a later fact of GitHub invalidates a round the group already took, so the group
+// reads its members again on the current head. A group holds no implementation step
+// (plan.Supported refuses one), so no held completion stands at it.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if ti, found := taskIndex(s.Tasks, p.Task); found && p.Own && s.Tasks[ti].State == TaskRunning && grouped(s.Tasks[ti]) {
 		st := &stepping{s: s, at: at}
 		st.s.PullRequest = p.PullRequest
 		if !s.Lingers {
-			st.reviewGroup(ti)
+			st.settleGroup(ti)
 		}
 		return st.s, st.effects
 	}

@@ -1356,7 +1356,7 @@ func sequences() []sequence {
 			start:   atTesting(),
 			steps: []step{
 				{NewReport(200, noBody), refused(atTesting(), 1), []Effect{refuse(1, 400, "HANDOFF_REPORT_REQUIRED",
-					"the tester's completion of phase testing of LEG-7 carries no report, and the completion of that phase carries its test handoff report as one JSON object in report; nothing was recorded")}},
+					"the tester's completion of phase testing of LEG-7 carries no report: phase testing of LEG-7 ends with its test handoff, which the completion carries as one JSON object in report; nothing was recorded")}},
 			},
 		},
 		{

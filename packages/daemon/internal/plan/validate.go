@@ -111,7 +111,7 @@ const (
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
-	joinOwner
+	joinImplementation
 	noTaskBlock
 	roleName
 	roleTaken
@@ -146,7 +146,7 @@ var causeWords = [causes]string{
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
-	joinOwner:              "joins that hold the owner's acceptance",
+	joinImplementation:     "joins that hold a step of the type implementation",
 	noTaskBlock:            "plans with no task block",
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
