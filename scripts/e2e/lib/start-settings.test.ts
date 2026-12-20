@@ -642,10 +642,8 @@ function forwardedCalls(
 /** Proves every word in the forwarded tail is a setting at every visible call. */
 function forwardedSettings(reading: Reading, scope: string, assignment: ShellNode): boolean {
   const forwarded = forwardedCalls(reading, scope, assignment);
-  return (
-    forwarded !== undefined &&
-    forwarded.calls.every((args) => args.slice(forwarded.skip).every(literalSetting))
-  );
+  if (forwarded === undefined) return false;
+  return forwarded.calls.every((args) => args.slice(forwarded.skip).every(literalSetting));
 }
 
 /** Whether a word may be `--` once bash expands it: one that holds an expansion before any text
