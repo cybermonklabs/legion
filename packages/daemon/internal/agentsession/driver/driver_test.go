@@ -135,6 +135,81 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 	}
 }
 
+// A Reconcile that races the call's result (the executor deletes the record once the result is in
+// the log) answers missing for a call that finished. The driver's may_have_run write then answers
+// the real result's seq, and the driver feeds that result: the log holds one ok result, and the
+// next request carries the tool's real output. The test fails unless Reconcile really answered
+// missing. Control: a driver that feeds its own may_have_run shows the model the may-have-run
+// text, and the test fails.
+func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 2; printf finished"}`}), nil
+	}
+	_, stopA := r.start("a", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	call := decode[event.ToolStarted](t, started).CallID
+	stopA()
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var missing []core.CallID
+	r.start("b", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			switch e := e.(type) {
+			case core.ToolStarted:
+				// Hold b's replay until the result is in and its record deleted, so the
+				// Reconcile that follows finds no record of a call that finished.
+				once.Do(func() { close(held); <-release })
+			case core.Recovered:
+				mu.Lock()
+				missing = append(missing, e.Missing...)
+				mu.Unlock()
+			}
+		}
+	})
+	testwait.Receive(t, "b to feed tool_started on resume", held)
+	r.await(sid, "the tool's result", kind(event.KindToolResult))
+	record := filepath.Join(r.execDir, sid.String(), call+".json")
+	testwait.Eventually(t, "the executor to delete the record", func() bool {
+		_, err := os.Stat(record)
+		return os.IsNotExist(err)
+	})
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	mu.Lock()
+	raced := slices.Contains(missing, core.CallID(call))
+	mu.Unlock()
+	if !raced {
+		t.Fatalf("Reconcile did not answer missing for %s (missing %v): the race was not exercised", call, missing)
+	}
+	var results []event.ToolResult
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolResult {
+			b := decode[event.ToolResult](t, ev)
+			if ev.Author != event.AuthorExecutor || b.Status != event.StatusOK {
+				t.Errorf("seq %d: result %s by %s, want ok by the executor", ev.Seq, b.Status, ev.Author)
+			}
+			results = append(results, b)
+		}
+	}
+	if b := decode[event.TurnEnded](t, end); len(results) != 1 || b.Code != event.CodeDone {
+		t.Fatalf("the log holds %d results and turn 1 ended %s, want one ok result and done", len(results), b.Code)
+	}
+	seen := r.model.seen()
+	last := seen[len(seen)-1].results()
+	if len(last) != 1 || last[0].text != "finished" || last[0].isError {
+		t.Fatalf("the model read the call's result as %+v, want the tool's real output", last)
+	}
+}
+
 // A call whose executor record is gone after a crash, with its toolwrap and its process, is shown
 // to the model as one that may have run, and is not run again. Control: a driver that runs a
 // missing call again starts a second tool_started, and the test fails.
