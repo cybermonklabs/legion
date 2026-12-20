@@ -850,9 +850,23 @@ type DispatchArgs struct {
 	// AzureEmbedTokensPerMinute, the deployment's quota, comes with it, and AzureEmbedDeployment
 	// (DISPATCH_AZURE_EMBED_DEPLOYMENT, Dispatch's default when unset) may. Every other azureEmbed
 	// input needs the endpoint.
-	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
-	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
-	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+	//
+	// AzureEmbedHedgeDeployment (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT) is a second deployment of
+	// the same model and version on the same endpoint, to which each query embedding sends its
+	// second call with the same credential; unset, both calls go to AzureEmbedDeployment.
+	// AzureEmbedKeepWarmInterval (DISPATCH_EMBED_KEEP_WARM_INTERVAL) turns on the keep-warm: a Go
+	// duration of at least 1s, such as 45s, after which an endpoint's host with no call from the
+	// process gets one short query embedding, or 0 for none. It is plain, since a deployment sets
+	// it by hand, and a value Dispatch would refuse at boot is refused here. The keep-warm calls the
+	// deployment AzureEmbedKeepWarmDeployment (DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT) names, which
+	// Dispatch holds to AzureEmbedDeployment's or AzureEmbedHedgeDeployment's value; unset, the
+	// former. Each of the three renders only when set, and unset leaves the keep-warm off.
+	AzureEmbedEndpoint           pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
+	AzureEmbedDeployment         pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
+	AzureEmbedHedgeDeployment    pulumi.StringInput `pulumi:"azureEmbedHedgeDeployment,optional"`
+	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
+	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
+	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
 	// AzureChatEndpoint turns on the model Dispatch generates text with, a chat deployment of an
 	// Azure AI Foundry resource: DISPATCH_ANSWERER=azure and DISPATCH_AZURE_CHAT_ENDPOINT, the
@@ -1168,6 +1182,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("trustedProxyRanges[%d]", i), true
 		}
 	}
+	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
+		return "azureEmbedKeepWarmInterval", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -1413,11 +1430,14 @@ func (s dispatchSettings) serverURL() string {
 // (azureEmbedKeySecret) and keyless (azureTenantId with azureClientId); keyless is that shared
 // sign-in, which the azure answerer takes too, and audience is the token audience it asks for. So
 // keyless with embedder unset is a deployment that embeds on Bedrock and answers on Azure.
+// keepWarmInterval is azureEmbedKeepWarmInterval as written, "" when it is unset, where the
+// component renders no DISPATCH_EMBED_KEEP_WARM_INTERVAL and the keep-warm stays off.
 type dispatchAzure struct {
-	embedder        bool
-	key, keyless    bool
-	tokensPerMinute int
-	audience        string
+	embedder         bool
+	key, keyless     bool
+	tokensPerMinute  int
+	audience         string
+	keepWarmInterval string
 }
 
 // newDispatchAzure validates the Azure embedder's inputs and the shared sign-in's: the embed
@@ -1425,7 +1445,8 @@ type dispatchAzure struct {
 // azureEmbed input is taken without it. The shared sign-in is taken with either endpoint, since
 // whichever of the embedder and the answerer is on Azure reads it, and refused with neither, where
 // nothing would sign in. The Inputs are judged by being set alone, so a value unknown at preview
-// passes as it will at update.
+// passes as it will at update; the keep-warm's interval, a plain input, is judged by its value too
+// (newDispatchKeepWarmInterval).
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
@@ -1459,6 +1480,9 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	if !azure.embedder {
 		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "every azureEmbed input configures the Azure embedder, which the endpoint turns on", []dispatchInput{
 			{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+			{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+			{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+			{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 			{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 			{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		}); err != nil {
@@ -1480,7 +1504,36 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	}
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
+	if args.AzureEmbedKeepWarmInterval != nil {
+		interval, err := newDispatchKeepWarmInterval(*args.AzureEmbedKeepWarmInterval)
+		if err != nil {
+			return dispatchAzure{}, err
+		}
+		azure.keepWarmInterval = interval
+	}
 	return azure, nil
+}
+
+// dispatchKeepWarmIntervalMin is the shortest azureEmbedKeepWarmInterval above 0 that Dispatch
+// takes at boot (keepWarmIntervalMin in packages/envoy/cmd/dispatch/embedder.go).
+const dispatchKeepWarmIntervalMin = time.Second
+
+// newDispatchKeepWarmInterval checks azureEmbedKeepWarmInterval by the rule Dispatch reads
+// DISPATCH_EMBED_KEEP_WARM_INTERVAL by at boot (keepWarmInterval in
+// packages/envoy/cmd/dispatch/embedder.go): a Go duration, 0 for the keep-warm off and otherwise
+// at least dispatchKeepWarmIntervalMin. So a value the server would refuse at boot is refused
+// here, before the app's pods roll onto it. As apiV1End is, it is parsed as written, so a value
+// with whitespace at either end, which Dispatch would trim, is refused too, and it is returned as
+// written, the text Dispatch reads. An empty value is refused: unset, or 0, is the keep-warm off.
+func newDispatchKeepWarmInterval(raw string) (string, error) {
+	if raw == "" {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval is empty; leave it unset, or set it to 0, for no keep-warm")
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < dispatchKeepWarmIntervalMin) {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval %q is not a Go duration of at least %s, such as 45s, or 0 for no keep-warm", raw, dispatchKeepWarmIntervalMin)
+	}
+	return raw, nil
 }
 
 // dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
@@ -1778,6 +1831,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+		{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+		{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
