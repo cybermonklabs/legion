@@ -51,9 +51,9 @@ export function judgeAnswerOf(run: JudgeRun): JudgeAnswer {
 }
 
 /**
- * Why the shadow runner would refuse a judge's answer and enter a retry instead of a final entry,
+ * Why the judge's caller would refuse a judge's answer and enter a retry instead of a final entry,
  * or null when it would take its act, serve its needs, or read it as a reversal or no act. The
- * reading is the runner's own (`readJudgeAnswer`), so the two refuse the same answers. A null
+ * reading is the caller's own (`readJudgeAnswer`), so the two refuse the same answers. A null
  * verdict chooses no act, which the backtest scores as `none`.
  */
 export function refusalOf(
