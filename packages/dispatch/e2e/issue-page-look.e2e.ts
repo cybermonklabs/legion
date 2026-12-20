@@ -1,9 +1,10 @@
 /** The typeface Dispatch ships, `Dispatch Inter`, and the one page that draws in it.
  *
  *  `web/src/styles.css` declares the face under a family name of its own and names that family
- *  in one rule, `html:has([data-issue-page])`, so the whole document takes it while the new issue
+ *  in one rule, `html[data-issue-page-drawn]`, so the whole document takes it while the new issue
  *  page (`web/src/features/issue-page/IssueOutlinePage.tsx`, whose outermost element carries
- *  `data-issue-page`) is in it, and no other page names it or requests its file. The first row
+ *  `data-issue-page` and which marks the document element with `data-issue-page-drawn` while it
+ *  is drawn) is in it, and no other page names it or requests its file. The first row
  *  reads three other pages for the absence, and the second reads the new issue page for the
  *  presence: the face, the file the browser fetched for it, the stacks of the elements a menu can
  *  attach to, the notice the build lists the typeface under, and the way back to a page in the
