@@ -161,7 +161,7 @@ func TestARegistrationWhoseResumePointIsPastTheStreamsEndIsCreatedAtTheFirstSequ
 // the stream, adds no clamp line to the first's.
 func TestASessionClampedOnceComesBackFromItsResumeRecordAndLosesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_clamped_once"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	// Another session's messages, so the stream's last sequence is past its first.

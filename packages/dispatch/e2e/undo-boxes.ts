@@ -385,9 +385,10 @@ export async function pressQuote(page: Page, field: Locator, value: string): Pro
 /** The text of the list a list Tab row indents an item of: two items, `- one` and `- two`. */
 export const TWO_ITEMS = "- one\n- two";
 
-/** The issue's comment box, holding `TWO_ITEMS` typed a key at a time with Enter between the two
- *  lines, and the second item's word `two` selected by the keyboard in `direction`: forward by
- *  Shift+ArrowRight from its start, backward by Shift+ArrowLeft from its end. */
+/** The issue's comment box, holding `TWO_ITEMS` typed a key at a time: `- one`, the newline key,
+ *  which continues the list with the second item's marker, then `two`; and the second item's word
+ *  `two` selected by the keyboard in `direction`: forward by Shift+ArrowRight from its start,
+ *  backward by Shift+ArrowLeft from its end. */
 export async function selectedListItem(
   page: Page,
   direction: "backward" | "forward"
@@ -396,7 +397,7 @@ export async function selectedListItem(
   await field.focus();
   await field.pressSequentially("- one");
   await page.keyboard.press("Enter");
-  await field.pressSequentially("- two");
+  await field.pressSequentially("two");
   await expect(field).toHaveValue(TWO_ITEMS);
   if (direction === "backward") {
     for (let key = 0; key < 3; key += 1) await page.keyboard.press("Shift+ArrowLeft");
