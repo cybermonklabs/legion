@@ -287,6 +287,65 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 	}
 }
 
+func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createAdviceProject(t, handler, "RECORDS")
+	actor := adviceSessionActor("session-records")
+	record := "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567"
+	newPost := func(t *testing.T) func(string) *int {
+		t.Helper()
+		issue := createAdviceIssue(t, handler, "RECORDS", "Count comments", nil)
+		path := "/api/v1/issues/" + issue.Key + "/comments"
+		return func(body string) *int {
+			t.Helper()
+			response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": body, "actor": actor})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			var answer struct {
+				Advice struct {
+					Count *int `json:"session_writes_since_human"`
+				} `json:"advice"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			return answer.Advice.Count
+		}
+	}
+
+	t.Run("record itself has no count", func(t *testing.T) {
+		post := newPost(t)
+		if got := post(record + "\nDetails."); got != nil {
+			t.Fatalf("record: count = %d, want absent", *got)
+		}
+	})
+	t.Run("eleven records then an ordinary comment", func(t *testing.T) {
+		post := newPost(t)
+		for range 11 {
+			post(record)
+		}
+		if got := post("A seed run completed."); got == nil || *got != 1 {
+			t.Fatalf("ordinary comment after records: count = %v, want 1", got)
+		}
+	})
+	t.Run("ordinary comments still count", func(t *testing.T) {
+		post := newPost(t)
+		for want := 1; want <= 12; want++ {
+			if got := post("Another ordinary comment."); got == nil || *got != want {
+				t.Fatalf("ordinary comment: count = %v, want %d", got, want)
+			}
+		}
+		if got := post(record); got != nil {
+			t.Fatalf("record after ordinary comments: count = %d, want absent", *got)
+		}
+		if got := post("Discussion\n" + record); got == nil || *got != 13 {
+			t.Fatalf("record mentioned on a later line: count = %v, want 13", got)
+		}
+	})
+}
+
 func TestWriteAdviceCountsSessionWritesSinceLastHumanEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})

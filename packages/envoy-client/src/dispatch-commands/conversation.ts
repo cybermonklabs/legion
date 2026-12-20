@@ -563,7 +563,6 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
       : writeResultDetails(resolved, { comment: comment.id });
   const isAskReply = replyToAsk !== undefined;
   const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
-    commentBody: body,
     isAskReply,
     replyToOwnAsk:
       replyToAsk !== undefined &&
@@ -573,8 +572,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
       input.tool,
       comment.issue_key,
       comment.advice,
-      isAskReply,
-      body
+      isAskReply
     ),
   });
   if (replyToAsk !== undefined) {
