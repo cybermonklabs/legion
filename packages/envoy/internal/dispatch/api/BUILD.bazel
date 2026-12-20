@@ -267,7 +267,7 @@ go_library(
         "results_rows.go",
         "results_settled_check.go",
         "reviews.go",
-        "reviews_mine.go",
+        "reviews_mine_moved.go",
         "rewrite_define.go",
         "role_route_reply.go",
         "route_api_v1+get.go",

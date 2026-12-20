@@ -137,6 +137,7 @@ type ciRun struct {
 	startedAt   time.Time
 	completedAt time.Time
 	htmlURL     string
+	plantedControl string // INFRA-6469 control, never merged: a field the contract keeps nowhere
 	title       string
 	summary     string
 	appSlug     string
