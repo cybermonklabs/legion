@@ -3451,11 +3451,12 @@ export function legionHandoffReportRules(
  * which the daemon writes as that record itself, under the claim's session, and hands the next
  * step. Every other completion, a check report and a retro's report carry none
  * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
- * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
- * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
- * completion is the head the report names (`head`, the 40-character lower-case commit the work the
- * report covers was done against), which is what a completion of an earlier phase entry is taken
- * at. The plugin refuses the implementer's completion before it goes when its `implement` report
+ * refused `HANDOFF_RETRY_CHANGED` where the workflow took the completion, and one whose record
+ * Dispatch did not take `DISPATCH_WRITE_FAILED`, which the same completion sent again cures.
+ * `commit` on such a completion is the head the report names (`head`, the 40-character lower-case
+ * commit the work the report covers was done against), which is what a completion of an earlier
+ * phase entry is taken at. The plugin refuses the implementer's completion before it goes when its
+ * `implement` report
  * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
  * task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own
  * branch) is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when
