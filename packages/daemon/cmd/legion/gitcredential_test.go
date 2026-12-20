@@ -27,12 +27,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// gitCredentialBundle writes a gh bundle of a role whose issue is acme's: one directory per
-// owner of a repository of the claim that the role's App is installed on, each holding that
-// owner's own write token — acme's, sjawhar's and example-org's, the last the owner of a pull
-// request linked on the issue whose repository no issue record of the project names
-// (appauth.GitHubCredential). It returns the bundle's root and acme's directory, which
-// GH_CONFIG_DIR names.
+// gitCredentialBundle writes a gh bundle with one write-token directory per installed owner:
+// acme, sjawhar and example-org. It returns the bundle's root and acme's directory, which
+// GH_CONFIG_DIR names. Installation-wide leases are not limited to the issue's repositories.
 func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	root = filepath.Join(t.TempDir(), "gh")
@@ -58,17 +55,14 @@ func runGitCredentialHere(t *testing.T, stdin string, args ...string) (code int,
 }
 
 // `legion git-credential get` answers git's credential protocol from the hosts.yml of the
-// owner the path git asks about names (credential.useHttpPath), lowercased — a managed user's
-// login, which ends in `_<shortcode>`, among them: from that owner's
-// directory of LEGION_GH_OWNERS_DIR, whatever the path's second segment is — a repository of
-// that owner, and a segment no repository could be named for alike, since the helper routes by
-// owner alone, and the owner's lease names the claim's repositories of that owner
-// (appauth.GitHubCredential), and since no configured rename of this bundle moved one of them (a
-// pair routes by that second segment, which
-// TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn reads) —
-// and from nothing else: it answers nothing,
-// exit 1, naming why, for any host but github.com over https, a request with no path, a path
-// whose owner is no GitHub login, an unset LEGION_GH_OWNERS_DIR, and a hosts.yml with no token.
+// owner the path names (credential.useHttpPath), lowercased. It uses that owner's directory for
+// any second path segment, including one that is not a repository name, unless a configured
+// rename routes that repository elsewhere (tested by
+// TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn).
+// The owner's token reaches its installation's repositories, not just the claim's.
+// It answers nothing and exits 1, naming why, for any host but github.com over https, a request
+// with no path, a path whose owner is no GitHub login, an unset LEGION_GH_OWNERS_DIR, and a
+// hosts.yml with no token.
 // A repository of an owner the bundle holds no directory for is read from GitHub with
 // GH_CONFIG_DIR's token, the issue owner's write token, which is never the answer for it: here
 // GitHub answers that read 404, so the helper answers nothing, exit 1, naming the directory the
@@ -131,10 +125,8 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 			stdout: strings.Replace(answer, "%s", "ghs_sjawhar_write", 1),
 		},
 		{
-			// A repository of an owner no issue record of the project names, as a pull request
-			// linked on the issue can be: the bundle holds that owner's directory, and the
-			// helper routes by the owner alone.
-			name:   "a repository of an owner no record of the project names",
+			// An installed owner need not have any repository named by a project record.
+			name:   "an installed owner outside the project's records",
 			env:    both,
 			args:   []string{"get"},
 			stdin:  "protocol=https\nhost=github.com\npath=example-org/deployment.git\n\n",
@@ -278,11 +270,11 @@ func TestGitCredentialOperationsAnswerHelp(t *testing.T) {
 // daemon's own token source answers one.
 type namedTokens struct{}
 
-func (namedTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (namedTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_" + string(role) + "_write_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (namedTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (namedTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_" + string(role) + "_read_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -294,14 +286,12 @@ func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, 
 	return []string{"cybermonklabs"}, nil
 }
 
-// renamedCredentialBundle writes to disk the bundle appauth.GitHubCredential builds for an
-// implementer whose issue's record names sjawhar/legion — the repository as it was recorded
-// before the transfer — in a project that serves served, under renames. It returns the bundle's
-// root and its default directory, which the pod's GH_CONFIG_DIR names: the directory the record's
-// repository routes to (ghconfig.RouteDir), cybermonklabs' wherever the pair resolves.
-func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
+// renamedCredentialBundle writes the credential for an issue recorded on sjawhar/legion under
+// the given installations, served repositories and renames. It returns the bundle root and the
+// directory to which the issue repository routes.
+func renamedCredentialBundle(t *testing.T, source appauth.Source, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
 	t.Helper()
-	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, appauth.RoleApps{}, nil, slog.Default())
+	credential := appauth.GitHubCredential(source, servesOneOf(served), renames, nil, nil, appauth.RoleApps{}, slog.Default())
 	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -313,34 +303,29 @@ func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames g
 	return root, ghconfig.Dir(root, bundle.Default)
 }
 
-// A pod whose issue is recorded on the repository as it was still has to write the repository as
-// GitHub holds it now: with the pair configured, `legion git-credential get` for the clone path
-// of that record, the one a `jj git push` of the tree presents a token for, answers the write
-// token minted for cybermonklabs, the owner the repository moved to, from sjawhar's own
-// directory of the bundle appauth.GitHubCredential built. It answers that whether or not the
-// project serves another repository of sjawhar under its own name, since the pair is resolved
-// for the repository the record names and for nothing else: one more served repository of that
-// owner is what turned the live pair off and left 47 trees unable to push. With no pair
-// configured the same bundle gives sjawhar its own token, as today, and that is what the same
-// request answers.
+// A tree recorded on the old repository name needs the moved-to owner's token when a pair is
+// configured, whether or not the project serves another repository of the old owner. Without the
+// pair, an App installed on both owners routes the old name to the old owner's own token.
 func TestGitCredentialAnswersARenamedRepositoryWithTheOwnerItMovedTo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	moved := []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")}
 	for _, tc := range []struct {
 		name    string
+		source  appauth.Source
 		served  []ghrepo.Repository
 		renames ghrepo.Renames
 		token   string
 	}{
-		{name: "the pair configured", served: moved, renames: pair, token: "ghs_implement_write_cybermonklabs"},
+		{name: "the pair configured", source: namedTokens{}, served: moved, renames: pair, token: "ghs_implement_write_cybermonklabs"},
 		{name: "the pair configured, and the project serves another repository of sjawhar",
+			source:  namedTokens{},
 			served:  append(slices.Clone(moved), ghrepo.MustParse("sjawhar/oh-my-pi")),
 			renames: pair, token: "ghs_implement_write_cybermonklabs"},
-		{name: "no pair configured", served: moved, renames: ghrepo.Renames{}, token: "ghs_implement_write_sjawhar"},
+		{name: "no pair configured", source: installedOnBoth{}, served: moved, renames: ghrepo.Renames{}, token: "ghs_implement_write_sjawhar"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, defaultDir := renamedCredentialBundle(t, tc.served, tc.renames)
+			root, defaultDir := renamedCredentialBundle(t, tc.source, tc.served, tc.renames)
 			t.Setenv("GH_CONFIG_DIR", defaultDir)
 			t.Setenv("LEGION_GH_OWNERS_DIR", root)
 			code, stdout, stderr := runGitCredentialHere(t, "protocol=https\nhost=github.com\npath=/sjawhar/legion.git\n\n", "get")
