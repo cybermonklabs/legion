@@ -13,7 +13,9 @@ import type { CodexTranscriptEvent } from "./codex-transcript"
  * hands Codex before the run starts (`recordQueued`), the rollout's reader puts that take on the
  * row of the run (`CodexDeliveries.queued`, `transcriptReader`), and `observe` records it. A later
  * read of the rollout, after a restart, records each take again, which changes nothing where its
- * marker is already there.
+ * marker is already there. `queue` returns once the clock has left the millisecond its run ended
+ * in, so the record of the next run is kept after every client id this run made
+ * (`inboxDeliveries`).
  */
 export interface CodexTakes {
   /** Hands `item` to `codex queue` for the thread `thread`, as one argument it can take
@@ -42,10 +44,8 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       try {
         await queueMessage(command, thread, argument)
       } finally {
-        // The run made its message's client id before it exited, and the next run's record starts
-        // at the millisecond it is kept: in the same millisecond, a row of this run would be read
-        // as the next run's (`inboxDeliveries`' `queued`).
-        await clockPast(Date.now())
+        // A failed run may still have made a client id, and stored the message.
+        await pastMillisecond(Date.now())
       }
     },
     observe(event) {
@@ -57,11 +57,16 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   }
 }
 
-/** The longest a queue waits for the wall clock to leave its run's millisecond: a clock that stops
- *  or steps back must not hold the write, and every later one behind it (`./codex-delivery`). */
-const CLOCK_PAST_MAX_MS = 50
+/** The longest, in monotonic milliseconds, `pastMillisecond` waits. A clock that runs leaves a
+ *  millisecond within one; a wall clock stepped back reads earlier milliseconds for the size of
+ *  the step, and the session's later messages wait behind this one, so the wait ends here. */
+const PAST_MILLISECOND_MAX_MS = 1_000
 
-async function clockPast(at: number): Promise<void> {
-  const deadline = performance.now() + CLOCK_PAST_MAX_MS
-  while (Date.now() <= at && performance.now() < deadline) await delay(1)
+/** Resolves once the clock (`Date.now`) reads a later millisecond than `ms`, or after
+ *  `PAST_MILLISECOND_MAX_MS` where it does not. */
+async function pastMillisecond(ms: number): Promise<void> {
+  const started = performance.now()
+  while (Date.now() <= ms && performance.now() - started < PAST_MILLISECOND_MAX_MS) {
+    await delay(1)
+  }
 }

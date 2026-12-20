@@ -34,7 +34,7 @@ func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return databaseURL
 }
@@ -876,7 +876,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template), configure)
+	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -925,14 +925,14 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockMigrations), so no connection the pool can give carries the
+// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockMigrations' FreeSessionLockThenReset call (give
+// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
 // and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
@@ -1386,10 +1386,11 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
 // where create database and drop database run, and its connect_timeout set to the test binary's
-// deadline less testwait's margin (testdb.WithConnectDeadline), as on every URL testdb.DatabaseOn
-// hands out: so each admin connect of the template ladder and of each copy (execOnAdmin), and each
-// pool a template or a copy opens on a URL built from it (databaseOn), ends at the shared give-up
-// rather than after pgx's own two minutes or never.
+// deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
+// template ladder (execOnAdmin), and each pool a template opens on a URL built from it
+// (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
+// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
+// way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1485,25 +1486,20 @@ func (l *templateLadder) publish(rung *templateRung, published bool) {
 	close(rung.built)
 }
 
-// dropAll drops every template database the ladder created, on the server admin names, and
-// returns an error that names each one it could not drop.
-func (l *templateLadder) dropAll(admin url.URL) error {
+// dropAll drops every template database the ladder created, on the server admin names, before
+// deadline, and returns an error that names each one it could not drop (dropTemplates).
+func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 	l.mu.Lock()
 	made := slices.Clone(l.made)
 	l.mu.Unlock()
-	var failures []error
-	for _, name := range made {
-		if err := execOnAdmin(admin, "drop database if exists "+name+" with (force)"); err != nil {
-			failures = append(failures, fmt.Errorf("drop template database %s: %w", name, err))
-		}
-	}
-	return errors.Join(failures...)
+	return dropTemplates(admin, made, deadline)
 }
 
-// openDatabaseCopy is a store on name, a copy of template (copyOfTemplate).
-func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store {
+// openTemplateCopy is a store on a copy of template under a name of the test's own,
+// dispatch_test_<random> (copyOfTemplate).
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, name, template))
+	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1513,21 +1509,11 @@ func openDatabaseCopy(t *testing.T, admin url.URL, name, template string) *Store
 	return store
 }
 
-// copyOfTemplate creates name as a copy of template's files (strategy file_copy, as
-// testdb.DatabaseOn's empty databases are), drops it when the test ends, and returns its URL.
-func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
+// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
+// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, admin, "drop database if exists "+name+" with (force)") })
-	adminExec(t, admin, testdb.WithoutJIT(name))
-	return databaseOn(admin, name)
-}
-
-// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
-// dispatch_test_<random>.
-func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
-	t.Helper()
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
 }
 
 // databaseOn is the server admin names with its path set to database.
@@ -1541,13 +1527,13 @@ func databaseOn(admin url.URL, database string) string {
 // failure names the statement, never the URL, which carries a credential.
 func adminExec(t testing.TB, admin url.URL, statement string) {
 	t.Helper()
-	if err := execOnAdmin(admin, statement); err != nil {
+	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
-func execOnAdmin(admin url.URL, statement string) error {
-	ctx := context.Background()
+// execOnAdmin runs statement on a connection of its own to admin, made and used under ctx.
+func execOnAdmin(ctx context.Context, admin url.URL, statement string) error {
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
@@ -1555,6 +1541,24 @@ func execOnAdmin(admin url.URL, statement string) error {
 	defer conn.Close(ctx)
 	_, err = conn.Exec(ctx, statement)
 	return err
+}
+
+// dropTemplates drops each of names, the templates openMigratedTestStore built, on the server
+// admin names, each on a connection of its own made and used before deadline. TestMain gives it
+// testdb.TeardownDeadline: go test's alarm stops once m.Run returns, so a drop with no bound of its
+// own on a server that stops answering would hold the binary until cmd/go kills it ("ran too
+// long"), naming no template. It tries every name, past a failure too, and its error names each
+// template it could not drop.
+func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var failed []error
+	for _, name := range names {
+		if err := execOnAdmin(ctx, admin, "drop database if exists "+name+" with (force)"); err != nil {
+			failed = append(failed, fmt.Errorf("drop template database %s: %w", name, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // storeTestParallelism is how many of this package's tests run at once when the command line names
@@ -1570,17 +1574,22 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template the
-// package's ladder built (migratedTemplates.dropAll), and fails the run when a drop fails.
+// TestMain sets the package's default -parallel, takes its slots of the server's test connection
+// budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
+// built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
+		os.Exit(1)
+	}
+	started := time.Now()
 	code := m.Run()
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
-		if err := migratedTemplates.dropAll(*admin); err != nil {
+		if err := migratedTemplates.dropAll(*admin, testdb.TeardownDeadline(started)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			if code == 0 {
 				code = 1
