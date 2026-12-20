@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -194,9 +195,7 @@ func (t *githubKeyedTransport) dispatchBody(out *http.Request, body []byte) []by
 		return body
 	}
 	inputs := map[string]json.RawMessage{}
-	for name, value := range dispatch.Inputs {
-		inputs[name] = value
-	}
+	maps.Copy(inputs, dispatch.Inputs)
 	inputs["request_id"], _ = jsonText(t.attempt)
 	var err error
 	if members["inputs"], err = jsonText(inputs); err != nil {

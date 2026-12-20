@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -258,10 +259,7 @@ func restMarker(body []byte) func(attempt string) ([]byte, error) {
 		return nil
 	}
 	return func(attempt string) ([]byte, error) {
-		marked := make(map[string]json.RawMessage, len(members)+1)
-		for name, raw := range members {
-			marked[name] = raw
-		}
+		marked := maps.Clone(members)
 		value, err := jsonText(text + writeMarker(attempt))
 		if err != nil {
 			return nil, err
