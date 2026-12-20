@@ -25,9 +25,10 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // ClaimRepositories is the repositories the daemon records for a claim of role on issue beyond the
 // repository its bundle is asked for: for a phase role, those of its issue's recorded pull
 // requests; for the architect, which works its tree, each live issue record's repository of the
-// tree and those of each of those issues' recorded pull requests. Each is as the record keeps it,
-// and the bundle turns it into the name GitHub holds it under (ghrepo.Renames.Serving). A nil
-// reader records none.
+// tree and those of each of those issues' recorded pull requests; and for either, the repository
+// of each issue of the project that one of those issues is blocked by. Each is as the record
+// keeps it, and the bundle turns it into the name GitHub holds it under
+// (ghrepo.Renames.Serving). A nil reader records none.
 type ClaimRepositories func(ctx context.Context, issue string, role claim.Role) ([]ghrepo.Repository, error)
 
 // RoleCredential is a role's gh bundle for repo on issue, the claim's issue key, minted as the App
