@@ -83,9 +83,13 @@ func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
 		t.Fatalf("rank event = %#v, want issue.updated with rank %q", last, second.Rank)
 	}
 
+	if moved := patchRank(first.Key, map[string]any{"rank": map[string]string{"after": other.Key}}); !(other.Rank < moved.Rank) {
+		t.Fatalf("a move after %s of another project gave rank %q, not above its %q", other.Key, moved.Rank, other.Rank)
+	}
+
 	for _, input := range []map[string]any{
 		{"rank": map[string]string{"before": "MISSING-1"}},
-		{"rank": map[string]string{"after": other.Key}},
+		{"rank": map[string]string{"after": first.Key}},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, input, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"RANK_INPUT"`) {

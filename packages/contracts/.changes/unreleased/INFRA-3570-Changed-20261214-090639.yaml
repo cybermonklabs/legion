@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `scripts/gen-go.ts` also writes `DispatchHandoffBodyMax`, from `DISPATCH_HANDOFF_BODY_MAX`, into
+  the daemon's `internal/dispatch/keyed_generated.go`, so the daemon holds a completion's report to
+  the cap Dispatch takes a handoff body under. `fixtures/daemon-api/stale-entry.json` carries the
+  new stale-entry instruction, and `fixtures/daemon-api/contracts/` the one-call-completion entry.
+time: 2026-12-14T09:06:39Z
+custom:
+    Issue: INFRA-3570

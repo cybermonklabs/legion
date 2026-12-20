@@ -804,7 +804,16 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
-      await turnsUntil("traded after A's drop", () => broker.state.trades === 2);
+      // The token, not the trade's count: the broker counts a trade before it records the token it
+      // mints, and the check below reads whose token it recorded last.
+      await turnsUntil(
+        "the broker to record A's token traded after its drop",
+        () => broker.state.minted.length === 2,
+        {
+          state: () =>
+            `${broker.state.minted.length} tokens recorded, ${broker.state.trades} trades counted`,
+        }
+      );
       // The host moves to session B, whose token is revoked too, before the connection is back.
       session = "ses_b";
       await credential.renew(undefined, true);

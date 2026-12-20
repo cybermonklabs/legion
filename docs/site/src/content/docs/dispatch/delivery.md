@@ -321,3 +321,72 @@ whenever any of them does, nor a notification or guard step.
 For agents, `GET /api/v2/delivery/pipeline` answers the same numbers. Its optional `at`
 (RFC 3339) names the day the seven days end on and the moment the failing jobs look back from;
 left out, it is now. Any signed-in person or agent token reads it.
+
+## Merge window
+
+The merge window posts a `merge-window` check run at the head of each open pull request it judges,
+and holds a pull request while its merge would add a conflict to a ready pull request of higher
+delivery rank. Delivery rank is the one order Dispatch ranks the issues of every project by, the
+order `POST /api/v2/delivery-rank` answers
+([HTTP API reference](/legion/dispatch/reference/api/)), and the window reads it through the same
+loader (`deliveryrank.LoadEach`, in the snapshot's transaction).
+
+An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation
+time, the earlier higher, then its key compared as bytes. Its delivery rank is the highest of its
+own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any
+project and down a whole chain of them, where a link is unfinished while neither of its issues is
+`done`. A hold compares delivery ranks alone, so two pull requests whose issues share a delivery
+rank, such as an unfinished prerequisite and an issue it blocks, or two prerequisites of one
+issue, hold nothing for each other. Their issues' own ranks order them only where the window puts
+pull requests in a sequence: the order in which the queue cap gives places, and the order in which
+verdicts post. No priority and no project orders them, and no project has a setting the window
+reads. A pull request with no issue ranks lowest.
+
+The rank of an issue whose dependency closure holds more than 5,000 issues or a cycle is a fact
+not read, and so is the rank of every issue when the pull requests the pass judges name more than
+2,000 issues. The window gives no new success on a fact it did not read.
+
+A pass runs once at start, after each write of the window's facts, and after each event commit
+that can move a delivery rank: a board rank, a status to or from `done`, a `blocked_by` link, or
+any change of an issue link. Two passes run two seconds apart at least, and one runs five minutes
+after the last at most.
+
+A head that several pull requests share is judged at its ready pull requests of highest delivery
+rank, and where several share that rank the head is held only when every one of them is held.
+
+For a stack, a ready upper layer lends its rank to each open lower layer it still needs: the rank
+it lends is its issue's delivery rank, with what that issue inherits, and the lower layer counts at
+the higher of that rank and its own. Each completed pass stores the lending it computed in
+`merge_window_stack_lending`, in the same transaction that records the repository's completed
+input, replacing the repository's rows with every eligible ready upper layer that lends to each
+open lower pull request. A row names the lower layer's pull request and issue, the lender's pull
+request and issue, the lender's stack number and trunk as the pass read them, and the pass's
+completion time. A pull request with no issue, or whose rank the pass did not read, is in no row,
+and an upper layer of the lower layer's own issue lends that issue nothing a row names.
+`POST /api/v2/delivery-rank` answers those rows as `stack_lending`, as old as the pass that stored
+them, and sends no GitHub request: it selects one readable lender for each lower pull request by
+the caller's effective rank, with unreadable issues absent even from transitive rank inputs, and
+ties equal ranks to the lower lender pull-request number. An incomplete pass preserves the last
+completed pass's rows, and a failed completion write rolls back both the lending and the completed
+input, leaves the input incomplete, and runs again after the pass backoff. The version of the
+verdict rules (`verdictRules`) counts the write, so the release that adds it judges each repository
+once and stores its lending, whatever the repository's input.
+
+A configured queue cap orders pull requests only while the base branch requires `merge-window`.
+The ready pull requests take places first, in one total order: the highest delivery rank first,
+then the higher own rank of their issues, then the one whose standing approval that makes it ready
+was given first, then the lower number, and a pull request whose approval time no record holds
+after one whose time is held. A pull request that is not ready takes a place only after every ready
+one has one. Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its
+pull requests, then the repository's name and the head.
+
+The check run's summary has one line for each pull request at the head, with its rank and its
+readiness. A rank reads `<KEY> at board rank <rank>`, then, where the issue inherits a higher rank,
+`, inheriting the rank of <KEY> at board rank <rank>, which waits on it through blocked_by`, and,
+for a layer that counts at the rank of a ready layer above it, `, at the rank of #<n> above it`.
+GitHub shows the run to every reader of the repository, so it names nothing of an issue of a
+private project, neither its key nor its board rank, the pull request's own issue included, which a
+rank writes as `an issue of a private project`; where the issue a rank is inherited from is of a
+private project, the line reads `, inheriting a higher rank from an unfinished issue that waits on
+it through blocked_by`. The pass's log line, which only operators read, names each issue and its
+board rank either way.
