@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  After a restart, a person's Send whose row the session had already recorded as that Send's own, before it recorded the Send's write, is no longer handed to Claude Code a second time, in a terminal session or behind the Legion bridge: the Send counts as taken, and its write receipt posts.
+  After a restart, a person's Send whose own row the session had already recorded, before it recorded the Send's write, is no longer handed to Claude Code a second time. Where Claude Code's transcript still holds that row, the Send counts as taken and its write receipt posts, behind a Legion bridge that takes receipts only once the bridge reports its take. Where the transcript lost the row, as a machine crash can leave it, the Send gets once the reply that Claude Code cannot tell whether it reached the session. A row of an earlier attempt of the message, as a retry after a Stop leaves one, decides nothing for the retry, which is handed over as usual.
 time: 2026-12-20T07:12:47Z
 custom:
     Issue: pr7226

@@ -155,12 +155,15 @@ export const HANDLED_ATTEMPTS_MAX = 1_000
 const DELIVERED_ROWS_MAX = 1_000
 
 /** A delivered row as the file holds it: `exact` marks a row its writer tied to the message by
- *  identity where the row's own id cannot show that (`RowLink`). The plugin writes it only as
- *  `true`, and reads `false` as no mark rather than refusing the whole file. */
+ *  identity where the row's own id cannot show that (`RowLink`), and `attempt` the attempt key such
+ *  a writer named. The plugin writes `exact` only as `true`, and reads `false` as no mark rather
+ *  than refusing the whole file; a reader of an earlier release drops `attempt`, so such a row then
+ *  decides no attempt (`UserTurnState.identityRowOf`). */
 const DeliveredRowSchema = z.object({
   row: z.string(),
   message_id: z.string(),
   exact: z.boolean().optional(),
+  attempt: z.string().optional(),
 })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
@@ -585,6 +588,10 @@ export interface UserTurnState {
     receipt: () => Promise<void>,
     recorded?: Promise<void>,
   ): Promise<void>
+  /** Undoes the native write of the attempt `key` that `settleNativeWrite` recorded in memory
+   *  where its row sync then found the row missing from the transcript (`TranscriptRowMissingError`,
+   *  `./claude-transcript`): no save held it, so the reservation stands unwritten again. */
+  unrecordNativeWrite(key: string): void
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is: one recorded as delivered (`delivered`), a row the
    *  bridge handed an attempt's line over again under (`saveRowUuid`), or a row of the bridge for
@@ -595,9 +602,17 @@ export interface UserTurnState {
    *  which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   /** Records the row `row` as the Dispatch message `messageId`, linked as `link` says
-   *  (`RowLink`), which ends the row's links (`linkRow`). A second record of the same pair adds
-   *  nothing, unless it ties a row first linked by words to the message by identity. */
-  delivered(row: string, messageId: string, link: RowLink): Promise<void>
+   *  (`RowLink`), which ends the row's links (`linkRow`). A row its writer tied to the message by
+   *  identity keeps the attempt `key` its writer named, where it named one (`identityRowOf`). A
+   *  second record of the same pair adds nothing, unless it ties a row first linked by words to
+   *  the message by identity. */
+  delivered(row: string, messageId: string, link: RowLink, key?: string): Promise<void>
+  /** A row recorded as the attempt `key`'s own by identity (`delivered`): a row the Legion bridge
+   *  wrote under that attempt's own id (`inboxAttemptUUID`) or under the id it handed the attempt's
+   *  line over again under (`saveRowUuid`), or a row its writer tied to that attempt. A row under
+   *  the message's tag alone, or of another attempt of the message, is none, so it decides
+   *  nothing for this attempt. Undefined where none is recorded. */
+  identityRowOf(key: string): string | undefined
   /** How the rows recorded as delivered (`delivered`) tie to the message `messageId`: "identity"
    *  where one is the message by identity, so the message reached Claude Code, as the person's
    *  turn or as its card: a row of the message's family, which the Legion bridge writes a line of
@@ -940,12 +955,16 @@ export function userTurnState(
   )
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
-  /** Each delivered row's message, and whether its writer tied it to that message by identity
-   *  where the row's own id cannot show that (`exact`). */
-  const rows = new Map(
-    restored.rows.map(({ row, message_id, exact }) => [
+  /** Each delivered row's message, whether its writer tied it to that message by identity where
+   *  the row's own id cannot show that (`exact`), and the attempt such a writer named. */
+  const rows = new Map<string, { messageId: string; exact: boolean; attempt?: string }>(
+    restored.rows.map(({ row, message_id, exact, attempt }) => [
       row,
-      { messageId: message_id, exact: exact === true },
+      {
+        messageId: message_id,
+        exact: exact === true,
+        ...(exact === true && attempt !== undefined ? { attempt } : {}),
+      },
     ]),
   )
   /** The attempts each held row is linked to by its words (`linkRow`), by row, and the links the
@@ -1149,10 +1168,11 @@ export function userTurnState(
         key,
         receipt === "interrupted" ? "started" : receipt,
       ]),
-      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, { messageId, exact }]) => ({
+      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, { messageId, exact, attempt }]) => ({
         row,
         message_id: messageId,
         ...(exact ? { exact } : {}),
+        ...(attempt === undefined ? {} : { attempt }),
       })),
     }
     return `${JSON.stringify(state)}\n`
@@ -1610,6 +1630,10 @@ export function userTurnState(
       confirmingNative.set(key, confirmation)
       return confirmation
     },
+    unrecordNativeWrite(key) {
+      unsynced.delete(key)
+      if (receipts.get(key) === "written") receipts.set(key, "reserved")
+    },
     command: (key) => commands.get(key),
     commandReplyPending: (key) => commandReplies.has(key),
     queueCommand(key) {
@@ -1701,17 +1725,47 @@ export function userTurnState(
         ([key, status]) =>
           recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
       ),
-    delivered(row, messageId, link) {
+    delivered(row, messageId, link, key) {
       // The router records a recovered composer prompt's row twice: from the write
       // (`recordRecovered`, `./user-turn-router`) and from the mod's append stamped as the message
-      // (`observe`). A second call for a pair has nothing to add unless it carries the identity the
-      // first lacked. Each caller sees the actual write result, including a failure to persist it.
+      // (`observe`). A second call for a pair has nothing to add unless it carries the identity, or
+      // the attempt, the first lacked. Each caller sees the actual write result, including a
+      // failure to persist it.
       const exact = link === "identity" && !rowNamesMessage(row, messageId)
+      const attempt = exact ? key : undefined
       const recorded = rows.get(row)
       const held = heldLinks.delete(row)
-      if (!held && recorded?.messageId === messageId && (recorded.exact || !exact)) return lastWrite
-      rememberBoundedEntry(rows, row, { messageId, exact }, DELIVERED_ROWS_MAX)
+      if (
+        !held &&
+        recorded?.messageId === messageId &&
+        (recorded.exact || !exact) &&
+        (attempt === undefined || recorded.attempt === attempt)
+      ) {
+        return lastWrite
+      }
+      rememberBoundedEntry(
+        rows,
+        row,
+        { messageId, exact, ...(attempt === undefined ? {} : { attempt }) },
+        DELIVERED_ROWS_MAX,
+      )
       return write()
+    },
+    identityRowOf(key) {
+      const attempt = parseAttemptKey(key)
+      if (attempt === undefined) return undefined
+      for (const [row, recorded] of rows) {
+        if (recorded.messageId !== attempt.messageId) continue
+        if (
+          recorded.exact
+            ? recorded.attempt === key
+            : attemptOfInboxRow(attempt.messageId, row)?.attempt === attempt.attempt ||
+              rowUuidAttempts.get(row) === key
+        ) {
+          return row
+        }
+      }
+      return undefined
     },
     inboxHolds: () => inboxHolds,
     inboxHeld: () => inboxHeld,

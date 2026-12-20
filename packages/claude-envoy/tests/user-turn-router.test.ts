@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdir, rename, rm } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
@@ -52,6 +52,11 @@ import {
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
+import {
+  claudeTranscriptRowSync,
+  type NativeRowSync,
+  type TranscriptClock,
+} from "../src/claude-transcript"
 import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelDelivery,
@@ -274,10 +279,19 @@ async function harness(input: {
   readonly servesPicture?: boolean
   /** The clock the session's turn state times its withdrawals by (`userTurnState`). */
   readonly now?: () => number
+  /** The sync of a Send's transcript row the turn state saves a native write behind
+   *  (`NativeRowSync`); none where not given. */
+  readonly rowSync?: NativeRowSync
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
-  const state = userTurnState(stateFile, await readUserTurnState(stateFile), input.now)
+  const state = userTurnState(
+    stateFile,
+    await readUserTurnState(stateFile),
+    input.now,
+    undefined,
+    input.rowSync,
+  )
   const replies: Harness["replies"] = []
   const replySessions: Harness["replySessions"] = []
   const order: string[] = []
@@ -1124,7 +1138,7 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
     expect(answered.state.deliveredRowLink(MESSAGE)).toBe("identity")
     expect((await restarted(answered)).deliveredRowLink(MESSAGE)).toBe("identity")
     expect((await readUserTurnState(answered.stateFile)).rows).toEqual([
-      { row: "row-answered", message_id: MESSAGE, exact: true },
+      { row: "row-answered", message_id: MESSAGE, exact: true, attempt: `${MESSAGE}#1` },
     ])
   } finally {
     await answered.close()
@@ -1189,11 +1203,13 @@ interface SameWordsSession {
  *  it" and a write receipt still to post, and `receipts` lists the messages whose receipt posted,
  *  in order. `send` routes a Send of those words as the message it names, and `append` reports a
  *  user row of them. A session on the `directory` of an earlier one is that one restarted. Every
- *  reply ends in `repliesFail` where it is given (`harness`). */
+ *  reply ends in `repliesFail` where it is given, and `rowSync` is the sync of a Send's transcript
+ *  row its turn state saves a write behind (`harness`). */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   directory?: string,
   repliesFail?: Error,
+  rowSync?: NativeRowSync,
 ): Promise<SameWordsSession> {
   let writes = 0
   const receipts: string[] = []
@@ -1205,6 +1221,7 @@ async function sameWordsSession(
     link: mod.link,
     ...(directory === undefined ? {} : { directory }),
     ...(repliesFail === undefined ? {} : { repliesFail }),
+    ...(rowSync === undefined ? {} : { rowSync }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
@@ -1256,7 +1273,7 @@ test.each([
       expect(session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBe("words")
       const rows = (await readUserTurnState(session.stateFile)).rows
       expect([...rows].sort((a, b) => a.row.localeCompare(b.row))).toEqual([
-        { row: "row-first", message_id: MESSAGE, exact: true },
+        { row: "row-first", message_id: MESSAGE, exact: true, attempt: `${MESSAGE}#1` },
         { row: "row-second", message_id: SAME_WORDS_SECOND },
       ])
     } finally {
@@ -1770,9 +1787,10 @@ test("in a terminal session, a Stop after a recovery pass answered a held row's 
 // Of two Sends of the same words writing at once when a row of their words comes, the mod takes
 // the first as a prompt while the second still writes, so the first's frame settles and it stays
 // linked to the held row, waiting for a row of its words. A recovery pass in the same process, as
-// a heartbeat starts, leaves that link alone, since the pass answers only links a restore read.
-// The row then goes to the first Send once the second's write ends, and nothing posts a reply.
-// Control: a pass that reads every standing link.
+// a heartbeat starts, leaves that link alone: the pass answers only links a restore read, and the
+// first Send's wait for its row is an outcome saved for it, which a frame's answer reads too. The
+// row then goes to the first Send once the second's write ends, and nothing posts a reply.
+// Control: a pass that reads every standing link and no Send's wait for its row.
 test("in a terminal session, a recovery pass in the process that holds a row leaves the link of a Send the mod took as a prompt while another Send of its words writes", async () => {
   const directory = turnDirectory()
   const { session, first, second, firstSend, secondSend } = await twoWriting(directory)
@@ -1828,7 +1846,7 @@ test("in a terminal session, a restart after a Send's row was recorded by identi
   const first = await sameWordsSession([pendingAnswer().answer], directory)
   void first.send(MESSAGE).catch(() => undefined)
   await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
-  await first.session.state.delivered("row-own", MESSAGE, "identity")
+  await first.session.state.delivered("row-own", MESSAGE, "identity", `${MESSAGE}#1`)
   await first.session.close()
   resetUserTurnAcceptsForTests()
   const restarted = await sameWordsSession([], directory)
@@ -1911,6 +1929,128 @@ test("in a Legion pane, a restart after a Send's row was recorded by identity, b
     await restarted.close()
   }
 })
+
+// A Stop withdrew attempt 1 of the message, J, after its row the mod named was recorded by
+// identity and before J's write was, and the person sent the message again: attempt 2, N. After a
+// restart, J's row is no row of N, so it decides nothing for N: N is handed over, and no write
+// receipt of N posts before N's own row. Control: a take of any attempt's row of the message
+// (`UserTurnState.identityRowOf`).
+test("in a terminal session, a retry whose earlier attempt's row the turn file holds by identity is handed over, with no receipt from that row", async () => {
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], directory)
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "J's write")
+  await first.session.state.delivered("row-J", MESSAGE, "identity", `${MESSAGE}#1`)
+  await first.session.state.withdraw(`${MESSAGE}#1`, "")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([pendingAnswer().answer], directory)
+  try {
+    void restarted.session.router
+      .route(
+        frame(personSends("ship it", { messageId: MESSAGE, attempt: 2, eventId: "evt-retry" })),
+      )
+      .catch(() => undefined)
+    await waitFor(async () => restarted.mod.madeOf("session.message").length === 1, "N's write")
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([])
+    expect(restarted.session.state.nativeWritten(`${MESSAGE}#2`)).toBe(false)
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+/** A transcript of Claude Code's under `directory` that holds one user row, of another input, and
+ *  a real row sync of it (`claudeTranscriptRowSync`) whose wait for a row passes at once. */
+async function transcriptWithoutTheRow(directory: string): Promise<NativeRowSync> {
+  const transcript = join(directory, "transcript.jsonl")
+  await writeFile(
+    transcript,
+    `${JSON.stringify({ type: "user", uuid: "row-other", message: { role: "user" } })}\n`,
+  )
+  let elapsed = 0
+  const clock: TranscriptClock = {
+    now: () => elapsed,
+    sleep: async (ms) => {
+      elapsed += ms
+    },
+  }
+  return claudeTranscriptRowSync(async () => transcript, undefined, clock)
+}
+
+// The machine crashed after the turn file recorded a Send's row by identity and before the
+// transcript's fsync, so the restarted session's row sync finds no row of the Send in the
+// transcript: the take of that row undoes the write it recorded in memory, the Send gets the
+// cannot-tell reply once, recorded, and nothing is handed over, and the frame settles. A restart
+// after that reply posts nothing more and hands nothing over. Control: a take whose row sync's
+// missing row is not undone and answered.
+test("in a terminal session, a Send whose row the turn file holds by identity and the transcript lost gets the cannot-tell reply once, with nothing handed over", async () => {
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], directory)
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  await first.session.state.delivered("row-own", MESSAGE, "identity", `${MESSAGE}#1`)
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const sync = await transcriptWithoutTheRow(directory)
+  const restarted = await sameWordsSession([], directory, undefined, sync)
+  try {
+    expect(await restarted.send(MESSAGE)).toBe("refused")
+    expect(handedOver(restarted)).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(restarted.receipts).toEqual([])
+    expect(restarted.session.state.nativeWritten(`${MESSAGE}#1`)).toBe(false)
+    expect(restarted.session.state.receiptConfirmed(`${MESSAGE}#1`)).toBe(true)
+  } finally {
+    await restarted.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const again = await sameWordsSession([], directory, undefined, sync)
+  try {
+    await again.send(MESSAGE)
+    await again.session.recover()
+    expect(handedOver(again)).toEqual([])
+    expect(again.session.replies).toEqual([])
+  } finally {
+    await again.session.close()
+    await sync.close()
+  }
+})
+
+// The turn file holds both a Send's own row by identity and a row held while it wrote, linked to
+// it, as a restart between that row's record and the write's leaves it. A recovery pass and the
+// Send's frame decide it alike, whichever comes first: its own row first, so it is taken and its
+// write receipt posts once, with no cannot-tell reply. Control: a pass that reads the link alone.
+test.each([["pass"], ["frame"]] as const)(
+  "in a terminal session, a Send whose own row and a held row's link the turn file both hold is taken alike by a recovery pass and its frame, the %s first",
+  async (firstStep) => {
+    const directory = turnDirectory()
+    const first = await sameWordsSession([pendingAnswer().answer], directory)
+    void first.send(MESSAGE).catch(() => undefined)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    first.append("row-first")
+    await first.session.router.idle()
+    await first.session.state.delivered("row-own", MESSAGE, "identity", `${MESSAGE}#1`)
+    await first.session.close()
+    resetUserTurnAcceptsForTests()
+    const restarted = await sameWordsSession([], directory)
+    try {
+      if (firstStep === "pass") {
+        await restarted.session.recover()
+        await restarted.send(MESSAGE)
+      } else {
+        await restarted.send(MESSAGE)
+        await restarted.session.recover()
+      }
+      await restarted.session.close()
+      expect(handedOver(restarted)).toEqual([])
+      expect(restarted.receipts).toEqual([MESSAGE])
+      expect(restarted.session.replies).toEqual([])
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
 
 // Of two Sends of the same words writing at once when a row of their words comes, the mod takes
 // both as prompts: the row goes to the older one, and its record ends every link of the row, so
@@ -5764,7 +5904,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
-      { row: "exact-Claude-row", message_id: MESSAGE, exact: true },
+      { row: "exact-Claude-row", message_id: MESSAGE, exact: true, attempt: `${MESSAGE}#1` },
     ])
     await until("the recovered terminal take marker", async () =>
       (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
@@ -5828,7 +5968,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
     expect(took).toBe(true)
     expect(session.replies).toEqual([])
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
-      { row: "picture-message-row", message_id: MESSAGE, exact: true },
+      { row: "picture-message-row", message_id: MESSAGE, exact: true, attempt: `${MESSAGE}#1` },
     ])
   } finally {
     await session.close()

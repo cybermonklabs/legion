@@ -3609,6 +3609,47 @@ for (const resumedBridge of ["knows the mark", "predates the mark"] as const) {
   })
 }
 
+// A Stop withdrew attempt 1 of the message, J, whose row under J's own id the turn file holds by
+// identity, before J's write was recorded, and the person sent the message again: attempt 2, N.
+// J's row is no row of N, so it decides nothing for N after a restart: N's line goes to the bridge
+// with its words, not marked row_seen, and no write receipt of N posts before the bridge's take.
+// Control: a take of any attempt's row of the message (`UserTurnState.identityRowOf`).
+test("a retry whose earlier attempt's row the turn file holds by identity is handed to a receipt-capable bridge with its words, and that row decides nothing for it", async () => {
+  const directory = scratch()
+  const path = join(directory, "inbox.sock")
+  const held = await bridge(path, "ok", new Promise<void>(() => undefined))
+  const first = await pane(directory)
+  try {
+    first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    const sent = await until("J's line", held.send)
+    await first.state().delivered(sent.uuid, MESSAGE, "identity")
+    await first.state().withdraw(KEY, "")
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+    for (const server of servers.splice(0)) server.close()
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  await rm(path, { force: true })
+  const resumed = await bridge(path, "ok")
+  const second = await pane(directory)
+  const retryRow = inboxAttemptUUID({ messageId: MESSAGE, attempt: 2 })
+  try {
+    second.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 2), seq: 2, reply: "_INBOX.retry" })
+    const retry = await until("N's line", () =>
+      resumed.sends().find((line) => line.uuid === retryRow),
+    )
+    expect(retry.content).toBe("stored words")
+    expect(Object.hasOwn(retry, "row_seen")).toBe(false)
+    expect(
+      second.dispatchCalls.filter(([call, , attempt]) => call === "written" && attempt === 2),
+    ).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
+
 // The plugin accepts a Send beside a bridge that takes receipts asking Dispatch to keep its handoff
 // record (handoff required), and the bridge's handoff line of that Send records the handoff in
 // Dispatch before the line is acknowledged, so the bridge hands the Send over only after it. A

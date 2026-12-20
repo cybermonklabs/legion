@@ -1788,6 +1788,16 @@ export interface RowSyncFailures {
   record(failure: RowSyncFailure): Promise<void>
 }
 
+/** A row sync's answer that no row of the Send has reached Claude Code's transcript within
+ *  `ROW_SYNC_WAIT_MS` (`NativeRowSync`): unlike a failed open or read, it says the transcript, as
+ *  read, lacks the row. */
+export class TranscriptRowMissingError extends Error {
+  constructor() {
+    super("the Send's row has not reached Claude Code's transcript")
+    this.name = "TranscriptRowMissingError"
+  }
+}
+
 /** Makes Claude Code's transcript row of a Send durable before the turn state saves its write and
  *  posts its receipt (`claudeTranscriptRowSync`). A host with no such transcript, Codex's, has
  *  none. A pane whose bridge takes receipts makes no fsync of it, and only asks `held` of the rows
@@ -2008,7 +2018,7 @@ export function claudeTranscriptRowSync(
       const outcome = await exclusive(step)
       if (outcome !== undefined) return outcome
       if (clock.now() >= deadline) {
-        throw new Error("the Send's row has not reached Claude Code's transcript")
+        throw new TranscriptRowMissingError()
       }
       await clock.sleep(ROW_SYNC_POLL_MS)
     }
