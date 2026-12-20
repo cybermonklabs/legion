@@ -1478,7 +1478,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
 	// onto a stream a newer build stamped while this one's update went unanswered (updateStream).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) || leftToTheRetentionDurable(ctx, current) {
+		if leavesStreamAsItIs(ctx, current) {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)

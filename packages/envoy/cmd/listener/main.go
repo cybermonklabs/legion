@@ -2318,10 +2318,11 @@ func main() {
 	// grant, and a refusal holds the retention steps back for ten minutes at a time, where waiting
 	// for the next start would leave a stream of a lower generation as it is until then.
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	if asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client); asked || unread {
+	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
+	durableCancel()
+	if asked || unread {
 		client.HoldRetention()
 	}
-	durableCancel()
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the

@@ -243,17 +243,6 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 	return rate, size, nil
 }
 
-// notificationsRetentionEnvVar is the listener's retention setting for the notification stream it
-// owns, and notificationsRetentionLimits and notificationsRetentionInterest the two values it
-// takes. They are copied from packages/envoy/internal/config by hand, as CheckAllowedHosts copies
-// that package's rule: a non-test import would put the package in `go list -deps ./cmd/...`, the
-// path list a plugin release is cut from (packages/envoy/infra/README.md, "Changing the module").
-const (
-	notificationsRetentionEnvVar   = "ENVOY_NOTIFICATIONS_RETENTION"
-	notificationsRetentionLimits   = "limits"
-	notificationsRetentionInterest = "interest"
-)
-
 // CheckNotificationsRetention refuses a retention setting for the notification stream that the
 // listener would refuse at boot, or that sets nothing. input is the caller's own path for the
 // setting, as CheckConsumerNames takes it. "limits" and "interest" are taken exactly as written:
@@ -266,12 +255,12 @@ func CheckNotificationsRetention(input, value string) error {
 	if bus.HoldsSeed(value) {
 		return InputErrorf(input, "%w", SeedRefusal(input))
 	}
-	if value == notificationsRetentionLimits || value == notificationsRetentionInterest {
+	if value == bus.NotificationsRetentionLimits || value == bus.NotificationsRetentionInterest {
 		return nil
 	}
 	return InputErrorf(input, "%s %q must be %q or %q (%s); leave it unset for %s",
-		input, value, notificationsRetentionLimits, notificationsRetentionInterest, notificationsRetentionEnvVar,
-		notificationsRetentionLimits)
+		input, value, bus.NotificationsRetentionLimits, bus.NotificationsRetentionInterest, bus.NotificationsRetentionEnvVar,
+		bus.NotificationsRetentionLimits)
 }
 
 // Check refuses a config the listener cannot run on. Each refusal is an InputError.
@@ -420,7 +409,7 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		env = append(env, "ENVOY_STREAM_MAX_BYTES="+strconv.Itoa(c.StreamMaxBytes))
 	}
 	if c.NotificationsRetention != "" {
-		env = append(env, notificationsRetentionEnvVar+"="+c.NotificationsRetention)
+		env = append(env, bus.NotificationsRetentionEnvVar+"="+c.NotificationsRetention)
 	}
 	if c.SenderMessagesPerMinute > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(c.SenderMessagesPerMinute))

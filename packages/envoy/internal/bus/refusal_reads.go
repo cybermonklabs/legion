@@ -60,13 +60,7 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
 // JetStream context on conn and its stream ensure: the constructor ensures the stream on the
 // connection it is installing before c owns it (install), when clientOwning cannot find c yet.
-func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
-	return c.ownRefusalReads(conn, js)
-}
-
-// ownRefusalReads is readsOwnRefusals as the concrete refusalReads, for a caller that sends a
-// request only refusalReads makes (createConsumer).
-func (c *Client) ownRefusalReads(conn *nats.Conn, js nats.JetStreamContext) refusalReads {
+func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) refusalReads {
 	if wrapped, ok := js.(refusalReads); ok {
 		js = wrapped.JetStreamContext
 	}

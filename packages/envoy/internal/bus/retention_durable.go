@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -103,7 +104,7 @@ var errRetentionDurableDiffers = errors.New("exists with filters or settings thi
 func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamContext) error {
 	r, ok := js.(refusalReads)
 	if !ok {
-		r = c.ownRefusalReads(c.Connection(), js)
+		r = c.readsOwnRefusals(c.Connection(), js)
 	}
 	if c.retention.confirmed.Load() {
 		_, err := r.ConsumerInfo(Stream, RetentionDurable, nats.Context(ctx))
@@ -113,16 +114,11 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 	}
 	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
 	var api *nats.APIError
-	if errors.As(err, &api) && api.ErrorCode == jsErrConsumerAlreadyExists {
+	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
 		return fmt.Errorf("the durable %s %w: %w", RetentionDurable, errRetentionDurableDiffers, err)
 	}
 	return err
 }
-
-// jsErrConsumerAlreadyExists is nats-server's JSConsumerAlreadyExists: a create with action create
-// of a consumer the stream holds with another configuration (nats-server v2.15.4
-// server/jetstream_errors_generated.go:117). nats.go names no constant for it.
-const jsErrConsumerAlreadyExists nats.ErrorCode = 10148
 
 func consumerFilters(cfg nats.ConsumerConfig) []string {
 	filters := slices.Clone(cfg.FilterSubjects)
@@ -142,7 +138,7 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 // place and logged at WARN; removing it is an operator's step. It reads one name per earlier
 // generation, generation 1 on, and runs at a start, not at each keeper pass.
 func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext) error {
-	own := RetentionFilters()
+	own := compiledRetentionFilters
 	for generation := 1; generation < streamConfigGeneration; generation++ {
 		name := retentionDurableName(generation)
 		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
@@ -232,6 +228,13 @@ func leftToTheRetentionDurable(ctx context.Context, info *nats.StreamInfo) bool 
 		MetadataGeneration(info.Config.Metadata, streamGenerationKey) < streamConfigGeneration
 }
 
+// leavesStreamAsItIs reports whether a stream write made under ctx must leave info as it is: a
+// newer build stamped it (newerBuild), or it waits for this generation's retention durable
+// (leftToTheRetentionDurable).
+func leavesStreamAsItIs(ctx context.Context, info *nats.StreamInfo) bool {
+	return newerBuild(info) || leftToTheRetentionDurable(ctx, info)
+}
+
 // createRetentionDurableFirst creates this build's retention durable before a start, a reconnect
 // or a keeper pass writes the stream, when the stream exists and no newer generation stamped it,
 // so the durable covers every subject that write adds before the write lands. nats-server takes a
@@ -248,7 +251,7 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 	if err != nil {
 		return err
 	}
-	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) > streamConfigGeneration {
+	if newerBuild(info) {
 		return nil
 	}
 	_, err = c.ensureRetentionDurableLogged(ctx, js, info, cfg)
@@ -324,7 +327,11 @@ func (c *Client) HoldRetention() {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	if err := c.ensureStreamReported(lookOnce(), ctx, c.Connection(), c.JS(), atStart); err != nil && !c.stopped() {
-		c.log().Warn("envoy nats stream not ensured once its retention durable was taken on; the keeper and the next reconnect try again",
-			slog.String("name", c.name), slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		c.warnRetentionStep("envoy nats stream not ensured once its retention durable was taken on; the keeper and the next reconnect try again", err)
 	}
+}
+
+func (c *Client) warnRetentionStep(msg string, err error) {
+	c.log().Warn(msg, slog.String("name", c.name), slog.String("stream", Stream), slog.String("durable", RetentionDurable),
+		slog.String("error", err.Error()))
 }

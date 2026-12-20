@@ -234,7 +234,7 @@ func (r *StallRelay) serve() {
 		// the lock a set size puts on it, so it grows that buffer with what the client sends
 		// before a stall, past what a row's filler fills. A size set on the accepted socket itself
 		// holds, as Linux holds the listener's.
-		if err := setMinimalReceiveBuffer(client); err != nil {
+		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
 			_ = client.Close()
 			continue
 		}
@@ -251,21 +251,6 @@ func (r *StallRelay) serve() {
 		go r.toServer(c)
 		go r.toClient(c)
 	}
-}
-
-// setMinimalReceiveBuffer sets conn's receive buffer to the kernel's minimum.
-func setMinimalReceiveBuffer(conn net.Conn) error {
-	raw, err := conn.(*net.TCPConn).SyscallConn()
-	if err != nil {
-		return err
-	}
-	var set error
-	if err := raw.Control(func(fd uintptr) {
-		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
-	}); err != nil {
-		return err
-	}
-	return set
 }
 
 // stallReadBuffer is the most one read of a client takes, so a reader waiting inside a read as a

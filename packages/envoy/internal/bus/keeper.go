@@ -152,8 +152,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 		if err := c.keeperStep(ctx, func(ctx context.Context) error {
 			return c.createRetentionDurableFirst(ctx, js, cfg)
 		}); err != nil && !c.stopped() {
-			c.log().Warn("envoy nats retention durable not created before the keeper's stream pass", slog.String("name", c.name),
-				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+			c.warnRetentionStep("envoy nats retention durable not created before the keeper's stream pass", err)
 		}
 		err = c.keeperStep(ctx, func(ctx context.Context) (err error) {
 			restored, err = keepStream(c.withRetentionConfirmed(ctx), c.log(), js, cfg, defaultsAnUnsetCap)
@@ -169,12 +168,10 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
 	}
 	if err == nil {
-		err = c.keeperStep(ctx, func(ctx context.Context) error {
+		if err := c.keeperStep(ctx, func(ctx context.Context) error {
 			return c.holdRetention(ctx, js, cfg, false)
-		})
-		if err != nil && !c.stopped() {
-			c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
-				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		}); err != nil && !c.stopped() {
+			c.warnRetentionStep("envoy nats stream retention not switched; the keeper tries again", err)
 		}
 	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
@@ -377,7 +374,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
-	if newerBuild(info) || leftToTheRetentionDurable(ctx, info) {
+	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
 	kept := keptStream(info, cfg, defaultsAnUnsetCap)
@@ -388,7 +385,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		return nil, err
 	}
 	keep := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) || leftToTheRetentionDurable(ctx, current) || roleLanesLeftToAStart(current) != nil {
+		if leavesStreamAsItIs(ctx, current) || roleLanesLeftToAStart(current) != nil {
 			return nats.StreamConfig{}, false
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
@@ -400,7 +397,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	switch {
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
-	case update.declined && !newerBuild(update.from) && !leftToTheRetentionDurable(ctx, update.from):
+	case update.declined && !leavesStreamAsItIs(ctx, update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:
 		return nil, nil
