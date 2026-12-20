@@ -1,0 +1,81 @@
+diff --git a/packages/dispatch/e2e/phone-conversation.e2e.ts b/packages/dispatch/e2e/phone-conversation.e2e.ts
+index 3a0c9a9083f99..dc8f675ebb946 100644
+--- a/packages/dispatch/e2e/phone-conversation.e2e.ts
++++ b/packages/dispatch/e2e/phone-conversation.e2e.ts
+@@ -54,33 +54,20 @@ async function pauseClock(page: Page): Promise<void> {
+   await page.clock.pauseAt(Date.now() + 1000);
+ }
+ 
+-/** Spends a paused clock `step` milliseconds at a time, one by default, until `locator` matches
+- *  `count` elements. A page whose clock is paused draws no answer of its own accord: TanStack
+- *  batches every query's delivery on a zero-delay page timer, and a paused clock fires no timer at
+- *  all. A millisecond of page time fires those and leaves the dwell's second, which is what the
+- *  rows below hold still, as good as unspent: a page that needs thirty of these steps to draw has
+- *  spent 30 ms. */
+-async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
++/** Spends a paused clock a millisecond at a time until `locator` matches `count` elements. A
++ *  page whose clock is paused draws no answer of its own accord: TanStack batches every query's
++ *  delivery on a zero-delay page timer, and a paused clock fires no timer at all. A millisecond
++ *  of page time fires those and leaves the dwell's second, which is what the rows below hold
++ *  still, as good as unspent: a page that needs thirty of these steps to draw has spent 30 ms. */
++async function drawn(locator: Locator, count: number): Promise<void> {
+   await expect
+     .poll(async () => {
+-      await locator.page().clock.runFor(step);
++      await locator.page().clock.runFor(1);
+       return locator.count();
+     }, PROBE)
+     .toBe(count);
+ }
+ 
+-/** How long React may hold a route's content back after its loading view was drawn, once the
+- *  route's code has loaded. react-dom 19 throttles a render that only retries a suspended
+- *  boundary: when more than 10 ms remain until 300 ms after the last loading view was drawn, it
+- *  commits that render on a page timer at that mark (`globalMostRecentFallbackTime + 300` in its
+- *  work loop), and any other render commits at once. It is a retry throttle, not a minimum every
+- *  reveal waits for. Under a paused clock the throttle outlasts the polling guard at millisecond
+- *  steps: `PROBE`'s ladder polls a few dozen times in the guard's 15 s, which spends a few dozen
+- *  milliseconds of page time. So a row waiting on a page reached by `goto` into a lazy route,
+- *  while nothing else re-renders it and the row arms nothing it holds still, spends the throttle
+- *  whole at each step. */
+-const LAZY_ROUTE_REVEAL_MS = 300;
+-
+ function commentTurn(page: Page, commentId: string): Locator {
+   return page.locator(`[data-turn="comment:${commentId}"]`);
+ }
+@@ -1165,9 +1152,7 @@ test("on a phone, a comment link to the newest conversation marks the issue read
+     const issueLink = page
+       .getByRole("table", { name: "Project issues table" })
+       .getByRole("link", { name: issue.key, exact: true });
+-    // The projects page is a lazy route, held back for React's reveal throttle, and it arms
+-    // nothing this row holds still: the dwell is the issue page's, armed after the goto below.
+-    await drawn(issueLink, 1, LAZY_ROUTE_REVEAL_MS);
++    await drawn(issueLink, 1);
+     await expect(issueLink).toBeVisible();
+ 
+     await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index 14a5f8d91be46..4c5d760db3609 100644
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -20,7 +20,6 @@ import { observeBrowserTimings } from "./lib/browser-timings";
+ import { observeFirstLoadPresses } from "./lib/first-load";
+ import { observeResourceReads } from "./lib/read-observation";
+ import { loadRum, readRumConfig } from "./lib/rum";
+-import { preloadRouteAt } from "./route-table";
+ import "./styles.css";
+ 
+ // TanStack Query tells each query's observers in a timer of its own, so each can force a React
+@@ -39,12 +38,6 @@ if (root === null) {
+ 
+ installChunkFailureRecovery();
+ 
+-// The page at this address loads beside the sign-in read, after the chunk failure handler is in
+-// place, rather than once the shell first draws it: a page whose code the browser holds then draws
+-// in the shell's first render, with no loading view and no wait for React's retry throttle after
+-// one (`preloadRouteAt`, `route-table.tsx`).
+-void preloadRouteAt(window.location.pathname);
+-
+ // A first load's record is written whether or not RUM tracks, and starts at the press that
+ // opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+ // before it reads RUM's config.
