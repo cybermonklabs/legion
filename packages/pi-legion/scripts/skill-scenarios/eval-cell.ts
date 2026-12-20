@@ -1,7 +1,7 @@
 /**
- * The mechanics the rig's readers of an eval cell share: catch-up-capture.ts reads a cell's calls
- * of the `legion` tool, and controller-p0-envoy-intake.ts its Envoy messages. Each reads the cell's
- * syntax tree and never runs it, and each keeps its own rule for what it cannot read.
+ * The mechanics the rig's readers of an eval cell share: register-gate-forms.ts reads a cell's
+ * calls of the `legion` tool, and controller-p0-envoy-intake.ts its Envoy messages. Each reads the
+ * cell's syntax tree and never runs it, and each keeps its own rule for what it cannot read.
  */
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
