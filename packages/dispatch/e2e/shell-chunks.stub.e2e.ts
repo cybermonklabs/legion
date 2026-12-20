@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { stubbed } from "./stub/stub-test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 const session = {
   actor: { id: "e2e-shell-chunks", kind: "session" as const },
@@ -52,29 +53,6 @@ function requestsOf(page: Page): Request[] {
   return sent;
 }
 
-/** Waits until 1,500 ms pass with no request of the page in flight, or 15 s. */
-async function settled(page: Page): Promise<void> {
-  let inFlight = 0;
-  let last = Date.now();
-  const moved = () => {
-    last = Date.now();
-  };
-  page.on("request", () => {
-    inFlight++;
-    moved();
-  });
-  const ended = () => {
-    inFlight--;
-    moved();
-  };
-  page.on("requestfinished", ended);
-  page.on("requestfailed", ended);
-  const start = Date.now();
-  while (Date.now() - start < 15_000 && (inFlight > 0 || Date.now() - last < 1_500)) {
-    await page.waitForTimeout(100);
-  }
-}
-
 // The row takes its `scene` for what the fixture does with it: the sign-in and the recording
 // (`stub/stub-test.ts`). A row that takes none loads the page signed out and replays nothing.
 test("a route with no margin and no Markdown fetches neither the margin's chunks nor the Markdown engine's @pr", async ({
@@ -83,12 +61,12 @@ test("a route with no margin and no Markdown fetches neither the margin's chunks
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const sent = requestsOf(page);
-  const settling = settled(page);
+  const traffic = watchApiRequests(page);
   await page.goto("/settings");
   // The page and the shell around it drew, so the margin had its chance to mount: an absence read
   // off a page that never drew would pass for any build.
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await settling;
+  await expectLoadSettled(traffic);
   expect(
     sent
       .map((request) => new URL(request.url()).pathname)
@@ -124,14 +102,14 @@ test("on a Markdown route the engine's chunk is requested before the issue read 
       (request) => request.method() === "GET" && new URL(request.url()).pathname === issuePath
     ),
   ]);
-  const settling = settled(page);
+  const traffic = watchApiRequests(page);
   await page.goto(`/issues/${scene.issueKey}/spec`);
   await both;
   const started = sent.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
   const engine = started.findIndex((line) => ENGINE.test(line));
   const issueRead = started.indexOf(`GET ${issuePath}`);
   expect(engine, `${started[engine]} before ${started[issueRead]}`).toBeLessThan(issueRead);
-  await settling;
+  await expectLoadSettled(traffic);
   const engineRequests = sent.filter((request) =>
     ENGINE_FILES.test(new URL(request.url()).pathname)
   );

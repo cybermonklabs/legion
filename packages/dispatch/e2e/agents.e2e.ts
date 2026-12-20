@@ -1746,8 +1746,11 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
   }
 });
 
-// @pr: A write the server refuses: the refused broadcast keeps its row after a later send lands, and Retry sends exactly what was refused.
-test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was @pr", async ({
+// No `@pr` tag: the pull-request lane's budget is full, and this is a row the lane answers
+// least - a unit row (AgentsPage.test.tsx) holds the Agents page's Retry to re-send a refused
+// send as it was. What only this row proves, a refused broadcast kept beside a later send the
+// real server took, runs on the full lane at the merge queue.
+test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was", async ({
   browser,
 }) => {
   const pair = planners(40, 40).slice(0, 2);

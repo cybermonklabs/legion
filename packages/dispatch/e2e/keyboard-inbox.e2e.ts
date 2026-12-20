@@ -125,8 +125,11 @@ test.describe("inbox selection", () => {
     }
   });
   // SLOW(>=2s): three asks seeded, a bulk snooze written with one ask refused, and the bar cleared.
-  // @pr: A write the server refuses: a refused bulk snooze names the count and leaves the refused rows marked.
-  test("a refused bulk snooze names the count and keeps the refused rows marked @pr", async ({
+  // No `@pr` tag: the pull-request lane's budget is full, and this is a row the lane answers
+  // least - its refusal is a route's, not the server's, and a unit row (Inbox.test.tsx) refuses
+  // a bulk Snooze, names the count and keeps the row marked. What only this row proves, a bulk
+  // Snooze the real server takes in part, runs on the full lane at the merge queue.
+  test("a refused bulk snooze names the count and keeps the refused rows marked", async ({
     browser,
   }) => {
     await seedInbox();
