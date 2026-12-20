@@ -3774,6 +3774,37 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// t's late merger completion of entry 0, where t's line gives the merger no place, under the merger's one
+			// claim: the run that claim names is m's, of another task, so the report is read on no run and refused,
+			// leaving m's merge row and step alone. A Go that reads the role's newest run takes m's merge row.
+			name:   "place_zero_report_shared_claim_refused",
+			start:  placeZeroOwnRun("merger", "merger"),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("merger"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Errorf("the report's effects = %+v, want one refusal HANDOFF_NOT_CURRENT_PHASE", effects[0])
+				}
+			},
+		},
+		{
+			// The same report under a claim of t's own run, m's run claimed by none: it completes t's own row at
+			// place 0 and names t's step, and leaves m's alone.
+			name:   "place_zero_report_own_claim_takes_own_row",
+			start:  placeZeroOwnRun("c", ""),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				taken := false
+				for _, row := range states[0].Rows {
+					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
+				}
+				if !taken {
+					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
+				}
+			},
+		},
+		{
 			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
 			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
 			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at
@@ -4866,6 +4897,51 @@ func lateReviewReport() workflow.Report {
 	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
 		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
 		Version: 1, Session: "s-rev"}
+}
+
+// placeZeroOwnRun is Faults/PlaceZeroOwnRun.lean's state: a version took t's merge off its line while t was stopped,
+// so t runs again at its implementer step and holds its merger run of entry 1 under tClaim at place 0, recorded at
+// merging; m stands at its merge, whose merger run of entry 2 under mClaim is open with no row.
+func placeZeroOwnRun(tClaim, mClaim string) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	implM := impl
+	implM.Claim = "i2"
+	return workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "t", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning},
+			{ID: "m", Line: []workflow.LineStep{implM, {Phase: workflow.Merging, Role: workflow.Merger, Claim: mClaim}}, At: 2,
+				State: workflow.TaskRunning},
+		},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 0, Role: workflow.Merger, Claim: tClaim, Entry: 1, Given: true, Phase: workflow.Merging},
+			{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+			{Task: "m", Place: 2, Role: workflow.Merger, Claim: mClaim, Entry: 2, Given: true, Phase: workflow.Merging},
+		},
+	}
+}
+
+// placeZeroLateMerger is Faults/PlaceZeroOwnRun.lean's lateMerger: t's late merger completion under claim, of entry
+// 0, naming t.
+func placeZeroLateMerger(claim string) workflow.Report {
+	return workflow.Report{Key: "late-merger", Claim: claim, Role: workflow.Merger, Task: "t", Generation: 3, Serving: 3,
+		Commit: "t1", Summary: "merged", Record: "rec-t", Version: 1, Session: "s-t"}
+}
+
+// placeZeroMergeUntouched fails t where the step wrote m's merge row or named m's step.
+func placeZeroMergeUntouched(t *testing.T, s workflow.State, effects []workflow.Effect) {
+	t.Helper()
+	for _, row := range s.Rows {
+		if row.Task == "m" {
+			t.Errorf("the step wrote m's row %+v; t's report is no report of m's run", row)
+		}
+	}
+	for _, e := range effects {
+		if e.Kind == workflow.EffectReportStep && e.Step.Task == "m" {
+			t.Errorf("the step reported m's step %+v; t's report is no report of m's run", e.Step)
+		}
+	}
 }
 
 // onMainStaleJoin is Faults/OnMainStaleJoinSkips.lean's classState, ClassifyB's state at the settle after a's pass

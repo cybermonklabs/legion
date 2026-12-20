@@ -51,6 +51,7 @@ go_test(
         "on_main_table_test.go",
         "owe_leaves_place_table_test.go",
         "own_head_read_table_test.go",
+        "place_zero_own_run_table_test.go",
         "report_place_table_test.go",
         "resting_root_test.go",
         "retro_busy_agent_test.go",
