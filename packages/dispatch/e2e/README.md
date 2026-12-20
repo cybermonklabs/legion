@@ -241,11 +241,13 @@ of CI that run its Bazel target must pass at the head to prove the change.
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
 (`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
-modules (`:e2e_closure_srcs`) in the tree being built. A spec you add, remove or rename, or a
-module whose imports you change, needs no file written again. An import of a file outside
-`:e2e_closure_srcs` fails that build (a module under `e2e/__tests__/`, or a test file, is not in
-it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
-in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
+modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
+resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
+program it references. A spec you add, remove or rename, or a module whose imports you change,
+needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build (a
+module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
+computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
+`evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -558,19 +560,7 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The two cross-build targets run it under `e2e/own-network.sh`, in a network namespace of its own: on a machine where other containers start and stop, each one changes the host's addresses, Chromium then fails the page's waiting script downloads with `net::ERR_NETWORK_CHANGED`, and the page reloads itself under a row.
-A run by hand on such a machine does the same: `e2e/own-network.sh bun run e2e:multiprocess -- cross-build.multiprocess`.
-
-The namespace holds its loopback and one veth pair, and no address of the host's reaches it.
-It has no route off the machine and no DNS: the loopback carries every IP connection the rows make, where the harness's servers, its proxy and Chromium talk.
-The targets need nothing more, since Bazel hands them the built server and B's build is prepared before the namespace is made.
-A run by hand that builds the server itself (`e2e/run-server.sh` runs `go build` when `DISPATCH_E2E_SERVER_BIN` is unset) builds it in the namespace too, so its Go modules must already be in the module cache; one `go build ./cmd/dispatch` from `packages/envoy` on the host fills it.
-The veth pair is there because Chromium reads `navigator.onLine` as false with no link but the loopback; one end holds the fixed address `192.0.2.1/24` and neither end has an IPv6 address, so no address in the namespace changes.
-Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
-Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
-The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
-While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
-Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
+The two cross-build targets run it on the machine's own network, as every run does: each Chromium of the run preloads `e2e/chromium-netlink.c` (`projects`, "The Playwright configuration"), so a container that starts or stops elsewhere on the machine fails none of the pages' requests with `net::ERR_NETWORK_CHANGED`, and no page reloads itself under a row.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 
@@ -682,15 +672,17 @@ An isolated pair changes only the URL's database name (including any query `dbna
 
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
+It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
-Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:
+Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
+Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download or Postgres of the machine's, though Playwright runs on the machine's Node and Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
 
 ```bash
-bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packages/dispatch:e2e_verified_github
+bazel test //packages/dispatch:e2e_verified_github
 ```
 
-`--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
-CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
+Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
+CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
@@ -1359,7 +1351,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
 `e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+`e2e/deep-documents.e2e.ts`, `e2e/inbox-dismissed-timing.e2e.ts` and
+`e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and
 take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
@@ -1465,6 +1458,7 @@ No target inherits them, since a per-run value in a test's environment is in its
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
 Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
+`//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1559,9 +1553,14 @@ in an ordinary profile.
 The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
 Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
 Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
+So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
+`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
+The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
+
+```bash
+bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
+```
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1705,6 +1704,7 @@ of `twoProcessWitnessSpecs`).
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
+The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 
@@ -1859,6 +1859,29 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+`inbox-reply-focus`'s first two rows, whose Send the column's switch takes away, read the same fixup when another tab dismisses the comment thread of the reader's own Inbox Reply.
+In the first the Reply's POST commits and its response is held: the live removal of the row leaves the held Send focused in the retained column, and once the response lands, the Inbox reads back and selects the next thread, the focus is on the body and no offset has moved.
+The second lets the Reply land and read back first, with its row kept, its Send focused and the reply stored, and only then dismisses the thread, with the same reading of focus and offsets.
+Run them with `bun run e2e -- e2e/inbox-reply-focus.e2e.ts --project=chromium --project=webkit --workers=1 --retries=0`.
+`inbox-reply-focus`'s three other rows read the same focus and offsets where the Reply waits at another step.
+In the first, the draft names an agent session the page has not read, so Send first reads that session's state (`GET /api/v1/agents/states`), and the row holds that read.
+Another tab dismisses the thread while no POST has gone out, and the column shows the next thread with the focus on the body and no offset moved.
+Once the row releases the read, the Reply goes out and lands, and the focus and offsets are still the same.
+The second holds the POST's response of a Reply on the Inbox's only thread, so once it lands the list is empty, and the focus stays on the body rather than on the list's own stop.
+The third holds that response for the same only thread open in the reading view at 1024 px, which gives way to the empty list once the Reply lands, with the same reading of focus and offsets.
+Its sixth row holds the first row's response after the reader stepped with `j` or `k` to the next thread and picked the thread again with the pointer.
+The read that hands the selection on to the next thread matches that earlier step, which the pick ended, so the focus stays on the body and no offset moves.
+Its seventh and eighth rows hold the POST's response of a Reply under an ask's record, in the reading column at 1440 px and in the reading view at 1024 px.
+The ask waits on bob, its issue's assignee, and a close withdrew it, so its thread is one of the reader's Reply rows and its record takes a Reply.
+Another session then reopens the issue, which brings the ask back open, and an open ask takes no reply, so the Reply's form goes with its focused button.
+The thread stays listed, since an open ask leaves only the Reply rows of the person it waits on.
+A Reply keeps its thread, so its form's going while the Reply is out is no act of the reader's, and the focus stays on the body and no offset moves.
+The command above runs all eight.
+`inbox-phone`'s row of a marked question another session withdraws while the reader's Reply is held reads the same fixup at a phone's whole screen, in `iphone` and in `webkit`.
+The reader marks the question, opens a comment thread, sends a Reply whose POST commits and whose response is held, and moves the focus by Shift+Tab onto More in the selection bar over the thread.
+The withdrawal empties the selection, and the bar goes with the focused More while the Reply's press is still live.
+No change of the marks of the reader's made the bar go (`barByReader` in `useInboxSelection.ts`), so the focus stays on the body and no offset moves.
+Run it with `bun run e2e -- e2e/inbox-phone.e2e.ts --project=iphone --project=webkit --workers=1 --retries=0 -g "Reply on the opened thread is held"`.
 A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
 Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
 the body once the reader left the form and came back, and the row that hands it to `main` as
@@ -1893,6 +1916,10 @@ module doc of `web/src/components/focus-place.ts`.
 It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
 The empty composer must keep its height.
 See the module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s wrapping-draft row reads the same passive removal with a fresh pair of sessions and an explicitly empty right transcript.
+Its fixed left draft must wrap in the split and fit on one line after the pane widens.
+It checks unchanged draft text, body focus, and the window and retained scroll boxes, excluding the removed right pane's detached elements.
+Typing afterward must still shrink the composer, grow it for multiple lines, and shrink it when cleared.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -2254,6 +2281,9 @@ proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
+`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
+key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
+in `textarea-list-continue.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
@@ -2524,6 +2554,13 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
+Before any of that, in every run, it builds the library every Chromium preloads (`projects`
+below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
+which this user alone reads and no other run names; the teardown removes it. A machine without
+`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
+builds and removes nothing, and stops there only if it cannot read that file:
+`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
+`cc`, and mounts it into the container read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
@@ -2552,3 +2589,14 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+Every project that runs Chromium launches it with e2e/chromium-netlink.c preloaded
+(`LD_PRELOAD`; `heldFromHostNetwork` and `chromiumLaunch`, e2e/chromium-network.ts). Chromium
+reads the host's addresses and links through a NETLINK_ROUTE socket and, at each change, fails
+every request still waiting for a connection with `net::ERR_NETWORK_CHANGED`; on a machine where
+other containers start and stop, a page that kept ten requests queued met that error 34 to 64
+times in 8 s, and a row then failed as its page's navigation failed, or as its page reloaded
+itself after a script failed to download. The library refuses Chromium that one socket, so
+Chromium reads no change of the host's network, which the suite, all on 127.0.0.1, has no use
+for. A spec that sets Chromium's `launchOptions` itself sets them through `chromiumLaunch`, since
+its own replace its project's. Firefox and WebKit take nothing of it.

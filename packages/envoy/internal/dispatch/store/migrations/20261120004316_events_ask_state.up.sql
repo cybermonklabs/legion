@@ -1,4 +1,7 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:2926fef4356e3ba427d5c2fb7395638596b4782e1a7fdbd84710a82ad34e1073
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:c8c5d4954a8f1e0f2ebdbc8d6d6ed726532dccec117be2c211a9ff0ad78de22d
+--
 -- 20261120004316_events_ask_state.up.sql: the index on events through which a read at a cut
 -- finds the state of each ask, built concurrently.
 --
@@ -11,6 +14,9 @@
 -- finds the newest of them at the cut with no sort. The index includes created_at, which the read
 -- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
 -- first key, but its predicate names four of these seven types, so it cannot serve this read.
+-- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
+-- opening event ids (events.openedEventIDsQuery), a copied ask's history
+-- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),
@@ -35,18 +41,17 @@
 -- serves a read that compares created_at, and not one that does not, though the column is not
 -- null, because the planner does not count the column's constraint as proving the predicate.
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
--- events two times; on the copy, events and its indexes were 1,359 MB. This change did not
--- measure the build's time, which depends on the machine.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads all of events two times; on the copy, events and its indexes were 1,359 MB.
+-- This change did not measure the build's time, which depends on the machine.
 --
--- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
--- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is
--- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
--- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
--- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:131fd3f971eb36c33c2b99213d8cedbefd10a3085168b1f509e73c8ad48df223
+-- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
+-- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
+-- EXCLUSIVE on events, which no
 -- ordinary read or write of events waits on. It waits for each older snapshot between its two
 -- reads of the table.
 --
