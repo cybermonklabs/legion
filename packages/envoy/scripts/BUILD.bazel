@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -403,30 +404,44 @@ go_srcs(
     ],
 )
 
-# Job test-arm64: the local acceptance step, with the frozen install and the host Go. A private
-# copy keeps out/e2e and node_modules apart from every other target; the wrapper saves the
-# acceptance evidence on success or failure.
-step_test(
+# Job test-arm64: the same local acceptance path, with a pinned Bun install and static Go
+# binaries. The source tree contains only declared files, and block-network leaves the NATS and
+# listener processes their own loopback without reaching a host service. curl, flock, openssl and
+# mkfifo, and the python3 bun-checkout.sh runs, are the runner's, keyed by LEGION_RUNNER_TOOLS.
+sh_binary(
+    name = "e2e_local_runner",
+    srcs = ["e2e-local-bazel.sh"],
+)
+
+with_tools_test(
     name = "e2e_local",
     timeout = "long",
-    command = [
-        "bash",
-        "packages/envoy/scripts/e2e-local-bazel.sh",
-    ],
+    args = ["$(rootpath :e2e_local_binaries)"],
     data = [
         "e2e-local.sh",
-        "e2e-local-bazel.sh",
+        ":e2e_local_binaries",
         ":files_fixtures_github_any",
-        "//:bun_install_inputs",
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
+        "//:bazel_pins",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = ["block-network"],
+    test = ":e2e_local_runner",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "source_tree",
     ],
+)
+
+static_binaries(
+    name = "e2e_local_binaries",
+    binaries = {
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
 )
 
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
