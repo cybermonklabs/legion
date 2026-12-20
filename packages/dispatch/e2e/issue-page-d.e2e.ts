@@ -767,12 +767,20 @@ test("the controls are toggles with an address each, one line at every width, an
 
     // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away. Each width
     // by a load, since each is across every breakpoint of the frame from the width before it.
+    // The page is scrolled once its opening has landed (`expectOpeningLanded`), which waits for
+    // every read the outline's rows come from: until then the outline draws rows from the reads
+    // that have answered, and a read that lands after the scroll can move the rows above the
+    // reader's place, and the page with them. In run 49977083599 the page ended 44 px short of
+    // where the test put it (the row at 9, not below the top). With the outline's typeface held
+    // 3 s, a Verification check drawn under the issue before the last read answered moved under its
+    // statement after the scroll, and the page with it.
     for (const [width, stays] of [
       [390, true],
       [1440, false],
     ] as const) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectOpeningLanded(page);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const row = await boxOf(filterRow(page), "the view row");
       if (stays) expect(Math.round(row.y), "the row left the top at 390 px").toBe(0);

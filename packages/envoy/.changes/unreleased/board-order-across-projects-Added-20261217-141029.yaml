@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The board order is one order across every project: rank in byte order, then creation time,
+  then key. A board move (`rank: {after, before}` on the issue PATCH routes) can name issues of
+  any project the writer may see; a neighbour of a project the writer may not see answers as a
+  key that does not exist. A move between two neighbours of one rank gives each issue of that rank
+  from the second neighbour on a new rank that keeps its place, with one `issue.updated` each whose
+  `cause` names the moved issue; the rewritten issues also appear in incremental reads made after
+  a lock wait. While a process of an earlier release serves, that move answers
+  409 RANK_CONTENDED and changes nothing, and so does any move whose place changed three times
+  while it ran. `GET /api/v1/issues?order=rank` and
+  `GET /api/v2/issues?sort=rank` (and `-rank`, `-status`) list issues in the one order, read
+  through the new indexes `issues_rank_order` and `issues_project_rank_order`.
+time: 2026-12-17T14:10:29Z
+custom:
+  Issue: INFRA-8196

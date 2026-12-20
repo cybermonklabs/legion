@@ -318,6 +318,17 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 	return sizes, nil
 }
 
+// mergeBotStacks is DISPATCH_MERGE_BOT_STACKS as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseStacks): unset, no
+// repository's stack route is proven, and a refused entry refuses the start, naming the setting.
+func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
+	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return stacks, nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both

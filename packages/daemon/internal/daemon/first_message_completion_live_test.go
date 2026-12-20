@@ -32,8 +32,6 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue, title: "Completion proof", number: 123,
 		home: r.home, profile: r.profile, dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	// The legion tool completes a step only from the issue's own working copy.
-	r.rt.canonicalWorkspaces(liveRepo)
 	completion.initWorkspace(t.TempDir())
 	completion.serveGitHub()
 	r.githubAPI = completion.github.url
@@ -47,10 +45,12 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 		t.Fatalf("profile does not name the rig model once: %s", body)
 	}
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, model.url, 1))
-	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change."}, true)
+	ownerCall := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
+		"report": completion.report("implement")}, true)
 	defer ownerCall.release()
 	message := "UNASSIGNED-COMPLETION-" + issue
-	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass"}, true)
+	testerCall := model.arm(message, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass",
+		"report": completion.report("test")}, true)
 	defer testerCall.release()
 	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
@@ -87,7 +87,6 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if beforeFacts != 0 {
 		t.Fatalf("the fixture already has %d completion facts, want none", beforeFacts)
 	}
-	completion.writeRecord(future.Session, "test")
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)
 	if !answer.isError || !strings.Contains(answer.text, "HANDOFF_NO_RUN") {
@@ -99,7 +98,6 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if got := firstMessageCompletionFacts(t, r, issue); got != beforeFacts {
 		t.Fatalf("future tester changed completion facts from %d to %d; want no fact", beforeFacts, got)
 	}
-	completion.writeRecord(owner.Session, "implement")
 	ownerCall.release()
 	answer = ownerCall.awaitResult(t, 3*time.Minute)
 	if answer.isError {

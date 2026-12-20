@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // mergeReadIssue is the closed issue every merge read test reads the merge of, at generation 3.
@@ -232,7 +233,7 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
 		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
-		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger())}
+		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 }
 
 func (r *mergeReadRig) clock() time.Time {

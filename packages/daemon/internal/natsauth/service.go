@@ -2,7 +2,6 @@ package natsauth
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // ServiceTokenFileKey is the `legion.yaml` key naming the file of the daemon's service token: the
@@ -255,7 +255,7 @@ func ConnectService(urls []string, tokenFile, setting, name string, options ...n
 // misconfiguration Unreachable refuses; for the daemon's service token it is waited out, at the
 // start (Credential.WaitsOut) and after the connect (ConnectService).
 func Refused(err error) bool {
-	return errors.Is(err, nats.ErrAuthorization)
+	return fault.NATS(fault.NATSServiceAuth, err).RecognizedTransient()
 }
 
 // refusalReportEvery is how often, within one outage, reportRefusals lets a refusal of the

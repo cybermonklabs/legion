@@ -848,6 +848,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
 		}
 	})
+	for index := range response.Rows {
+		row := &response.Rows[index]
+		row.SubjectPiece = row.SubjectPiece && len(row.SubjectTree) != 0
+	}
 	return response, nil
 }
 

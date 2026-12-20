@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -128,10 +129,10 @@ const (
 
 // dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools and its permanent listeners. The listener's and the front door's pods open none.
+// counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 126
+const dispatchConnectionsPerPod = 128
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -254,9 +255,10 @@ type DispatchArgs struct {
 	// names, joined by commas. Empty by default, it renders no variable, and no repository has a cap.
 	// Refused with clusterOnly.
 	MergeWindowQueueCaps map[string]int `pulumi:"mergeWindowQueueCaps,optional"`
-	// MergeBotModes is each repository's merge bot mode: off, print, stage or land.
+	// MergeBotModes is each repository's merge bot mode: off, print, stage, drain or land.
 	// Print records groups and queue outcomes without GitHub writes. Stage also builds,
-	// pushes and reads staging groups; land also posts tested-tree checks and starts CI.
+	// pushes and reads staging groups; land also merges each passed group itself, with no
+	// merge queue; drain merges nothing new and ends what land started.
 	// Production stays off or print until the owner's cutover approval. Each repository is
 	// one of mergeWindowRepos, compared without case and named once. The
 	// component renders the modes as DISPATCH_MERGE_BOT_MODES, `owner/name=<mode>` in the order of
@@ -265,16 +267,16 @@ type DispatchArgs struct {
 	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
-	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage and land require
-	// N <= 64, matching the staging worker. Each enabled repository needs N.
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Stage, drain and land require
+	// N <= 43, so a stack's unit (N + N/2) fits the staging worker's 64. Each enabled repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
-	// MergeBotCI selects how the merge bot starts CI, rendered as DISPATCH_MERGE_BOT_CI: `staging`
-	// reads the run a staging ref's push starts, and `dispatch` starts ci.yaml by workflow_dispatch
-	// with merge-bot-staging, on each staging ref and on a final merge group whose tree no staging
-	// tested. Unset by default: the component omits the variable and Dispatch uses staging. Any
-	// other value is refused, and so is the input with clusterOnly.
-	MergeBotCI string `pulumi:"mergeBotCI,optional"`
+	// MergeBotStacks names the repositories whose stack route is proven, rendered as
+	// DISPATCH_MERGE_BOT_STACKS in name order, joined by commas. Until a repository is named, land
+	// mode leaves every layer of a GitHub stack out of its groups. Each name is one of
+	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
+	// variable. Refused with clusterOnly.
+	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -470,22 +472,36 @@ type DispatchArgs struct {
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
+	// BrokerUrl, brokerProxyUrl and brokerCaConfigMap give the merge bot the secrets broker it
+	// takes its GitHub profiles from, set together or not at all, and none by default: the app's
+	// DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL as given, and the ConfigMap in Dispatch's
+	// namespace whose key ca.crt is the airlock authority's certificate, which alone is mounted
+	// read-only at /etc/dispatch/broker-ca/ca.crt, the app's DISPATCH_BROKER_CA_FILE. Each URL is
+	// an absolute http(s) URL with no credential. Refused with clusterOnly.
+	BrokerUrl         string `pulumi:"brokerUrl,optional"`
+	BrokerProxyUrl    string `pulumi:"brokerProxyUrl,optional"`
+	BrokerCaConfigMap string `pulumi:"brokerCaConfigMap,optional"`
+
 	// OidcAudience turns on Dispatch's own service-account verifier, the one the secrets
 	// broker's judge reads Dispatch with: DISPATCH_OIDC_AUDIENCE is the audience a projected
-	// ServiceAccount token must carry, and DISPATCH_OIDC_ISSUER the issuer that signed it,
-	// which defaults to the cluster Dispatch runs in, the component's own or the one
-	// existingCluster names (the serviceAccountIssuer output), and which oidcIssuer replaces
-	// for a token another cluster mints. Dispatch reads the two as a pair
-	// (oidc.ConfigFromEnv refuses half of one), so the component renders both or neither, and
-	// an oidcIssuer with no oidcAudience is refused.
+	// ServiceAccount token must carry, and DISPATCH_OIDC_ISSUER the issuers that sign one,
+	// which default to the cluster Dispatch runs in, the component's own or the one
+	// existingCluster names (the serviceAccountIssuer output), and which oidcIssuer replaces:
+	// one https issuer URL for a token another cluster mints, or Dispatch's comma-separated
+	// <name>=<https issuer URL> entries (oidc.ParseNamedIssuers), one for each cluster Dispatch
+	// trusts, whose names the entries of a subject list such as DISPATCH_PROJECT_REPOSITORY_READERS
+	// bind each subject to. Dispatch reads the two as a pair (oidc.PairFromEnv refuses half of
+	// one), so the component renders both or neither, and an oidcIssuer with no oidcAudience is
+	// refused.
 	//
-	// Turning this on opens Dispatch to every workload that can get a token for that audience
-	// under that issuer: such a caller reaches every one of Dispatch's authAny routes, the
-	// writes among them (an issue's create and status, a message), as a service actor, and a
-	// service actor holds no scope and no subject list, so Dispatch admits whatever subject
-	// the token names (serviceTokenActor, internal/dispatch/api/server.go). Only the
-	// audience bounds it. Pick one no other workload of the cluster asks the kubelet for, and
-	// leave it unset where no caller needs it.
+	// Turning this on with one issuer URL opens Dispatch to every workload that can get a token
+	// for that audience under that issuer: while no subject list names any entry, such a caller
+	// reaches every one of Dispatch's authAny routes, the writes among them (an issue's create and
+	// status, a message), as a service actor, and a service actor holds no scope, so Dispatch
+	// admits whatever subject the token names (serviceTokenActor, internal/dispatch/api/server.go).
+	// Only the audience bounds it. Beside named entries Dispatch admits a token only as an entry of
+	// a subject list (servesServiceToken). Pick an audience no other workload of the cluster asks
+	// the kubelet for, and leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
@@ -1014,6 +1030,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
 		{"agentSecretsUrl", args.AgentSecretsUrl},
 		{"agentSecretsAudience", args.AgentSecretsAudience},
+		{"brokerUrl", args.BrokerUrl},
+		{"brokerProxyUrl", args.BrokerProxyUrl},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap},
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
@@ -1063,6 +1082,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeBotGroupSizes {
 		if bus.HoldsSeed(repo) {
 			return "mergeBotGroupSizes", true
+		}
+	}
+	for i, repo := range args.MergeBotStacks {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeBotStacks[%d]", i), true
 		}
 	}
 	for i, entry := range args.MergeGroupCancels {
@@ -1305,6 +1329,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	broker                                      dispatchBroker
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
 	projectOwnerFallback                        string
@@ -1693,12 +1718,15 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
-		{"mergeBotCI", args.MergeBotCI != ""},
+		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"brokerUrl", args.BrokerUrl != ""},
+		{"brokerProxyUrl", args.BrokerProxyUrl != ""},
+		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
@@ -2299,24 +2327,54 @@ func refuseDispatchRegion(region string) error {
 	return nil
 }
 
+// oidcIssuerRefusal is why value, the oidcIssuer input, is not issuers Dispatch's
+// DISPATCH_OIDC_ISSUER takes in the shape the hub listener's issuer is held to, or nil: one https
+// issuer URL (issuerURL: an empty query or fragment, which url.Parse reads as none, is not the
+// issuer a token names), or Dispatch's comma-separated <name>=<issuer URL> entries
+// (oidc.ParseNamedIssuers), each URL of which is one. A value the reader refuses is named by the
+// reader's refusal alone, which prints no URL, since a credential pasted into a user, a query or a
+// fragment would print with it. Of a value the reader takes, an issuer URL that is not https is
+// refused by its entry's place and name, or, for one bare URL, quoting it, as the component always
+// has.
+func oidcIssuerRefusal(value string) error {
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", value)
+	if err != nil {
+		return core.InputErrorf("oidcIssuer", "%v: oidcIssuer is one https issuer URL, such as "+
+			"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>, or comma-separated "+
+			"<name>=<such a URL> entries, one for each cluster Dispatch trusts", err)
+	}
+	for i, issuer := range issuers {
+		switch {
+		case issuerURL(issuer.URL):
+		case issuer.Name == "":
+			return core.InputErrorf("oidcIssuer", "oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", value)
+		default:
+			return core.InputErrorf("oidcIssuer", "oidcIssuer entry %d, %s, must be an https URL with a host and no user, query or fragment, such as "+
+				"https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", i+1, issuer.Name)
+		}
+	}
+	return nil
+}
+
 // refuseSharedAudiences keeps natsAudience, the audience the NATS auth service admits each pod's
 // projected token for, apart from every other audience the component's pods present a token for
 // or verify one under, and from an issuer's URL, which another verifier takes as an audience:
 // agentSecretsAudience (the secrets broker's BROKER_K8S_OIDC_AUDIENCE, on every broker call), the
 // listener's own audience (its Service address, dispatchListenerURL, which it verifies the app's
-// token for), oidcAudience (Dispatch's own verifier of its callers), oidcIssuer when it is set
-// (the issuer that verifier takes, whose URL the API server of its cluster takes as an audience on
-// GKE) and the keyless Azure sign-in's audience (azureFederationAudience, or its default when that
-// is unset). The cluster's own issuer, which the verifier takes when oidcIssuer is unset, is an
-// output of the cluster half, known only once it resolves, so it is not compared here. A token is
-// spendable wherever its audience is verified, and the NATS token crosses every CONNECT, so with
-// two of them equal whoever reads a CONNECT could present it at the other, and a token minted for
-// the other would be a bearer the auth service admits, since it matches a BROKER_NATS_SERVICES
-// entry by its account alone. Each refusal is a core.InputError naming natsAudience and, in its
-// message, the other input, oidcIssuer's with the API server that takes its URL as an audience; it
-// quotes no value but the public Azure default and the listener's own address, which is no secret.
-// It reads the resolved settings, so it runs once the namespace the listener's address names is
-// resolved, and it refuses nothing without natsAudience.
+// token for), oidcAudience (Dispatch's own verifier of its callers), each issuer URL of oidcIssuer
+// when it is set (the issuers that verifier takes, whose URL the API server of each cluster takes
+// as an audience on GKE) and the keyless Azure sign-in's audience (azureFederationAudience, or its
+// default when that is unset). The cluster's own issuer, which the verifier takes when oidcIssuer
+// is unset, is an output of the cluster half, known only once it resolves, so it is not compared
+// here. A token is spendable wherever its audience is verified, and the NATS token crosses every
+// CONNECT, so with two of them equal whoever reads a CONNECT could present it at the other, and a
+// token minted for the other would be a bearer the auth service admits, since it matches a
+// BROKER_NATS_SERVICES entry by its account alone. Each refusal is a core.InputError naming
+// natsAudience and, in its message, the other input, oidcIssuer's with the API server that takes
+// its URL as an audience; it quotes no value but the public Azure default and the listener's own
+// address, which is no secret. It reads the resolved settings, so it runs once the namespace the
+// listener's address names is resolved, and it refuses nothing without natsAudience.
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	if s.natsAudience == "" {
 		return nil
@@ -2326,13 +2384,19 @@ func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
 	}
 	listenerURL := dispatchListenerURL(s)
-	for _, other := range []struct{ input, audience string }{
+	type sharedAudience struct{ input, audience string }
+	others := []sharedAudience{
 		{"agentSecretsAudience", s.agentSecretsAudience},
 		{"the listener's own audience, " + listenerURL, listenerURL},
 		{"oidcAudience", s.oidcAudience},
-		{"oidcIssuer, whose URL a cluster's API server takes as an audience", s.oidcIssuer},
-		{azureInput, s.azure.audience},
-	} {
+	}
+	// oidcIssuerRefusal has refused any other value, so the list reads whole.
+	issuers, _ := oidc.ParseNamedIssuers("oidcIssuer", s.oidcIssuer)
+	for _, issuer := range issuers {
+		others = append(others, sharedAudience{"oidcIssuer, whose URL a cluster's API server takes as an audience", issuer.URL})
+	}
+	others = append(others, sharedAudience{azureInput, s.azure.audience})
+	for _, other := range others {
 		if other.audience == s.natsAudience {
 			return core.InputErrorf("natsAudience", "natsAudience is also %s: a token minted for that audience would be a bearer the NATS auth service admits, "+
 				"and the NATS token, which crosses every CONNECT, would be spendable wherever that audience is taken, "+
@@ -2734,9 +2798,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
-	// Dispatch refuses to start on any other value; the refusal leaves the value out.
-	if args.MergeBotCI != "" && args.MergeBotCI != "staging" && args.MergeBotCI != "dispatch" {
-		return dispatchSettings{}, core.InputErrorf("mergeBotCI", "mergeBotCI must be staging or dispatch")
+	if err := refuseDispatchMergeBotStacks(args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
@@ -2799,19 +2862,22 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must carry no user, password, query or fragment: it is rendered as a plain environment variable (not echoed)")
 		}
 	}
+	broker, err := resolveDispatchBroker(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	// The service-account verifier is one required input and one override, not a group: the
 	// audience turns it on and the issuer defaults to the cluster's own, so an issuer sent
 	// without an audience would configure nothing and is refused rather than dropped. Dispatch
-	// itself refuses half the pair (oidc.ConfigFromEnv), which is why the component renders
+	// itself refuses half the pair (oidc.PairFromEnv), which is why the component renders
 	// DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE together or not at all.
 	if args.OidcIssuer != "" && args.OidcAudience == "" {
 		return dispatchSettings{}, core.InputErrorf("oidcAudience", "oidcAudience is required when oidcIssuer is set")
 	}
-	// The issuer is the URL Dispatch discovers keys from and compares every token's iss to, so it is
-	// held to the shape the hub listener's is: an empty query or fragment, which url.Parse reads as
-	// none, is not the issuer a token names.
-	if args.OidcIssuer != "" && !issuerURL(args.OidcIssuer) {
-		return dispatchSettings{}, core.InputErrorf("oidcIssuer", "oidcIssuer %q must be an https URL with a host and no user, query or fragment, such as https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>", args.OidcIssuer)
+	if args.OidcIssuer != "" {
+		if err := oidcIssuerRefusal(args.OidcIssuer); err != nil {
+			return dispatchSettings{}, err
+		}
 	}
 	if err := refuseDispatchAccessValues(args); err != nil {
 		return dispatchSettings{}, err
@@ -2938,6 +3004,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam

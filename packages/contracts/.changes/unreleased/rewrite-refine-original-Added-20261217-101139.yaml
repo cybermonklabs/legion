@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `rewrite` record of an `ask.edited` payload (`WrittenAskEditEventPayloadSchema`) takes an
+  optional `original`: on the refine of a person's Rewrite, the wording before the run's first
+  rewrite, the agent's own.
+time: 2026-12-17T10:11:39Z
+custom:
+  Issue: INFRA-3231
