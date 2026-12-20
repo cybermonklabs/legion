@@ -963,7 +963,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, database, "split-a", "api,rooms", options)
 	b := startTaggedRole(t, database, "split-b", "api,rooms", options)
-	c := startTaggedRole(t, database, "split-c", "worker", options)
+	c := startTaggedRole(t, database, "split-c", "all", options)
 	cHolder := roleLogFields(t, c, "dispatch outbox: took the publisher hold")["instance"]
 	testwait.Eventually(t, "C's live outbox hold", func() bool {
 		return workerHoldIs(t, database, outboxPublisherHold, cHolder)
@@ -1002,8 +1002,8 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	targets := []string{
 		a.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
 		a.url("/api/v1/issues/" + issue),
-		b.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
-		b.url("/api/v1/issues/" + issue),
+		c.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
+		c.url("/api/v1/issues/" + issue),
 	}
 	const period, duration = 250 * time.Millisecond, time.Minute
 	pollCtx, stop := context.WithTimeout(t.Context(), duration+5*time.Second)
