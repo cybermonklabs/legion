@@ -386,7 +386,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	claimed, err := claimEffect(ctx, tx, effectMergeWindow)
+	claimed, err := true, error(nil) // PLANTED FAULT: no (delivery, merge_window) claim
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
