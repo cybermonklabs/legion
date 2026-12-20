@@ -1210,6 +1210,13 @@ func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, []pmdoc.Loss, error
 // spelledSeed is tree spelled in form (pmdoc.Form.Spell) and rendered with each block's offsets,
 // with that spelling, whose losses a seed takes itself: a seed writes no live write's fork.
 func spelledSeed(form pmdoc.Form, tree *pmdoc.Node) (renderedTree, pmdoc.DocumentSpelling, error) {
+	if refused := pmdoc.ZZHoldRefusals(); refused >= 0 && !form.Base() {
+		spelling, err := pmdoc.ZZHoldSpelling(tree, refused)
+		if err != nil {
+			return renderedTree{}, pmdoc.DocumentSpelling{}, renderTreeError(err)
+		}
+		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets}, spelling, nil
+	}
 	spelling, err := form.Spell(tree)
 	if err != nil {
 		return renderedTree{}, pmdoc.DocumentSpelling{}, renderTreeError(err)

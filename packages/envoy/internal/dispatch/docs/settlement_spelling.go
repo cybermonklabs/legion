@@ -90,6 +90,18 @@ func settlementSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 // spelling is settlementSpelling of tree, spelled once in this settlement: a tree it spelled
 // already, unchanged, is given that spelling again (pmdoc.Spellings).
 func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	if refused := pmdoc.ZZHoldRefusals(); refused >= 0 {
+		if spelling, ok := st.zzHold[tree]; ok {
+			return spelling, nil
+		}
+		spelling, err := pmdoc.ZZHoldSpelling(tree, refused)
+		spelling.Tree = tree
+		if st.zzHold == nil {
+			st.zzHold = map[*pmdoc.Node]pmdoc.DocumentSpelling{}
+		}
+		st.zzHold[tree] = spelling
+		return spelling, err
+	}
 	spelled := st.spellings.Spelled()
 	spelling, err := st.spellings.Spell(settlementForm, tree)
 	if st.spellings.Spelled() > spelled {

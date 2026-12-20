@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,9 +25,9 @@ func TestZZBoundUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mults, err := pmdoc.ZZMults("112,8,0")
-	if err != nil {
-		t.Fatal(err)
+	holds := []string{"", "0", "2"}
+	if spec := os.Getenv("ZZ_HOLDS"); spec != "" {
+		holds = strings.Split(spec, ",")
 	}
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
@@ -54,20 +55,27 @@ func TestZZBoundUpload(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, mult := range mults {
+		for _, hold := range holds {
+			if hold == "" {
+				os.Unsetenv("ZZ_HOLD")
+			} else {
+				os.Setenv("ZZ_HOLD", hold)
+			}
+			mult := 112
 			pmdoc.ZZBoundStartMult(len(parsedFirst), mult)
 			started := time.Now()
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"name": fmt.Sprintf("zz-bound-%d-%d.md", index, mult), "content": spelled.Markdown,
+				"name": fmt.Sprintf("zz-bound-%d-%s.md", index, hold), "content": spelled.Markdown,
 			}, "alice")
 			took := time.Since(started)
 			report := pmdoc.ZZBoundEnd()
-			fmt.Printf("ZZUPLOAD %s, stored markdown, %dx: crafted=%d plain=%d bytes=%d status=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
-				row.Name, mult, row.Crafted, row.Plain, len(spelled.Markdown), response.Code, took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped,
+			fmt.Printf("ZZUPLOAD %s, stored markdown, %dx hold=%q: crafted=%d plain=%d bytes=%d status=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
+				row.Name, mult, hold, row.Crafted, row.Plain, len(spelled.Markdown), response.Code, took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped,
 				report.UnitAtStop, report.StoppedBlocks, report.StoppedRestores, report.Readings, report.FirstReadings, os.Getenv("GOMAXPROCS"), debug.SetMemoryLimit(-1))
 			// The upload's room and its settlement run after the answer; let them end before the
 			// next timed upload, whose unit counts every spelling in the process.
 			time.Sleep(45 * time.Second)
 		}
+		os.Unsetenv("ZZ_HOLD")
 	}
 }
