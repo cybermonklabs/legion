@@ -257,6 +257,7 @@
       "owner": "INFRA-9156",
       "dir": "tests/models/agentsession",
       "code": [
+        "packages/daemon/internal/agentsession/driver",
         "packages/daemon/internal/agentsession/executor",
         "packages/daemon/internal/agentsession/gateway",
         "packages/daemon/internal/agentsession/sessionlog",
