@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -46,4 +47,14 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# TestSimulation's control fence-without-epoch (internal/agentsession/sim/controls), applied to a
+# copy of this package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_simulation_fence_without_epoch",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fence-without-epoch.patch",
 )

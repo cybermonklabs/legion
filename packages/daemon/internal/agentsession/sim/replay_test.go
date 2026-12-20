@@ -41,8 +41,6 @@ type replayRun struct {
 	m     *machine
 	sid   uuid.UUID
 
-	// inbox is the commands sent to the executor and not yet handled, as the model's ex.inbox.
-	inbox []command
 	// run is the Run the executor is in between its fenced tool_started and its tool's start.
 	run *heldRun
 	// atCommit and atAck are the submits in flight by delivery: before their commit, and after it
@@ -50,8 +48,6 @@ type replayRun struct {
 	atCommit, atAck map[string][]<-chan submitted
 	acked           map[string]bool
 	starts          []start
-	// newest is the newest epoch the executor has taken a command of, as its epoch file keeps it.
-	newest int64
 	// orphans are the Runs whose executor died with their toolwrap holding the tool at its gate:
 	// each Run stays blocked where it was, as a dead process's call never returns.
 	orphans map[string]*heldRun
@@ -213,7 +209,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		for _, c := range next.Inbox {
 			if c.Kind == "reconcile" && c.Epoch == epoch && c.Driver == d {
 				want = c.Calls
-				r.inbox = append(r.inbox, c)
 			}
 		}
 		if !slices.Equal(got, want) {
@@ -242,11 +237,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		return nil
 	case "sendRun", "sendKill", "resendReconcile":
-		for _, c := range next.Inbox {
-			if !slices.ContainsFunc(prev.Inbox, func(p command) bool { return fmt.Sprint(p) == fmt.Sprint(c) }) {
-				r.inbox = append(r.inbox, c)
-			}
-		}
 		return nil
 	case "pause", "expireOrphan":
 		return r.db.expire(r.ctx, r.sid, prev.LeaseEpoch)
@@ -260,7 +250,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return nil
 	case "exRun", "exRunCrash":
 		cmd := readCommand(mustPick(st, "cmd"))
-		r.take(cmd)
 		done := make(chan error, 1)
 		ex := r.m.current()
 		go func() {
@@ -291,17 +280,15 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			if runErr == nil {
 				return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
 			}
-			if !errors.Is(runErr, executor.ErrStale) {
-				r.newest = max(r.newest, cmd.Epoch)
+			if stale := cmd.Epoch < prev.Newest; stale != errors.Is(runErr, executor.ErrStale) {
+				return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, runErr)
 			}
 			return nil
 		}
-		r.newest = max(r.newest, cmd.Epoch)
 		if st.Action == "exRunCrash" {
 			// The executor dies between its toolwrap's spawn and the fenced write: the Run stays
 			// where it is, toolwrap holds the tool at its gate, and a new executor serves.
 			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
-			r.inbox = nil
 			return r.restartDropping(st)
 		}
 		r.exg.let("write/"+cmd.Call, nil)
@@ -345,18 +332,16 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		})
 	case "exReconcile":
 		cmd := readCommand(mustPick(st, "cmd"))
-		r.take(cmd)
 		rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: cmd.Epoch, Calls: cmd.Calls})
-		if cmd.Epoch < r.newest {
+		if cmd.Epoch < prev.Newest {
 			if !errors.Is(err, executor.ErrStale) {
-				return fmt.Errorf("Reconcile under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, r.newest, err)
+				return fmt.Errorf("Reconcile under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, prev.Newest, err)
 			}
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("Reconcile under epoch %d: %w", cmd.Epoch, err)
 		}
-		r.newest = max(r.newest, cmd.Epoch)
 		var want []string
 		for _, c := range cmd.Calls {
 			if prev.Records[c] == "none" {
@@ -370,18 +355,16 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return nil
 	case "exKill":
 		cmd := readCommand(mustPick(st, "cmd"))
-		r.take(cmd)
 		err := r.m.current().Kill(r.ctx, executor.Kill{Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch})
-		if cmd.Epoch < r.newest {
+		if cmd.Epoch < prev.Newest {
 			if !errors.Is(err, executor.ErrStale) {
-				return fmt.Errorf("Kill under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, r.newest, err)
+				return fmt.Errorf("Kill under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, prev.Newest, err)
 			}
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("Kill of %s under epoch %d: %w", cmd.Call, cmd.Epoch, err)
 		}
-		r.newest = max(r.newest, cmd.Epoch)
 		return nil
 	case "procExit":
 		c := str(mustPick(st, "c"))
@@ -448,13 +431,11 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			r.orphan(r.run)
 			r.run = nil
 		}
-		r.inbox = nil
 		if st.Action == "exCrash" {
 			return r.restartDropping(st)
 		}
 		r.m.lose()
 		r.orphans = nil
-		r.newest = 0
 		return nil
 	case "toolwrapGateClosed":
 		// The orphan toolwrap reads the end of its input, as when its executor's process died,
@@ -500,9 +481,6 @@ func mustPick(st modelreplay.State, name string) modelreplay.Value {
 	return v
 }
 
-// notStartedText is the executor's word, in a call's error result, that its tool never ran.
-const notStartedText = "the tool did not run"
-
 // restartDropping restarts the executor after a crash. Each call of the step's dropped pick had a
 // toolwrap that died while the executor was down, so its toolwrap is killed between the old
 // executor's end and the new one's start, whose scan drops that starting record.
@@ -539,14 +517,6 @@ func (r *replayRun) orphan(run *heldRun) {
 		r.orphans = map[string]*heldRun{}
 	}
 	r.orphans[run.call] = run
-}
-
-// take removes cmd from the commands not yet handled.
-func (r *replayRun) take(cmd command) {
-	i := slices.IndexFunc(r.inbox, func(c command) bool { return fmt.Sprint(c) == fmt.Sprint(cmd) })
-	if i >= 0 {
-		r.inbox = slices.Delete(r.inbox, i, i+1)
-	}
 }
 
 // answeredEarly reports a submit in flight that its client already has an answer to: the model
@@ -744,7 +714,7 @@ func (r *replayRun) compare(want modelState) error {
 	// ran (watch.go's ending of EndedNotStarted), which only its text tells apart.
 	for i, ev := range evs {
 		if got[i].Kind == "tool_result" && got[i].Author == "executor" && got[i].Status == "error" &&
-			strings.Contains(string(ev.Body), notStartedText) {
+			strings.Contains(string(ev.Body), executor.NotStartedText) {
 			got[i].Status = "not_started"
 		}
 	}
@@ -783,10 +753,8 @@ func (r *replayRun) compare(want modelState) error {
 	if busy != want.BusyCall {
 		return fmt.Errorf("the executor holds the Run of %q, the model %q", busy, want.BusyCall)
 	}
-	inbox := slices.Clone(r.inbox)
-	sortCommands(inbox)
-	if fmt.Sprint(inbox) != fmt.Sprint(want.Inbox) {
-		return fmt.Errorf("commands not yet handled: harness %v, model %v", inbox, want.Inbox)
+	if got, err := r.m.newest(r.sid); err != nil || got != want.Newest {
+		return fmt.Errorf("the executor's epoch file holds %d (%v), the model's newest %d", got, err, want.Newest)
 	}
 	var acked []string
 	for u := range r.acked {
@@ -845,9 +813,9 @@ func (r *replayRun) recordState(call, busy string) string {
 }
 
 // probe tries each write the model refuses in state s and holds that the log refuses it and keeps
-// its events: a write under each epoch that is not the live lease's, every delivery again, a
-// second result for each finished call, and a tool_started for a call that started, finished, or
-// belongs to a cancelled turn.
+// its events: a write under each epoch that is not the live lease's, an acquire of a live lease,
+// every delivery again, a second result for each finished call from the executor and from the
+// driver, and a tool_started for a call that started, finished, or belongs to a cancelled turn.
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
@@ -860,6 +828,15 @@ func (r *replayRun) probe(s modelState) error {
 		}
 		if _, err := r.db.log.Write(r.ctx, r.sid, e, note); !errors.Is(err, sessionlog.ErrFenced) {
 			return fmt.Errorf("a write under epoch %d (lease epoch %d, live %t) answered %v, want ErrFenced", e, s.LeaseEpoch, s.LeaseLive, err)
+		}
+	}
+	if s.LeaseLive {
+		epoch, err := r.db.log.Acquire(r.ctx, r.sid, "probe")
+		if !errors.Is(err, sessionlog.ErrHeld) {
+			return fmt.Errorf("an acquire of the live lease of epoch %d answered epoch %d, %v; want ErrHeld", s.LeaseEpoch, epoch, err)
+		}
+		if now, _, err := r.db.lease(r.ctx, r.sid); err != nil || now != s.LeaseEpoch {
+			return fmt.Errorf("a refused acquire moved the lease epoch from %d to %d (%v)", s.LeaseEpoch, now, err)
 		}
 	}
 	for i, e := range s.Log {
@@ -895,6 +872,14 @@ func (r *replayRun) probe(s modelState) error {
 			seqs, err := r.db.log.AppendResult(r.ctx, r.sid, res)
 			if err != nil || len(seqs) != 1 || seqs[0] != resultSeq {
 				return fmt.Errorf("a second result of %s answered %v %v, want its first, seq %d", c, seqs, err, resultSeq)
+			}
+			if s.LeaseLive {
+				mark := mustEvent(r.t, event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: c, Status: event.StatusMayHaveRun,
+					Result: event.CallToolResult{Content: []event.Content{{Type: "text", Text: "may have run"}}, IsError: true}})
+				seqs, err := r.db.log.Write(r.ctx, r.sid, s.LeaseEpoch, mark)
+				if err != nil || len(seqs) != 1 || seqs[0] != resultSeq {
+					return fmt.Errorf("a driver's may_have_run for %s, which has a result, answered %v %v, want its first, seq %d", c, seqs, err, resultSeq)
+				}
 			}
 		}
 		if planned && (started || resultSeq > 0 || cancelled) && s.LeaseLive {

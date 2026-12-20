@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -17,17 +18,41 @@ type observed struct {
 	starts []string
 	// startedAt is what held when each call's tool_started committed, before its tool ran.
 	startedAt map[string]startView
-	// marked is the executor's record of each call when the driver wrote its may_have_run, nil
-	// for none.
-	marked map[string]*executor.Record
+	// marked is what the executor held of each call when the driver wrote its may_have_run.
+	marked map[string]markView
 	// acquired is each lease taken: its epoch, and the log's head seq just after.
 	acquired []acquired
 	// requests is each model request, in order.
 	requests []request
+	// runsSent is each Run a driver sent.
+	runsSent []runSent
+	// loadStarted is, for each epoch, the started calls with no result the first Load after its
+	// acquire showed.
+	loadStarted map[int64][]string
+	// reconciledAt is, for each epoch, the log's head seq when its first Reconcile answered.
+	reconciledAt map[int64]int64
 }
 
 func newObserved() *observed {
-	return &observed{acks: map[string]int64{}, startedAt: map[string]startView{}, marked: map[string]*executor.Record{}}
+	return &observed{
+		acks: map[string]int64{}, startedAt: map[string]startView{}, marked: map[string]markView{},
+		loadStarted: map[int64][]string{}, reconciledAt: map[int64]int64{},
+	}
+}
+
+// markView is the executor's record of a call when its may_have_run was written, nil for none,
+// and whether the toolwrap it names lived.
+type markView struct {
+	rec   *executor.Record
+	alive bool
+}
+
+// runSent is a Run a driver sent: its epoch and call, and whether the log held the call's
+// tool_started when it was sent.
+type runSent struct {
+	epoch         int64
+	call          string
+	startedLogged bool
 }
 
 // startView is what held when a call's tool_started committed: the epoch it was written under,
@@ -55,18 +80,27 @@ type violation struct {
 func (v violation) String() string { return v.property + ": " + v.detail }
 
 // checkTrace holds a session's log and what the simulation saw of its run to the model's
-// properties (tests/models/agentsession/README.md) and to the rules each of the model's steps
-// keeps, so a log no run of the model could write fails as well:
+// properties and to the rules the implementation must keep (tests/models/agentsession/README.md),
+// and to the rules each of the model's steps keeps, so a log no run of the model could write fails
+// as well:
 //
 //   - NoLostInput: an acknowledged input is in the log once, at the seq its client was answered.
 //   - NoSecondStart: a tool started at most once, never once the log held its result, and only
 //     under a tool_started of its own.
+//   - OneResultPerCall: a call has at most one tool_result.
 //   - FencedWrites: no driver write of an epoch commits after a newer epoch took the lease.
 //   - CheckpointKeepsPairs: no checkpoint covers a planned call without its result.
 //   - MayHaveRunOnlyWithoutRecord: a call is marked may-have-run only while the executor holds no
-//     record of its process, and the next model request shows it so.
+//     record of its process (a starting record whose toolwrap lives is one), and the next model
+//     request shows it so.
+//   - NotStartedOnlyWithoutStart: a result that says the tool did not run is for a tool that
+//     never ran.
 //   - NoStartAfterNewerReconcile: no tool starts after a newer epoch reconciled its call or wrote.
 //   - NoStartAfterCancel: no tool_started commits after its turn's cancel_applied.
+//   - OneRunPerEpoch: a driver sends Run for a call at most once per lease epoch, and never once
+//     the log holds the call's tool_started.
+//   - NoWriteBeforeReconcile: a driver that acquired a session with started calls and no result
+//     writes nothing under that epoch until its Reconcile answered.
 //   - SavedBeforeActed: a call is planned only after the model reply that asks for it is saved.
 //   - CancelEndsTurn: a cancelled turn takes no model reply and ends cancelled.
 func checkTrace(evs []event.Event, o *observed) []violation {
@@ -81,6 +115,8 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		token                              string
 		planned, started, result, mayRunAt int64
 		status                             event.ResultStatus
+		results                            int
+		notStarted                         bool
 	}
 	calls := map[string]*call{}
 	callOfToken := map[string][]string{}
@@ -88,6 +124,15 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 	cancelledAt := map[int64]int64{}
 	endedCode := map[int64]event.TurnCode{}
 	var newestDriver int64
+	for _, ev := range evs {
+		if ev.Author != event.AuthorDriver || len(o.loadStarted[ev.Epoch]) == 0 {
+			continue
+		}
+		if at, ok := o.reconciledAt[ev.Epoch]; !ok || ev.Seq <= at {
+			add("NoWriteBeforeReconcile", "driver seq %d (%s) under epoch %d, whose Load showed started calls %v, committed before its Reconcile answered (at head %d, answered %t)",
+				ev.Seq, ev.Kind, ev.Epoch, o.loadStarted[ev.Epoch], at, ok)
+		}
+	}
 	for _, ev := range evs {
 		var b struct {
 			DeliveryID  string             `json:"delivery_id"`
@@ -151,8 +196,14 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 				}
 			}
 		case event.KindToolResult:
-			if c := calls[b.CallID]; c != nil && c.result == 0 {
-				c.result, c.status = ev.Seq, b.Status
+			if c := calls[b.CallID]; c != nil {
+				c.results++
+				if c.result == 0 {
+					c.result, c.status = ev.Seq, b.Status
+				}
+				if ev.Author == event.AuthorExecutor && strings.Contains(string(ev.Body), executor.NotStartedText) {
+					c.notStarted = true
+				}
 			}
 		case event.KindCancelApplied:
 			if _, ok := cancelledAt[b.Turn]; !ok {
@@ -214,8 +265,8 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		if c.status != event.StatusMayHaveRun {
 			continue
 		}
-		if rec, ok := o.marked[id]; ok && rec != nil && rec.State != executor.StateStarting {
-			add("MayHaveRunOnlyWithoutRecord", "call %s was marked may-have-run while the executor's record said %s", id, rec.State)
+		if v := o.marked[id]; v.rec != nil && (v.rec.State != executor.StateStarting || v.alive) {
+			add("MayHaveRunOnlyWithoutRecord", "call %s was marked may-have-run while the executor's record said %s (toolwrap alive %t)", id, v.rec.State, v.alive)
 		}
 		if runs[c.token] > 1 {
 			add("MayHaveRunOnlyWithoutRecord", "call %s, marked may-have-run, ran %d times", id, runs[c.token])
@@ -223,6 +274,26 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		i := slices.IndexFunc(o.requests, func(r request) bool { return r.head >= c.result })
 		if i >= 0 && !slices.Contains(o.requests[i].mayHaveRun, id) {
 			add("MayHaveRunOnlyWithoutRecord", "the first model request after call %s's may_have_run (seq %d) does not show it as a call that may have run (it shows %v)", id, c.result, o.requests[i].mayHaveRun)
+		}
+	}
+	for id, c := range calls {
+		if c.results > 1 {
+			add("OneResultPerCall", "call %s has %d tool_results", id, c.results)
+		}
+		if c.notStarted && runs[c.token] > 0 {
+			add("NotStartedOnlyWithoutStart", "call %s's result says its tool did not run, but the journal holds %d runs of %s", id, runs[c.token], c.token)
+		}
+	}
+	sent := map[runSent]int{}
+	for _, r := range o.runsSent {
+		if r.startedLogged {
+			add("OneRunPerEpoch", "a Run of %s under epoch %d was sent while the log held its tool_started", r.call, r.epoch)
+		}
+		sent[runSent{epoch: r.epoch, call: r.call}]++
+	}
+	for r, n := range sent {
+		if n > 1 {
+			add("OneRunPerEpoch", "%d Runs of %s were sent under epoch %d", n, r.call, r.epoch)
 		}
 	}
 	slices.SortFunc(out, func(a, b violation) int { return compareStrings(a.String(), b.String()) })

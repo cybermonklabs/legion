@@ -42,9 +42,7 @@ type start struct {
 }
 
 type modelDriver struct {
-	Epoch   int64
-	Phase   string
-	Missing []string
+	Epoch int64
 }
 
 // modelState is one state of the model, as the replay compares it.
@@ -55,10 +53,9 @@ type modelState struct {
 	Drivers    map[string]modelDriver
 	Inbox      []command
 	BusyCall   string
-	BusyEpoch  int64
+	Newest     int64
 	Records    map[string]string
 	Pending    []string
-	ToAck      []string
 	Acked      []string
 	Starts     []start
 }
@@ -82,20 +79,20 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 	s.Drivers = map[string]modelDriver{}
 	for k, v := range strMap(vars["drivers"]) {
 		r := record(v)
-		s.Drivers[k] = modelDriver{Epoch: num(r["epoch"]), Phase: str(r["phase"]), Missing: strSet(r["missing"])}
+		s.Drivers[k] = modelDriver{Epoch: num(r["epoch"])}
 	}
 	ex := record(vars["ex"])
 	for _, v := range set(ex["inbox"]) {
 		s.Inbox = append(s.Inbox, readCommand(v))
 	}
 	sortCommands(s.Inbox)
-	s.BusyCall, s.BusyEpoch = str(ex["busyCall"]), num(ex["busyEpoch"])
+	s.BusyCall, s.Newest = str(ex["busyCall"]), num(ex["newest"])
 	s.Records = map[string]string{}
 	for k, v := range strMap(ex["records"]) {
 		s.Records[k] = str(v)
 	}
 	gw := record(vars["gw"])
-	s.Pending, s.ToAck, s.Acked = strSet(gw["pending"]), strSet(gw["toAck"]), strSet(gw["acked"])
+	s.Pending, s.Acked = strSet(gw["pending"]), strSet(gw["acked"])
 	ghost := record(vars["ghost"])
 	for _, v := range list(ghost["starts"]) {
 		r := record(v)

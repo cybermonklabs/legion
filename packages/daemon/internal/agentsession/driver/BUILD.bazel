@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -51,4 +52,22 @@ go_test(
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+# TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),
+# each applied to a copy of this package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_simulation_act_before_saving",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/act-before-saving.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_rerun_in_doubt",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
 )

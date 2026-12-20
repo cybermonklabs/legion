@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -39,4 +40,14 @@ go_test(
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+# TestSimulation's control ack-before-commit (internal/agentsession/sim/controls), applied to a copy
+# of this package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_simulation_ack_before_commit",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":gateway",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
 )

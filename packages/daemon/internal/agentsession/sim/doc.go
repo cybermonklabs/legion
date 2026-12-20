@@ -12,15 +12,17 @@
 // must be refused. So every rule the model needs of the log, the gateway and the executor holds for
 // every driver choice the model allows. The model's drivers choose freely where the harness's
 // driver is deterministic, so this replay does not check the order in which the driver carries out
-// the core's effects: the saved and random schedules do, and so does the Lean comparison of the
-// core (internal/core/agentsession/leancopy).
+// the core's effects: the saved, sweep and random schedules do, and so does the Lean comparison of
+// the core (internal/core/agentsession/leancopy).
 //
-// TestSimulation/saved and TestSimulation/random run two real drivers on one session, each with a
-// fake clock the schedule moves at the pace of real time and a lease Postgres judges by its own
-// clock, under faults: a driver killed before or after a commit or while a tool runs, a driver
-// paused past its lease, an answer lost after its commit, inputs repeated and in any order, an
-// executor restarted, a machine lost with its records, a cancel, a failed model call. Each trace is
-// held to the model's properties and to the rules each model step keeps (checkTrace). The saved
+// TestSimulation/saved, /sweep and /random run two real drivers on one session, each with a fake
+// clock the schedule moves at the pace of real time and a lease Postgres judges by its own clock,
+// under faults: a driver killed before or after a commit or while a tool runs, a driver paused past
+// its lease, an answer lost after its commit, inputs repeated and in any order, an executor
+// restarted, a machine lost with its records, a cancel, a failed model call. The sweep kills the
+// fault holder before and after each of its fenced writes in turn, the recovering holder's too.
+// Each fault a schedule sets must fire, and each trace is held to the model's properties, to the
+// rules the driver must keep, and to the rules each model step keeps (checkTrace). The saved
 // schedules each name the situation they must reach. With -update they write what the drivers fed
 // the core to internal/core/agentsession/leancopy/testdata/schedules, which the Lean comparison runs.
 //
@@ -28,10 +30,9 @@
 //
 // # Controls
 //
-// Each patch in controls/ breaks one rule in the harness's own code, and TestSimulation must fail
-// with it applied (from the repository root):
-//
-//	git apply packages/daemon/internal/agentsession/sim/controls/<name>.patch
-//	(cd packages/daemon && go test -run TestSimulation ./internal/agentsession/sim/)
-//	git apply -R packages/daemon/internal/agentsession/sim/controls/<name>.patch
+// Each patch in controls/ breaks one rule in the harness's own code, and the subtest that must
+// catch it fails with it applied. controls/run.sh <name> applies the patch to private copies with
+// go test -overlay, runs that subtest, and passes only when it fails naming the rule, with nothing
+// skipped; it needs LEGION_TEST_PG_DSN and quint on PATH. A go_control_test beside each mutated
+// package checks in the build graph that its patch still applies and compiles.
 package sim

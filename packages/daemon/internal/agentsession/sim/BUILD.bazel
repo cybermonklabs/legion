@@ -54,3 +54,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
+
+# TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.
+# keep
+exports_files(
+    glob(["controls/*.patch"]) + ["controls/run.sh"],
+    visibility = [
+        "//packages/daemon/internal/agentsession:__subpackages__",
+        "//packages/daemon/internal/core/agentsession:__pkg__",
+    ],
+)

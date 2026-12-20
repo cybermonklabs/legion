@@ -298,6 +298,10 @@ func (o *output) text() (string, error) {
 		head, left, o.sent-1, tail), nil
 }
 
+// NotStartedText is the line of a call's result that says its tool never ran: the only mark that
+// sets such an error result apart from the tool's own failure.
+const NotStartedText = "the tool did not run: its executor ended before it released the tool"
+
 // ending is the result status of an exited call and, for any status but ok, the line that tells
 // the model why.
 func ending(rec *Record) (event.ResultStatus, string) {
@@ -309,7 +313,7 @@ func ending(rec *Record) (event.ResultStatus, string) {
 	case EndedLost:
 		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
 	case EndedNotStarted:
-		return event.StatusError, "the tool did not run: its executor ended before it released the tool"
+		return event.StatusError, NotStartedText
 	}
 	switch {
 	case rec.ExitCode == nil:

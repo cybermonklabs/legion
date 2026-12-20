@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,20 +260,6 @@ func (g *gate) letAll(err error) {
 	}
 }
 
-// keys is every key with a held call, sorted.
-func (g *gate) keys() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var keys []string
-	for key, chs := range g.held {
-		if len(chs) > 0 {
-			keys = append(keys, key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
-}
-
 // tools are the fake tools: a shell that appends its token to a journal outside the harness, so the
 // test counts real runs, then waits until the test releases it by creating a file named after the
 // token.
@@ -446,11 +433,32 @@ type machine struct {
 	ex *executor.Executor
 }
 
-// current is the executor that serves the machine now.
+// current is the executor that serves the machine now, nil while none does.
 func (m *machine) current() *executor.Executor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ex
+}
+
+// stop takes the machine's executor out of service: from now until start, current answers nil.
+func (m *machine) stop() *executor.Executor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ex := m.ex
+	m.ex = nil
+	return ex
+}
+
+// newest is the epoch the executor's file keeps as the session's newest, 0 for none.
+func (m *machine) newest(sid uuid.UUID) (int64, error) {
+	data, err := os.ReadFile(filepath.Join(m.dir, sid.String(), "epoch"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 }
 
 func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
@@ -458,8 +466,8 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	m := &machine{t: t, dir: t.TempDir(), work: t.TempDir(), eof: t.TempDir(), tools: tl, log: log}
 	m.start()
 	t.Cleanup(func() {
-		if m.ex != nil {
-			_ = m.ex.Close()
+		if ex := m.stop(); ex != nil {
+			_ = ex.Close()
 		}
 		m.killAll()
 	})
@@ -493,7 +501,7 @@ func (m *machine) restart() { m.restartWith(nil) }
 // restartWith is restart with down run while no executor serves the machine.
 func (m *machine) restartWith(down func()) {
 	m.t.Helper()
-	if err := m.ex.Close(); err != nil {
+	if err := m.stop().Close(); err != nil {
 		m.t.Fatal(err)
 	}
 	if down != nil {
@@ -505,10 +513,9 @@ func (m *machine) restartWith(down func()) {
 // lose is the machine dying with its processes and records, and a new one taking its place.
 func (m *machine) lose() {
 	m.t.Helper()
-	if err := m.ex.Close(); err != nil {
+	if err := m.stop().Close(); err != nil {
 		m.t.Fatal(err)
 	}
-	m.ex = nil
 	m.killAll()
 	if err := os.RemoveAll(m.dir); err != nil {
 		m.t.Fatal(err)
@@ -577,6 +584,8 @@ type gatewayLog struct {
 	// after, when set, is asked after each input commits; an error it answers is the gateway's
 	// answer to its client, as when the answer to the commit is lost.
 	after func(delivery string) error
+	// dup, when set, is told of each delivery the log already held, before its client's answer.
+	dup func(delivery string)
 
 	mu        sync.Mutex
 	committed map[string]int64
@@ -606,6 +615,9 @@ func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Ev
 	}
 	l.committed[u] = seq
 	l.mu.Unlock()
+	if dup && l.dup != nil {
+		l.dup(u)
+	}
 	if l.after != nil {
 		if err := l.after(u); err != nil {
 			return 0, false, err

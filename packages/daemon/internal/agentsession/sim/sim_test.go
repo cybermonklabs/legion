@@ -34,13 +34,14 @@ func TestSimulation(t *testing.T) {
 		db := openDatabase(t, simLease)
 		for _, p := range savedPlans {
 			t.Run(p.name, func(t *testing.T) {
-				runs := runPlan(t, db, p)
+				out := runPlan(t, db, p)
 				if *update {
-					writeSchedules(t, p.name, runs)
+					writeSchedules(t, p.name, out.runs)
 				}
 			})
 		}
 	})
+	t.Run("sweep", func(t *testing.T) { sweep(t, openDatabase(t, simLease)) })
 	t.Run("random", func(t *testing.T) {
 		db := openDatabase(t, simLease)
 		for seed := uint64(1); seed <= randomSchedules; seed++ {
@@ -50,9 +51,19 @@ func TestSimulation(t *testing.T) {
 	})
 }
 
-// writeSchedules writes each core run of a saved schedule as sim-<plan>-<n>.sched.
+// writeSchedules writes each core run of a saved schedule as sim-<plan>-<n>.sched, in place of the
+// files an earlier run wrote for the plan.
 func writeSchedules(t *testing.T, name string, runs []*stepRun) {
 	t.Helper()
+	old, err := filepath.Glob(filepath.Join(schedulesDir, fmt.Sprintf("sim-%s-*.sched", name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range old {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	n := 0
 	for _, run := range runs {
 		if len(run.events) == 0 {
