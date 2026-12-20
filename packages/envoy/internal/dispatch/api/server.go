@@ -140,6 +140,20 @@ type Deps struct {
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
+	// deployment of Embedder's model and version on Embedder's endpoint and credential
+	// (cmd/dispatch: DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), whose answer is compared as Embedder's.
+	// The embedding queue never calls it. Nil, which every deployment that has not set it runs,
+	// sends the second call to Embedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the embedder's keep-warm's interval and
+	// the identity of the one deployment it calls (cmd/dispatch: DISPATCH_EMBED_KEEP_WARM_INTERVAL
+	// and DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT), both zero, the default, where it does not run. The
+	// command runs the keep-warm (embed.KeepWarm), not the API: search reads neither, but the
+	// keep-warm changes how long its query embeddings take, so its pipeline version names both
+	// (searchPipelineInputs).
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
@@ -235,7 +249,11 @@ type Deps struct {
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
+	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
+	// (uploadTooLarge). Empty is a deployment that names none.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
@@ -257,6 +275,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
+	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
+	// production's frozen answer to the question in place of the local search (goingSearch). Nil
+	// is a deployment's, which searches its own store.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -476,6 +499,11 @@ type DepsInput struct {
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
 	EnvoyTimeout time.Duration
+	// EnvoyCallDeadline ends every listener call at its moment, or at no moment, in place of the
+	// client's window and EnvoyTimeout (envoy.WithCallDeadline); a call's own context still ends it
+	// first. The zero value keeps the window. Only a test sets it: one that holds a call at its
+	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
@@ -484,6 +512,14 @@ type DepsInput struct {
 	Docs docs.API
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the keep-warm's interval
+	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL) and the identity of the deployment it calls, both zero
+	// where it does not run. See Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
@@ -543,7 +579,9 @@ type DepsInput struct {
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
@@ -557,6 +595,8 @@ type DepsInput struct {
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -635,8 +675,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
 		}
+		if !input.EnvoyCallDeadline.IsZero() {
+			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
+		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
+		}
+		if input.TestHooksEnabled {
+			options = append(options, envoy.WithSendRecorder())
 		}
 		envoyClient = envoy.New(envoyURL, options...)
 	}
@@ -675,6 +721,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
+		HedgeEmbedder:            input.HedgeEmbedder,
+		EmbedKeepWarmInterval:    input.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity:    input.EmbedKeepWarmIdentity,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
@@ -699,11 +748,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
+		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
+		GoingFrozenSearch:        input.GoingFrozenSearch,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -1166,7 +1217,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
-	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	// computed once here; it reads the build's commit, the identities of the embedder and of the
+	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
+	// and nothing else of Deps (searchPipelineInputsOf).
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
@@ -1339,7 +1392,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -1389,6 +1442,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1408,6 +1462,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
 	}
+	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+	// comment's create an issue, of a project its caller does not read is marked before any layer
+	// or the handler reads it, and each read of it by its name answers as for a name no row has
+	// (withinSeenTarget).
+	handler = s.withinSeenTarget(route, handler)
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler
@@ -1597,7 +1656,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
 					// (callerStillResolves).
-					if err := stillResolves(check); err != nil {
+					err := stillResolves(check)
+					s.heartbeatChecks.Add(1)
+					if err != nil {
 						if errors.Is(err, identity.ErrCredentialExpired) {
 							closeConnection(errCredentialExpired)
 						} else {
@@ -2045,11 +2106,15 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// actor's kind and id are left as they were, so every stored author, every event and
 		// every reader keeps the shape it has.
 		//
+		// A delegated token's actor already carries the daemon session that acted for the
+		// subject as its proven act (brokerTokenActor), which this self-act must not replace:
+		// graphstore.provedOwner gives that proven subject the same owner alias.
+		//
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
 		// proves nothing about whose it is (R14).
-		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
+		if actor.Act == nil && actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
 				Session:       authenticated.ID,
@@ -2265,6 +2330,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
+	delegationAdmitted := delegationAdmits(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
 		if introspection {
@@ -2277,6 +2343,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
+			return
+		}
+		if delegatedRequest(r) && !delegationAdmitted {
+			s.writeHandlerError(w, r, delegationRefusal("this route is not a session read or a permitted text answer operation"))
 			return
 		}
 		if createsCredential && signInApproveRequest(r) {
@@ -2629,7 +2699,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
 // createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
-// the follower routes (askFollowerActor) and the subscriber removals (subscriptionRemover). A
+// the follower routes (askFollowerActor), the subscriber removals (subscriptionRemover), and the
+// step write and the commits write of an assignee's acceptance (requireStepWriter). A
 // credential that proved no session of its own - a personal token - names its agent nowhere else
 // on a route whose body is already read, so the body's actor is taken for it, exactly as
 // `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
@@ -3132,8 +3203,13 @@ const issueStatusRead = `select status, closed_at is null from issues where key 
 // issueStatus is that read made through read: under the issue's owner lock for the check that
 // decides (lockIssue, ownerStatus), and through the pool for the check a comment makes before
 // its transaction opens, which reads exactly what the locked check will. It refuses nothing:
-// each write that a closed issue refuses decides that from open.
+// each write that a closed issue refuses decides that from open. An issue ctx marks as one its
+// request's caller does not read (hidesIssue) answers pgx.ErrNoRows, as a key no issue has, reading
+// nothing.
 func issueStatus(ctx context.Context, key string, read ownerRead) (string, bool, error) {
+	if hidesIssue(ctx, key) {
+		return "", false, pgx.ErrNoRows
+	}
 	var status string
 	var open bool
 	if err := read(ctx, store.IssueOwner(key), issueStatusRead, []any{key}, &status, &open); err != nil {

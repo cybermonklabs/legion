@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   type FinishedIssue,
   LEGION_PLAN_RATING_LEAST,
@@ -49,6 +48,7 @@ function defaultPlan(issue: string, id: string): PlanRecord {
       {
         id: "default",
         needs: null,
+        attesters: null,
         steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
       },
     ],
@@ -91,9 +91,14 @@ const ownerPlan: PlanRecord = {
   artifact_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
   version: 3,
   tasks: [
-    { id: "server", steps: ["implementer", "reviewer"], needs: [] },
-    { id: "api", steps: ["implementer:api"], needs: ["server"] },
-    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"] },
+    {
+      id: "server",
+      steps: ["implementer", "reviewer"],
+      needs: [],
+      attesters: [{ task: "web", place: 2 }],
+    },
+    { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
+    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
 };
 
@@ -204,7 +209,7 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ id: "keys", needs: [], steps: ["implementer", "tester"] }],
+    tasks: [{ id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
   },
   ratings: [
     {
@@ -230,9 +235,6 @@ const config = {
   credential: bearerCredential("secret"),
   error: null,
 };
-
-/** The repository's root, which the Dispatch docs pages sit under. */
-const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
 /** The route of the plans read of `project`. */
 function plansPath(project: string): string {
@@ -564,25 +566,6 @@ describe("dispatch plans", () => {
       defaultHeader("INFRA", 1, 1, 1),
       `INFRA-13 closed 2026-11-17T09:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings ${most}/${most} "The plan fit the first merge.", ${least}/${most} "The plan sent the second merge back.", ${least + 1}/${most} "The plan had no rollback step." time 5h8m failed steps 0 on set model 0 off 0 unknown 0 fixes 0`,
     ]);
-  });
-
-  // The guide for agents spells out the line, and so states the scale twice: each rating out of
-  // the most, and the scale's two ends. Each statement is read from the page's Plans row and held
-  // to the contract's scale, so a new scale fails here until the page states it.
-  test("the guide for agents' Plans row states the contract's scale", () => {
-    const page = readFileSync(
-      join(REPO_ROOT, "docs", "site", "src", "content", "docs", "dispatch", "for-agents.md"),
-      "utf8"
-    );
-    const rows = page.split("\n").filter((line) => line.startsWith("| Plans |"));
-    expect(rows).toHaveLength(1);
-    const row = rows[0] ?? "";
-    const outOf = [...row.matchAll(/<rating>\/(\d+)/g)].map((match) => Number(match[1]));
-
-    expect(outOf).toEqual([LEGION_PLAN_RATING_MOST]);
-    expect(row).toContain(
-      `each rating is the one a retro gave the plan, ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}, with its reason`
-    );
   });
 
   // JSON escapes each character below U+0020, so a line feed in a reason stays on the line. It

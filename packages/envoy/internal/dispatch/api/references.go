@@ -44,12 +44,13 @@ func (s *server) queueAskParts(
 	ctx context.Context,
 	ledger *docs.Ledger,
 	ask model.Ask,
+	indexed refs.AskText,
 	document *refs.PendingDocument,
 	at time.Time,
 	questionReconciled bool,
 	beside model.ReferenceChanges,
 ) (model.ReferenceChanges, error) {
-	return ledger.QueueAskParts(ctx, ask, s.deps.Origins, document, at, questionReconciled, beside)
+	return ledger.QueueAskParts(ctx, ask, indexed, s.deps.Origins, document, at, questionReconciled, beside)
 }
 
 // referencesSinceWait bounds how long a since read waits for the safe horizon to pass every event
@@ -1399,11 +1400,11 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
-// own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone, and
-// the statement of whole texts, the read's last, runs under a statement_timeout of its own
-// (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
-// it on a session that starts at jit = on.
+// own Postgres what it is in production. Its statement over graph_edges opens with `select` and
+// then refs.EdgesTag; the setting carries no tag. The read has no budget: referencesClosureBound is
+// the closure's alone, and the statement of whole texts, the read's last, runs under a
+// statement_timeout of its own (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff
+// holds the route's read to it on a session that starts at jit = on.
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {

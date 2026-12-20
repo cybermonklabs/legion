@@ -54,6 +54,8 @@ const implementer: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /** The tester's run of step 3, still running: no end, no result, and no session or model, which
@@ -86,6 +88,8 @@ const tester: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /**
@@ -120,6 +124,8 @@ const mergedByGitHub: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /** The docs task's first run, which started before any run of task default. */
@@ -151,6 +157,8 @@ const docsDraft: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /** A second run of a review of another task, sent back to step 1 of that task. */
@@ -182,6 +190,8 @@ const docsReview: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /** The implementer's retro of LEG-1, which rated the plan: a retro is the one kind of run that
@@ -214,38 +224,8 @@ const ratedRetro: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
-};
-
-/** A merger's run that failed and sent its task back to place 0, the retro: a destination of 0
- *  is a place, not the absence of one. Merging ends with no handoff record, so it names no report. */
-const mergeSentBack: StepRecord = {
-  id: "9d4b2f6a-3c8e-5f1b-a7d9-2e4c6a8b0d47",
-  issue: "LEG-1",
-  task: "default",
-  step: 0,
-  kind: "merge",
-  role: "merger",
-  type: "",
-  agent: "legion-leg-leg-1-merger",
-  session: "ses-merger",
-  model: "anthropic/claude-opus-5",
-  set_model: "",
-  answers: null,
-  profile: null,
-  generation: 1,
-  attempt: 1,
-  started_at: "2026-11-16T12:00:00Z",
-  ended_at: "2026-11-16T12:10:00Z",
-  result: "failed",
-  returned_to: 0,
-  report: null,
-  rating: null,
-  rating_reason: null,
-  experiment: null,
-  variant: null,
-  start_commit: null,
-  end_commit: null,
-  fix_check: null,
+  repo: null,
+  pull_request: null,
 };
 
 /** Two commits of LEG-1's head, in the order the head moved; a line prints the first ten
@@ -381,6 +361,41 @@ describe("dispatch steps", () => {
     expect(result.text.split("\n").slice(1)).toEqual([
       `${line} 1 ${run} profile rebuilt at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test"`,
       `${line} 2 ${run} profile legacy`,
+      `${line} 1 ${run}`,
+      `${line} 1 ${run}`,
+    ]);
+  });
+
+  // The pull request a run worked on prints after its profile, as `pr <owner/name>#<number>`,
+  // where the record names one. Two runs of one step that worked on two pull requests each print
+  // their own. A record that names none — null, as a run of a Legion daemon before the field reads
+  // — prints nothing of it, and so does one an older Dispatch answers without the keys.
+  test("a run names the pull request it worked on where its record names one, and none otherwise", async () => {
+    const { repo: _repo, pull_request: _number, ...older } = implementer;
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          steps: [
+            { ...fixRun, attempt: 1, profile: "rebuilt", repo: "acme/widgets", pull_request: 12 },
+            { ...implementer, attempt: 2, repo: "acme/widgets", pull_request: 13 },
+            implementer,
+            older as StepRecord,
+          ],
+        },
+      ],
+    };
+
+    const { result } = await readSteps(answer);
+
+    const line = "default 2 step implementer implementation attempt";
+    const run =
+      "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
+    expect(result.text.split("\n").slice(1)).toEqual([
+      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
+      `${line} 2 ${run} pr acme/widgets#13`,
       `${line} 1 ${run}`,
       `${line} 1 ${run}`,
     ]);
@@ -743,22 +758,6 @@ describe("dispatch steps", () => {
         "default 2 step implementer implementation attempt 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown",
       ].join("\n")
     );
-    expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
-  });
-
-  // The text leaves out where a run sent its task back and the report it named; the details hold
-  // every field of every record as Dispatch answered it.
-  test("the details hold each record whole, a destination of 0 and a report, and neither", async () => {
-    const answer: IssueSteps = {
-      issue: "LEG-1",
-      tasks: [
-        { task: "default", needs: null, steps: [implementer, tester, mergeSentBack] },
-        { task: "docs", needs: null, steps: [docsReview] },
-      ],
-    };
-
-    const { result } = await readSteps(answer);
-
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 

@@ -44,8 +44,9 @@ const (
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
 // (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
-// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
-// window's calls of each installation under it, apart from every other caller.
+// among them, its check-run reads and writes, and its writes of HeldLabel (Evaluator.Labels).
+// Dispatch's GitHub rate reading counts the window's calls of each installation under it, apart
+// from every other caller.
 const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
@@ -59,9 +60,9 @@ const GitHubCaller = "merge_window"
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Approval.Proof holds the evaluator's derived proof separately. Which
-// approval fact holds readiness depends on the repository's mode (Ready): an unread reviews fact
-// in review mode alone, an unread approval check in check mode alone.
+// an event carries it again. Which approval fact holds readiness depends on the repository's mode
+// (Ready): an unread reviews fact in review mode alone, an unread approval check in check mode
+// alone.
 const (
 	UnreadState         = "state"          // the head the facts were read at and its draft flag
 	UnreadReviews       = "reviews"        // the reviewers' opinions
@@ -70,10 +71,6 @@ const (
 	UnreadQueue         = "queue"          // whether it is in the merge queue
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
-
-// UnreadCarry identifies a derived approval proof that the evaluator could not read.
-// It is a Readiness.Fact, never a stored PullRequest.Unread entry.
-const UnreadCarry = "approval_carry"
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
 // require a code owner's review and the code owners of the pull request's change were not read:
@@ -120,16 +117,13 @@ type DeliveryRank struct {
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
-// reviewer approves the same commit again, making that a new input to the evaluator.
-// Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
-// means this approval stands at Head, or carries to Head because every commit since it merges the
-// base, a merge that resolved a conflict included (carry). Unread and Reason distinguish missing
-// evidence from a settled refusal. Basis and Since are unused.
+// reviewer approves the same commit again, making that a new input to the evaluator. It counts at
+// that commit and at every later head of its pull request, whatever commits follow it, as GitHub
+// counts it, until GitHub dismisses it.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
 	At               time.Time
-	Proof            Readiness `json:"-"`
 }
 
 // ReviewRules is what the pull_request rules of a pull request's base require of its reviews, as
@@ -233,21 +227,24 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	// Labels is the pull request's label names as the reconcile last read them, or as GitHub
+	// answered the window's own write of HeldLabel; nil where no read has read them. No verdict
+	// reads them: the CI gate compares them with each verdict (Evaluator.CIGate).
+	Labels []string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
-// review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
-// an approval of an earlier head that Head carries; in check mode "approval check <name> passed
-// at <sha7>"), or, when a fact Ready needs was not read, which one, and Cause, the answer of the
-// read that left that fact unread where one is recorded. Reason explains a settled
-// refusal: a conflict with the base; in review mode an approval of an earlier head whose base
-// branch's head is not known when no approval makes the pull request ready; in check mode no run
-// of the approval check by its App at the head, or one still running or concluded otherwise than
-// success; or a required check that failed, still runs or has no run at the head. Basis is for
-// ready only. Since is when a
-// pull request ready on its approval became ready: in review mode the time of the earliest
-// standing approval whose proof makes it ready, in check mode the time the approval check's run
-// completed; zero on the queued basis or where no such time is recorded.
+// review mode "approved at <sha7>", the approved commit, Head's or an earlier head's; in check mode
+// "approval check <name> passed at <sha7>"), or, when a fact Ready needs was not read, which one,
+// and Cause, the answer of the read that left that fact unread where one is recorded. Reason
+// explains a settled refusal: a conflict with the base; in review mode a writer's request for
+// changes that stands, or too few standing approvals, or none by an owner of a changed file; in
+// check mode no run of the approval check by its App at the head, or one still running or
+// concluded otherwise than success; or a required check that failed, still runs or has no run at
+// the head. Basis is for ready only. Since is when a pull request ready on its approval became
+// ready: in review mode the time of the earliest standing approval that makes it ready, in check
+// mode the time the approval check's run completed; zero on the queued basis or where no such time
+// is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
 type Readiness struct {
 	Ready                              bool

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -139,6 +140,12 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
+	// The embedder's keep-warm (embed.KeepWarm), with DISPATCH_EMBED_KEEP_WARM_INTERVAL set, sends a
+	// query embedding to its one deployment whenever the endpoint's host has gone that long with no
+	// call from this process, until ctx is cancelled. It starts here, as the router that serves
+	// search does, and holds nothing of the database, so the stops that wait for it (waitKeepWarm)
+	// wait only for its call in flight to end with ctx.
+	waitKeepWarm := startKeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm)
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
 	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
 	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
@@ -157,6 +164,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -172,6 +180,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -192,7 +201,9 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.
@@ -237,6 +248,7 @@ func (state *startupState) serve() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitKeepWarm()
 			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
@@ -272,13 +284,15 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// statement in flight rolls back through the pool, the embedder's keep-warm, whose call in
+	// flight ends with ctx, and the merge-group cancel's worker, which releases through the pool
+	// the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitKeepWarm()
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)

@@ -110,6 +110,13 @@ func (startup *startupState) startStoreLoops() {
 	// a second process from building beside it, and it tries again every minute until every index
 	// is built, by this process or another, and then stops.
 	startup.startSearchIndexBuild()
+	// The indexes this release retires (store.RetiredIndexes), dropped concurrently once the
+	// process serves and never before, so a drop that waits behind maintenance of its table holds
+	// neither the boot nor readiness (api.RunIndexRetirement). It takes no lease: its own advisory
+	// key keeps a second process from dropping beside it, and it tries again every minute until
+	// nothing retired stands, dropped by this process or another, and then stops.
+	// Boot pass with retries.
+	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
@@ -225,11 +232,16 @@ func (startup *startupState) startStoreLoops() {
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
 	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one an older build indexed without the
+	// for the text stored before it), each one an older build indexed without the
 	// reference forms of the store's node kinds (refs_store_forms_owed) or of a check result
-	// (refs_result_forms_owed). A loop of its own under a lease of its own, on the block index's
-	// interval: a period a process of the previous release served under the block index's lease
-	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
+	// (refs_result_forms_owed), and each one the release before indexed reading a mention from
+	// more than one source or a key written bare in code (refs_one_source_owed, and
+	// refs_one_source_seed_owed for the text stored before it, which the duty seeds itself in
+	// batches by primary key, the work of both queues held to a quarter of the interval a tick).
+	// A loop of its own under a lease of its own, on the block index's interval: a period a process
+	// of the previous release served
+	// under the block index's lease would otherwise drain none of it, and a document's row is
+	// settled only by this build's own index.
 	// Timer that stays.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the

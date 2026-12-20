@@ -68,8 +68,7 @@ env:
 jobs:
   # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
-  # .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says more. It holds
-  # no permission and checks nothing out.
+  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -7,6 +7,7 @@ go_library(
         "bot_view.go",
         "check_write_budget.go",
         "checkrun.go",
+        "ci_gate.go",
         "codeowners.go",
         "decisions.go",
         "evaluator.go",
@@ -65,11 +66,13 @@ go_test(
         "export_test.go",
         "harness_commit_test.go",
         "head_checks_test.go",
+        "held_label_files_test.go",
         "journal_prune_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "pass_retry_test.go",
         "publication_adoption_test.go",
+        "publication_lost_failure_test.go",
         "publication_observation_test.go",
         "publication_pages_test.go",
         "publication_repair_test.go",
@@ -87,6 +90,7 @@ go_test(
         "stack_lending_test.go",
         "tail_test.go",
         "title_patch_test.go",
+        "verdict_label_test.go",
         "verdict_test.go",
         "verdict_time_test.go",
         "version_repair_test.go",
@@ -100,7 +104,13 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    # TestTheHeldLabelIsTheLabelCIReads reads the CI files that name the held label, so a change to
+    # any of them selects it.
+    data = glob(["testdata/**"]) + [
+        "//:.github/workflows/ci.yaml",  # keep
+        "//.github/scripts:ci-targets/gate.py",  # keep
+        "//.github/scripts:ci-targets/pr-state.sh",  # keep
+    ],
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -133,10 +143,8 @@ go_test(
 )
 
 # The forward-merge test a check names, under one name at every head, and its one run in a CI run:
-# mergewindow_test skips it. Its tests link storetest, so it requires the transaction-id gap
-# judgment (DISPATCH_XID_REQUIRE_GAP_JUDGMENT). Its data is mergewindow_test's and the
-# check.state_changed contract, so a change to the contract selects it. It starts
-# mergewindow_test's Postgres service.
+# mergewindow_test skips it. Its data is mergewindow_test's and the check.state_changed contract,
+# so a change to the contract selects it. It starts mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -146,5 +154,12 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
-    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+)
+
+# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
+# every test that imports it.
+# keep
+exports_files(
+    ["testdata/origin.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:__pkg__"],
 )
