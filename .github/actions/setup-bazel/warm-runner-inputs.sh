@@ -8,15 +8,18 @@
 # read from the disk.
 # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
 #
-# warm-runner-inputs.sh LIST DONE
+# warm-runner-inputs.sh LIST DONE [NAME...]
 #   LIST  the runner's tool list (tools/bazelci/runtimeinputs/runner_tools.txt), one name a line
 #   DONE  the file it creates when it ends, however it ends; setup-bazel reports from it whether
 #         the warm-up had finished
+#   NAME  a name of LIST that it leaves out
 set -uo pipefail
 list=$1 done=$2
+shift 2
 trap 'touch "$done"' EXIT
 started=$(date +%s%N)
-mapfile -t programs < <(while read -r name; do type -P "$name"; done < "$list" | xargs -r -d '\n' readlink -e | sort -u)
+mapfile -t programs < <(grep -vxF -f <(printf '%s\n' "$@") "$list" | while read -r name; do type -P "$name"; done |
+  xargs -r -d '\n' readlink -e | sort -u)
 mapfile -t postgresql < <(find /usr/lib/postgresql /usr/share/postgresql /usr/lib/locale -type f 2> /dev/null)
 # The libraries of the listed programs and of the PostgreSQL programs (libicudata alone is 29 MB).
 mapfile -t libraries < <({ printf '%s\n' "${programs[@]}"; find /usr/lib/postgresql/*/bin -type f 2> /dev/null; } |

@@ -149,10 +149,12 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on packages/daemon/go.mod's Go, the module every job that restores it sets Go up
-from ([its readers](#the-go-families-their-readers-and-their-runners)). One leg per runner,
-because the key carries the runner's architecture. Each push fills it again from its newest
-entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
+go-daemon keys on the Go version. Its fill sets Go up from packages/daemon/go.mod, and
+[its readers](#the-go-families-their-readers-and-their-runners) take go.work's version from the
+step that reads it (`.github/actions/setup-bazel/go-version.sh`), so a reader finds the fill's
+entry only while both files name one Go version. One leg per runner, because the key carries the
+runner's architecture. Each push fills it again from its newest entry
+(.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build the readers'
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
@@ -809,20 +811,16 @@ zsh stays on every leg, not only on the legs whose tests read it: it is on PATH,
 ## A Bazel job's host go is Bazel's Go SDK
 
 A job that runs `.github/actions/setup-bazel` and runs a host `go` gives setup-bazel `host-go: 'true'` and runs no actions/setup-go.
-Its host go runs in the graph checks' `go list`, each leg's `go tool test2json`, setup-bazel's `export-go-env`, the steps that build with `go` or run `go run`, and the tests outside the sandbox, which find it on the PATH and GOROOT that `.bazelrc` passes them.
+Its host go runs in the graph checks' `go list`, setup-bazel's `export-go-env`, the steps that build with `go` or run `go run`, and the tests outside the sandbox, which find it on the PATH and GOROOT that `.bazelrc` passes them.
 
-The host go is the Go SDK Bazel already uses.
-rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256 MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel restores first.
-The extension also writes the repository go_host_compatible_sdk_label, whose defs.bzl names the first SDK that runs on the host.
-`.github/actions/setup-bazel/host-go.sh` finds that repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads the output base with `bazel info`.
-None of the three loads or analyses a target, so the step adds no analysis for a later Bazel command to discard.
-They pass no startup option, and every later Bazel command of the job reads the same rc startup line (`.bazelrc`'s `startup --host_jvm_args`), so the server they start serves the rest of the job and none replaces it.
-The usual way to reach that SDK, `bazel run @rules_go//go -- env GOROOT`, builds go_bin_runner, so it analyses targets that the job's next Bazel command, with other options, discards.
+The host go is the Go SDK Bazel already uses, the go.dev archive of the version go.work names (`MODULE.bazel#go_sdk.from_file`), which Bazel fetches from the repository cache setup-bazel restores first.
+`.github/actions/setup-bazel/host-go.sh` says how the step finds that SDK with no analysis and no startup option of its own, and why it exports `GOROOT` as the SDK repository's path under the output base.
 
 The step runs after the repository cache's restore, so the SDK comes from that cache, and before the sandbox step, which reads the `GOCACHE` and `GOMODCACHE` that `export-go-env` exports from the host go, and the identity step, which hashes the `go` and `gofmt` on PATH.
-It exports `GOROOT` as the SDK repository's path, `external/<repository>` under the output base, and not the path that resolves to: go takes its root from its executable's resolved path, and a repository contents cache moves the SDK into a directory with a new name for each entry.
+So in such a job setup-bazel's warm-up of the identity's files leaves out `go` and `gofmt`: until the host Go step they are the runner image's.
 `GOROOT` and `PATH` are in each test's key (`.bazelrc`'s `test:ci --test_env=GOROOT` and `test --test_env=PATH`), so when a job first takes its host go from Bazel each cacheable test of its legs runs once more, and the keys then stay put.
 A missing SDK, a failed command or a version that differs from go.work's fails the step with its cause; no job falls back to the runner image's Go, which is another version.
+After a host Go step that failed, or that a failed step before it skipped, the graph checks run no go: `.github/scripts/graph-checks.sh` says why.
 
 Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole toolchain in each such job, on the critical path of each test leg: in merge-group run 50323644911 at `main` `faa4b347`, 35 jobs ran setup-go for 257 s in all, 4 to 10 s each, and each of them then ran setup-bazel, whose Bazel fetches the same archive.
 

@@ -10,7 +10,8 @@
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
-#                            (.github/scripts/go_name_lists.py), 600 s for both.
+#                            (.github/scripts/go_name_lists.py), 600 s for both; in GitHub
+#                            Actions the Go name lists run only on setup-bazel's host go.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
@@ -67,8 +68,25 @@ check() {
   fi
 }
 
+# host_go_ready: in GitHub Actions, whether the go first on PATH is the job's host go, Bazel's Go
+# SDK, which only a finished host Go step of setup-bazel makes it, and says why not. A job's host go
+# is that SDK and no other go runs: go_build_tags.py drops GOTOOLCHAIN before it runs the go on
+# PATH, so after a host Go step that failed, or that a failed step before it skipped, the runner
+# image's go would download go.work's toolchain and run that.
+host_go_ready() {
+  [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+  local go
+  go=$(type -P go) || go=""
+  if [ "${GOTOOLCHAIN:-}" = local ] && [ -n "${GOROOT:-}" ] && [ -n "$go" ] && [ "$go" -ef "$GOROOT/bin/go" ]; then
+    return 0
+  fi
+  echo "::error::graph-checks: the Go name lists run the job's host go, which only a finished host Go step of setup-bazel makes Bazel's Go SDK; that step failed or did not run (its error, or the step that failed before it, is above), so the Go name lists run no other go"
+  return 1
+}
+export -f host_go_ready
+
 export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
-check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && host_go_ready && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
 exit "$failed"

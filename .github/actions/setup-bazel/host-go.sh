@@ -3,14 +3,17 @@
 # with the same Go and no download of its own.
 #
 # rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and
-# fetches that go.dev archive into Bazel's output base, from the repository cache setup-bazel
-# restored before this step. The extension also writes the repository go_host_compatible_sdk_label,
-# whose defs.bzl names the first SDK that runs on the host (rules_go's go/private/extensions.bzl,
-# host_compatible_toolchain; Gazelle reads the same file). This script finds that repository and
-# the SDK's through `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads
-# the output base with `bazel info`: none of the three loads or analyses a target, so they add no
-# analysis that a later command would discard. They pass no startup option, so the server they
-# start takes the rc startup line every later Bazel command of the job takes, and none replaces it.
+# fetches that go.dev archive, whose sha256 MODULE.bazel.lock's facts hold, into Bazel's output
+# base, from the repository cache setup-bazel restored before this step. The extension also writes
+# the repository go_host_compatible_sdk_label, whose defs.bzl names the first SDK that runs on the
+# host (rules_go's go/private/extensions.bzl, host_compatible_toolchain; Gazelle reads the same
+# file). This script finds that repository and the SDK's through `bazel mod dump_repo_mapping`,
+# fetches both with `bazel fetch --repo` and reads the output base with `bazel info`: none of the
+# three loads or analyses a target, so they add no analysis that a later command would discard.
+# They pass no startup option, so the server they start takes the rc startup line every later
+# Bazel command of the job takes, and none replaces it. The usual way to reach that SDK, `bazel run
+# @rules_go//go -- env GOROOT`, builds go_bin_runner, so it analyses targets that the job's next
+# Bazel command, with other options, discards.
 #
 # Then, as setup-go does: GOTOOLCHAIN=local into $GITHUB_ENV, and the SDK's bin and `go env
 # GOPATH`'s bin onto $GITHUB_PATH (the GOPATH bin first, as setup-go leaves them). GOROOT goes into
@@ -20,8 +23,9 @@
 # (.bazelrc's test:ci --test_env=GOROOT), so the keys would change with each entry.
 #
 # The SDK must be the Go go.work names (go-version.sh reads it): a repository map that names no
-# repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, or a
-# go of another version fails the step, naming what it found.
+# repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, a go
+# of another version, or a `go env` read that fails fails the step, naming what it found, and
+# writes nothing for the job.
 set -euo pipefail
 
 fail() {
@@ -37,14 +41,12 @@ want=$(bash "$(dirname "${BASH_SOURCE[0]}")/go-version.sh")
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
 # mapped <repository> <name>: the canonical name that <repository>'s repository map gives <name>.
-# The map is one JSON object of names to canonical names, neither of which holds a quote.
 mapped() {
   local map
   map=$(bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||
     fail "bazel mod dump_repo_mapping '$1' failed (its output is above)"
-  [[ $map =~ \"$2\":\"([^\"]+)\" ]] ||
+  jq -er --arg n "$2" '.[$n] | strings' <<< "$map" ||
     fail "the repository map of '${1:-the main repository}' names no $2"
-  printf '%s' "${BASH_REMATCH[1]}"
 }
 
 fetch() {
@@ -68,8 +70,8 @@ go="$goroot/bin/go"
 [ -f "$go" ] && [ -x "$go" ] || fail "Bazel's Go SDK $sdk holds no executable bin/go at $go"
 have=$(GOTOOLCHAIN=local "$go" env GOVERSION) || fail "$go env GOVERSION failed"
 [ "$have" = "go$want" ] || fail "Bazel's Go SDK at $go is ${have:-no Go version}, and go.work names go$want"
-resolved=$(GOTOOLCHAIN=local "$go" env GOROOT)
-gopath=$(GOTOOLCHAIN=local "$go" env GOPATH)
+resolved=$(GOTOOLCHAIN=local "$go" env GOROOT) || fail "$go env GOROOT failed"
+gopath=$(GOTOOLCHAIN=local "$go" env GOPATH) || fail "$go env GOPATH failed"
 [ "$resolved/bin/go" -ef "$go" ] || fail "$go env GOROOT is $resolved, whose bin/go is not $go"
 [ -n "$gopath" ] || fail "$go env GOPATH is empty"
 mkdir -p "$gopath/bin"

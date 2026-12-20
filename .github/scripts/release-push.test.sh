@@ -2609,9 +2609,8 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
 # The go on PATH is a stub, which logs each call and lists the two envoy-infra commands: a real go
-# would stop on the fixture's packages/daemon, which holds no go.mod, or be missing where a CI test
-# leg runs this harness, before its setup-go. The notices stub logs each call and fails for the
-# target FAIL_NOTICES names.
+# would stop on the fixture's packages/daemon, which holds no go.mod. The notices stub logs each
+# call and fails for the target FAIL_NOTICES names.
 mkdir -p "$nf/packages/daemon" "$nf/packages/envoy/infra" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash

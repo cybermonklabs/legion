@@ -343,8 +343,11 @@ def ci_run_targets():
 
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
     # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
-    # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
-    # (--rules) it hands every check, a new one for each run.
+    # file it hands the graph-input checker, given or asked of Bazel, the one rule-graph file
+    # (--rules) it hands every check, a new one for each run, and the go the Go name lists run: in
+    # GitHub Actions only setup-bazel's host go (refused with no GOTOOLCHAIN and GOROOT, or with
+    # another go first on PATH; run on the SDK's go through a GOROOT that links to it), and outside
+    # Actions the go first on PATH.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",

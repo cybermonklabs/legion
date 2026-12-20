@@ -44,8 +44,7 @@ description: >-
 
   Where `host-go` is 'true', after the repository cache's restore, it makes the Go SDK Bazel uses
   the job's host `go`, as actions/setup-go would and in its place: the go.dev archive of the
-  version go.work names, which Bazel fetches from that cache (host-go.sh says how, and
-  .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk why).
+  version go.work names, which Bazel fetches from that cache (host-go.sh says how and why).
 
   In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
   none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
@@ -112,9 +111,9 @@ inputs:
     default: "false"
   export-go-env:
     description: >-
-      'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH,
-      or else the one an earlier step installed.
+      'true' to export GOCACHE and GOMODCACHE from the host `go env` into $GITHUB_ENV for Bazel
+      no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH. It needs
+      `host-go: 'true'`, and without it the export fails the job.
     required: false
     default: "false"
   host-go:
@@ -173,9 +172,15 @@ runs:
     - if: steps.remote-cache.outputs.use == 'true'
       name: Start reading the runner identity's files in the background
       shell: bash
+      env:
+        # In a job with host-go, the go and gofmt on PATH become Bazel's SDK only in the host Go
+        # step below, whose fetch writes their files during the job, so the warm-up would read
+        # the runner image's copies, which the identity does not hash.
+        LEAVE_OUT: ${{ inputs.host-go == 'true' && 'go gofmt' || '' }}
       run: |
+        read -ra leave_out <<< "$LEAVE_OUT"
         nohup bash "$GITHUB_ACTION_PATH/warm-runner-inputs.sh" "$GITHUB_WORKSPACE/tools/bazelci/runtimeinputs/runner_tools.txt" \
-          "$RUNNER_TEMP/legion-runner-warm.done" > "$RUNNER_TEMP/legion-runner-warm.log" 2>&1 &
+          "$RUNNER_TEMP/legion-runner-warm.done" "${leave_out[@]}" > "$RUNNER_TEMP/legion-runner-warm.log" 2>&1 &
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -258,14 +263,11 @@ runs:
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
-    # After the repository cache's restore, so the SDK comes from it, and before the sandbox step,
-    # which reads the exported GOCACHE and GOMODCACHE, and the identity step, which hashes the go
-    # and gofmt on PATH. Its Bazel commands pass no startup option, so the server they start is the
-    # one every later Bazel command of the job uses. The matcher is setup-go's own, so a go error
-    # line keeps its annotation.
-    # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+    # After the repository cache's restore, so the SDK comes from it, and before the go env export,
+    # the sandbox step, which reads the exported GOCACHE and GOMODCACHE, and the identity step,
+    # which hashes the go and gofmt on PATH. host-go.sh says how it finds the SDK and why. The
+    # matcher is setup-go's own, so a go error line keeps its annotation.
     - if: inputs.host-go == 'true'
-      id: host-go
       name: Make the Go SDK Bazel uses the job's host go
       shell: bash
       run: |
@@ -273,14 +275,19 @@ runs:
         echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"
 
     - if: inputs.export-go-env == 'true'
-      name: Export the host go's caches and root for Bazel's no-sandbox tests
+      name: Export the host go's caches for Bazel's no-sandbox tests
       shell: bash
+      env:
+        HOST_GO: ${{ inputs.host-go }}
       run: |
         set -euo pipefail
+        if [ "$HOST_GO" != true ]; then
+          echo "::error::setup-bazel: export-go-env exports the caches of the go that host-go puts on PATH, so it needs host-go: 'true'" >&2
+          exit 1
+        fi
         {
           echo "GOCACHE=$(go env GOCACHE)"
           echo "GOMODCACHE=$(go env GOMODCACHE)"
-          echo "GOROOT=$(go env GOROOT)"
         } >> "$GITHUB_ENV"
 
     # sandbox.bazelrc runs every sandboxed action under linux-sandbox and makes Bazel refuse to start

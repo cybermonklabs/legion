@@ -8,7 +8,7 @@
 # A version with no patch number (go 1.27) fails: go.dev serves no archive of that
 # name, and setup-go would report the patch release it installed, not the line's text.
 #
-# Usage: go-version.sh [--output] [go.work]   (default: $GITHUB_WORKSPACE/go.work)
+# Usage: go-version.sh [--output]   (reads $GITHUB_WORKSPACE/go.work)
 set -euo pipefail
 
 fail() {
@@ -19,9 +19,8 @@ fail() {
 output=false
 if [ "${1:-}" = --output ]; then
   output=true
-  shift
 fi
-work=${1:-"${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout}/go.work"}
+work="${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout}/go.work"
 [ -f "$work" ] || fail "there is no $work, which names the Go of Bazel's SDK"
 version=$(sed -n 's/^toolchain go\([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")
 [ -n "$version" ] || version=$(sed -n 's/^go \([^[:space:]]*\)[[:space:]]*$/\1/p' "$work")

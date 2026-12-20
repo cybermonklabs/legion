@@ -136,7 +136,7 @@ test:ci --test_env=GOPATH
 test:ci --test_env=GOPROXY
 # go/build, which the source importer of a type-checking test runs, finds the go command under
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
-# a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
+# setup-bazel's host Go step exports GOROOT (.github/actions/setup-bazel/host-go.sh).
 test:ci --test_env=GOROOT
 
 # The race detector for a whole run. A race target sets race = "on" itself.
