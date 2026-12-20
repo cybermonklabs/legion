@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // streamProbeInterval is how often a watcher reads its bucket's stream to find the bucket deleted,
@@ -96,8 +94,7 @@ const (
 
 // confirmStream reads the bucket's stream for generation and acts on what it finds: the stream
 // probe's read (probe), the gate's before a record is applied (confirmation), and the check before
-// a read completes (streamBeforeCompletion, for completeRead and finishWaitedRead). The request is
-// sent outside the locks, and its answer compared
+// a read completes (completeRead). The request is sent outside the locks, and its answer compared
 // under mu with the stream generation's watch installed, so an answer for a generation since
 // replaced or stopped changes nothing. The read counts as in flight from before its send until its
 // finding is recorded (confirming), so a record or a probe that waited for it acts on that finding.
@@ -114,13 +111,12 @@ const (
 // report, and only a run of them longer than the stale bound stops the copy following (unread).
 // A finding that starts a re-read logs one INFO line, as does one that stops a copy following a
 // deleted bucket, so a probe that finds the same thing again logs nothing; a run of failures that
-// ends the copy's following logs one WARN line. With streamSame it also returns the stream's state
-// that read found, the zero state with any other finding.
-func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState) {
+// ends the copy's following logs one WARN line.
+func (w *Watcher) confirmStream(generation uint64) streamCheck {
 	w.mu.Lock()
 	if generation != w.generation || w.stopped {
 		w.mu.Unlock()
-		return streamMoot, bus.StreamState{}
+		return streamMoot
 	}
 	kv := w.kv
 	if w.confirming == 0 {
@@ -142,7 +138,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 	}
 	if generation != w.generation || w.stopped {
 		w.mu.Unlock()
-		return streamMoot, bus.StreamState{}
+		return streamMoot
 	}
 	if err != nil && !gone {
 		ended := w.unread(generation, sent)
@@ -151,7 +147,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 			w.logger().Warn(w.name+" could not read its bucket's stream for longer than its stale bound; its cache stops following and is re-read once the stream answers",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 		}
-		return streamUnread, bus.StreamState{}
+		return streamUnread
 	}
 	w.unreadSince = time.Time{}
 	if !gone && state.Created.Equal(w.stream) {
@@ -159,7 +155,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 			w.confirmedAt = sent
 		}
 		w.mu.Unlock()
-		return streamSame, state
+		return streamSame
 	}
 	stopped := w.following || w.reading
 	w.stopFollowing()
@@ -176,7 +172,7 @@ func (w *Watcher) confirmStream(generation uint64) (streamCheck, bus.StreamState
 		w.logger().Info(w.name+" bucket was deleted under its watcher; its cache stops following and is kept until the bucket is created again and read",
 			slog.String("bucket", w.bucket))
 	}
-	return streamReplaced, bus.StreamState{}
+	return streamReplaced
 }
 
 // unread records, under mu, that a read of generation's stream sent at sent got no answer, and
@@ -224,7 +220,7 @@ func (w *Watcher) probe(generation uint64) {
 	w.mu.RUnlock()
 	if inflight != nil {
 		<-inflight
-	} else if check, _ := w.confirmStream(generation); check == streamMoot {
+	} else if w.confirmStream(generation) == streamMoot {
 		return
 	}
 	w.mu.Lock()

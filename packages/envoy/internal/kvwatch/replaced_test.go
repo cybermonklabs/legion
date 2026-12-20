@@ -122,8 +122,7 @@ func (k statusKV) Stream(ctx context.Context, name string) (jetstream.Stream, er
 	return staleStream{Stream: stream, info: k.info}, nil
 }
 
-// staleStream is a stream whose CachedInfo is the info it was built with, not the server's answer:
-// an earlier read of the stream (statusKV), or a copy's answer a test shapes (its cluster).
+// staleStream is a stream whose info is the earlier read's.
 type staleStream struct {
 	jetstream.Stream
 	info *jetstream.StreamInfo
