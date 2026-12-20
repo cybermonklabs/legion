@@ -112,14 +112,17 @@ type groupTake struct {
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
-// more than one step.
+// more than one step and has not decided. A task its group's pass or return holds for attestation
+// (Wait attestation) has decided: a report of a member then is no report of a group, and is answered
+// as a report of the step the task stands at, so the group takes no report while its task waits at
+// the gate.
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return 0, 0
 	}
 	t := s.Tasks[ti]
-	if t.State != TaskRunning || !grouped(t) {
+	if t.State != TaskRunning || t.Wait == WaitAttestation || !grouped(t) {
 		return ti, 0
 	}
 	return ti, groupMember(t, r.Role)
@@ -614,8 +617,13 @@ func carriedOf(reports []memberReport, failed bool) memberReport {
 // failed member that is no reviewer named where it named one (GroupTaken), and the step a failure
 // that names none returns to (returnPlace) for every other. Each member's step is told finished, and each
 // member's run ends with its own report: passed, or failed and returned to that step. The move
-// carries every member's report, and a rejected review's reason.
+// carries every member's report, and a rejected review's reason. On an attesting plan, a failed
+// member that failed inputs it attests returns those inputs instead, read at its own place
+// (returnAttestedAt), and the group's task is held for attestation (returnGroupAttested).
 func (st *stepping) returnGroup(ti int, reports []memberReport) {
+	if st.returnGroupAttested(ti, reports) {
+		return
+	}
 	t := st.s.Tasks[ti]
 	fallback := returnPlace(memberView(t, t.At), 0)
 	var earliest int64
@@ -643,6 +651,39 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	st.carry = groupReportsOf(reports)
 	st.returnWork(ti, earliest, handoff, reason, ended, worked)
 	st.carry = nil
+}
+
+// returnGroupAttested is the attestation gate of the group's return, on an attesting plan whose task
+// at ti implements nothing: each failed member that failed inputs it attests returns them to their
+// implementation, read at that member's own place (returnAttestedAt), and where any did, the task is
+// held for attestation with its group's reports released, and each member's run ends, passed or
+// failed returning nowhere, as the run of an attester's own failure that returns its inputs ends;
+// true where it holds the task.
+func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
+	if !st.s.Attests || implements(st.s.Tasks[ti]) {
+		return false
+	}
+	held := false
+	for _, m := range reports {
+		if !m.passed && st.returnAttestedAt(ti, m.place, handoffOfRow(m.row, m.step.Phase)) {
+			held = true
+		}
+	}
+	if !held {
+		return false
+	}
+	t := st.s.Tasks[ti]
+	t.GroupTaken = nil
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	for _, m := range reports {
+		_, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
+		run.Result = ResultPassed
+		if !m.passed {
+			run.Result = ResultFailed
+		}
+		st.emit(Effect{Kind: EffectEndStep, Step: run})
+	}
+	return true
 }
 
 // passGroup moves the task at ti on once past its group's last member, every member having passed
