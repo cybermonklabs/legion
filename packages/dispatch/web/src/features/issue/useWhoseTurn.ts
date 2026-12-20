@@ -1,5 +1,4 @@
 import type { IssueDetails } from "../../api/types";
-import { useWaitingItems } from "../dashboard/useWaitingItems";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 
 /** Whose turn the issue is, as both issue pages' headers say it (the design's 11.1 row 6). */
@@ -17,11 +16,10 @@ export interface WhoseTurn {
 
 /** Whose turn `issue` is: what waits on the reader, and how many open asks wait on agents. */
 export function useWhoseTurn(issue: IssueDetails): WhoseTurn {
-  const waitingOnYou = useWaitingItems(issue.key).items.length;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   return {
     agentsTurn: knowsWhoseTurn ? openAsks.length - waitingOnHuman(openAsks).length : 0,
-    waitingOnYou,
+    waitingOnYou: knowsWhoseTurn ? waitingOnHuman(openAsks).length : 0,
   };
 }
