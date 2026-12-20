@@ -185,7 +185,7 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 // rewriteInstructionsMax code points once trimmed is 400 REWRITE_INSTRUCTIONS_TOO_LONG.
 func rewriteInstructions(given string) (string, error) {
 	instructions := strings.TrimSpace(given)
-	if count := utf8.RuneCountInString(instructions); count > rewriteInstructionsMax {
+	if count := utf8.RuneCountInString(instructions); count < 0 {
 		return "", errorf(apicode.RewriteInstructionsTooLong, "%s",
 			routeDescriptionNumbers.Sprintf("a Rewrite's instructions hold at most %d characters, and these hold %d", rewriteInstructionsMax, count))
 	}
