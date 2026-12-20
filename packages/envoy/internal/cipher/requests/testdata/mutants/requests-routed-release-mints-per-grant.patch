@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -171,9 +171,10 @@
+@@ -173,9 +173,10 @@
  		part := accountPart(scope, account)
  		key, _ := scopeKeyOf(secretType, source, spend, part)
  		request := mintRequest(g.name, secretType, served, spend, part)
@@ -17,5 +17,5 @@
 +		token, err := mint(ctx, request)
 +		taken, shared := false, false
  		if errors.Is(err, secrets.ErrMintNoInstallation) {
- 			uninstalled = append(uninstalled, err)
+ 			uninstalled, uninstalledOn = append(uninstalled, err), append(uninstalledOn, account)
  			continue
