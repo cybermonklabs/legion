@@ -17,20 +17,23 @@
 -- with a migration that builds the index again. The index has no predicate, because the page reads
 -- every issue of the project its filters keep.
 --
--- Its include column, status, lets a read of the keys answer from the index alone, as an
--- index-only scan: a status filter reads status, and INFRA-7641's key statement reads it and
--- project_key, which the key holds already, as the reader's access clause reads project_key. The
--- key holds status only inside the expression, from which PostgreSQL cannot read the column back.
+-- Its include columns let a read answer from the index alone, as an index-only scan. A status
+-- filter reads status, and INFRA-7641's key statement reads it and project_key, which the key holds
+-- already, as the reader's access clause reads project_key; the key holds status only inside the
+-- expression, from which PostgreSQL cannot read the column back. The stored /api/v2 texts read a
+-- project's issues with their parent_key to find a reader's cut roots (api's
+-- issueChainFilterTermsV2Stored), which over a large project the heap would serve at the cost of a
+-- read of every one of its issues' pages.
 --
 -- It covers no column the event append writes. The append's update of issues
 -- (events.Broker.QueueAppendWithLogins) sets last_seq, last_event_at, last_event_at_seq and
 -- updated_at alone, and no index of issues covers any of them, so Postgres can make that update
 -- heap-only, which adds no entry to any index of issues. Every column this index covers but
 -- created_at is already covered by an earlier index of issues: project_key and rank by
--- issues_project_rank, status by the predicates of issues_open_p0 and issues_done_p0, key by the
--- primary key. created_at is written by an issue's insert, and no update of an issue changes it.
--- So the index, its include column among them, loses no heap-only update; an insert, and an update
--- that is not heap-only, writes an entry into it.
+-- issues_project_rank, status by the predicates of issues_open_p0 and issues_done_p0, parent_key by
+-- issues_parent_key, key by the primary key. created_at is written by an issue's insert, and no
+-- update of an issue changes it. So the index, its include columns among them, loses no heap-only
+-- update; an insert, and an update that is not heap-only, writes an entry into it.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one read
@@ -54,4 +57,4 @@ create index concurrently if not exists issues_project_list_order on issues (
         when 'done' then 9
     end),
     rank, created_at, key
-) include (status);
+) include (status, parent_key);

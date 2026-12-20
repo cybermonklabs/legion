@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -466,6 +467,56 @@ func TestTheHeapOnlyJudgeHoldsTheHOTShareToTheLowerBaseShareLessTwoHundredthsOfA
 	}
 }
 
+// TestTheHeapOnlyJudgeHoldsEachSizeToTheLargerBaseValuePlusOnePage holds term (b) to the check's
+// words beside two base runs alike: a head whose heap of issues, or whose index issues_pkey, at its
+// first snapshot is the larger base value plus one 8 KiB page passes, as the committed head's heap
+// is, and one page and one byte past the larger base value fails that size alone.
+func TestTheHeapOnlyJudgeHoldsEachSizeToTheLargerBaseValuePlusOnePage(t *testing.T) {
+	for _, c := range []struct {
+		name, term string
+		path       []string
+		key        string
+		over       float64
+	}{
+		{"the heap at one page past the larger base value", "the heap of issues at the first snapshot", []string{"issues"}, "heap_bytes", 0},
+		{"the heap at one page and one byte past it", "the heap of issues at the first snapshot", []string{"issues"}, "heap_bytes", 1},
+		{"issues_pkey at one page past the larger base value", "the index issues_pkey of issues at the first snapshot", []string{"issues", "indexes"}, "issues_pkey", 0},
+		{"issues_pkey at one page and one byte past it", "the index issues_pkey of issues at the first snapshot", []string{"issues", "indexes"}, "issues_pkey", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			runs := heapOnlyRuns(t)
+			high := max(runs[0].object(t, c.path...)[c.key].([]any)[0].(float64), runs[1].object(t, c.path...)[c.key].([]any)[0].(float64))
+			size := high + 8192 + c.over
+			runs[2].object(t, c.path...)[c.key].([]any)[0] = size
+			v := judgeHeapOnly(t, runs)
+			verdict := "passes"
+			if c.over > 0 {
+				verdict = "fails"
+				v.fails(t, c.term)
+				if strings.Count(v.last(), "(heap-only-head-1)") != 1 {
+					t.Fatalf("heap-only-judge failed more than %q in heap-only-head-1: %q", c.term, v.last())
+				}
+			} else {
+				v.passes(t)
+			}
+			want := fmt.Sprintf("so at most %s bytes, the larger base value plus one 8 KiB page, 8,192 bytes, as the difference of the two, 0 bytes, is less; heap-only-head-1 %s bytes %s", grouped(high+8192), grouped(size), verdict)
+			if term := v.term(t, c.term); !strings.Contains(term, want) {
+				t.Fatalf("the term %q says %q, want %q", c.term, term, want)
+			}
+		})
+	}
+}
+
+// grouped writes a whole number of bytes with a comma between each three digits, as the judge's
+// num writes it.
+func grouped(n float64) string {
+	s := strconv.FormatInt(int64(n), 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 // TestTheHeapOnlyJudgeJudgesNoWALRecords holds the verdict to its row and size terms alone: no
 // term judges WAL, so a head whose append writes two more Heap records a write, whose create
 // writes three more Btree records a write or 10,000 more records on an index the base lacks,
@@ -572,7 +623,11 @@ func TestTheHeapOnlyJudgeJudgesTheRowsWithoutPgWalinspect(t *testing.T) {
 // the kinds phase read its row counts, as the committed runs at 456f6f7a were; a head run with
 // issue_last_event that holds no rows of it for a kind; a kind whose two readings after its driver
 // stopped differ, whose first was read less than 10 s after it, or that was read once; and a head
-// run without the definition of an index the base lacks.
+// run without the definition of an index the base lacks. It refuses alike the runs whose sizes or
+// builds the terms cannot judge: a run with no size at its first snapshot of the heap of issues or
+// of an index of issues the base has, which term (b) would otherwise read as 0; a run given in the
+// place of the other side's; two base runs of two builds, two head runs of two builds, and head
+// runs of the base runs' build.
 func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -600,6 +655,30 @@ func TestTheHeapOnlyJudgeRefusesKindsItCannotJudge(t *testing.T) {
 		{"a head run without the definition of an index the base lacks", func(t *testing.T, runs []heapOnlyRun) {
 			runs[2].object(t, "issues", "index_definitions")["issues_list_order"] = nil
 		}, "heap-only-head-1: issues_list_order"},
+		{"a run without the heap size of issues", func(t *testing.T, runs []heapOnlyRun) {
+			delete(runs[3].object(t, "issues"), "heap_bytes")
+		}, "no size at the first snapshot of heap-only-head-2's heap of issues, which term (b) judges"},
+		{"a run without the size of an index the base has", func(t *testing.T, runs []heapOnlyRun) {
+			delete(runs[2].object(t, "issues", "indexes"), "issues_repo")
+		}, "no size at the first snapshot of heap-only-head-1's index issues_repo of issues, which term (b) judges"},
+		{"a base run with a null size of an index", func(t *testing.T, runs []heapOnlyRun) {
+			runs[1].object(t, "issues", "indexes")["issues_pkey"] = []any{nil, 983040.0}
+		}, "no size at the first snapshot of heap-only-base-2's index issues_pkey of issues, which term (b) judges"},
+		{"a head run in the place of a base run", func(t *testing.T, runs []heapOnlyRun) {
+			runs[1]["side"] = "head"
+		}, "heap-only-base-2 is a run of the head, given in the place of a base run"},
+		{"a base run in the place of a head run", func(t *testing.T, runs []heapOnlyRun) {
+			runs[3]["side"] = "base"
+		}, "heap-only-head-2 is a run of the base, given in the place of a head run"},
+		{"two base runs of two builds", func(t *testing.T, runs []heapOnlyRun) {
+			runs[1]["dispatch_commit"] = strings.Repeat("1", 40)
+		}, "the two base runs name the dispatch_commit 0e86f0fabf735b4a2fa51064d0cd3395b43ffd2a and 1111111111111111111111111111111111111111, and must name one"},
+		{"two head runs of two builds", func(t *testing.T, runs []heapOnlyRun) {
+			runs[3]["dispatch_commit"] = strings.Repeat("2", 40)
+		}, "the two head runs name the dispatch_commit 37796d387b4c8971d5298bee11ccda8bf441fb90 and 2222222222222222222222222222222222222222, and must name one"},
+		{"head runs of the base runs' build", func(t *testing.T, runs []heapOnlyRun) {
+			runs[2]["dispatch_commit"], runs[3]["dispatch_commit"] = runs[0]["dispatch_commit"], runs[0]["dispatch_commit"]
+		}, "the head runs name the base runs' dispatch_commit 0e86f0fabf735b4a2fa51064d0cd3395b43ffd2a, and must name another"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			runs := heapOnlyRuns(t)

@@ -85,7 +85,8 @@ var (
 	// exactly 20 children, the tree 6 levels deep (100 issues; ten times them at 2 children an issue
 	// would reach deeper), the regular trees' sizes, each project's six components, the ten people
 	// and 200 sessions, the 40 pins of person-0, the corpus's 100 keys, and the 180 days the issues
-	// were made over.
+	// were made over. Beside them it writes its walk reader, LargestProjectReader, a restricted
+	// member on P01's access list alone, whom the /api/v2 list's query-plan gate reads as.
 	Tenfold = Profile{name: "tenfold"}
 	// AccessTree is a tree 6 levels deep of 900 issues under one root in project PA, a part of it
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
@@ -219,6 +220,10 @@ type Corpus struct {
 	Owner                string `json:"owner,omitempty"`
 	Member               string `json:"member,omitempty"`
 	Outsider             string `json:"outsider,omitempty"`
+
+	// LargestProjectReader is Tenfold's walk reader, a restricted member on LargestProject's
+	// access list alone (the constant LargestProjectReader); empty in every other profile.
+	LargestProjectReader string `json:"largest_project_reader,omitempty"`
 }
 
 // ProjectSize is one project of a corpus and the issues and open issues it holds.
@@ -267,6 +272,11 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 	default:
 		return Corpus{}, fmt.Errorf("issuelistseed: no profile %s", profile)
 	}
+	return seed(ctx, db, profile, l)
+}
+
+// seed is Seed's body over profile's layout l.
+func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
 	l.count()
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -280,6 +290,7 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		{"the people", l.writePeople},
 		{"the projects", l.writeProjects},
 		{"the private project's access", l.writeAccess},
+		{"the largest project's reader", l.writeLargestProjectReader},
 		{"the architecture models", l.writeArchitecture},
 		{"the issues", l.writeIssues},
 		{"the task progress stamps", l.writeTaskProgressRules},
@@ -395,6 +406,48 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 		from appended a cross join projects p
 		where p.key = $1`,
 		l.access.project, l.access.member, by, "visibility", "person_added", at)
+	return err
+}
+
+// writeLargestProjectReader writes the walk reader, LargestProjectReader, where the profile names
+// it (Tenfold: Corpus.LargestProjectReader), on its largest project (listLargestProjectReader).
+func (l *layout) writeLargestProjectReader(ctx context.Context, tx pgx.Tx) error {
+	if l.corpus.LargestProjectReader == "" {
+		return nil
+	}
+	return listLargestProjectReader(ctx, tx, l.corpus.LargestProject)
+}
+
+// WriteLargestProjectReader writes the walk reader, LargestProjectReader, on corpus's largest
+// project as Seed writes it on Tenfold's (listLargestProjectReader), in one transaction on the
+// database db reaches: for a test that counts the walk reader's forms over a smaller corpus.
+func WriteLargestProjectReader(ctx context.Context, db DB, corpus Corpus) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("issuelistseed: begin the walk reader's write: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := listLargestProjectReader(ctx, tx, corpus.LargestProject); err != nil {
+		return fmt.Errorf("issuelistseed: write the walk reader %s on %s: %w", LargestProjectReader, corpus.LargestProject, err)
+	}
+	return tx.Commit(ctx)
+}
+
+// listLargestProjectReader writes LargestProjectReader as a restricted member who has signed in,
+// on the access list of project alone, the rows access.AddPrincipal inserts but with no
+// project.access_changed event and no record of it, as loadgen seed-issue-lists writes its
+// restricted reader: an event would take a seq of the project's own, and the rows Seed writes
+// beside it would move. A restricted member sees a project, public or private, only by its owner
+// or its access list, so the reader sees that project alone.
+func listLargestProjectReader(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `
+		insert into people (email, signed_in_at, member_kind) values ($1, $2, 'restricted')
+		on conflict (email) do nothing`, LargestProjectReader, Epoch.Add(-48*time.Hour)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		insert into project_access (project_key, principal_kind, principal, added_by, added_at)
+		values ($1, 'person', $2, $3::jsonb, $4)`, project, LargestProjectReader, userActors[0], Epoch.Add(-12*time.Hour))
 	return err
 }
 

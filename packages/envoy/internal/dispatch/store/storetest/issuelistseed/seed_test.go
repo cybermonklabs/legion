@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchaccess "github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -593,6 +594,50 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 		}
 	}
 	checkCorpusReads(t, database, corpus, projects)
+}
+
+// TestTheLargestProjectsReaderSeesThatProjectAlone: the walk reader, LargestProjectReader, which
+// Tenfold's layout names (Corpus.LargestProjectReader) and Production's does not, is written as a
+// restricted member on the access list of the corpus's largest project alone, with no event of the
+// change, so a request in its identity header sees that project and no other
+// (access.VisibleProjectsSQL, which access.Resolve runs), and the profile's other people and access
+// rows are as it writes them without the reader. Over AccessTree's layout given the reader, whose
+// largest project is the public PA, beside PB, private, whose list names the tree's member alone.
+func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
+	if got := productionLayout().corpus.LargestProjectReader; got != "" {
+		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
+	}
+	l := accessTreeLayout()
+	l.corpus.LargestProjectReader = LargestProjectReader
+	database := storetest.Open(t)
+	ctx := context.Background()
+	corpus, err := seed(ctx, database.Pool, AccessTree, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if corpus.LargestProjectReader != LargestProjectReader || corpus.LargestProject != "PA" {
+		t.Fatalf("the corpus names the reader %q of %s, want %s of PA", corpus.LargestProjectReader, corpus.LargestProject, LargestProjectReader)
+	}
+	var sees []string
+	var restricted, private, listed bool
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sees, []string{corpus.LargestProject}) {
+		t.Errorf("%s sees %v, want %s alone", LargestProjectReader, sees, corpus.LargestProject)
+	}
+	if got := number(t, database, "the reader's row", `select count(*) from people where email = $1 and member_kind = 'restricted'`, LargestProjectReader); got != 1 {
+		t.Errorf("%s is no restricted member", LargestProjectReader)
+	}
+	if got := number(t, database, "the people", `select count(*) from people`); got != people+1 {
+		t.Errorf("the corpus holds %d people, want its %d and the reader", got, people)
+	}
+	if got := number(t, database, "the access lists", `select count(*) from project_access where not (principal_kind = 'person' and principal = $1)`, LargestProjectReader); got != 1 {
+		t.Errorf("the access lists hold %d rows beside the reader's, want the private project's member alone", got)
+	}
+	if got := number(t, database, "the reader's access changes", `select count(*) from project_access_changes where principal = $1`, LargestProjectReader); got != 0 {
+		t.Errorf("the reader's listing recorded %d access changes, want none", got)
+	}
 }
 
 // Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps

@@ -75,7 +75,8 @@ func indexOf(l *layout, key string) int {
 // production's, the parent of 20 and the tree 6 levels deep as production has them, and no issue
 // deeper than production's deepest; and the shares of the issues with a parent and of those with
 // a parent in another project within 1% of Production's. The corpus names the largest subtree, the
-// parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues.
+// parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues, and its walk
+// reader, LargestProjectReader, whom Seed lists on P01 alone.
 func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	production, tenfold := productionLayout(), tenfoldLayout()
 	production.count()
@@ -90,6 +91,9 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 		if p := corpus.Projects[index]; p.Key != fmt.Sprintf("P%02d", index+1) || p.Issues != want {
 			t.Errorf("project %d is %s of %d issues, want P%02d of %d", index, p.Key, p.Issues, index+1, want)
 		}
+	}
+	if corpus.LargestProjectReader != LargestProjectReader {
+		t.Errorf("Tenfold names the walk reader %q, want %s", corpus.LargestProjectReader, LargestProjectReader)
 	}
 	if corpus.LargestProject != "P01" || corpus.Projects[0].Issues != 75580 {
 		t.Errorf("the largest project is %s, want P01 of 75,580 issues", corpus.LargestProject)

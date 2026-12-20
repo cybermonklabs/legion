@@ -1101,14 +1101,23 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		seedSmallStreamIssues(t, database, "STMT", 6)
 		setIssueStreamBlockSize(served, 2)
 		// The timeout is long enough for the declare and the first fetch of six rows on a loaded
-		// runner, and short of the hook's sleep, which only the second fetch makes.
+		// runner, and short of the sleep of the cursor the second fetch reads.
 		setIssueStreamStatementTimeout(served, 2*time.Second)
 		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
-			if fetch == 2 {
-				// Runs inside the stream's transaction under its set local statement_timeout (2 s),
-				// so Postgres cancels it with SQLSTATE 57014 well before the stream's bound.
-				_, err := tx.Exec(ctx, "select pg_sleep(5)")
-				return err
+			if fetch != 2 {
+				return nil
+			}
+			// The statement that runs past the stream's statement_timeout must be the stream's own
+			// FETCH, not one of the hook's: the cursor it reads next sleeps. issue_list_stream is
+			// the stream's cursor (issueStreamCursor), spelled out so the file compiles unchanged
+			// against the base commit tree.
+			for _, statement := range []string{
+				"close issue_list_stream",
+				"declare issue_list_stream no scroll cursor for select pg_sleep(5)",
+			} {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return err
+				}
 			}
 			return nil
 		})
@@ -1118,6 +1127,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=STMT", nil)
 		req.Header.Set("X-Dispatch-User", "alice")
+		mark := logged.Len()
 		line, panicked := serveWith(t, handler, logged, rec, req)
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("statement_timeout: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
@@ -1131,6 +1141,12 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		}
 		if end, ok := horizontest.Field(line, "stream_end"); !ok || end != "database" {
 			t.Errorf("line %q: stream_end=%q (%v), want database", line, end, ok)
+		}
+		if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != "2" {
+			t.Errorf("line %q: stream_fetches=%q (%v), want 2", line, fetches, ok)
+		}
+		if logs := logged.String()[mark:]; !strings.Contains(logs, "SQLSTATE 57014") {
+			t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logs)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
