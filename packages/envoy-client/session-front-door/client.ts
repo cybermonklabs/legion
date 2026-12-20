@@ -7,8 +7,8 @@ export class FrontDoorError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly expectedSize?: unknown,
-    readonly actualSize?: unknown
+    /** The refusal's JSON answer, with the fields a code adds (a CONFLICT's sizes, a LEASE_LOST's session). */
+    readonly detail: Readonly<Record<string, unknown>> = {}
   ) {
     super(`${code}: ${message}`);
     this.name = "FrontDoorError";
@@ -47,22 +47,20 @@ export class FrontDoorClient {
       throw new FrontDoorTransportError(error);
     }
     if (!response.ok) {
-      const error = (await response.json().catch(() => ({}))) as {
-        code?: unknown;
-        message?: unknown;
-        expectedSize?: unknown;
-        actualSize?: unknown;
-      };
-      const code = typeof error.code === "string" ? error.code : `HTTP_${response.status}`;
+      const parsed: unknown = await response.json().catch(() => ({}));
+      const detail = (parsed && typeof parsed === "object" ? parsed : {}) as Record<
+        string,
+        unknown
+      >;
+      const code = typeof detail.code === "string" ? detail.code : `HTTP_${response.status}`;
       if (response.status === 401 && code === "TOKEN_NOT_ACTIVE") {
         this.#credential.stale?.(undefined, credentialHeaders);
       }
       throw new FrontDoorError(
         response.status,
         code,
-        typeof error.message === "string" ? error.message : response.statusText,
-        error.expectedSize,
-        error.actualSize
+        typeof detail.message === "string" ? detail.message : response.statusText,
+        detail
       );
     }
     try {

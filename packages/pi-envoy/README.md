@@ -23,6 +23,8 @@ export OMP_SESSION_FRONT_DOOR_URL="https://sessions.internal.example"
 
 The provider uses the broker credentials configured by the existing `AGENT_SECRETS_*` settings.
 It acts as the signed-in person on a box, or as the enrolled identity in a pod.
+It claims the sessions it writes as Oh My Pi's SQL store does: a second process that opens a held
+session moves to a new one, and a process whose lease another took over has its writes refused.
 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
 Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,

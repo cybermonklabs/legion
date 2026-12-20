@@ -17,6 +17,7 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Session storage: a provider and an import command that use the same broker credential to reach an HTTP session store.
   The provider receives the host's storage and error classes rather than importing the host.
+  It claims each session it writes with the same lease rows the host's SQL store keeps, and every write carries its fence, so a writer through the HTTP store and one through the database fence each other.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 

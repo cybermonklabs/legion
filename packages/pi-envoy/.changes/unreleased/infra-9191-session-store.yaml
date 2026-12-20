@@ -1,3 +1,3 @@
 kind: Added
 body: |-
-  The plugin ships an HTTP session storage provider and the `omp-session-import` command.
+  The plugin ships an HTTP session storage provider, which claims the sessions it writes as Oh My Pi's SQL store does, and the `omp-session-import` command.

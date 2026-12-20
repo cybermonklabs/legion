@@ -4,134 +4,16 @@ import { dpopKeyOf, newDpopKey } from "@legion/cipher-client/dpop";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins";
 import { frontDoor } from "./front-door-fixture";
+import {
+  FakeIndexedSessionStorage,
+  loadProvider,
+  SessionWriteConflictError,
+  testHost,
+} from "./host-fixture";
 
 const { servers, stubBroker, podEnvironment } = natsBrokerStandIns("front-door-backend");
 
 type Title = { title?: string; source?: "auto" | "user"; updatedAt: string };
-type Entry = { path: string; size: number; mtimeMs: number };
-type Window = { start: number; maxBytes: number | undefined };
-type FullRead = { text: string; title: Title | undefined; mtimeMs?: number };
-type WindowRead = { bytes: Uint8Array; size: number; title: Title | undefined };
-type Scope = { dirs: readonly string[]; paths: readonly string[] };
-
-// The host constructs the real IndexedSessionStorage with this backend. These methods keep its
-// backend boundary visible while delegating every operation, rather than storing anything here.
-interface Backend {
-  readonly scopeReads?: "range" | "scan";
-  init(): Promise<void>;
-  loadIndex(scope?: Scope): Promise<Iterable<Entry>>;
-  readFull(path: string): Promise<FullRead | null>;
-  readSlices(
-    path: string,
-    prefixBytes: number,
-    suffixBytes: number,
-    keepBom?: boolean
-  ): Promise<[string, string, Title | undefined]>;
-  readFrom?(
-    path: string,
-    offset: number,
-    maxBytes: number | undefined,
-    titled: Window
-  ): Promise<WindowRead | null>;
-  readRange?(path: string, start: number, bytes: number): Promise<Uint8Array | null>;
-  writeFull(
-    path: string,
-    content: string,
-    mtimeMs: number,
-    title?: Title,
-    expectedSize?: number | null
-  ): Promise<void>;
-  append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void>;
-  appendBatch?(
-    path: string,
-    lines: readonly string[],
-    mtimeMs: number,
-    expectedSize?: number
-  ): Promise<void>;
-  updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void>;
-  truncate(path: string, mtimeMs: number): Promise<void>;
-  remove(paths: string[], dir?: string): Promise<void>;
-  move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void>;
-  findPathsById?(id: string): Promise<Entry[] | undefined>;
-  findPathsByIdPrefix?(prefix: string): Promise<Entry[] | undefined>;
-}
-
-class FakeIndexedSessionStorage {
-  initialized = false;
-  constructor(readonly backend: Backend) {}
-  async initialize() {
-    await this.backend.init();
-    if (this.backend.scopeReads === undefined) await this.backend.loadIndex();
-    this.initialized = true;
-  }
-  writeFull(
-    path: string,
-    content: string,
-    mtimeMs: number,
-    title?: Title,
-    expectedSize?: number | null
-  ) {
-    return this.backend.writeFull(path, content, mtimeMs, title, expectedSize);
-  }
-  readFull(path: string) {
-    return this.backend.readFull(path);
-  }
-  loadIndex(scope?: Scope) {
-    return this.backend.loadIndex(scope);
-  }
-  readSlices(path: string, prefix: number, suffix: number, keepBom?: boolean) {
-    return this.backend.readSlices(path, prefix, suffix, keepBom);
-  }
-  readFrom(path: string, offset: number, maxBytes: number | undefined, titled: Window) {
-    if (!this.backend.readFrom) throw new Error("backend has no readFrom");
-    return this.backend.readFrom(path, offset, maxBytes, titled);
-  }
-  append(path: string, line: string, mtimeMs: number, expectedSize?: number) {
-    return this.backend.append(path, line, mtimeMs, expectedSize);
-  }
-  appendBatch(path: string, lines: readonly string[], mtimeMs: number, expectedSize?: number) {
-    if (!this.backend.appendBatch) throw new Error("backend has no appendBatch");
-    return this.backend.appendBatch(path, lines, mtimeMs, expectedSize);
-  }
-  updateSessionTitle(path: string, title: Title, mtimeMs: number) {
-    return this.backend.updateSessionTitle(path, title, mtimeMs);
-  }
-  truncate(path: string, mtimeMs: number) {
-    return this.backend.truncate(path, mtimeMs);
-  }
-  remove(paths: string[], dir?: string) {
-    return this.backend.remove(paths, dir);
-  }
-  move(src: string, dst: string, mtimeMs: number, noReplace?: boolean) {
-    return this.backend.move(src, dst, mtimeMs, noReplace);
-  }
-  findPathsById(id: string) {
-    if (!this.backend.findPathsById) throw new Error("backend has no id lookup");
-    return this.backend.findPathsById(id);
-  }
-  findPathsByIdPrefix(prefix: string) {
-    if (!this.backend.findPathsByIdPrefix) throw new Error("backend has no id prefix lookup");
-    return this.backend.findPathsByIdPrefix(prefix);
-  }
-}
-
-class SessionWriteConflictError extends Error {
-  constructor(
-    readonly path: string,
-    readonly expectedSize: number | null,
-    readonly actualSize: number | null
-  ) {
-    super(`write conflict: ${path}`);
-  }
-}
-
-function enoent(path: string) {
-  return Object.assign(new Error(`missing: ${path}`), { code: "ENOENT", path, fromHost: true });
-}
-function eexist(path: string) {
-  return Object.assign(new Error(`exists: ${path}`), { code: "EEXIST", path, fromHost: true });
-}
-
 type Body = Record<string, unknown>;
 type Call = { op: string; body: Body };
 type Route = (op: string, body: Body, request: Request) => Response | Promise<Response>;
@@ -145,17 +27,10 @@ async function client(route: Route) {
     calls.push({ op, body });
     return route(op, body, request);
   });
-  // Runtime selection exercises the same module-loading boundary for source and the packed bundle.
-  const { default: createStorage } = await import(
-    process.env.LEGION_TEST_SESSION_PROVIDER ?? "./provider"
+  const createStorage = await loadProvider();
+  const storage = await createStorage(
+    testHost({ ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: door.url })
   );
-  const storage = (await createStorage({
-    env: { ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: door.url },
-    IndexedSessionStorage: FakeIndexedSessionStorage,
-    SessionWriteConflictError,
-    enoent,
-    eexist,
-  })) as FakeIndexedSessionStorage;
   expect(storage).toBeInstanceOf(FakeIndexedSessionStorage);
   expect(storage.initialized).toBe(true);
   return { broker, calls, storage };
@@ -218,15 +93,9 @@ describe("front-door backend", () => {
     expect(read).toMatchObject({ text: "café!\n", title, mtimeMs: 1234 });
     expect(await storage.readFull("/sessions/missing.jsonl")).toBeNull();
     const scope = { dirs: ["/sessions/"], paths: ["/elsewhere/a.jsonl"] };
-    expect([...(await storage.loadIndex(scope))]).toEqual([
-      {
-        path: "/sessions/one.jsonl",
-        size: 7,
-        mtimeMs: 1234,
-        title: "A session",
-        titleSource: "user",
-        titleUpdatedAt: "2026-01-02T03:04:05Z",
-      },
+    // omp's index entry is path, size and time; it reads a title only from a read.
+    expect([...(await storage.loadIndex(scope))]).toMatchObject([
+      { path: "/sessions/one.jsonl", size: 7, mtimeMs: 1234 },
     ]);
     expect(only(calls, "index").at(-1)).toEqual({ scope });
     const prefixScope = { dirs: ["/sessions/one"], paths: [] };
@@ -255,7 +124,8 @@ describe("front-door backend", () => {
       }
       if (op === "/v1/from") {
         if (body.path === "/missing") return Response.json({ found: false });
-        const text = body.offset === -4 ? "tail" : "é";
+        // As the release's readFrom answers: a negative offset with a byte limit reads no bytes.
+        const text = body.offset === -4 ? "" : "é";
         return Response.json({
           found: true,
           size: 9,
@@ -281,7 +151,7 @@ describe("front-door backend", () => {
     ]);
     const negative = await storage.readFrom("/s", -4, 4, { start: 0, maxBytes: 4 });
     expect(negative && { ...negative, bytes: [...negative.bytes] }).toEqual({
-      bytes: [116, 97, 105, 108],
+      bytes: [],
       size: 9,
       title: undefined,
     });

@@ -1,5 +1,15 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
 import { FrontDoorClient, FrontDoorError } from "./client";
+import {
+  type ClaimingStorage,
+  type Fence,
+  HEADER_PREFIX_BYTES,
+  LEASE_TIMINGS,
+  type LeaseHost,
+  Leases,
+  type LeaseTimings,
+  sessionClaims,
+} from "./leases";
 
 type Title = { title?: string; source?: "auto" | "user"; updatedAt: string };
 type TitleFields = {
@@ -10,9 +20,11 @@ type TitleFields = {
 type Entry = { path: string; size: number; mtimeMs: number };
 type Scope = { readonly dirs: readonly string[]; readonly paths: readonly string[] };
 type Window = { start: number; maxBytes: number | undefined };
-type Host = {
+type Host = LeaseHost & {
   env: BrokerEnvironment;
-  IndexedSessionStorage: new (backend: FrontDoorBackend) => { initialize(): Promise<void> };
+  IndexedSessionStorage: new (
+    backend: FrontDoorBackend
+  ) => ClaimingStorage & { initialize(): Promise<void> };
   SessionWriteConflictError: new (
     path: string,
     expectedSize: number | null,
@@ -21,6 +33,8 @@ type Host = {
   enoent(path: string): Error;
   eexist(path: string): Error;
 };
+/** How a refusal maps to omp's errors: the path it names, a move's destination, and the leases the write was fenced under. */
+type Refusal = { path?: string; existingPath?: string; fences?: readonly Fence[] };
 
 function readTitle(row: TitleFields): Title | undefined {
   if (!row.titleUpdatedAt) return undefined;
@@ -42,33 +56,80 @@ function isConflictSize(value: unknown): value is number | null {
 
 class FrontDoorBackend {
   readonly scopeReads = "range" as const;
+  readonly leases: Leases;
   readonly #client: FrontDoorClient;
 
-  constructor(readonly host: Host) {
+  constructor(
+    readonly host: Host,
+    lease: LeaseTimings
+  ) {
     this.#client = new FrontDoorClient(host.env.OMP_SESSION_FRONT_DOOR_URL ?? "", host.env);
+    this.leases = new Leases(
+      host,
+      {
+        call: (op, body) => this.#client.json(op, body),
+        head: async (path) => {
+          const { found, head } = await this.#call<{ found: boolean; head: string }>("slices", {
+            path,
+            prefixBytes: HEADER_PREFIX_BYTES,
+            suffixBytes: 0,
+          }).catch((error: unknown) => {
+            // A path that holds no row (or no row of this principal's) has no header.
+            if (error instanceof FrontDoorError && error.status === 404)
+              return { found: false, head: "" };
+            throw error;
+          });
+          return found ? removingBom.decode(Buffer.from(head, "base64")) : "";
+        },
+      },
+      lease
+    );
   }
 
   async init(): Promise<void> {}
 
-  async #call<T>(op: string, body: object, path?: string, existingPath = path): Promise<T> {
+  async #call<T>(op: string, body: object, refusal: Refusal = {}): Promise<T> {
     try {
       return await this.#client.json<T>(op, body);
     } catch (error) {
-      if (error instanceof FrontDoorError && path !== undefined) {
+      if (!(error instanceof FrontDoorError)) throw error;
+      const { path, existingPath = path, fences = [] } = refusal;
+      if (error.status === 409 && error.code === "LEASE_LOST") {
+        const lostPath = path ?? fences[0]?.file;
+        if (lostPath !== undefined) throw this.leases.refusal(fences, error, lostPath);
+      }
+      if (path !== undefined) {
         if (error.status === 404 && error.code === "ENOENT") throw this.host.enoent(path);
         if (error.status === 409 && error.code === "EEXIST")
           throw this.host.eexist(existingPath ?? path);
         if (error.status === 409 && error.code === "CONFLICT") {
-          if (!isConflictSize(error.expectedSize) || !isConflictSize(error.actualSize)) {
+          const { expectedSize, actualSize } = error.detail;
+          if (!isConflictSize(expectedSize) || !isConflictSize(actualSize)) {
             throw new Error("CONFLICT response has invalid expectedSize or actualSize", {
               cause: error,
             });
           }
-          throw new this.host.SessionWriteConflictError(path, error.expectedSize, error.actualSize);
+          throw new this.host.SessionWriteConflictError(path, expectedSize, actualSize);
         }
       }
       throw error;
     }
+  }
+
+  /** A write of `paths`, fenced as the release fences it: behind each claim, and under each path's lease. */
+  async #write(
+    op: string,
+    body: object,
+    paths: readonly string[],
+    refusal: Refusal
+  ): Promise<void> {
+    const fences = this.leases.fencesOf(paths);
+    await this.leases.awaitClaims(fences);
+    await this.#call(op, { ...body, fence: this.leases.fenceBody(fences) }, { ...refusal, fences });
+  }
+
+  claimsPath(path: string): boolean {
+    return this.leases.claimsPath(path);
   }
 
   async loadIndex(scope?: Scope): Promise<Entry[]> {
@@ -81,7 +142,7 @@ class FrontDoorBackend {
   ): Promise<{ text: string; title: Title | undefined; mtimeMs?: number } | null> {
     const result = await this.#call<
       { found: boolean; content: string; mtimeMs: number } & TitleFields
-    >("read", { path }, path);
+    >("read", { path }, { path });
     return result.found
       ? { text: result.content, title: readTitle(result), mtimeMs: result.mtimeMs }
       : null;
@@ -96,7 +157,7 @@ class FrontDoorBackend {
     const result = await this.#call<{ found: boolean; head: string; tail: string } & TitleFields>(
       "slices",
       { path, prefixBytes, suffixBytes },
-      path
+      { path }
     );
     if (!result.found) throw this.host.enoent(path);
     return [
@@ -115,7 +176,7 @@ class FrontDoorBackend {
     const result = await this.#call<{ found: boolean; size: number; text: string } & TitleFields>(
       "from",
       { path, offset, maxBytes, titled },
-      path
+      { path }
     );
     return result.found
       ? { bytes: Buffer.from(result.text, "base64"), size: result.size, title: readTitle(result) }
@@ -133,7 +194,7 @@ class FrontDoorBackend {
     title?: Title,
     expectedSize?: number | null
   ): Promise<void> {
-    await this.#call("write", { path, content, mtimeMs, title, expectedSize }, path);
+    await this.#write("write", { path, content, mtimeMs, title, expectedSize }, [path], { path });
   }
 
   async append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void> {
@@ -146,23 +207,27 @@ class FrontDoorBackend {
     mtimeMs: number,
     expectedSize?: number
   ): Promise<void> {
-    await this.#call("append", { path, lines, mtimeMs, expectedSize }, path);
+    await this.#write("append", { path, lines, mtimeMs, expectedSize }, [path], { path });
   }
 
   async updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void> {
-    await this.#call("title", { path, title, mtimeMs }, path);
+    await this.#write("title", { path, title, mtimeMs }, [path], { path });
   }
 
   async truncate(path: string, mtimeMs: number): Promise<void> {
-    await this.#call("truncate", { path, mtimeMs }, path);
+    await this.#write("truncate", { path, mtimeMs }, [path], { path });
   }
 
   async remove(paths: string[], dir?: string): Promise<void> {
-    await this.#call("remove", { paths, dir });
+    await this.#write("remove", { paths, dir }, paths, {});
   }
 
   async move(src: string, dst: string, mtimeMs: number, noReplace?: boolean): Promise<void> {
-    await this.#call("move", { src, dst, mtimeMs, noReplace }, src, dst);
+    await this.#write("move", { src, dst, mtimeMs, noReplace }, [src, dst], {
+      path: src,
+      existingPath: dst,
+    });
+    this.leases.moveLease(src, dst);
   }
 
   async findPathsById(id: string): Promise<Entry[]> {
@@ -188,8 +253,15 @@ class FrontDoorBackend {
   }
 }
 
-export default async function createStorage(host: Host) {
-  const storage = new host.IndexedSessionStorage(new FrontDoorBackend(host));
+/**
+ * omp's storage module: an IndexedSessionStorage over the front door, which claims the sessions it
+ * writes as the release's SQL store does. `options.lease` sets the lease timings, as the SQL store's
+ * own option does; omp passes none.
+ */
+export default async function createStorage(host: Host, options: { lease?: LeaseTimings } = {}) {
+  const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS);
+  const storage = new host.IndexedSessionStorage(backend);
+  Object.assign(storage, sessionClaims(storage, backend.leases));
   await storage.initialize();
   return storage;
 }

@@ -358,7 +358,7 @@ filegroup(
         ["session-front-door/*.ts"],
         exclude = [
             "**/*.test.ts",
-            "session-front-door/front-door-fixture.ts",
+            "session-front-door/*-fixture.ts",
         ],
     ),
     visibility = ["//visibility:public"],
