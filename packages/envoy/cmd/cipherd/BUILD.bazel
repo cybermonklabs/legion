@@ -151,6 +151,7 @@ go_test(
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",
+        "github_events_test.go",
         "google_api_caller_test.go",
         "grant_protocol_test.go",
         "groups_test.go",

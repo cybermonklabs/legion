@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, cipher, operator or probe")
 }
 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
@@ -325,6 +325,41 @@ func TestParseNATSServicesReadsTheConsumerAgeKind(t *testing.T) {
 	for raw, why := range map[string]string{
 		"consumer-age/host-a/*=" + account: "names a machine id, which a consumer-age's grant does not take",
 		"consumer-age/-/-=" + account:      "holds the consumer-age job to its exchange projects",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// A cipher entry is read as its kind, with no machine id and *, asked for with the CONNECT user
+// service: the broker's own NATS client, whose event reader reads GitHub's CI events. Each broker
+// identity holds one, so envoy-broker's account and cipherd's both parse in one setting, which
+// both brokers read, and no rule holds the kind to one entry (onlyOne). The same account twice is
+// refused, naming both entries, as for every kind asked for with the user service; and an entry
+// that names a machine id, or holds the client to its exchange projects (-), which its grant
+// cannot be held to, is refused at the broker's start, naming the entry.
+func TestParseNATSServicesAcceptsACipherEntryPerAccount(t *testing.T) {
+	const (
+		broker  = "system:serviceaccount:dispatch:envoy-broker"
+		cipherd = "system:serviceaccount:cipher:cipherd"
+	)
+	first, second := "cipher/-/*="+broker, "cipher/-/*="+cipherd
+	services, err := ParseNATSServices(first+" "+second, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSCipher, Account: inCluster(broker), AllProjects: true, Text: first},
+		{Kind: NATSCipher, Account: inCluster(cipherd), AllProjects: true, Text: second},
+	}, services)
+	for index, account := range []string{broker, cipherd} {
+		require.Equal(t, "cipher/"+account, services[index].Name())
+		require.Equal(t, natscred.ServiceUser, services[index].User())
+	}
+	_, err = ParseNATSServices(first+" "+first, noIssuers)
+	require.ErrorContains(t, err, "names the account "+broker+" in both")
+	for raw, why := range map[string]string{
+		"cipher/m1/*=" + broker: "names a machine id, which a cipher's grant does not take",
+		"cipher/-/-=" + broker:  "holds the broker's own NATS client to its exchange projects",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

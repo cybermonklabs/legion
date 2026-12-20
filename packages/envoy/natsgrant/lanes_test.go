@@ -112,10 +112,11 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lanes of each lane's one publisher taken off its own, the CI
 // lane taken off Dispatch's too and the resume lane added to it, the CI lane denied in Host's
-// subscribe alone, and no deny in a session's, the daemon's, the measurement job's, the JetStream
-// reader's, the leader step-down service's, the OSS Verify find-index runner's or the grant of the
-// Job that makes its durable. The webhook listener's grants differ from the listener's in that
-// deny and in the CI events stream's calls after the listener's publish list
+// subscribe alone, the three lanes denied in the publish of the broker's own client (Cipher),
+// which publishes none of them, and no deny in a session's, the daemon's, the measurement job's,
+// the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
+// grant of the Job that makes its durable. The webhook listener's grants differ from the listener's
+// in that deny and in the CI events stream's calls after the listener's publish list
 // (webhook_ci_stream_test.go holds those).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -132,6 +133,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
 			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
+			"Cipher":              {natsgrant.Cipher(), listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
 			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)

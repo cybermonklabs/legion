@@ -166,6 +166,27 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	}
 }
 
+// A counter func renders as a counter, TYPE counter and one sample with no labels, of the value
+// its function reads at each scrape: a count another package keeps, such as nats.go's dropped
+// messages of a subscription, which only rises while its process runs.
+func TestACounterFuncRendersTheValueItReadsAsACounter(t *testing.T) {
+	t.Parallel()
+	r := New()
+	var dropped int64 = 3
+	r.NewCounterFunc("envoy_test_dropped_total", "Messages the test dropped", func() int64 { return dropped })
+	const head = "# HELP envoy_test_dropped_total Messages the test dropped\n# TYPE envoy_test_dropped_total counter\n"
+	if body := scrape(t, r); body != head+"envoy_test_dropped_total 3\n" {
+		t.Fatalf("the scrape reads\n%s", body)
+	}
+	dropped = 5
+	if body := scrape(t, r); body != head+"envoy_test_dropped_total 5\n" {
+		t.Fatalf("the scrape after the count rose reads\n%s", body)
+	}
+	if text := string(r.Text("envoy_test_dropped_total")); text != head+"envoy_test_dropped_total 5\n" {
+		t.Fatalf("Text reads\n%s", text)
+	}
+}
+
 // A declared series renders at 0 before its first rise, so a reader of the counter's rise from
 // the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
 // a series nothing declared and nothing raised does not render, and neither does an Add of 0,

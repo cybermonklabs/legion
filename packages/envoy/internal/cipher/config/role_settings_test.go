@@ -187,6 +187,10 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_HOLD_POOL_SIZE":    givesNone("a number of connections"),
 	"BROKER_NATS_ACCOUNT":           givesNone("the hub account admitted clients are placed in"),
 	"BROKER_NATS_CLICKHOUSE_ISSUER": givesNone("a public key, which admits a NATS user JWT it signed and no Kubernetes account"),
+	// loadGitHubEvents': the broker's own NATS client's token, and how long an answer events keep
+	// fresh stays fresh.
+	"BROKER_CIPHER_NATS_TOKEN_FILE": givesNone("a file path"),
+	"BROKER_GITHUB_FRESH_LIMIT":     givesNone("a duration"),
 
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),

@@ -478,6 +478,26 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+// The broker's own NATS client, presenting the platform token of the account its cipher entry
+// lists with the CONNECT user service (natscred.ServiceUser), is answered with exactly
+// natsgrant.Cipher(), named cipher/<account>, expiring with its token. The entry is listed beside
+// exampleServices' own, as config.ParseNATSServices reads cipher/-/*=<account>: no machine id,
+// every project.
+func TestCalloutAnswersCipherEntryWithCipherGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const cipherAccount = "system:serviceaccount:dispatch:envoy-broker"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSCipher, Account: inCluster(cipherAccount), AllProjects: true},
+	)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"cipher-token": {account: cipherAccount, issued: now, expiry: now.Add(40 * time.Minute)},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("cipher-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "cipher/" + cipherAccount, Grant: natsgrant.Cipher(), Expires: now.Add(40 * time.Minute)}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

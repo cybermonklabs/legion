@@ -201,6 +201,11 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.TopologyInbox
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
+	case config.NATSCipher:
+		// Its grant subscribes GitHub's CI events alone and no inbox, so the reply is one subject
+		// of the CI lane it may subscribe, as the hold probe's is its one subject.
+		inbox = natsgrant.CipherInbox
+		reply = "notifications.ci.isolation.isolation.workflow_run"
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:
