@@ -541,12 +541,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
-      # why: .github/ci-notes/ci-caches.md#the-elan-home
-      - if: steps.restores.outputs.empty != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - &setup-bun
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
@@ -566,12 +560,6 @@ jobs:
         uses: ./.github/actions/install-changie
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-crane
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-elan
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-model-tools
-        with:
-          java: 'true'
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
