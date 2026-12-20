@@ -73,7 +73,8 @@
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
 //     it holds; JoinAttempt, the join it waits for; Wait, what its step waits for ("" nothing,
-//     "join", "agent" or "attestation"); JoinBlocked, its join conflicts or is unmerged;
+//     "join", "agent" or "attestation"), or, for a passed task, "verifying": the verifying of
+//     another task holds its rejoin or its return; JoinBlocked, its join conflicts or is unmerged;
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
@@ -743,7 +744,8 @@
 // rejects the new join, but for a person's approval on a row that held only a kept completion: it
 // waited for a report on the join the rejoin replaces, and stays held for the new join's. A running
 // task not yet started is not rejoined: its first start reads its inputs. While a task verifies, no
-// task is rejoined: the next change reads its inputs. Any other task that waits
+// task is rejoined: a passed one waits for that verifying ("verifying"), and a running one keeps its
+// wait; the next change reads its inputs. Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
@@ -795,7 +797,7 @@
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false and no task verifies, each task of the state this pass
+//   - Where Attests and Lingers is false, each task of the state this pass
 //     begins with whose work is not on main (a merge into another issue's branch is no merge of its
 //     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
 //     of two cases returns as To return the inputs returns an input: at its last implementation
@@ -816,8 +818,9 @@
 //     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
 //     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
 //     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
-//     gate lets it through. While a task verifies, the pass returns and rejoins nothing: a passed
-//     task stays passed, and the next change reads it.
+//     gate lets it through. While a task of the state this pass begins with verifies, the pass
+//     returns and rejoins nothing: each task it would return or rejoin stays where it stands, a
+//     passed one waiting for that verifying ("verifying"), and the next change reads it.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

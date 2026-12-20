@@ -49,7 +49,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {
-		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for its inputs or its gate and accepts no completion; nothing was recorded")
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
 		return nil, false
 	}
 	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
@@ -103,4 +103,16 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		}
 	}
 	return proof, true
+}
+
+// attestationWaitingMessage is why a completion of task, whose step waits, is refused: a passed
+// task waits for the verifying of the issue's merging task, while which nothing re-attests, and
+// any other wait is its inputs' or its gate's.
+func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) string {
+	if task.StepWait != record.StepWaitVerifying {
+		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
+	}
+	merging, _ := stored.MergingTask()
+	return fmt.Sprintf("task %s passed and waits for the verifying of task %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
 }

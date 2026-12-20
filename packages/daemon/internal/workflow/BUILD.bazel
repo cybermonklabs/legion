@@ -558,6 +558,7 @@ go_test(
         "verifying_returns_lacking_test.go",
         "verifying_set_test.go",
         "verifying_tree_test.go",
+        "verifying_wait_test.go",
         "view_task_test.go",
         "volume_test.go",
         "waiting_attester_on_main_test.go",
