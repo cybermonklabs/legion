@@ -709,16 +709,17 @@ func noPlacement(description string) error {
 }
 
 // The apply command applies again while every error of a run is the meta leader's "peer offline"
-// answer or the hub's "temporarily unavailable" answer, after each pause, until a run is taken or
-// its context ends, with no span of its own. A bound, where the caller sets one, also ends it with
-// the last run's answer once it has passed since the first such end, its last pause cut short to
-// end there. So a peer whose statistics come 12 s after its first such answer is taken with no
-// bound and given up at a bound of 11 s. A "peer offline" and then a "temporarily unavailable"
-// that clear end in success, listing every change any run made once, in order. A context that ends
-// during a pause, or as it ends, ends the wait with the context's error beside the answer, and one
-// that ends during a later run, which then fails, with the answer beside that run's error. "No
-// suitable peers" for another reason, or with a second reason, either answer beside another
-// refusal and any other error end it at the first run.
+// answer, the hub's "temporarily unavailable" answer or a read its own bound ended, after each
+// pause, until a run is taken or its context ends, with no span of its own. A bound, where the
+// caller sets one, also ends it with the last run's answer once it has passed since the first such
+// end, its last pause cut short to end there. So a peer whose statistics come 12 s after its first
+// such answer is taken with no bound and given up at a bound of 11 s. A "peer offline", a
+// "temporarily unavailable" and an unanswered read that clear end in success, listing every change
+// any run made once, in order. A context that ends during a pause, or as it ends, ends the wait
+// with the context's error beside the answer, and one that ends during a later run, which then
+// fails, with the answer beside that run's error. "No suitable peers" for another reason, or with a
+// second reason, any of the three beside another refusal, a read the caller's deadline ended and
+// any other error end it at the first run.
 func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
@@ -728,6 +729,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	peerOffline := noPlacement("no suitable peers for placement, peer offline")
 	unavailable := fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})
+	unansweredRead := fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream, &reconcile.UnansweredRead{Err: context.DeadlineExceeded})
 	refusal := errors.New("stream ENVOY_MEASURE: max_bytes: a lower limit would cut stored messages")
 
 	t.Run("a peer that stays offline past a bound", func(t *testing.T) {
@@ -849,27 +851,29 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, row.want, got.made)
 		})
 	}
-	t.Run("a peer offline, then a leader election, that clear", func(t *testing.T) {
+	t.Run("a peer offline, a leader election and an unanswered read, that clear", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(start)
 		apply := &standIn{answers: []applyRun{
 			{made: []reconcile.Change{revisions, durable}, err: peerOffline},
 			{err: unavailable},
+			{err: unansweredRead},
 			{made: []reconcile.Change{revisions, listener}},
 		}}
 		var stderr bytes.Buffer
 		returned := startWait(testwait.Context(t), fake, &stderr, 0, apply.apply)
-		for pause := 1; pause <= 2; pause++ {
+		for pause := 1; pause <= 3; pause++ {
 			fake.AwaitArmedAt(t, fmt.Sprintf("pause %d", pause), start.Add(time.Duration(pause)*command.MomentaryPause))
 			fake.Set(start.Add(time.Duration(pause) * command.MomentaryPause))
 		}
-		got := testwait.Receive(t, "the wait's return after the third apply", returned)
+		got := testwait.Receive(t, "the wait's return after the fourth apply", returned)
 		require.NoError(t, got.err)
 		require.Equal(t, []reconcile.Change{revisions, durable, listener}, got.made)
-		require.EqualValues(t, 3, apply.runs.Load())
+		require.EqualValues(t, 4, apply.runs.Load())
 		logged := lines(stderr.String())
-		require.Len(t, logged, 2)
+		require.Len(t, logged, 3)
 		require.Contains(t, logged[1], unavailable.Error()+"; applying again until a run is taken or the command is stopped")
+		require.Contains(t, logged[2], unansweredRead.Error()+"; applying again until a run is taken or the command is stopped")
 	})
 	t.Run("a context that ends during a pause", func(t *testing.T) {
 		t.Parallel()
@@ -929,7 +933,8 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		{"peer offline beside a refusal", errors.Join(refusal, peerOffline)},
 		{"jetstream not enabled", noPlacement("no suitable peers for placement, jetstream not enabled in cluster")},
 		{"temporarily unavailable beside a refusal", errors.Join(refusal, unavailable)},
-		{"a read with no answer", fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream, nats.ErrTimeout)},
+		{"an unanswered read beside a refusal", errors.Join(refusal, unansweredRead)},
+		{"a read the caller's deadline ended", fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream, context.DeadlineExceeded)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

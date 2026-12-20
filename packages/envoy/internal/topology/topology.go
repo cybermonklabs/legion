@@ -78,7 +78,7 @@ func isAPIError(err error, code uint16) bool {
 const peerOfflineDescription = "no suitable peers for placement, peer offline"
 
 // IsMomentary reports whether err is an answer that a later request can find changed, wrapped or
-// not, and where err joins errors, as Apply joins its refusals, whether each of them is. Two answers
+// not, and where err joins errors, as Apply joins its refusals, whether each of them is. Three
 // are:
 //
 //   - ErrCodeNoSuitablePeers whose one reason is a peer offline. nats-server v2.15.4 gives it to a
@@ -92,12 +92,15 @@ const peerOfflineDescription = "no suitable peers for placement, peer offline"
 //     meta group's among them, has no leader, until the hub chooses one. A member that comes back
 //     after more than one election timeout calls an election as it comes back (runAsFollower and
 //     processVoteRequest, server/raft.go of v2.15.4).
+//   - An UnansweredRead, which the same election can leave.
 //
 // Every other reason of ErrCodeNoSuitablePeers, such as insufficient storage, a tag no server holds
 // or JetStream not enabled, is not momentary, and neither is any other error beside these answers.
 func IsMomentary(err error) bool {
 	for err != nil {
 		switch held := err.(type) {
+		case *UnansweredRead:
+			return true
 		case *APIError:
 			return held.ErrCode == ErrCodeTemporarilyUnavailable ||
 				held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
@@ -160,18 +163,41 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 // with its value, every key the server reports among them.
 type rawConfig map[string]json.RawMessage
 
+// UnansweredRead is a read that no member answered within requestTimeout while the caller's context
+// still lasted. During a meta leader election a member that still knows a leader leaves a read of a
+// stream it holds no assignment of to that leader, and answers ErrCodeTemporarilyUnavailable only
+// once it sees the group as leaderless (jsStreamInfoRequest and isLeaderless,
+// server/jetstream_api.go:2092-2098 and server/jetstream_cluster.go:1535-1551 of v2.15.4), so a
+// read that comes during the change can get no answer at all while a later one is answered.
+type UnansweredRead struct {
+	Err error
+}
+
+func (e *UnansweredRead) Error() string {
+	return fmt.Sprintf("no answer within %s: %v", requestTimeout, e.Err)
+}
+
+func (e *UnansweredRead) Unwrap() error { return e.Err }
+
+// errReadBound is the cause of the context readConfig bounds a read with.
+var errReadBound = errors.New("the read's bound passed")
+
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
 // bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
-// error code missing: a stream or a consumer the hub lacks.
+// error code missing: a stream or a consumer the hub lacks. A read that bound ends returns an
+// UnansweredRead.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
-	err := request(ctx, conn, subject, nil, &answer)
+	err := request(bounded, conn, subject, nil, &answer)
 	if isAPIError(err, missing) {
 		return nil, false, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
+		return nil, false, &UnansweredRead{Err: err}
 	}
 	if err != nil {
 		return nil, false, err

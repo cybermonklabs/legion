@@ -27,15 +27,16 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
     consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit. While every failure of a run is either a create, or an update
-    that raises a stream's replicas, answered "no suitable peers for placement, peer offline"
-    (error code 10005), as a hub answers after a member's route pool registers again until that
-    member's next statistics reach the meta leader and while a member is down, or a request
-    answered "JetStream system temporarily unavailable" (error code 10008), as a hub answers while
-    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
-    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, which the hub may still
-    have made, is listed once a later run is taken.
+    anything or lowering a limit. While every failure of a run is a create, or an update that
+    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
+    code 10005), as a hub answers after a member's route pool registers again until that
+    member's next statistics reach the meta leader and while a member is down; a request answered
+    "JetStream system temporarily unavailable" (error code 10008); or a read no member answers
+    within 5 seconds, both of which a hub gives while it elects a leader, apply runs again after
+    each pause of 1 second, a chosen length, until a run is taken or fails another way,
+    --placement-wait passes, or the command is stopped. It logs each such answer with the time.
+    A create or an update answered 10008, which the hub may still have made, is listed once a
+    later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
