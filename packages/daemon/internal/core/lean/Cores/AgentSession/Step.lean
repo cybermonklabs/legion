@@ -123,22 +123,40 @@ def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
   else afterClose { s with calls := s.calls.map fun c =>
     if c.id == id && c.status != .done then { c with status := .done, closed := q } else c }
 
-def cancelRequested (s : State) : State × List Effect :=
+/-- Each call that never started, closed at seq `q`. -/
+def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
+  calls.map fun c =>
+    if c.status == .planning || c.status == .planned then { c with status := .done, closed := q } else c
+
+/-- The state a stop leaves before its `cancel_applied`: a standing cancel with the code, and no
+model call. -/
+def stoppedState (s : State) (code : TurnCode) : State :=
+  { s with cancel := .cancelling, code := code, calling := false }
+
+/-- Stops the starting or running turn with `code`: writes `cancel_applied` with the code, kills
+each call that may have a process, runs no call after it, and ends the turn with the code once no
+call is open (at once when none is). A cancel, a cost limit and a failed compaction stop a turn
+this way. -/
+def stopTurn (s : State) (code : TurnCode) : State × List Effect :=
   if (s.phase == .starting || s.phase == .running) && s.cancel == .none then
     if s.phase == .running && !anyOpen s.calls then
-      ((endTurn { s with cancel := .cancelling, code := .cancelled, calling := false } .cancelled).1,
-        Effect.applyCancel s.turn (killList s.calls) :: (killList s.calls).map .killTool ++
-          (endTurn { s with cancel := .cancelling, code := .cancelled, calling := false } .cancelled).2)
+      ((endTurn (stoppedState s code) code).1,
+        Effect.applyCancel s.turn (killList s.calls) code :: (killList s.calls).map .killTool ++
+          (endTurn (stoppedState s code) code).2)
     else
-      ({ s with cancel := .cancelling, code := .cancelled, calling := false },
-        Effect.applyCancel s.turn (killList s.calls) :: (killList s.calls).map .killTool)
+      (stoppedState s code,
+        Effect.applyCancel s.turn (killList s.calls) code :: (killList s.calls).map .killTool)
   else (s, [])
 
-def cancelApplied (s : State) (q t : Int64) : State × List Effect :=
-  if s.cancel == .cancelling && t == s.turn then
-    afterClose { s with cancel := .cancelled, calls := s.calls.map fun c =>
-      if c.status == .planning || c.status == .planned then { c with status := .done, closed := q }
-      else c }
+def cancelRequested (s : State) : State × List Effect := stopTurn s .cancelled
+
+/-- A `cancel_applied` of the current turn is followed with or without a standing cancel: a replay
+reads the `cancel_applied` of a limit or a failed compaction without the driver event behind it. -/
+def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Effect :=
+  if s.phase != .idle && s.cancel != .cancelled && t == s.turn then
+    afterClose
+      { s with
+        cancel := .cancelled, code := code, calling := false, calls := closeUnstarted s.calls q }
   else (s, [])
 
 def endSessionClosed (s : State) : State × List Effect :=
@@ -152,36 +170,27 @@ def closeRequested (s : State) : State × List Effect :=
   else if s.phase == .ending then ({ s with session := .closing }, [])
   else cancelRequested { s with session := .closing }
 
-/-- Each call that never started, closed at seq `q`. -/
-def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
-  calls.map fun c =>
-    if c.status == .planning || c.status == .planned then { c with status := .done, closed := q } else c
-
-/-- The state a limit leaves: a standing cancel with code `cost_limit`, no model call, and every
-call that never started closed. -/
-def limitState (s : State) : State :=
-  { s with
-    cancel := .cancelled, code := .costLimit, calling := false,
-    calls := closeUnstarted s.calls s.seq }
-
-/-- A limit kills the turn's calls that may have a process and closes those that never started;
-the turn ends with `cost_limit` once it waits on nothing. -/
+/-- A limit stops the turn that reached it, with `cost_limit`. -/
 def limitReached (s : State) (t : Int64) : State × List Effect :=
-  if (s.phase == .starting || s.phase == .running) && t == s.turn && s.cancel == .none then
-    if s.phase == .running && !anyOpen (closeUnstarted s.calls s.seq) then
-      ((endTurn (limitState s) .costLimit).1,
-        (killList s.calls).map .killTool ++ (endTurn (limitState s) .costLimit).2)
-    else (limitState s, (killList s.calls).map .killTool)
-  else (s, [])
+  if t == s.turn then stopTurn s .costLimit else (s, [])
 
-def turnEnded (s : State) (t : Int64) (code : TurnCode) : State × List Effect :=
-  if s.phase == .ending && t == s.turn then
-    if s.session == .closing then endSessionClosed { s with phase := .idle, taken := [] }
+/-- The state a fenced `turn_ended` leaves: idle, with the turn's code, and each call that never
+started closed at the event's seq. -/
+def endedState (s : State) (q : Int64) (code : TurnCode) : State :=
+  { s with
+    phase := .idle, taken := [], code := code, calling := false,
+    calls := closeUnstarted s.calls q }
+
+/-- A fenced `turn_ended` of the current turn is followed whatever the turn's phase: it is an earlier
+holder's decision, which a replay reads without the driver events that led to it. -/
+def turnEnded (s : State) (q t : Int64) (code : TurnCode) : State × List Effect :=
+  if s.phase != .idle && t == s.turn then
+    if s.session == .closing then endSessionClosed (endedState s q code)
     else if s.parent != "" && s.session == .active then
-      ({ s with phase := .idle, taken := [], session := .ending, endCode := code, waiting := [] },
+      ({ endedState s q code with session := .ending, endCode := code, waiting := [] },
         [.endSession code])
-    else if s.waiting != [] then startTurn { s with phase := .idle, taken := [] } s.waiting
-    else ({ s with phase := .idle, taken := [] }, [])
+    else if s.waiting != [] then startTurn (endedState s q code) s.waiting
+    else (endedState s q code, [])
   else (s, [])
 
 def checkpoint (s : State) (coversTo : Int64) : State :=
@@ -223,17 +232,16 @@ boundary is above the newest checkpoint; nothing while a compaction runs, whose 
 request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
   if s.compacting then (s, [])
-  else if s.floor < boundary s && validBoundary s.calls (boundary s) then
+  else if s.floor < boundary s && boundary s ≤ s.seq && validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
       [.compact method (boundary s)])
   else (s, [.compactSkipped "nothing_to_compact"])
 
-/-- No compaction method produced a checkpoint: the owed Compact is dropped, and a running turn
-ends with `context_overflow`; with none running the next input tries again. -/
+/-- No compaction method produced a checkpoint: the owed Compact is dropped, and a starting or
+running turn is stopped with `context_overflow` as a cancel does; with none open the next input
+tries again. -/
 def compactFailed (s : State) : State × List Effect :=
-  if s.phase == .running then
-    endTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
-  else ({ s with compacting := false, method := "", coversTo := 0 }, [])
+  stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
   match c.status with
@@ -256,7 +264,8 @@ def recoverCalls (s : State) (found : List String) : List Call → List Call × 
 /-- A Compact not yet confirmed is still owed: its boundary is above the newest checkpoint and
 splits no call. -/
 def keepCompact (s : State) : Bool :=
-  s.compacting && decide (s.floor < s.coversTo) && validBoundary s.calls s.coversTo
+  s.compacting && decide (s.floor < s.coversTo) && decide (s.coversTo ≤ s.seq) &&
+    validBoundary s.calls s.coversTo
 
 def recovered (s : State) (live exited : List String) : State × List Effect :=
   ({ s with
@@ -266,7 +275,7 @@ def recovered (s : State) (live exited : List String) : State × List Effect :=
       coversTo := if keepCompact s then s.coversTo else 0 },
     (if s.phase == .starting then [.startTurn s.turn s.taken] else []) ++
     (if s.cancel == .cancelling then
-      [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1)] else []) ++
+      [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1) s.code] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
     (if s.phase == .running && s.calling then [.callModel s.turn s.step]
       else if s.phase == .ending then [.endTurn s.code s.taken s.endedBy] else []) ++
@@ -289,8 +298,8 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .cancelRequested q => seqOfFresh s q cancelRequested
     | .closeRequested q => seqOfFresh s q closeRequested
     | .limitReached t => limitReached s t
-    | .cancelApplied q t => seqOfFresh s q (cancelApplied · q t)
-    | .turnEnded q t code => seqOfFresh s q (turnEnded · t code)
+    | .cancelApplied q t c => seqOfFresh s q (cancelApplied · q t c)
+    | .turnEnded q t code => seqOfFresh s q (turnEnded · q t code)
     | .checkpoint q c => seqOfFresh s q fun s => (checkpoint s c, [])
     | .sessionEnded q _ => seqOfFresh s q sessionEnded
     | .childEndPublished q => seqOfFresh s q fun s => (childEndPublished s, [])

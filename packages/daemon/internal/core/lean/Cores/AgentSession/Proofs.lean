@@ -1,10 +1,11 @@
 import Cores.AgentSession.Props
 
 /-!
-# `AgentSession.Proofs`: the copy holds the six properties
+# `AgentSession.Proofs`: the copy holds the eight properties
 
-`noSecondRun`, `noEffectAfterLeaseLost`, `checkpointKeepsPairs` and `cancelKillsRunning` of `step`,
-`ackAfterCommit` of `admit` and `noStaleWrite` of `accept`. The lemmas say which branch of `step`
+`noSecondRun`, `noEffectAfterLeaseLost`, `checkpointKeepsPairs`, `cancelKillsRunning`,
+`endsTurnAfterAllResults` and `limitKillsRunning` of `step`, `ackAfterCommit` of `admit` and
+`noStaleWrite` of `accept`. The lemmas say which branch of `step`
 can emit a `RunTool`, a `KillTool` or a `Compact`, and that a call's status, once settled, stays
 settled until a checkpoint covers it.
 -/
@@ -129,8 +130,8 @@ private theorem toolResult_benign (s : State) (id : String) (q : Int64) :
     · simp at hx
     · exact afterClose_benign _ x hx
 
-private theorem cancelApplied_benign (s : State) (q t : Int64) :
-    ∀ x ∈ (cancelApplied s q t).2, x.benign = true := by
+private theorem cancelApplied_benign (s : State) (q t : Int64) (c : TurnCode) :
+    ∀ x ∈ (cancelApplied s q t c).2, x.benign = true := by
   unfold cancelApplied
   split
   · exact afterClose_benign _
@@ -140,8 +141,8 @@ private theorem endSessionClosed_benign (s : State) :
     ∀ x ∈ (endSessionClosed s).2, x.benign = true := by
   simp [endSessionClosed, Effect.benign]
 
-private theorem turnEnded_benign (s : State) (t : Int64) (c : TurnCode) :
-    ∀ x ∈ (turnEnded s t c).2, x.benign = true := by
+private theorem turnEnded_benign (s : State) (q t : Int64) (c : TurnCode) :
+    ∀ x ∈ (turnEnded s q t c).2, x.benign = true := by
   unfold turnEnded
   split
   · split
@@ -159,10 +160,22 @@ private theorem sessionEnded_benign (s : State) : ∀ x ∈ (sessionEnded s).2, 
   · split <;> simp [Effect.benign]
   · simp
 
-private theorem compactFailed_benign (s : State) : ∀ x ∈ (compactFailed s).2, x.benign = true := by
-  unfold compactFailed
+private theorem stopTurn_mem (s : State) (code : TurnCode) :
+    ∀ x ∈ (stopTurn s code).2, x.benign = true ∨ ∃ k, x = .killTool k := by
+  unfold stopTurn
   split
-  · exact endTurn_benign _ _
+  · split
+    · intro x hx
+      simp only [List.cons_append, List.mem_cons, List.mem_append, List.mem_map] at hx
+      rcases hx with rfl | ⟨k, -, rfl⟩ | hx
+      · exact Or.inl rfl
+      · exact Or.inr ⟨k, rfl⟩
+      · exact Or.inl (endTurn_benign _ _ x hx)
+    · intro x hx
+      simp only [List.mem_cons, List.mem_map] at hx
+      rcases hx with rfl | ⟨k, -, rfl⟩
+      · exact Or.inl rfl
+      · exact Or.inr ⟨k, rfl⟩
   · simp
 
 private theorem toolPlanned_mem (s : State) (id : String) (ends : Bool) :
@@ -173,11 +186,8 @@ private theorem toolPlanned_mem (s : State) (id : String) (ends : Bool) :
   all_goals simp_all
 
 private theorem cancelRequested_mem (s : State) :
-    ∀ x ∈ (cancelRequested s).2, x.benign = true ∨ ∃ k, x = .killTool k := by
-  unfold cancelRequested endTurn
-  repeat' split
-  all_goals simp [Effect.benign]
-  all_goals intro a ha; rcases ha with ⟨k, -, rfl⟩ | rfl <;> simp
+    ∀ x ∈ (cancelRequested s).2, x.benign = true ∨ ∃ k, x = .killTool k :=
+  stopTurn_mem _ _
 
 private theorem closeRequested_mem (s : State) :
     ∀ x ∈ (closeRequested s).2, x.benign = true ∨ ∃ k, x = .killTool k := by
@@ -194,21 +204,16 @@ private theorem limitReached_mem (s : State) (t : Int64) :
     ∀ x ∈ (limitReached s t).2, x.benign = true ∨ ∃ k, x = .killTool k := by
   unfold limitReached
   split
-  · split
-    · intro x hx
-      simp only [List.mem_append, List.mem_map] at hx
-      rcases hx with ⟨k, -, rfl⟩ | hx
-      · exact Or.inr ⟨k, rfl⟩
-      · exact Or.inl (endTurn_benign _ _ x hx)
-    · intro x hx
-      simp only [List.mem_map] at hx
-      obtain ⟨k, -, rfl⟩ := hx
-      exact Or.inr ⟨k, rfl⟩
+  · exact stopTurn_mem _ _
   · simp
+
+private theorem compactFailed_mem (s : State) :
+    ∀ x ∈ (compactFailed s).2, x.benign = true ∨ ∃ k, x = .killTool k :=
+  stopTurn_mem _ _
 
 private theorem contextFull_mem (s : State) (m : String) :
     ∀ x ∈ (contextFull s m).2, x.benign = true ∨
-      (x = .compact m (boundary s) ∧ s.floor < boundary s ∧
+      (x = .compact m (boundary s) ∧ s.floor < boundary s ∧ boundary s ≤ s.seq ∧
         validBoundary s.calls (boundary s) = true) := by
   unfold contextFull
   repeat' split
@@ -239,7 +244,7 @@ private theorem recoverCalls_mem (s : State) (found : List String) (cs : List Ca
 private theorem recovered_mem (s : State) (live exited : List String) :
     ∀ x ∈ (recovered s live exited).2, x.benign = true ∨ (∃ k, x = .killTool k) ∨
       (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true) ∨
-      (x = .compact s.method s.coversTo ∧ s.floor < s.coversTo ∧
+      (x = .compact s.method s.coversTo ∧ s.floor < s.coversTo ∧ s.coversTo ≤ s.seq ∧
         validBoundary s.calls s.coversTo = true) := by
   intro x hx
   unfold recovered at hx
@@ -257,7 +262,7 @@ private theorem recovered_mem (s : State) (live exited : List String) :
     · rename_i hk
       simp only [keepCompact, Bool.and_eq_true, decide_eq_true_eq] at hk
       simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.2, hk.2⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.1.2, hk.1.2, hk.2⟩))
     · simp at h
   · split at h <;> simp_all [Effect.benign]
 
@@ -269,7 +274,7 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true ∧
         ∀ i, e.reports i = false) ∨
       (∃ k, x = .killTool k) ∨
-      (∃ m b, x = .compact m b ∧ s.floor < b ∧ validBoundary s.calls b = true)) := by
+      (∃ m b, x = .compact m b ∧ s.floor < b ∧ b ≤ s.seq ∧ validBoundary s.calls b = true)) := by
   unfold step at hx
   split at hx
   · simp at hx
@@ -318,15 +323,15 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       rcases limitReached_mem _ _ x hx with h | h
       · exact Or.inl h
       · exact Or.inr (Or.inr (Or.inl h))
-    | cancelApplied q t =>
+    | cancelApplied q t c =>
       simp only [seqOfFresh] at hx
       split at hx
-      · exact Or.inl (cancelApplied_benign _ _ _ x hx)
+      · exact Or.inl (cancelApplied_benign _ _ _ _ x hx)
       · simp at hx
     | turnEnded q t c =>
       simp only [seqOfFresh] at hx
       split at hx
-      · exact Or.inl (turnEnded_benign _ _ _ x hx)
+      · exact Or.inl (turnEnded_benign _ _ _ _ x hx)
       · simp at hx
     | checkpoint q c =>
       simp only [seqOfFresh] at hx
@@ -340,17 +345,20 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       simp only [seqOfFresh] at hx
       split at hx <;> simp at hx
     | leaseLost => simp at hx
-    | compactFailed => exact Or.inl (compactFailed_benign _ x hx)
+    | compactFailed =>
+      rcases compactFailed_mem _ x hx with h | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inr (Or.inl h))
     | recovered live exited missing =>
-      rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3⟩
+      rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3, h4⟩
       · exact Or.inl h
       · exact Or.inr (Or.inr (Or.inl h))
       · exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
-      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3⟩))
+      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4⟩))
     | contextFull m =>
-      rcases contextFull_mem _ _ x hx with h | ⟨h1, h2, h3⟩
+      rcases contextFull_mem _ _ x hx with h | ⟨h1, h2, h3, h4⟩
       · exact Or.inl h
-      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3⟩))
+      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4⟩))
 
 /-! ## checkpointKeepsPairs -/
 
@@ -400,34 +408,34 @@ private theorem reply_planned (s : State) (q t k : Int64) (cs : List ToolCall) (
     ∃ c ∈ (reply s q t k cs f u).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning := by
   unfold reply at h ⊢
   by_cases h1 : (s.phase == .running && s.calling && t == s.turn && k == s.step) = true
-  · rw [ite_cond_eq_true _ _ (eq_true h1)] at h ⊢
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h1)] at h ⊢
     by_cases h2 : (u != .none) = true
-    · rw [ite_cond_eq_true _ _ (eq_true h2)] at h
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true h2)] at h
       simp [endTurn] at h
-    · rw [ite_cond_eq_false _ _ (eq_false h2)] at h ⊢
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false h2)] at h ⊢
       by_cases h3 : ((addCalls s.turn q s.calls cs).2 != []) = true
-      · rw [ite_cond_eq_true _ _ (eq_true h3)] at h ⊢
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)] at h ⊢
         exact addCalls_planned _ _ _ _ _ _ h
-      · rw [ite_cond_eq_false _ _ (eq_false h3)] at h
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false h3)] at h
         by_cases h4 : (!f || s.waiting != []) = true
-        · rw [ite_cond_eq_true _ _ (eq_true h4)] at h
+        · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)] at h
           simp [callModel] at h
-        · rw [ite_cond_eq_false _ _ (eq_false h4)] at h
+        · rw [ite_eq_right_of_eq_false _ _ (eq_false h4)] at h
           simp [endTurn] at h
-  · rw [ite_cond_eq_false _ _ (eq_false h1)] at h
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false h1)] at h
     simp at h
 
 theorem checkpointKeepsPairs : CheckpointKeepsPairs step := by
   refine ⟨?_, ?_⟩
   · intro s e m b hx
     obtain ⟨-, h⟩ := step_mem s e _ hx
-    rcases h with h | ⟨_, h, -⟩ | ⟨_, h⟩ | ⟨m', b', h, h1, h2⟩
+    rcases h with h | ⟨_, h, -⟩ | ⟨_, h⟩ | ⟨m', b', h, h1, h2, h3⟩
     · simp [Effect.benign] at h
     · simp at h
     · simp at h
     · simp only [Effect.compact.injEq] at h
       obtain ⟨-, rfl⟩ := h
-      exact ⟨h1, (validBoundary_iff _ _).mp h2⟩
+      exact ⟨h1, h2, (validBoundary_iff _ _).mp h3⟩
   · intro s q t k cs f u id p h
     by_cases hl : s.lost = true
     · simp [step, hl] at h
@@ -472,6 +480,23 @@ private theorem recoverCall_settled (s : State) (found : List String) (c : Call)
   unfold recoverCall
   split <;> (try split) <;> (try split) <;> (try split) <;> simp_all [CallStatus.settled]
 
+@[simp] private theorem stopTurn_calls (s : State) (code : TurnCode) :
+    (stopTurn s code).1.calls = s.calls := by
+  unfold stopTurn
+  split
+  · split <;> simp [endTurn, stoppedState]
+  · rfl
+
+/-- Under a standing cancel a stop changes nothing. -/
+private theorem stopTurn_of_cancel (s : State) (code : TurnCode) (h : s.cancel ≠ .none) :
+    stopTurn s code = (s, []) := by
+  unfold stopTurn
+  rw [ite_eq_right_of_eq_false _ _ (eq_false (by simp [h]))]
+
+private theorem keeps_closeUnstarted (cs : List Call) (q : Int64) : Keeps cs (closeUnstarted cs q) := by
+  unfold closeUnstarted
+  exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+
 private theorem afterClose_fields (s : State) :
     (afterClose s).1.calls = s.calls ∧ (afterClose s).1.cancel = s.cancel := by
   unfold afterClose
@@ -492,8 +517,8 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
     | opened p => exact keeps_refl _
     | leaseLost => exact keeps_refl _
     | compactFailed =>
-      simp only [compactFailed, endTurn]
-      split <;> exact keeps_refl _
+      simp only [compactFailed, stopTurn_calls]
+      exact keeps_refl _
     | contextFull m =>
       simp only [contextFull]
       split
@@ -560,24 +585,25 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
         · exact keeps_refl _
       · exact keeps_refl _
     | cancelRequested q =>
-      simp only [seqOfFresh, cancelRequested, endTurn]
+      simp only [seqOfFresh, cancelRequested]
       split
-      · split
-        · split <;> exact keeps_refl _
-        · exact keeps_refl _
+      · rw [stopTurn_calls]
+        exact keeps_refl _
       · exact keeps_refl _
-    | cancelApplied q t =>
+    | cancelApplied q t c =>
       simp only [seqOfFresh, cancelApplied]
       split
       · split
         · rw [(afterClose_fields _).1]
-          exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+          exact keeps_closeUnstarted _ _
         · exact keeps_refl _
       · exact keeps_refl _
     | turnEnded q t c =>
-      simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed]
+      simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed, endedState]
       repeat' split
-      all_goals exact keeps_refl _
+      all_goals first
+        | exact keeps_refl _
+        | exact keeps_closeUnstarted _ _
     | sessionEnded q c =>
       simp only [seqOfFresh, sessionEnded]
       split
@@ -591,17 +617,16 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
       · split <;> exact keeps_refl _
       · exact keeps_refl _
     | closeRequested q =>
-      simp only [seqOfFresh, closeRequested, endSessionClosed, cancelRequested, endTurn]
+      simp only [seqOfFresh, closeRequested, endSessionClosed, cancelRequested]
       repeat' split
-      all_goals exact keeps_refl _
+      all_goals first
+        | exact keeps_refl _
+        | (rw [stopTurn_calls]; exact keeps_refl _)
     | limitReached t =>
       simp only [limitReached]
       split
-      · split
-        · simp only [endTurn, limitState, closeUnstarted]
-          exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
-        · simp only [limitState, closeUnstarted]
-          exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
+      · rw [stopTurn_calls]
+        exact keeps_refl _
       · exact keeps_refl _
 
 private theorem known_iff (cs : List Call) (id : String) : known cs id = true ↔ ∃ c ∈ cs, c.id = id := by
@@ -737,24 +762,52 @@ theorem noSecondRun : NoSecondRun step := by
 
 /-! ## cancelKillsRunning -/
 
+/-- What a stop does to a starting or running turn with no standing cancel. -/
+private theorem stopTurn_spec (s : State) (code : TurnCode)
+    (hp : s.phase = .starting ∨ s.phase = .running) (hcan : s.cancel = .none) :
+    (∃ ks, .applyCancel s.turn ks code ∈ (stopTurn s code).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (stopTurn s code).2) ∧
+    (∀ id, .runTool id ∉ (stopTurn s code).2) ∧
+    (stopTurn s code).1.cancel ≠ .none ∧ (stopTurn s code).1.code = code ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
+      ∃ ins, .endTurn code ins "" ∈ (stopTurn s code).2) := by
+  have hkill : ∀ c ∈ s.calls, mayHaveProcess c = true → c.id ∈ killList s.calls := by
+    intro c hc' hm
+    simp only [killList, List.mem_map, List.mem_filter]
+    exact ⟨c, ⟨hc', by simpa [mayHaveProcess] using hm⟩, rfl⟩
+  have hcond : ((s.phase == .starting || s.phase == .running) && s.cancel == .none) = true := by
+    rcases hp with hp | hp <;> simp [hp, hcan]
+  unfold stopTurn
+  rw [ite_eq_left_of_eq_true _ _ (eq_true hcond)]
+  split
+  · refine ⟨⟨killList s.calls, by simp⟩, fun c hc' hm => ?_, fun id => by simp [endTurn],
+      by simp [endTurn, stoppedState], by simp [endTurn, stoppedState],
+      fun _ _ => ⟨s.taken, by simp [endTurn, stoppedState]⟩⟩
+    simp only [List.cons_append, List.mem_cons, List.mem_append, List.mem_map]
+    exact Or.inr (Or.inl ⟨c.id, hkill c hc' hm, rfl⟩)
+  · rename_i h
+    refine ⟨⟨killList s.calls, by simp⟩, fun c hc' hm => ?_, fun id => by simp,
+      by simp [stoppedState], by simp [stoppedState], fun hr hall => ?_⟩
+    · simp only [List.mem_cons, List.mem_map]
+      exact Or.inr ⟨c.id, hkill c hc' hm, rfl⟩
+    · have hno : anyOpen s.calls = false := by
+        simp only [anyOpen, List.any_eq_false, bne_iff_ne, ne_eq, Decidable.not_not]
+        exact hall
+      exact absurd (by simp [hr, hno]) h
+
+private theorem stopTurn_cancel_ne (s : State) (code : TurnCode) (h : s.cancel ≠ .none) :
+    (stopTurn s code).1.cancel ≠ .none := by
+  rw [stopTurn_of_cancel s code h]
+  exact h
+
 theorem cancelKillsRunning : CancelKillsRunning step := by
   refine ⟨?_, ?_, ?_⟩
   · intro s q hl hq hp hc
-    have hkill : ∀ c ∈ s.calls, mayHaveProcess c = true → c.id ∈ killList s.calls := by
-      intro c hc' hm
-      simp only [killList, List.mem_map, List.mem_filter]
-      exact ⟨c, ⟨hc', by simpa [mayHaveProcess] using hm⟩, rfl⟩
-    have hcond : ((s.phase == .starting || s.phase == .running) && s.cancel == .none) = true := by
-      rcases hp with hp | hp <;> simp [hp, hc]
-    simp only [step, hl, seqOfFresh, hq, ite_true, cancelRequested, hcond, Bool.false_eq_true,
-      ite_false]
-    split
-    · refine ⟨fun c hc' hm => ?_, by simp [endTurn]⟩
-      simp only [List.mem_append, List.mem_cons, List.mem_map]
-      exact Or.inl (Or.inr ⟨c.id, hkill c hc' hm, rfl⟩)
-    · refine ⟨fun c hc' hm => ?_, by simp⟩
-      simp only [List.mem_cons, List.mem_map]
-      exact Or.inr ⟨c.id, hkill c hc' hm, rfl⟩
+    have hs : step s (.cancelRequested q) = stopTurn { s with seq := q } .cancelled := by
+      simp [step, hl, seqOfFresh, hq, cancelRequested]
+    obtain ⟨-, hk, -, hcan', -, -⟩ := stopTurn_spec { s with seq := q } .cancelled hp hc
+    rw [hs]
+    exact ⟨hk, hcan'⟩
   · intro s e id hc hx
     obtain ⟨-, h⟩ := step_mem s e _ hx
     rcases h with h | ⟨_, h, h2, -⟩ | ⟨_, h⟩ | ⟨_, _, h, -⟩
@@ -813,12 +866,9 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
       | cancelRequested q =>
         simp only [seqOfFresh, cancelRequested]
         split
-        · split
-          · rename_i _ h
-            simp [hc] at h
-          · exact Or.inl hc
+        · exact Or.inl (stopTurn_cancel_ne _ _ hc)
         · exact Or.inl hc
-      | cancelApplied q t =>
+      | cancelApplied q t c =>
         simp only [seqOfFresh, cancelApplied]
         split
         · split
@@ -826,7 +876,7 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
           · exact Or.inl hc
         · exact Or.inl hc
       | turnEnded q t c =>
-        simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed]
+        simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed, endedState]
         repeat' split
         all_goals first
           | exact Or.inl hc
@@ -847,22 +897,21 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
         · split <;> exact Or.inl hc
         · exact Or.inl hc
       | closeRequested q =>
-        simp only [seqOfFresh, closeRequested, endSessionClosed, cancelRequested, endTurn]
+        simp only [seqOfFresh, closeRequested, endSessionClosed, cancelRequested]
         repeat' split
         all_goals first
           | exact Or.inl hc
-          | simp_all
+          | exact Or.inl (stopTurn_cancel_ne _ _ hc)
       | limitReached t =>
         simp only [limitReached]
         split
-        · rename_i h
-          simp [hc] at h
+        · exact Or.inl (stopTurn_cancel_ne _ _ hc)
         · exact Or.inl hc
       | opened p => exact Or.inl hc
       | leaseLost => exact Or.inl hc
       | compactFailed =>
-        simp only [compactFailed, endTurn]
-        split <;> exact Or.inl hc
+        simp only [compactFailed]
+        exact Or.inl (stopTurn_cancel_ne _ _ hc)
       | recovered live exited missing => exact Or.inl hc
       | contextFull m =>
         simp only [contextFull]
@@ -891,7 +940,7 @@ private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.ca
   have h1 : (s.phase == .running && !s.calling && !anyOpen s.calls) = true := by simp [hp, hc, hno]
   have h2 : ¬ (s.cancel != .none) = true := by simp [hcan]
   unfold afterClose
-  rw [ite_cond_eq_true _ _ (eq_true h1), ite_cond_eq_false _ _ (eq_false h2)]
+  rw [ite_eq_left_of_eq_true _ _ (eq_true h1), ite_eq_right_of_eq_false _ _ (eq_false h2)]
   cases hf : endsBy s.calls s.turn with
   | none =>
     exfalso
@@ -923,7 +972,7 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
     rw [hX]
     simp only [step, hl, Bool.false_eq_true, ite_false]
     unfold toolResult
-    rw [ite_cond_eq_false _ _ (eq_false n1), ite_cond_eq_false _ _ (eq_false n2)]
+    rw [ite_eq_right_of_eq_false _ _ (eq_false n1), ite_eq_right_of_eq_false _ _ (eq_false n2)]
   rw [hs, (afterClose_fields X).1] at hall hex
   rw [hs, (afterClose_fields X).1]
   obtain ⟨who, hw, c, hc1, hid, ht, he⟩ := afterClose_ends X (by rw [hX]; exact h2.trans hp)
@@ -936,39 +985,25 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
 
 /-! ## limitKillsRunning -/
 
-private theorem closeUnstarted_done (cs : List Call) (q : Int64)
-    (h : ∀ c ∈ cs, c.status ≠ .started ∧ c.status ≠ .marking) :
-    anyOpen (closeUnstarted cs q) = false := by
-  simp only [anyOpen, closeUnstarted, List.any_map, List.any_eq_false, Function.comp_apply]
-  intro c hc
-  obtain ⟨h1, h2⟩ := h c hc
-  split <;> cases hs : c.status <;> simp_all
-
 theorem limitKillsRunning : LimitKillsRunning step := by
-  intro s hl hp hcan
-  have hkill : ∀ c ∈ s.calls, mayHaveProcess c = true → c.id ∈ killList s.calls := by
-    intro c hc' hm
-    simp only [killList, List.mem_map, List.mem_filter]
-    exact ⟨c, ⟨hc', by simpa [mayHaveProcess] using hm⟩, rfl⟩
-  have hcond : ((s.phase == .starting || s.phase == .running) && s.turn == s.turn &&
-      s.cancel == .none) = true := by
-    rcases hp with hp | hp <;> simp [hp, hcan]
-  have hs : step s (.limitReached s.turn) = limitReached s s.turn := by
-    simp only [step, hl, Bool.false_eq_true, ite_false]
-  rw [hs]
-  unfold limitReached
-  rw [ite_cond_eq_true _ _ (eq_true hcond)]
-  split
-  · refine ⟨fun c hc' hm => ?_, fun id => by simp [endTurn], by simp [endTurn, limitState],
-      by simp [endTurn, limitState], fun _ _ => ⟨s.taken, by simp [endTurn, limitState]⟩⟩
-    simp only [List.mem_append, List.mem_map]
-    exact Or.inl ⟨c.id, hkill c hc' hm, rfl⟩
-  · rename_i h
-    refine ⟨fun c hc' hm => ?_, fun id => by simp, by simp [limitState], by simp [limitState],
-      fun hr hns => ?_⟩
-    · simp only [List.mem_map]
-      exact ⟨c.id, hkill c hc' hm, rfl⟩
-    · exact absurd (by simp [hr, closeUnstarted_done s.calls s.seq hns]) h
+  intro s e code hstop hl hp hcan
+  cases e with
+  | limitReached t =>
+    simp only [StopsWith] at hstop
+    obtain ⟨rfl, rfl⟩ := hstop
+    have hs : step s (.limitReached s.turn) = stopTurn s .costLimit := by
+      simp [step, hl, limitReached]
+    rw [hs]
+    exact stopTurn_spec s _ hp hcan
+  | compactFailed =>
+    simp only [StopsWith] at hstop
+    subst hstop
+    have hs : step s .compactFailed =
+        stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow := by
+      simp [step, hl, compactFailed]
+    rw [hs]
+    exact stopTurn_spec _ _ hp hcan
+  | _ => simp [StopsWith] at hstop
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 

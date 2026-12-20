@@ -28,7 +28,7 @@ import (
 //	cancel_requested 7
 //	close_requested 13
 //	limit_reached 2
-//	cancel_applied 8 1
+//	cancel_applied 8 1 cancelled
 //	turn_ended 9 1 cancelled
 //	checkpoint 10 9
 //	session_ended 11 done
@@ -95,7 +95,7 @@ func FormatEvent(e agentsession.Event) string {
 	case agentsession.LimitReached:
 		return fmt.Sprintf("limit_reached %d", e.Turn)
 	case agentsession.CancelApplied:
-		return fmt.Sprintf("cancel_applied %d %d", e.Seq, e.Turn)
+		return fmt.Sprintf("cancel_applied %d %d %s", e.Seq, e.Turn, e.Code)
 	case agentsession.TurnEnded:
 		return fmt.Sprintf("turn_ended %d %d %s", e.Seq, e.Turn, e.Code)
 	case agentsession.Checkpoint:
@@ -201,7 +201,7 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "limit_reached":
 		e = agentsession.LimitReached{Turn: p.int()}
 	case "cancel_applied":
-		e = agentsession.CancelApplied{Seq: p.int(), Turn: p.int()}
+		e = agentsession.CancelApplied{Seq: p.int(), Turn: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
 	case "turn_ended":
 		e = agentsession.TurnEnded{Seq: p.int(), Turn: p.int(), Code: agentsession.TurnCode(p.enum(codeWordsOf()))}
 	case "checkpoint":

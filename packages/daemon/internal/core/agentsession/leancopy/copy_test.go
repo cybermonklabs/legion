@@ -17,7 +17,7 @@ var (
 	entryFile = filepath.Join("..", "..", "lean", "entries", "step-agentsession.json")
 )
 
-// The six properties the plan names, each of which the entry must register.
+// The eight properties the plan names, each of which the entry must register.
 var requiredTheorems = []string{
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
@@ -28,7 +28,8 @@ var (
 	sorryWord   = regexp.MustCompile(`\bsorry\b`)
 	namespaceRe = regexp.MustCompile(`^namespace\s+(\S+)`)
 	endRe       = regexp.MustCompile(`^end\s+(\S+)`)
-	theoremRe   = regexp.MustCompile(`^(private\s+)?theorem\s+(\S+)`)
+	// A theorem line: attributes, then modifiers (group 1), then the name (group 2).
+	theoremRe = regexp.MustCompile(`^(?:@\[[^\]]*\]\s*)*((?:(?:private|protected|nonrec|noncomputable)\s+)*)theorem\s+(\S+)`)
 )
 
 // registered is each theorem name the entry registers: its theorems, and each planted fault's
@@ -90,7 +91,7 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 			} else if m := endRe.FindStringSubmatch(line); m != nil && len(namespaces) > 0 &&
 				namespaces[len(namespaces)-1] == m[1] {
 				namespaces = namespaces[:len(namespaces)-1]
-			} else if m := theoremRe.FindStringSubmatch(line); m != nil && m[1] == "" {
+			} else if m := theoremRe.FindStringSubmatch(line); m != nil && !strings.Contains(m[1], "private") {
 				theorems = append(theorems, strings.Join(append(slices.Clone(namespaces), m[2]), "."))
 			}
 		}
@@ -129,5 +130,7 @@ func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 			t.Errorf("%s does not register %s", entryFile, name)
 		}
 	}
-	t.Logf("%d theorems declared and registered, no sorry", len(theorems))
+	if !t.Failed() {
+		t.Logf("%d theorems declared and registered, no sorry", len(theorems))
+	}
 }

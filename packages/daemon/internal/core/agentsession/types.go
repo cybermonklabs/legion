@@ -266,7 +266,12 @@ type CancelRequested struct{ Seq int64 }
 // ends the session with CodeClosed, a root's too.
 type CloseRequested struct{ Seq int64 }
 
-type CancelApplied struct{ Seq, Turn int64 }
+// CancelApplied is a committed cancel_applied: a cancel, a cost limit or a failed compaction stopped
+// turn Turn, which ends with Code once no call is open.
+type CancelApplied struct {
+	Seq, Turn int64
+	Code      TurnCode
+}
 
 type TurnEnded struct {
 	Seq, Turn int64
@@ -344,10 +349,12 @@ type RunTool struct{ Call CallID }
 // KillTool sends Kill.
 type KillTool struct{ Call CallID }
 
-// ApplyCancel writes cancel_applied; Kill names the calls it kills.
+// ApplyCancel writes cancel_applied: Kill names the calls it kills, and Code is the code the turn
+// ends with (cancelled, cost_limit or context_overflow).
 type ApplyCancel struct {
 	Turn int64
 	Kill []CallID
+	Code TurnCode
 }
 
 // MarkMayHaveRun writes tool_result{may_have_run}.

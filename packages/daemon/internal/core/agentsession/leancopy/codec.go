@@ -243,6 +243,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagCancelApplied)
 		w.Int64(e.Seq)
 		w.Int64(e.Turn)
+		w.Int64(int64(e.Code))
 	case agentsession.TurnEnded:
 		w.Int64(tagTurnEnded)
 		w.Int64(e.Seq)
@@ -303,7 +304,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagCancelRequested:
 		return agentsession.CancelRequested{Seq: r.Int64()}
 	case tagCancelApplied:
-		return agentsession.CancelApplied{Seq: r.Int64(), Turn: r.Int64()}
+		return agentsession.CancelApplied{Seq: r.Int64(), Turn: r.Int64(), Code: agentsession.TurnCode(r.Int64())}
 	case tagTurnEnded:
 		return agentsession.TurnEnded{Seq: r.Int64(), Turn: r.Int64(), Code: agentsession.TurnCode(r.Int64())}
 	case tagCheckpoint:
@@ -351,7 +352,7 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 	case agentsession.CancelRequested:
 		return agentsession.CancelRequested{Seq: mi(p+1, e.Seq)}
 	case agentsession.CancelApplied:
-		return agentsession.CancelApplied{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn)}
+		return agentsession.CancelApplied{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn), Code: e.Code}
 	case agentsession.TurnEnded:
 		return agentsession.TurnEnded{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn), Code: e.Code}
 	case agentsession.Checkpoint:
@@ -397,6 +398,7 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 		w.Int64(tagApplyCancel)
 		w.Int64(e.Turn)
 		leancodec.List(w, e.Kill, putID)
+		w.Int64(int64(e.Code))
 	case agentsession.MarkMayHaveRun:
 		w.Int64(tagMarkMayHaveRun)
 		w.String(string(e.Call))
@@ -439,7 +441,8 @@ func GetEffect(r *leancodec.Reader) agentsession.Effect {
 	case tagKillTool:
 		return agentsession.KillTool{Call: getID(r)}
 	case tagApplyCancel:
-		return agentsession.ApplyCancel{Turn: r.Int64(), Kill: leancodec.ReadList(r, getID)}
+		return agentsession.ApplyCancel{Turn: r.Int64(), Kill: leancodec.ReadList(r, getID),
+			Code: agentsession.TurnCode(r.Int64())}
 	case tagMarkMayHaveRun:
 		return agentsession.MarkMayHaveRun{Call: getID(r)}
 	case tagAttach:
@@ -474,7 +477,8 @@ func MarkEffect(p int64, e agentsession.Effect) agentsession.Effect {
 	case agentsession.KillTool:
 		return agentsession.KillTool{Call: markID(p+1, e.Call)}
 	case agentsession.ApplyCancel:
-		return agentsession.ApplyCancel{Turn: mi(p+1, e.Turn), Kill: leancodec.MarkList(p+2, e.Kill, markID)}
+		return agentsession.ApplyCancel{Turn: mi(p+1, e.Turn), Kill: leancodec.MarkList(p+2, e.Kill, markID),
+			Code: e.Code}
 	case agentsession.MarkMayHaveRun:
 		return agentsession.MarkMayHaveRun{Call: markID(p+1, e.Call)}
 	case agentsession.Attach:
