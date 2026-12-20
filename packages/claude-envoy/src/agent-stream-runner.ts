@@ -16,11 +16,10 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
   claudeAgentStreamCommands,
-  claudeStepStreamId,
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
@@ -189,13 +188,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastStepIndex: number | undefined
   let connection = options.connection
   let nativeTranscript: ClaudeTranscript | undefined
-  /** The transcript key the restore drew each response row under that no step identity named then
-   *  (`responseKeys`), once the restore has applied. Until it has, the live view has not restored
-   *  the transcript. It is the read's map alone, so the read itself is not kept. */
-  let restoredKeys: ReadonlyMap<string, string> | undefined
-  /** The step each noted row identity names, by row uuid, until the restore has applied: a step
-   *  named while the restore that read its row was still applying is superseded once it has. */
-  const notedSteps = new Map<string, string>()
+  let restored = false
   let restoring: Promise<void> | undefined
   // The link can announce /clear before delivering the queued events that preceded it.
   let observedSession = session
@@ -257,13 +250,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       return undefined
     },
-    noteRow: (row) => {
-      placement.noteRow(row)
-      if (row.stepId === undefined) return
-      if (restoredKeys === undefined) {
-        rememberBoundedEntry(notedSteps, row.uuid, row.stepId, AGENT_STREAM_SEEN_ROWS_MAX)
-      } else supersedeRestored(row.uuid, row.stepId)
-    },
+    noteRow: (row) => placement.noteRow(row),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -272,19 +259,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
 
-  /** A restore draws a response under its transcript key when no step identity named its row yet:
-   *  a step's first snapshot can reach this process after the restore read the row. Once the row's
-   *  identity names its step and the restore has drawn the copy, the step's frame supersedes that
-   *  copy (`supersede`). */
-  function supersedeRestored(uuid: string, stepId: string): void {
-    const copy = restoredKeys?.get(uuid)
-    if (copy === undefined) return
-    publisher.supersede(framesSubject(), `m:${claudeStepStreamId(stepId)}`, `m:${copy}`)
-  }
-
   function attachTranscript(changed = false): void {
-    restoredKeys = undefined
-    notedSteps.clear()
+    restored = false
     restoring = undefined
     nativeTranscript = undefined
     if (
@@ -305,13 +281,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
       warn,
     })
-    publisher.attachHistory(session, nativeTranscript, () => restoredKeys === undefined)
+    publisher.attachHistory(session, nativeTranscript, () => !restored)
   }
   attachTranscript()
 
   function restoreTranscript(): Promise<void> | undefined {
     const reader = nativeTranscript
-    if (reader === undefined || restoredKeys !== undefined) return undefined
+    if (reader === undefined || restored) return undefined
     if (restoring !== undefined) return restoring
     const current = (): boolean => !control.stopped && restoring === attempt
     const attempt: Promise<void> = reader
@@ -322,11 +298,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         // transcript identity beside the live one.
         const priorTo = placement.restoreCut(read)
         const applied = await publisher.restoreHistory(read, priorTo, current)
-        if (applied && current()) {
-          restoredKeys = read.responseKeys()
-          for (const [uuid, stepId] of notedSteps) supersedeRestored(uuid, stepId)
-          notedSteps.clear()
-        }
+        if (applied && current()) restored = true
       })
       .catch((error: unknown) => {
         if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
