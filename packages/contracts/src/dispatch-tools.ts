@@ -113,6 +113,13 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
+const PRIORITY_SCHEDULING =
+  "Numeric levels do not order delivery rank. " +
+  "The admission line, the merge window and the next issue follow board rank. " +
+  "The following P0 effects remain until a later change retires them: " +
+  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+  "and a holder's resolved level determines which cap counts it. ";
+
 const WRITE_RECIPIENTS_RULE =
   "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
   "It says nobody only for a known empty audience. Unknown never means nobody. " +
@@ -808,12 +815,15 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
 /** The CI-check and repository-applicability rules, shared by the three tools that write a
- *  document. The server holds every document write to them (`docs.CICheckRuleIn` and `docs`'
- *  `ciRepoRule`), for each check block the write adds or whose ci_check, ci_repo, run, when or
- *  negative_control it changes. */
+ *  document. The server holds every document write to them (`docs.CICheckRuleIn`,
+ *  `docs.refuseCICheckText` and `docs`' `ciRepoRule`), for each check block the write adds or
+ *  whose ci_check, ci_repo, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
-  "A check block whose ci_check names the CI check run that proves it carries no run, keeps when " +
-  "before_merge, names its negative_control, and holds no recorded result. A write that adds a " +
+  "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
+  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
+  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
+  "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
   "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
   "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
@@ -848,7 +858,8 @@ const PLAN_TASK_WRITE_RULES =
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run, and that holds no recorded result, is proved by CI";
+  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
+  "no recorded result, is proved by CI";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -989,7 +1000,9 @@ export const HANDOFF_PHASE_RULE_WORDS =
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-function isJsonObjectText(text: string): boolean {
+/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
+ *  the Legion daemon's completion `report` refuse any other text. */
+export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
@@ -1292,6 +1305,10 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
+const DELIVERY_RANK_INPUT_RULE =
+  "With project (a valid project key), body requires returned and starting and forbids issues; " +
+  "without project, body requires issues and forbids returned, starting, holding and waiting.";
+
 /** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
  *  `dispatch architecture-sync --repo` in
  *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
@@ -1563,7 +1580,9 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). " +
+            PRIORITY_SCHEDULING +
+            "To set 0, use a credential with the p0 scope " +
             "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
             "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
@@ -1716,7 +1735,9 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. " +
+            PRIORITY_SCHEDULING +
+            "A write that changes the issue's " +
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
             "its project's registered controller uses its own broker credential. The controller's credential must prove " +
@@ -3696,34 +3717,64 @@ export const dispatchToolSpecs = [
     validation: projectKeyValidation,
   },
   {
-    name: "dispatch_delivery_rank",
-    example: {
-      project: "CORE",
-      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
-    },
+    name: "dispatch_next_issue",
+    example: { project: "CORE" },
     description:
-      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
-      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
+      "Exclude issues with open asks or unfinished blocked_by links. " +
+      "Take the issue it prints first. " +
+      "json prints the complete rank answer. " +
+      "With no candidate, print a notice and exit 0. " +
+      "Dispatch refuses more than 2,000 candidates.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose next issue to read, such as CORE."),
+      json: z.boolean().describe("Print the complete rank answer as JSON.").optional(),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: { body: { issues: ["CORE-1", "OPS-2"] } },
+    description:
+      "Read delivery rank from one snapshot and print the complete answer as JSON. " +
+      'With project, send body {"returned":["CORE-1"],"starting":["CORE-2"]}; ' +
+      "holding and waiting are optional arrays, and issues is forbidden. " +
+      'Without project, send body {"issues":["CORE-1","OPS-2"]} to rank keys of any projects; ' +
+      "returned, starting, holding and waiting are forbidden. " +
       "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
       "It answers a decision or unread with a reason, never a partial decision. " +
-      "This POST writes no row and appends no event.",
+      "Both POSTs write no row and append no event.",
     arguments: (z) => ({
-      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      project: z
+        .string()
+        .describe("Project key whose delivery rank to read; omit to rank keys of any projects.")
+        .optional(),
       body: z
         .object(
           {
             returned: z
               .array(z.string())
-              .describe("Issue keys of work that returned, in line order."),
-            starting: z.array(z.string()).describe("Issue keys of new starts."),
+              .optional()
+              .describe("Issue keys of work that returned, in line order; required with project."),
+            starting: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys of new starts; required with project."),
             holding: z
               .array(z.string())
               .optional()
-              .describe("Issue keys that already hold a slot."),
+              .describe("Issue keys that already hold a slot; only with project."),
             waiting: z
               .array(z.string())
               .optional()
-              .describe("Keys in returned or starting that wait for a slot."),
+              .describe("Keys in returned or starting that wait for a slot; only with project."),
+            issues: z
+              .array(z.string())
+              .optional()
+              .describe(
+                "Issue keys of any projects; required without project and forbidden with it."
+              ),
           },
           { strict: true }
         )
@@ -3731,7 +3782,33 @@ export const dispatchToolSpecs = [
           "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
         ),
     }),
-    validation: projectKeyValidation,
+    validation: {
+      check: (value) => {
+        const { project, body } = value as {
+          readonly project?: string;
+          readonly body: {
+            readonly issues?: unknown;
+            readonly returned?: unknown;
+            readonly starting?: unknown;
+            readonly holding?: unknown;
+            readonly waiting?: unknown;
+          };
+        };
+        return project === undefined
+          ? body.issues !== undefined &&
+              body.returned === undefined &&
+              body.starting === undefined &&
+              body.holding === undefined &&
+              body.waiting === undefined
+          : projectKeyValidation.check(value) &&
+              body.returned !== undefined &&
+              body.starting !== undefined &&
+              body.issues === undefined;
+      },
+      message: DELIVERY_RANK_INPUT_RULE,
+      refusal: (value) =>
+        projectKeyValidation.check(value) ? DELIVERY_RANK_INPUT_RULE : projectKeyValidation.message,
+    },
     strict: true,
   },
   {

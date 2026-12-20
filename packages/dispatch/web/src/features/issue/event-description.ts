@@ -98,7 +98,7 @@ const CHECK_CI_CASE_WORDS: Readonly<
   cancelled: "its CI run was cancelled",
   job_recorded: "its CI job recorded a result of its own",
   not_completed: "its CI run has not completed",
-  absent: "no CI run of its name is on the head",
+  absent: "no CI run of its name that can prove it is on the head",
   no_head: "no head to read CI at",
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
