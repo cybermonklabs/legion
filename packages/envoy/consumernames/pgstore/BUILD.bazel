@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "pgstore_test",
     srcs = [
+        "main_test.go",
         "memdb_test.go",
         "pg_test.go",
         "pgstore_test.go",
