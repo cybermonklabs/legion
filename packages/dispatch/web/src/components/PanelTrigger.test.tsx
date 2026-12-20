@@ -617,7 +617,6 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
             />
           </>
         ),
-        label: "Filter",
         onOpenChange: setOpen,
         open,
         stacked: true,
