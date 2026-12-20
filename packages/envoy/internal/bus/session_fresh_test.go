@@ -175,9 +175,10 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 	}
 }
 
-// Each creation of the fresh mode gets a name of its own: a registration, a relay restart of a
-// consumer with a message awaiting an ack, and a registration after a delete, which starts at the
-// floor the delete recorded.
+// Each creation of the fresh mode gets a name of its own: a registration, a registration after a
+// delete, which starts at the floor the delete recorded, and the repair of a current past the
+// stream's end, which replaces it. A relay restart of a consumer with a message awaiting an ack
+// creates nothing: it resets the current, which keeps its name, and deletes no predecessor.
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -206,6 +207,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	}); err != nil || again.Created || again.Name != created.Name {
 		t.Fatalf("a second Ensure = %+v, %v; want %s kept", again, err, created.Name)
 	}
+	createdInfo := consumerInfo(t, consumers, session)
 
 	pull := pullSessionNamed(t, consumers, session, created.Name)
 	if msg := next(t, pull); msg.StreamSeq != first {
@@ -220,15 +222,15 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != first {
-		t.Fatalf("RestartAtFloor = %+v, want a fresh name at %d", restarted, first)
+	if restarted.Created || restarted.Name != created.Name || restarted.StartSeq != first {
+		t.Fatalf("RestartAtFloor = %+v, want %s kept and reset to %d", restarted, created.Name, first)
 	}
 	record := selectionRecord(t, store, session)
-	if record.Current != restarted.Name || record.Op != nil {
-		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
+	if record.Current != created.Name || record.Op != nil || len(record.Retired) != 0 {
+		t.Fatalf("record %+v, want %s still current with no op and nothing retired", record, created.Name)
 	}
-	if _, err := owner.JS().ConsumerInfo(Stream, created.Name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-		t.Fatalf("the predecessor %s: %v, want it deleted", created.Name, err)
+	if info, err := owner.JS().ConsumerInfo(Stream, created.Name); err != nil || !info.Created.Equal(createdInfo.Created) {
+		t.Fatalf("the current %s after the restart: %v; want it kept, created at %s", created.Name, err, createdInfo.Created)
 	}
 
 	pull = pullSessionNamed(t, consumers, session, restarted.Name)
@@ -262,20 +264,42 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 		t.Fatalf("Ensure after the delete = %+v, want a third fresh name at the record's start %d", back, first+1)
 	}
 	pull = pullSessionNamed(t, consumers, session, back.Name)
-	if msg := next(t, pull); msg.StreamSeq != second {
+	msg = next(t, pull)
+	if msg.StreamSeq != second {
 		t.Fatalf("the consumer after the delete first delivered %d, want %d", msg.StreamSeq, second)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	pull.Stop()
+
+	// The current is made past the stream's end, as an earlier build's create left a consumer
+	// (freshCurrentPastTheEnd). Its repair is a replace under a fresh name, at the stream's first
+	// sequence, and the predecessor is deleted.
+	freshCurrentPastTheEnd(t, owner, consumers, session, back.Name, filters)
+	var repaired SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		repaired, err = consumers.RestartAtFloor(ctx, session, filters)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !repaired.Created || repaired.Name == back.Name || repaired.Name == created.Name || repaired.StartSeq != 1 {
+		t.Fatalf("RestartAtFloor of a current past the end = %+v, want a fourth fresh name at the stream's first sequence", repaired)
+	}
+	if _, err := owner.JS().ConsumerInfo(Stream, back.Name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the predecessor %s past the end: %v, want it deleted", back.Name, err)
 	}
 }
 
 // A fresh restart whose filter drops a subject with messages waiting on it reports them to the
-// narrowed hook (SetNarrowed) once its replacement is published, as the fixed mode's restart
-// reports them once its delete lands: the replacement filters without the subject, so it never
-// delivers them. The count is the stream's on that subject from the old consumer's ack floor on.
-// The consumer filters on the session's agent subject and on dropped, delivers both messages
-// stored on dropped and leaves them unacked, so the restart replaces it rather than keep it
-// (keepAtFloor), and the replacement filters on the agent subject alone. The hook hears it once,
-// with both messages, confirmed: the hook runs within the restart, so the row reads it as soon as
-// the restart returns.
+// narrowed hook (SetNarrowed) once the update after its RESET lands, as the fixed mode's restart
+// reports them: the current then filters without the subject, so it never delivers them. The count
+// is the stream's on that subject from the sequence the RESET answers, the old ack floor plus one,
+// on. The consumer filters on the session's agent subject and on dropped, delivers both messages
+// stored on dropped and leaves them unacked, so the restart resets it rather than keep it, and it
+// keeps its name. The hook hears it once, with both messages, confirmed: the hook runs within the
+// restart, so the row reads it as soon as the restart returns.
 func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -319,11 +343,11 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("restart the consumer of %s: %v", session, err)
 	}
-	if !restarted.Created || restarted.Name == created.Name {
-		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s", restarted, created.Name)
+	if restarted.Created || restarted.Name != created.Name {
+		t.Fatalf("RestartAtFloor = %+v, want %s kept", restarted, created.Name)
 	}
-	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
-		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
+	if record := selectionRecord(t, store, session); record.Current != created.Name || record.Op != nil {
+		t.Fatalf("record %+v, want %s current with no op", record, created.Name)
 	}
 	var info *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -333,7 +357,7 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 		t.Fatal(err)
 	}
 	if filters := append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject); slices.Contains(filters, dropped) {
-		t.Fatalf("the replacement %s filters on %v: the restart narrowed nothing", info.Name, filters)
+		t.Fatalf("the current %s filters on %v: the restart narrowed nothing", info.Name, filters)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -450,13 +474,17 @@ func (s *consumerCreateSpy) reset() {
 }
 
 // TestNoConsumerNameIsCreatedTwice is the fixed-name spy: a spy on $JS.API.CONSUMER.> sees the
-// fresh mode create no fixed name and no name twice, at every creation site of the session family,
-// a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
-// consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
+// fresh mode create no fixed name and no name twice, at every creation site of the session family:
+// a registration, a relay restart, which resets its current and creates nothing, the repair of a
+// current past the stream's end, whose create faults, and its recovery, and a registration after a
+// delete. Its control is the fixed mode's own repair of a consumer past the stream's end, which the
+// spy sees create s-<session id> twice. A current is made past the end by creating it again under
+// its name (freshCurrentPastTheEnd), a create the row makes itself, so the spy judges the creates
+// before it and after it apart.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	t.Run("control: the fixed mode's restart", func(t *testing.T) {
+	t.Run("control: the fixed mode's repair past the end", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
@@ -464,17 +492,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		const session = "ses_spy_control"
 		agent := contracts.LegacyAgentSubject(session)
 		publishStored(t, owner, agent, "one")
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		pull := pullSession(t, consumers, session)
-		next(t, pull)
-		pull.Stop()
-		waitForAckPending(t, consumers, session, 1)
-		waitForStoredState(t, owner, session)
+		createAsAnEarlierBuild(t, consumers, session, []string{agent}, 3)
 		if err := madeAgainOnceBack(ctx, func() error {
 			_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
 			return err
@@ -514,17 +532,23 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A create that faults before it is sent, and the recovery that follows.
-		pull := pullSessionNamed(t, consumers, session, start.Name)
-		next(t, pull)
-		pull.Stop()
-		waitForAckPending(t, consumers, session, 1)
+		spy.settle(t, spyConn)
+		if repeated, fixed := spy.sawTwice(); repeated != "" || len(fixed) != 0 {
+			t.Fatalf("the registration and the restarts sent %q to create twice and created the fixed names %v", repeated, fixed)
+		}
+		spy.mu.Lock()
+		creates := len(spy.creates)
+		spy.mu.Unlock()
+		freshCurrentPastTheEnd(t, owner, consumers, session, start.Name, filters)
+		spy.settle(t, spyConn)
+		spy.reset()
+		// A repair whose create faults before it is sent, and the recovery that follows.
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 		if err := madeAgainOnceBack(ctx, func() error {
 			_, err := consumers.RestartAtFloor(ctx, session, filters)
 			return err
 		}); err == nil {
-			t.Fatal("the faulted restart succeeded")
+			t.Fatal("the faulted repair succeeded")
 		}
 		consumers.SetCreateFault(nil)
 		if err := madeAgainOnceBack(ctx, func() error {
@@ -551,10 +575,10 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatalf("the fresh mode sent %q to create twice and created the fixed names %v", repeated, fixed)
 		}
 		spy.mu.Lock()
-		creates := len(spy.creates)
+		creates += len(spy.creates)
 		spy.mu.Unlock()
-		if creates < 6 {
-			t.Fatalf("the spy saw %d creates, want at least 6: it heard too little to judge", creates)
+		if creates < 3 {
+			t.Fatalf("the spy saw %d creates, want at least 3: it heard too little to judge", creates)
 		}
 	})
 }
@@ -996,10 +1020,11 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 // its own create, though the server no longer holds the current that replace replaces: the
 // replace's candidate is created at the start the replace saved, the fresh mode's pending start,
 // as the fixed mode's restart creates a consumer it finds missing at its pending start. The
-// consumer delivered a message and left it unacknowledged, so the first restart replaces it rather
-// than keep it (keepAtFloor); that restart's create faults, which leaves the replace open with its
-// start saved, and the server then removes the current. The next restart creates a fresh name at
-// the saved start, which delivers the unacknowledged message first.
+// current is past the stream's end (freshCurrentPastTheEnd), so the first restart repairs it by a
+// replace rather than keep or reset it; that restart's create faults, which leaves the replace open
+// with its start saved, and the server then removes the current. The next restart creates a fresh
+// name at the saved start, clamped to the stream's first sequence since it is past the end, which
+// delivers the stream's first message first.
 func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServerRemovedTheCurrent(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -1015,12 +1040,7 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	}); err != nil || !created.Created {
 		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
 	}
-	pull := pullSessionNamed(t, consumers, session, created.Name)
-	if msg := next(t, pull); msg.StreamSeq != first {
-		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, first)
-	}
-	pull.Stop()
-	waitForAckPending(t, consumers, session, 1)
+	pastEnd := freshCurrentPastTheEnd(t, owner, consumers, session, created.Name, filters)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	var faulted SessionConsumerStart
@@ -1031,8 +1051,8 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 		t.Fatalf("the faulted restart = %+v, want its create's error", faulted)
 	}
 	record := selectionRecord(t, store, session)
-	if op := record.Op; op == nil || op.Kind != consumernames.OpReplace || op.Old != created.Name || op.StartPending || record.Start != first {
-		t.Fatalf("record after the faulted restart %+v, want an open replace of %s with the start %d saved", record, created.Name, first)
+	if op := record.Op; op == nil || op.Kind != consumernames.OpReplace || op.Old != created.Name || op.StartPending || record.Start != pastEnd {
+		t.Fatalf("record after the faulted restart %+v, want an open replace of %s with the start %d saved", record, created.Name, pastEnd)
 	}
 	saved := record.Start
 	if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
@@ -1047,8 +1067,8 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	}); err != nil {
 		t.Fatalf("the restart after the server removed %s: %v", created.Name, err)
 	}
-	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != saved {
-		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s created at the saved start %d", restarted, created.Name, saved)
+	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != first {
+		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s created at the saved start %d clamped to the stream's first sequence %d", restarted, created.Name, saved, first)
 	}
 	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
 		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
@@ -1057,4 +1077,33 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	if msg := next(t, again); msg.StreamSeq != first {
 		t.Fatalf("the replacement %s first delivered %d, want the unacknowledged %d", restarted.Name, msg.StreamSeq, first)
 	}
+}
+
+// freshCurrentPastTheEnd makes the fresh-mode current name of sessionID a consumer past the
+// stream's end, as an earlier build's create left one: it deletes it on owner's connection and
+// creates it again under its name, with the family's configuration on what subjects reduce to, at
+// a start five past the stream's last sequence, which it returns. A restart then repairs it by a
+// replace (freshRestartAtFloor).
+func freshCurrentPastTheEnd(t *testing.T, owner *Client, consumers *SessionConsumers, sessionID, name string, subjects []string) uint64 {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := owner.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+		t.Fatalf("delete %s to create it again past the end: %v", name, err)
+	}
+	filters, err := freshTarget(sessionID, subjects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := stream.State.LastSeq + 5
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.upsert(ctx, name, consumers.freshConfig(name, sessionID, start, filters), "create")
+		return err
+	}); err != nil {
+		t.Fatalf("create %s past the stream's end: %v", name, err)
+	}
+	return start
 }

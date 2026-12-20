@@ -554,19 +554,7 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
-The two cross-build targets run it under `e2e/own-network.sh`, in a network namespace of its own: on a machine where other containers start and stop, each one changes the host's addresses, Chromium then fails the page's waiting script downloads with `net::ERR_NETWORK_CHANGED`, and the page reloads itself under a row.
-A run by hand on such a machine does the same: `e2e/own-network.sh bun run e2e:multiprocess -- cross-build.multiprocess`.
-
-The namespace holds its loopback and one veth pair, and no address of the host's reaches it.
-It has no route off the machine and no DNS: the loopback carries every IP connection the rows make, where the harness's servers, its proxy and Chromium talk.
-The targets need nothing more, since Bazel hands them the built server and B's build is prepared before the namespace is made.
-A run by hand that builds the server itself (`e2e/run-server.sh` runs `go build` when `DISPATCH_E2E_SERVER_BIN` is unset) builds it in the namespace too, so its Go modules must already be in the module cache; one `go build ./cmd/dispatch` from `packages/envoy` on the host fills it.
-The veth pair is there because Chromium reads `navigator.onLine` as false with no link but the loopback; one end holds the fixed address `192.0.2.1/24` and neither end has an IPv6 address, so no address in the namespace changes.
-Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
-Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
-The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
-While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
-Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
+The two cross-build targets run it on the machine's own network, as every run does: each Chromium of the run preloads `e2e/chromium-netlink.c` (`projects`, "The Playwright configuration"), so a container that starts or stops elsewhere on the machine fails none of the pages' requests with `net::ERR_NETWORK_CHANGED`, and no page reloads itself under a row.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 
@@ -678,15 +666,17 @@ An isolated pair changes only the URL's database name (including any query `dbna
 
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
+It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
-Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:
+Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
+Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download or Postgres of the machine's, though Playwright runs on the machine's Node and Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
 
 ```bash
-bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packages/dispatch:e2e_verified_github
+bazel test //packages/dispatch:e2e_verified_github
 ```
 
-`--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
-CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
+Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
+CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
@@ -1462,6 +1452,7 @@ No target inherits them, since a per-run value in a test's environment is in its
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
 Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
+`//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1556,9 +1547,14 @@ in an ordinary profile.
 The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
 Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
 Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
+So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
+`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
+The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
+
+```bash
+bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
+```
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1702,6 +1698,7 @@ of `twoProcessWitnessSpecs`).
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
+The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 
@@ -2551,6 +2548,13 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
+Before any of that, in every run, it builds the library every Chromium preloads (`projects`
+below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
+which this user alone reads and no other run names; the teardown removes it. A machine without
+`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
+builds and removes nothing, and stops there only if it cannot read that file:
+`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
+`cc`, and mounts it into the container read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
@@ -2579,3 +2583,14 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+Every project that runs Chromium launches it with e2e/chromium-netlink.c preloaded
+(`LD_PRELOAD`; `heldFromHostNetwork` and `chromiumLaunch`, e2e/chromium-network.ts). Chromium
+reads the host's addresses and links through a NETLINK_ROUTE socket and, at each change, fails
+every request still waiting for a connection with `net::ERR_NETWORK_CHANGED`; on a machine where
+other containers start and stop, a page that kept ten requests queued met that error 34 to 64
+times in 8 s, and a row then failed as its page's navigation failed, or as its page reloaded
+itself after a script failed to download. The library refuses Chromium that one socket, so
+Chromium reads no change of the host's network, which the suite, all on 127.0.0.1, has no use
+for. A spec that sets Chromium's `launchOptions` itself sets them through `chromiumLaunch`, since
+its own replace its project's. Firefox and WebKit take nothing of it.

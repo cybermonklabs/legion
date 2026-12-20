@@ -301,7 +301,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), CreatedAt: consumerCreatedAt(t, consumers, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -412,14 +412,15 @@ func TestAFaultedCreateOfAClampedStartWritesNoLine(t *testing.T) {
 
 // A consumer an earlier build left past the stream's end is restarted at the stream's first
 // sequence, on each path that would otherwise keep it: a restart at its floor (RestartAtFloor),
-// which keeps a consumer with nothing awaiting an ack (keepAtFloor), and the relay's keep of a
+// which keeps a consumer with nothing awaiting an ack (atFloor), and the relay's keep of a
 // consumer as the consumer list read it (KeepListed), which answers not kept so the relay runs that
 // restart (cmd/listener session_relay.go). nats-server v2.15.1 reports such a consumer's ack floor
 // as the sequence before its start, OptStartSeq - 1, above the stream's last sequence, so its next
-// sequence, its old start, is past the stream's end. So the restart deletes the consumer and
-// creates it again at that old start, which create clamps to the stream's first sequence, writing
-// the clamp's one line, and the consumer is handed every message stored on the session's agent
-// subject below its old start, which the consumer as it was skips, and then the next one stored.
+// sequence, its old start, is past the stream's end. So the restart repairs it (repairPastEnd): it
+// deletes the consumer and creates it again at that old start, which create clamps to the stream's
+// first sequence, writing the clamp's one line, and the consumer is handed every message stored on
+// the session's agent subject below its old start, which the consumer as it was skips, and then
+// the next one stored.
 //
 // The consumer is created as that build created it, with the settings and filters this build gives
 // the subjects each path is passed (createAsAnEarlierBuild), so only its start can make a path
@@ -458,7 +459,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// the floor the server reports, lastSeq + 2^20 - 1.
 	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
 		t.Helper()
-		if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+		if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")
@@ -554,12 +555,12 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 // read, and answers past the end only where the sequence is past that newer read's end too, so a
 // sequence that is not past the stream's real end is never read as past it. The read it hands
 // back is the one that settled it, which the caller takes its Gap, its StreamID and, for a start
-// it resets, its first sequence from (create, keepAtFloor).
+// it resets, its first sequence from (create, atFloor).
 //
 // The read a caller holds can trail the sequence it fixed: create's first read can begin before
-// the message its start is then fixed to was stored (Client.NextStoredMessage), and keepAtFloor's
-// read is joined before the consumer's info is read (RestartAtFloor), so it can begin before the
-// consumer's own next sequence was reached. This case is that read: the stream's real state with
+// the message its start is then fixed to was stored (Client.NextStoredMessage), and atFloor's
+// read is joined before the consumer's info is read (RestartAtFloorAfter), so it can begin before
+// the consumer's own next sequence was reached. This case is that read: the stream's real state with
 // its last sequence lowered by two, as a read that began two messages ago holds it. Each sequence
 // above that stale end and at or below the sequence after the stream's real last is not past the
 // end, and the read that says so is the real one. A sequence past the stream's real end is the

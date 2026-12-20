@@ -174,7 +174,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	}); err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
 	requireConsumerStart(t, consumers, session, first, "the stream's first sequence, the floor the delete recorded plus one")
@@ -257,7 +257,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 // A delete that finds no consumer, and records the pending start a restart past the stream's end
 // left, records the sequence before the stream's first
 // (deletePastEndRecordsTheSequenceBeforeTheStreamsFirst, recordDroppedStart). The restart of a
-// consumer past the end does not keep it (keepAtFloor): it leaves the sequence after the floor it
+// consumer past the end repairs it (repairPastEnd): it leaves the sequence after the floor it
 // read as the consumer's pending start, deletes the consumer and then fails its create
 // (SetCreateFault), which is the state a listener killed between the two leaves. That pending
 // start is past the stream's end, so the delete that reaches the session next records the sequence

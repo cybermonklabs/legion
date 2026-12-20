@@ -215,9 +215,7 @@ func (rig *delivererRig) ackedThrough(t *testing.T, sessionID string, seq uint64
 
 // awaitAckedThrough waits until sessionID's consumer has every message through seq acknowledged,
 // with the test binary's deadline as its only bound (testwait.Until), whose failure names the ack
-// floor it last read, or the read's error: a registration with a new epoch restarts the relay at
-// the ack floor, which deletes the consumer and creates it again, so a read between the two finds
-// none and is asked again.
+// floor it last read, or the read's error: a read that fails is asked again.
 func (rig *delivererRig) awaitAckedThrough(t *testing.T, sessionID string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)

@@ -48,12 +48,13 @@ const nextOwnerConnection = "next-owner-session-consumers"
 // owner's request is still in flight when the naks arrive.
 //
 // Each frame comes back as delivery 1. When the next owner's restart reads the consumer, every
-// message the first listener holds awaits an ack, so KeepListed refuses to keep the consumer and
-// RestartAtFloor deletes it and creates it again at its ack floor
-// (internal/bus/session_consumers.go). Each message is then a first delivery of the new consumer,
-// which delivers them in stream order and drops the hand-over naks, since it holds none of those
-// messages pending (nats-server's processNak). Delivery 1 shows that the restart, not the naks,
-// gave the messages back.
+// message the first listener holds awaits an ack and that listener's pull request still waits, so
+// KeepListed keeps nothing, the fence call pauses the consumer (bus.SessionConsumers.Fence), and
+// RestartAtFloor resets it to its ack floor and keeps it (internal/bus/session_consumers.go). The
+// RESET drops every pending message and starts the delivery count again, so the consumer drops the
+// hand-over naks (nats-server's processNak) and, once the pause ends, delivers each message again
+// in stream order as its first delivery. Delivery 1 and the consumer's unchanged creation time show
+// that the restart's RESET, not the naks, gave the messages back.
 func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once.
@@ -63,11 +64,9 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	// (testnats.URL gives a test one account however often it asks), so its session cache reads the
 	// registration the first one wrote and its relay pulls the same session consumer. It holds no
 	// durable binding until the row hands it over. Its relay runs on the first one's fake clock,
-	// which nothing moves, so neither relay pauses or retries on its own: when the next owner's
-	// restart ends the first listener's pull (409 Consumer Deleted), that relay waits out its retry
-	// backoff on the fake clock until it loses the binding. The wake of the registration
-	// holdFramesAtOneInstant makes, which the loop may send after that relay's restart started its
-	// pull, does not end that wait: the restart read that registration (relayRun.waitRetry).
+	// which nothing moves, so neither relay pauses or retries on its own. The next owner's restart
+	// resets the consumer and leaves the first listener's pull standing, so that listener holds
+	// every frame until it loses the binding.
 	next := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, old.url), old.url, old.url, nil,
 		[]bus.ConnectOption{bus.WithName(nextOwnerConnection)}), old.url, relayPauseFirst, relayPauseMax, nil)
 	next.relays.clock = fake
@@ -93,11 +92,6 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	if err != nil {
 		t.Fatalf("read the consumer of %s before the next owner's restart: %v", sessionID, err)
 	}
-	// The next owner's restart deletes the consumer, which delivered every message the first
-	// listener holds, and creates it again under the same name (RestartAtFloor), so the consumer's
-	// state file must first hold the position the server reports (awaitSessionConsumerStored). The
-	// stand-in answers no frame, so no ack is on its way to move that position after the wait.
-	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
 
 	hooks := testnats.Hook(t)
 	pullRequest := hooks.Hold(testnats.ClientPublish, testnats.Subject("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer),
@@ -110,8 +104,11 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	if err != nil {
 		t.Fatalf("read the consumer of %s after the next owner's restart: %v", sessionID, err)
 	}
-	t.Logf("the next owner's pull request is held at %s; the consumer was created at %s before the restart and at %s after it, with %d awaiting an ack and %d waiting",
-		reached, before.Created, restarted.Created, restarted.NumAckPending, restarted.NumWaiting)
+	t.Logf("the next owner's pull request is held at %s; the consumer was created at %s before the restart and at %s after it, with %d awaiting an ack and %d waiting, paused %t",
+		reached, before.Created, restarted.Created, restarted.NumAckPending, restarted.NumWaiting, restarted.Paused)
+	if !restarted.Created.Equal(before.Created) {
+		t.Fatalf("the next owner's restart created the consumer of %s again at %s, want it kept from %s and reset to its ack floor", sessionID, restarted.Created, before.Created)
+	}
 
 	// The first listener lets the binding go, so its run hands over every frame it holds while the
 	// next owner's pull request is held.
@@ -148,7 +145,7 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 			t.Fatalf("frames stamped at the same instant came back out of stream order: frame %d was seq %d, want %d; the next owner was sent %v", i+1, back[i].seq, want, order)
 		}
 		if delivered[i] != 1 {
-			t.Fatalf("seq %d came back as delivery %d, want its first: the restart created the consumer again at its ack floor, so the next owner's pull is the new consumer's first delivery of each message", back[i].seq, delivered[i])
+			t.Fatalf("seq %d came back as delivery %d, want its first: the restart reset the consumer to its ack floor, so the next owner's pull is the consumer's first delivery of each message since the RESET", back[i].seq, delivered[i])
 		}
 	}
 	// No message comes back twice. Every hand-over nak was handled before the next owner's pull

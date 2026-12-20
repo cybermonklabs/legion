@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    The daemon now refuses a nats-server below v2.14.0, the same floor as Envoy's listener, which
+    needs the consumer reset API that v2.14.0 first serves; it took v2.11.12 and v2.12.4 before.
+time: 2026-12-19T07:02:51.622588213Z
+custom:
+    Issue: pr10772

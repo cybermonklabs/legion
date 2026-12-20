@@ -783,8 +783,10 @@ func sessionConsumerCall(subject string) bool {
 
 // The hub's grants for session consumers, as the listener's bus client manages them: the listener's
 // user creates a session's consumer, pulls a stored message from it and acks it, restarts it at its
-// floor with nothing awaiting an ack (its info and an update in place) and restarts it again with a
-// message awaiting one (its info, delete and create); the credential-free session user is refused a
+// floor with nothing awaiting an ack (its info and an update in place), fences it while a pull
+// request waits on it (its PAUSE), restarts it again with a message awaiting one (its RESET) and
+// deletes it, as a deregistration and the repair of a consumer past the stream's end do (its
+// delete); the credential-free session user is refused a
 // consumer create; and the listener's user still subscribes its role lanes in its machine's queue
 // group, as a listener of an earlier release does, beside the group every listener shares. Those
 // refusals are all the server refused.
@@ -851,8 +853,9 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters)
 			require.NoError(t, err)
 			require.Equal(t, msg.StreamSeq+1, restarted.StartSeq)
-			// A restart with a message awaiting an ack deletes the consumer and creates it again at
-			// the floor, which is the one call of the set that needs the delete grant.
+			// A restart with a message awaiting an ack resets the consumer to its floor, the RESET
+			// grant's call, and the fence call before it pauses the consumer while a pull request
+			// waits on it, the PAUSE grant's call.
 			unacked := item
 			unacked.EventID = "evt-session-consumer-unacked"
 			unacked.SourceEventID = unacked.EventID
@@ -863,11 +866,30 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			held, err := pull.Next(ctx)
 			require.NoError(t, err)
 			require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
-			pull.Stop()
-			recreated, err := consumers.RestartAtFloor(ctx, liveSession, filters)
+			waiting, err := consumers.Pull(ctx, liveSession, restarted.Name)
 			require.NoError(t, err)
-			require.True(t, recreated.Created)
-			require.Equal(t, msg.StreamSeq+1, recreated.StartSeq)
+			testwait.Until(t, "the second pull's request to wait on the consumer", func() (string, bool) {
+				info, err := consumers.Info(ctx, liveSession)
+				if err != nil {
+					return fmt.Sprintf("err=%v", err), false
+				}
+				return fmt.Sprintf("num_waiting=%d", info.NumWaiting), info.NumWaiting > 0
+			})
+			fence, err := consumers.Fence(ctx, liveSession, nil, false, func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithCancel(ctx)
+			})
+			require.NoError(t, err)
+			require.True(t, fence.Fenced())
+			pull.Stop()
+			waiting.Stop()
+			reset, err := consumers.RestartAtFloorAfter(ctx, liveSession, filters, fence)
+			require.NoError(t, err)
+			require.False(t, reset.Created)
+			require.Equal(t, msg.StreamSeq+1, reset.StartSeq)
+			// The delete grant, which a deregistration's delete and the repair of a consumer past
+			// the stream's end use, on the same subject.
+			_, err = consumers.Delete(ctx, liveSession, nil)
+			require.NoError(t, err)
 
 			// The listener's role lanes: the shared queue group, and its machine's, which a listener of
 			// an earlier release subscribes in.

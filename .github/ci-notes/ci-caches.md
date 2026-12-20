@@ -202,12 +202,12 @@ go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores 
 its newest entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 One leg per runner its readers run on.
 
-The envoy job builds the three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local: the
-listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
-the buckets a listener copies. An -o ending in a separator names a directory, as
-packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages build in one
-command. The test-arm64 leg's stack tests build none of them with the host go: they start Bazel's
-build, //packages/envoy:envoy_stack_binaries (.github/scripts/ci-leg.sh prepare).
+The envoy job builds the listener, the in-process NATS server's natsd and fixturebuckets, which
+provisions that server with the buckets a listener copies. An `-o` ending in a separator names a
+directory, as packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages
+build in one command. `//packages/envoy/scripts:e2e_local` uses Bazel-built binaries instead
+(:e2e_local_binaries), as the test-arm64 leg's Bazel stack tests use
+//packages/envoy:envoy_stack_binaries.
 
 On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
 The envoy-darwin-vet fill restores this entry for its module cache (#what-the-go-envoy-darwin-vet-fill-builds), and its vet downloads each tagged-test module source the entry lacks.
@@ -394,7 +394,6 @@ In the test-arm64 legs they are, one a line:
 
 - callout_check_stack_test's nine commands (`dev-stack.sh --callout`)
 - core_natslive_test's Dispatch and listener (cmdtest.BuildCommand)
-- e2e_local's listener, natsd and fixturebuckets (scripts/e2e-local.sh)
 - gcp_natslive_test's listener (cmdtest.BuildCommand)
 - readme_guard's Dispatch server
 
@@ -852,7 +851,9 @@ When a change makes the graph select another version of `rules_jvm_external` and
 Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
-`.github/actions/setup-bazel/downloader-config.test.sh`, a harness the `test-arm64` legs run after their `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
+`//.github/actions/setup-bazel:downloader_config_test` checks this routing and integrity with the
+pinned Bazel in a fixture checkout and worktree. The test's pinned registry metadata and archives
+are declared inputs; its fixture proxy uses loopback, and the test fetches nothing from the internet.
 
 ### Test-result inputs and execution evidence
 

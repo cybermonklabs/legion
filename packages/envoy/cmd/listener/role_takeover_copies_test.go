@@ -426,9 +426,8 @@ func (rig *relayRig) awaitHandoverReceived(t *testing.T, role, holder string, he
 // returnAndReceive registers sessionID again under a new epoch, as its process coming back does,
 // with a stand-in that answers each frame received, and returns what its consumer hands it until
 // each of want has arrived, with the test binary's deadline as the only bound of each frame's wait
-// (copiesReceived.take). The new epoch restarts the relay at the ack floor, which deletes the
-// consumer holding the frames the session did not acknowledge and creates it again, so it first
-// waits for the consumer's stored state (awaitSessionConsumerStored).
+// (copiesReceived.take). The new epoch restarts the relay at the ack floor, which resets the
+// consumer holding the frames the session did not acknowledge (bus.SessionConsumers.RestartAtFloor).
 func (rig *copiesRig) returnAndReceive(t *testing.T, sessionID string, want ...string) copiesReceived {
 	t.Helper()
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)

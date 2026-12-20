@@ -84,9 +84,21 @@ func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.C
 	return info, err
 }
 
+// Delete deletes consumer name. A delete of a retired consumer (consumernames.RetiredDelete), by
+// Cleanup or by a launch at the consumer cap, first reads the consumer, and is not sent where that
+// read reports a pull request waiting on it (CleanRetired).
 func (v sessionNamesServer) Delete(ctx context.Context, name string) error {
+	if consumernames.RetiredDelete(ctx) {
+		if info, err := v.s.info(ctx, name); err == nil && info.NumWaiting > 0 {
+			return fmt.Errorf("%w: %s", errRetiredRequestWaiting, name)
+		}
+	}
 	return v.s.delete(ctx, name)
 }
+
+// errRetiredRequestWaiting is a delete of a retired consumer whose read just before reported a
+// waiting pull request, which is not sent (CleanRetired).
+var errRetiredRequestWaiting = errors.New("bus: a retired session consumer reports a waiting pull request, so it is not deleted")
 
 // newFreshSessions is the fresh mode of s.
 func newFreshSessions(s *SessionConsumers) *freshSessions {
@@ -164,9 +176,10 @@ func (s *SessionConsumers) ReadMarker(ctx context.Context) error {
 
 // GateOnMarker gives the session consumers' connection, in the fixed mode, its gate on the
 // selection bucket's cutover marker (Client.GateOnMarker): every consumer call of theirs (Ensure,
-// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, Delete, Info and the listing), and
-// KeepListed, is refused with ErrMarkerUnread until a read of the marker on the connection it would
-// go out on answers that the cutover did not convert the store. It does nothing in the fresh mode.
+// UpdateFilter, RestartAtFloor and RestartAtFloorAfter, Fence, ResetHandedOver, Delete, Info and
+// the listing), and KeepListed, is refused with ErrMarkerUnread until a read of the marker on the
+// connection it would go out on answers that the cutover did not convert the store. It does
+// nothing in the fresh mode.
 func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 	if s.fresh == nil {
 		s.client.GateOnMarker(converted)
@@ -323,7 +336,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}
+		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}
 		return info, nil
 	}
 }
@@ -399,6 +412,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	if sel.Info == nil {
 		return start, nil
 	}
+	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
 	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
@@ -432,7 +446,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return s.published(ctx, sel, result, filters)
 	}
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
+	return SessionConsumerStart{Name: sel.Record.Current, CreatedAt: sel.Info.Created, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
 }
 
 // freshCurrent is sessionID's current consumer and its info, or ErrSessionConsumerNotFound when
@@ -474,29 +488,27 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (mayKeepAtFloor: nothing awaits
-// an ack and, with dropRequests, the server reports no waiting pull request for it in the info
-// Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
-// sequence after its floor, which Names saves before anything is deleted, and the predecessor is
-// deleted only after the replacement is published, its waiting pull requests with it
-// (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
-// the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
-// session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
-// consumer it finds missing with no pending start. The fresh mode's pending start is an open
-// operation in the record, such as a replace whose candidate's create failed or was lost, its
-// start saved: Step 0 settles it with this restart's create (consumernames Names.SelectExisting),
-// adopting the candidate where the server holds it and else creating a fresh one at that start,
-// whether or not the server still holds the current.
+// freshRestartAtFloor is RestartAtFloorAfter in the fresh mode, deciding as the fixed mode does on
+// its read of the session's current, the info Names read (atFloor): a current with nothing awaiting
+// an ack is kept, and one with messages awaiting an ack is reset to its ack floor by a RESET of the
+// current, which keeps its name, so neither creates a consumer, deletes one, or ends a pull request
+// waiting on it. Only a current whose next sequence is past the stream's end is replaced, the fresh
+// mode's past-end repair (consumernames Names.Replace): by a fresh consumer at the sequence after
+// its floor, which Names saves before anything is deleted, and that create clamps to the stream's
+// first sequence. The predecessor is deleted only after the replacement is published, so a late
+// delete removes the predecessor's name alone; a pull waiting on the predecessor then ends once
+// with the server's consumer-deleted answer. fence decides the lines a fixed-mode restart's does
+// (noteAfterFence).
 //
-// A replacement whose filter drops a subject with messages waiting on it from the sequence after
-// the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
-// the predecessor's info before the replace (passedOverBy), and reported to the narrowed hook once
-// the replacement is published, its record's current then filtering without them, whatever the
-// predecessor's delete did after. A replace that failed before its publish reports nothing, since
-// the predecessor is still the current, and a round the record's conflict sends back counts again
-// from the info that round reads, so one restart reports once.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+// A session whose record selects no current, or whose current the server no longer holds, is
+// ErrSessionConsumerNotFound, and the restart creates nothing: the session's next registration
+// creates it (freshEnsure), as the fixed mode's restart leaves a consumer it finds missing with no
+// pending start. The fresh mode's pending start is an open operation in the record, such as a
+// replace whose candidate's create failed or was lost, its start saved: Step 0 settles it with this
+// restart's create (consumernames Names.SelectExisting), adopting the candidate where the server
+// holds it and else creating a fresh one at that start, whether or not the server still holds the
+// current.
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, fence SessionFence) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -516,15 +528,17 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
-			if err != nil || kept {
-				start.Name = name
-				return start, err
-			}
+		s.noteAfterFence(fence, name, info)
+		start, settled, err := s.atFloor(ctx, sessionID, name, info, filters, stream)
+		if err != nil || settled {
+			return start, err
 		}
 		startSeq := ackFloor(info) + 1
-		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
+		state, err := s.streamState(ctx)
+		if err != nil {
+			return SessionConsumerStart{}, err
+		}
+		passedOver, err := s.passedOverBy(ctx, name, info, filters, state.firstStart())
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -549,7 +563,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if info == nil || info.NumAckPending != 0 {
+	if info == nil || info.NumAckPending != 0 || info.NumWaiting != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, changed := s.updated(info.Config, filters); changed {
@@ -573,7 +587,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records
@@ -597,8 +611,12 @@ func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name 
 }
 
 // CleanRetired deletes sessionID's retired consumers the server still holds (consumernames
-// Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. It does nothing
-// in the fixed mode.
+// Names.Cleanup) and answers how many it deleted; the listener's sweep calls it. It deletes a
+// retired consumer only where the info read just before reports no pull request waiting on it: a
+// relay of the session, during a move between listeners, can still pull it. A predecessor kept so
+// stays retired for the sweep's next pass. JetStream has no conditional delete, so a pull that
+// reaches the server between that read and the delete ends once with the server's
+// consumer-deleted answer. It does nothing in the fixed mode.
 func (s *SessionConsumers) CleanRetired(ctx context.Context, sessionID string) (int, error) {
 	if s.fresh == nil {
 		return 0, nil

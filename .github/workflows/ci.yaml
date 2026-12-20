@@ -204,6 +204,7 @@ jobs:
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_LEG_FRESH: ${{ inputs.fresh }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
@@ -480,7 +481,7 @@ jobs:
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
-      # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
+      # and the envoy module's command builds: callout_check_stack_test's stack,
       # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
       # Dispatch server. Restored before setup-bazel and any module download, and passed at one
       # fixed path (GOCACHE in the leg's runtime.bazelrc).
@@ -980,8 +981,9 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
-    # private-names too: ci-ok posts only once the scan ended, and on the merge bot's staging push,
-    # where the bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
+    # private-names too, judged wherever it ran: main's ruleset requires ci-ok, not the scan's own
+    # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
+    # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm

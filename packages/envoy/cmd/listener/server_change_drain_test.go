@@ -17,9 +17,9 @@ import (
 // server/jetstream_api.go, jsConsumerInfoRequest, lines 5686-5702). A preferred member of a new
 // group that has had no leader answers from its own store (lines 5719-5721), and the store of a
 // consumer of more than one copy holds no state until a leader proposes one (server/consumer.go,
-// selectStartingSeqNo). Both come just after the relay deletes the consumer and creates it again
-// at its ack floor (RestartAtFloor), and while a restarted server rejoins, so such a reading can
-// show nothing waiting while messages still wait.
+// selectStartingSeqNo). Both come just after a consumer is created, by a registration or by the
+// repair of a consumer past the stream's end (RestartAtFloor), and while a restarted server
+// rejoins, so such a reading can show nothing waiting while messages still wait.
 //
 // A real reading at the drain shows a delivered stream sequence above 0. Every session consumer
 // is created at a start sequence (OptStartSeq), and its leader reports the sequence before that

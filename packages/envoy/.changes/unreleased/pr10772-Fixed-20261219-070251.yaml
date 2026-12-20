@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+    After an in-place reconnect, a session relay no longer sends a session's messages to the pull
+    request its lost connection left at the server, where each waited out the consumer's 60 s ack
+    wait, and no relay restart deletes a session consumer under another relay's live pull request.
+    Every session consumer carries `MaxRequestExpires` equal to the pull expiry (30 s). Where a pull
+    request waits on the consumer, a restart, or the hand-over of a pull that saw a connection event,
+    first pauses the consumer until the server's time plus 35 s and confirms the pause, which holds
+    the session's messages for about that long; it never resumes a consumer. A restart then resets a
+    consumer with messages awaiting an ack to its ack floor (each message again as delivery 1, in
+    store order), keeps one with none, and deletes only one past the stream's end; a hand-over gives
+    back by a reset in place of its naks. In the fixed naming mode a consumer past the stream's end
+    is deleted only under a claim in the key-value bucket `envoy_consumer_repairs`, which the first
+    such restart creates. New listener lines name a session and its case: three gaps of the fence,
+    and the WARN lines `ensure_under_reservation` and `deleted_under_claim`. Rollout order: the
+    listener grant that holds consumer PAUSE and RESET and the repair bucket (#10707) must be served by
+    every auth-callout replica, and the hub's own listener user must hold them, before a listener of
+    this release starts; the listener now needs nats-server v2.14.0 and later, the first release with
+    the consumer reset API.
+time: 2026-12-19T07:02:51.609634973Z
+custom:
+    Issue: pr10772

@@ -50,6 +50,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	pullExpires                 time.Duration
 	subjectsRereadClock         clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
@@ -1053,6 +1054,10 @@ type Client struct {
 	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
 	// is set before the client connects and never changed.
 	pullClock clock.Clock
+	// pullExpires is L, the expiry of each pull request of a SessionConsumers over this client and
+	// the MaxRequestExpires of each consumer it creates or updates (WithPullExpires; zero is
+	// sessionPullExpires). It is set before the client connects and never changed.
+	pullExpires time.Duration
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
@@ -1335,6 +1340,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
+		pullExpires:                 opts.pullExpires,
 		subjectsRereadClock:         opts.subjectsRereadClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,

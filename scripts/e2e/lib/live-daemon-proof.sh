@@ -153,7 +153,7 @@ key_leaks() {
 
 # The nats-server the run builds when the caller names none: v2.15.4, the version
 # packages/envoy/go.mod pins and the clustered hub runs. The daemon refuses a nats-server below
-# v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's
+# v2.14.0 (packages/envoy/natsversion). It is the pin of this checkout's
 # packages/envoy, named here while root is this checkout: a caller may set root to a base tree,
 # whose go.mod can pin another version. A caller may also set nats_version to another release it
 # needs, which must then be the release the nats-server row of .github/ci-tools.yaml pins;

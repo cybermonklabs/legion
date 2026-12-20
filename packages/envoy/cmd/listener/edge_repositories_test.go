@@ -291,9 +291,8 @@ func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, s
 // delivered - the session's done for a frame, the relay's own for a GitHub event it withheld - and
 // then for the consumer's stored state (awaitSessionConsumerStored), before a row's registration
 // under a new delivery epoch restarts the relay at the ack floor. A restart that finds a delivery
-// still awaiting its ack deletes the consumer and creates it again at the floor, which sends the
-// withheld event once more, and a delete that soon after a delivery or an ack can meet the
-// consumer's state write still under way, which fails the create.
+// still awaiting its ack resets the consumer to the floor (bus.SessionConsumers.RestartAtFloor),
+// which sends the withheld event once more.
 func awaitConsumerSettled(t *testing.T, rig *edgeRig, sessionID string) {
 	t.Helper()
 	info, err := rig.consumers.Info(t.Context(), sessionID)

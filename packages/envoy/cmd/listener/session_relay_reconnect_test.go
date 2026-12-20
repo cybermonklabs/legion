@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,20 +40,21 @@ func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.
 
 	// Three failed restarts raise this run's retry wait: it waits relayRetryFirst, then 2 s, then
 	// 4 s, each on the relay's fake clock, which the row moves to each wait's end, so the wait
-	// standing when the reconnect comes is 8 s.
-	failed := failCreates(t, rig, sessionID, 3)
+	// standing when the reconnect comes is 8 s. Each restart RESETs the consumer, whose held
+	// message awaits an ack, and the fault fails that RESET.
+	failed := failResets(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
+	awaitResetFailure(t, failed)
 	retry := fake.Now()
 	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
 		retry = retry.Add(wait)
-		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed RESET", i+1), retry)
 		fake.Set(retry)
 		if i < 2 {
-			awaitCreateFailure(t, failed)
+			awaitResetFailure(t, failed)
 		}
 	}
-	// The fourth restart creates the consumer at the floor it read, and the relay pulls it: the
+	// The fourth restart RESETs the consumer to the floor it read, and the relay pulls it: the
 	// message the session was holding comes again, and the session writes it this time, so the
 	// consumer's floor covers it and the restart after the reconnect sends it no third time.
 	requireFrames(t, standIn.receive(t, 1), held)
@@ -72,6 +74,21 @@ func TestASessionRelayRestartsAtOnceWhenItsPullsConnectionReconnects(t *testing.
 // topics (sessionRelays.storedFilter).
 const interestsUnread = "session relay could not read the session's interests"
 
+// lastPullInbox is the reply subject of the last pull request of consumer that requests holds,
+// waiting for the first: a pull's inbox, on which the server holds that pull's subscription.
+func lastPullInbox(t *testing.T, consumer string, requests <-chan *natsgo.Msg) string {
+	t.Helper()
+	inbox := testwait.Receive(t, "a pull request of "+consumer, requests).Reply
+	for {
+		select {
+		case later := <-requests:
+			inbox = later.Reply
+		default:
+			return inbox
+		}
+	}
+}
+
 // The restart a reconnect of the session-consumer connection starts waits for the main
 // connection, the one the session's stored topics are read through, when that one is still
 // reconnecting: the two connections reconnect on their own, so the session-consumer one can be
@@ -82,7 +99,10 @@ const interestsUnread = "session relay could not read the session's interests"
 // The test owns the order: the main connection goes through a proxy it cuts, which refuses every
 // reconnect until it is restored, and the session-consumer connection, straight to the server,
 // reconnects while the cut holds. Only once the restart is under way and the session-consumer
-// connection answers is the main one let back.
+// connection answers is the main one let back. The relay enters its first reconnect wait only once
+// the server holds no subscription of the old session-consumer connection on the first pull's
+// inbox, so the restart's fence call (bus.SessionConsumers.Fence) reads no request waiting from it
+// and holds back no delivery.
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
 	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
@@ -94,14 +114,43 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	t.Cleanup(client.Close)
 	rig := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
 	sessionID := "ses_relay_main_reconnect_" + id.New()
+	consumer, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("session %s names no session consumer", sessionID)
+	}
+	// The first pull's inbox is the reply subject of its pull request, which the test reads on a
+	// connection of its own.
+	direct := testnats.Connect(t, url)
+	t.Cleanup(direct.Close)
+	requests := make(chan *natsgo.Msg, 16)
+	if _, err := direct.ChanSubscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer, requests); err != nil {
+		t.Fatalf("watch the pull requests of %s: %v", consumer, err)
+	}
+	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the watch of %s's pull requests: %v", consumer, err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var held sync.Once
 	waiting := make(chan struct{}, 1)
 	rig.relays.beforeReconnectWait = func(id string) {
-		if id == sessionID && strings.Contains(rig.harness.logs.String(), "session relay lost its NATS connection to read the session's interests") {
+		if id != sessionID {
+			return
+		}
+		if strings.Contains(rig.harness.logs.String(), "session relay lost its NATS connection to read the session's interests") {
 			select {
 			case waiting <- struct{}{}:
 			default:
 			}
+			return
 		}
+		held.Do(func() {
+			close(entered)
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		})
 	}
 	rig.relays.setOwned(true)
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -117,6 +166,11 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// in place of the message stored during the cut (#10275's run 50266726028).
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
+	inbox := lastPullInbox(t, consumer, requests)
+	old := testnats.Subscriptions(t, direct, inbox)
+	if len(old) != 1 {
+		t.Fatalf("the server lists %v on the first pull's inbox %s, want the one subscription of the session-consumer connection", old, inbox)
+	}
 
 	hub.Cut()
 	waitFor(t, "the main connection to be down", func() bool { return !client.Connected() })
@@ -125,6 +179,12 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
+	testwait.Receive(t, "the relay of session "+sessionID+" to enter its reconnect wait after its pull was lost", entered)
+	testwait.Until(t, "the server to hold no subscription of the old connection on the first pull's inbox "+inbox, func() ([]string, bool) {
+		subscribed := testnats.Subscriptions(t, direct, inbox)
+		return subscribed, !slices.Contains(subscribed, old[0])
+	})
+	close(release)
 	// The restart returns for the main connection's loss before entering this wait, holding
 	// neither its turn nor the session's lock.
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
@@ -148,9 +208,17 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 
 	// Stored while the main connection is down, by a connection of the test's own: only the
 	// restart's pull can deliver it.
+<<<<<<< conflict 1 of 1
+%%%%%%% diff from: rmyollwo 3d2dda5d "fix(dispatch): the check states settler stores SHA-256 heads and drops a settle Postgres refuses for good (INFRA-9323) (#10171)"
+\\\\\\\        to: zkwxsnnv ddd8540e "Merge main into infra-6469/infra-8447-handover-delivery"
+-	direct := testnats.Connect(t, url)
+-	t.Cleanup(direct.Close)
+ 	js, err := direct.JetStream()
++++++++ snqyzqpo a6c09492 "test(bus): the remote-NATS tests run in a loopback-only sandbox, and bus_test asks no resolver (INFRA-8755) (#10818)"
 	direct := testnats.Connect(t, url)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
+>>>>>>> conflict 1 of 1 ends
 	if err != nil {
 		t.Fatalf("open JetStream on the test's connection: %v", err)
 	}
@@ -181,8 +249,8 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 }
 
 // A message stored once a session's relay has restarted after an in-place reconnect of the
-// session-consumer connection reaches the session at once, as its first delivery, rather than once
-// the consumer's ack wait (bus.SessionConsumerAckWait, 60 s) has passed.
+// session-consumer connection reaches the session before the consumer's ack wait
+// (bus.SessionConsumerAckWait, 60 s) has passed, as its first delivery.
 //
 // The reconnect ends the relay's pull (bus.ErrSessionPullReconnected). The relay keeps the pull
 // (relayRun.lost), detaches it on the connection that came back and restarts at the ack floor
@@ -192,13 +260,12 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // subscription on the old pull's inbox counts until the server reads that connection's close: the
 // detach on the connection that came back removes only the subscription nats.go sent again on
 // reconnect. A TCP proxy or load balancer that keeps the server's end of the old connection open
-// holds that close off. A restart that kept the consumer with nothing awaiting an ack
-// (bus.SessionConsumers.RestartAtFloor) would keep with it the server's queue of waiting pull
-// requests, the old pull's first, and the server would then hand a message stored after the
-// restart to the old pull request, into a socket nobody reads: the session would get it only once
-// the ack wait had passed, as a second delivery. The restart after a lost pull is
-// bus.SessionConsumers.RestartAtFloorDroppingRequests, which creates the consumer again while the
-// server reports a waiting pull request for it.
+// holds that close off. So the restart after a lost pull first makes the fence call
+// (bus.SessionConsumers.Fence): it reads the old request waiting and pauses the consumer until
+// L + D past the read, which outlasts that request's expiry, so the server hands the old request
+// nothing; the restart then keeps the consumer, nothing awaiting an ack, and once the pause ends
+// the message goes to the relay's new pull request, about 35 s after the read and inside the 60 s
+// ack wait.
 //
 // The test puts the session-consumer connection behind such a proxy
 // (testnats.Proxy.KeepServerEnds), reconnects that connection in place, and stores a message once
@@ -207,12 +274,11 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // passed; that a message stored after it reaches the session after it; and that the server
 // delivered nothing to the old pull's inbox on the connection the proxy kept. It runs in each
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
-// (freshRestartAtFloor).
+// (bus.SessionConsumers.RestartAtFloorAfter's fresh form).
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
-	// Not parallel: a run whose restart keeps the consumer with the old pull request waiting
-	// (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each
-	// consumer-names mode, and the old pull request must still stand at the server, inside the 30 s
-	// a pull request lasts (bus's sessionPullExpires), when the test stores its message.
+	// Not parallel: each consumer-names mode holds its message about 35 s behind the restart's
+	// fence, and the old pull request must still stand at the server, inside the 30 s a pull
+	// request lasts (bus's sessionPullExpires), when the restart reads the consumer.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {
 			giveUp := testwait.Context(t)

@@ -381,6 +381,30 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 	return bound
 }
 
+// sessionPullExpiresBuild is a test build's L, as time.ParseDuration reads it: the expiry of each
+// session consumer pull and the MaxRequestExpires every session consumer carries, and so the base
+// of a fence's pause (bus.WithPullExpires, bus.SessionConsumers.Fence). A rig that runs two
+// listener processes and waits for a frame after a move between them shortens it, with -ldflags
+// "-X main.sessionPullExpiresBuild=10s" (edge_replica_claim_test.go), so a fence fits inside that
+// wait. Every deployed build leaves it empty and keeps L a constant of the binary: no environment
+// sets it, since an L one deployment could set would make its consumers refuse the longer pulls of
+// another listener.
+var sessionPullExpiresBuild string
+
+// sessionPullExpiresOptions is the session-consumer connection's option for sessionPullExpiresBuild
+// in a test build that set it, and none otherwise. A build that set it to anything but a positive
+// duration is a broken build, and stops.
+func sessionPullExpiresOptions() []bus.ConnectOption {
+	if sessionPullExpiresBuild == "" {
+		return nil
+	}
+	expires, err := time.ParseDuration(sessionPullExpiresBuild)
+	if err != nil || expires <= 0 {
+		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
+	}
+	return []bus.ConnectOption{bus.WithPullExpires(expires)}
+}
+
 // warnIgnoredEnv writes one WARN naming an environment variable this listener no longer reads,
 // for each such variable present in the environment at all - an empty value is a variable an
 // operator still sets, so it is still reported. reason says what the listener stopped doing, so
@@ -591,6 +615,7 @@ func runSelfHealthMonitor(
 	threshold int,
 ) {
 	ticks := clock.NewTicker(clk, interval, false)
+	logger.Info("self-health monitor started")
 	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0

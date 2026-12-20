@@ -151,6 +151,7 @@ filegroup(
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
+        "//packages/envoy/infra/roles:all_files",
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
@@ -178,6 +179,7 @@ filegroup(
         "//packages/envoy/internal/cipher/enroll/enrolltest:all_files",
         "//packages/envoy/internal/cipher/exchange:all_files",
         "//packages/envoy/internal/cipher/githubname:all_files",
+        "//packages/envoy/internal/cipher/githubname/githubnametest:all_files",
         "//packages/envoy/internal/cipher/groups:all_files",
         "//packages/envoy/internal/cipher/groups/groupstest:all_files",
         "//packages/envoy/internal/cipher/helper:all_files",
@@ -201,6 +203,8 @@ filegroup(
         "//packages/envoy/internal/cipher/oauthstore:all_files",
         "//packages/envoy/internal/cipher/oauthwire:all_files",
         "//packages/envoy/internal/cipher/placeholder:all_files",
+        "//packages/envoy/internal/cipher/podperson:all_files",
+        "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
@@ -577,6 +581,8 @@ filegroup(
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/poolguard:all_files",
         "//packages/envoy/programfile:all_files",
+        "//packages/envoy/rolegeneration:all_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
@@ -683,6 +689,7 @@ filegroup(
         "//packages/envoy/infra/nats:context_files",
         "//packages/envoy/infra/provider:context_files",
         "//packages/envoy/infra/render:context_files",
+        "//packages/envoy/infra/roles:context_files",
         "//packages/envoy/infra/routes:context_files",
         "//packages/envoy/infra/scripts:context_files",
         "//packages/envoy/infra/seed:context_files",
@@ -710,6 +717,7 @@ filegroup(
         "//packages/envoy/internal/cipher/enroll/enrolltest:context_files",
         "//packages/envoy/internal/cipher/exchange:context_files",
         "//packages/envoy/internal/cipher/githubname:context_files",
+        "//packages/envoy/internal/cipher/githubname/githubnametest:context_files",
         "//packages/envoy/internal/cipher/groups:context_files",
         "//packages/envoy/internal/cipher/groups/groupstest:context_files",
         "//packages/envoy/internal/cipher/helper:context_files",
@@ -733,6 +741,8 @@ filegroup(
         "//packages/envoy/internal/cipher/oauthstore:context_files",
         "//packages/envoy/internal/cipher/oauthwire:context_files",
         "//packages/envoy/internal/cipher/placeholder:context_files",
+        "//packages/envoy/internal/cipher/podperson:context_files",
+        "//packages/envoy/internal/cipher/podperson/podpersontest:context_files",
         "//packages/envoy/internal/cipher/policy:context_files",
         "//packages/envoy/internal/cipher/policy/policytest:context_files",
         "//packages/envoy/internal/cipher/projectaccess:context_files",
@@ -1109,6 +1119,8 @@ filegroup(
         "//packages/envoy/pgdsn:context_files",
         "//packages/envoy/poolguard:context_files",
         "//packages/envoy/programfile:context_files",
+        "//packages/envoy/rolegeneration:context_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:context_files",
         "//packages/envoy/roleholder:context_files",
         "//packages/envoy/scripts:context_files",
         "//packages/envoy/scripts/approve:context_files",
@@ -1890,19 +1902,6 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd, fixturebuckets and the listener, which scripts/e2e-local.sh builds in the local acceptance
-# test (//packages/envoy/scripts:e2e_local).
-# keep
-go_srcs(
-    name = "envoy_stack_go_srcs",
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
-)
-
 # The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
 # the host go.
 # keep
@@ -2019,6 +2018,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test_prompt",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
         "//packages/envoy/cmd/listener:listener_test_short_grant",
+        "//packages/envoy/cmd/listener:listener_test_short_pull",
         "//packages/envoy/cmd/listener:listener_test_silent_cut",
         "//packages/envoy/cmd/listener:listener_test_store_wait",
         "//packages/envoy/cmd/mcp",
@@ -2062,6 +2062,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/enroll/enrolltest",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/githubname/githubnametest",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/helper",
@@ -2085,6 +2086,8 @@ go_srcs(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
+        "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/projectaccess",
@@ -2454,6 +2457,8 @@ go_srcs(
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
         "//packages/envoy/programfile",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/startgate",
@@ -2564,6 +2569,7 @@ filegroup(
         "//packages/envoy/internal/cipher/enroll/enrolltest:go_files",
         "//packages/envoy/internal/cipher/exchange:go_files",
         "//packages/envoy/internal/cipher/githubname:go_files",
+        "//packages/envoy/internal/cipher/githubname/githubnametest:go_files",
         "//packages/envoy/internal/cipher/groups:go_files",
         "//packages/envoy/internal/cipher/groups/groupstest:go_files",
         "//packages/envoy/internal/cipher/helper:go_files",
@@ -2587,6 +2593,8 @@ filegroup(
         "//packages/envoy/internal/cipher/oauthstore:go_files",
         "//packages/envoy/internal/cipher/oauthwire:go_files",
         "//packages/envoy/internal/cipher/placeholder:go_files",
+        "//packages/envoy/internal/cipher/podperson:go_files",
+        "//packages/envoy/internal/cipher/podperson/podpersontest:go_files",
         "//packages/envoy/internal/cipher/policy:go_files",
         "//packages/envoy/internal/cipher/policy/policytest:go_files",
         "//packages/envoy/internal/cipher/projectaccess:go_files",
@@ -2963,6 +2971,8 @@ filegroup(
         "//packages/envoy/pgdsn:go_files",
         "//packages/envoy/poolguard:go_files",
         "//packages/envoy/programfile:go_files",
+        "//packages/envoy/rolegeneration:go_files",
+        "//packages/envoy/rolegeneration/rolegenerationtest:go_files",
         "//packages/envoy/roleholder:go_files",
         "//packages/envoy/scripts:go_files",
         "//packages/envoy/scripts/approve:go_files",

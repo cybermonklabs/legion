@@ -384,11 +384,11 @@ type Consumers struct {
 // this call (natsauth.WithLastError), so a refusal sent before an open that then failed would be
 // named as the open's cause. Nothing here fails after the deletes.
 //
-// A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
-// same token is refused before any consumer is opened, naming its version and the fixed releases
-// (envoy's natsversion.ConnectedRefusal, the rule the listener refuses one by): the stream is the
-// listener's, whose session consumers filter so and need such a server. The daemon's boot ends on
-// the error.
+// A NATS server below envoy's floor (natsversion.ConnectedRefusal, the rule the listener refuses
+// one by) is refused before any consumer is opened, naming its version and the fixed releases: the
+// stream is the listener's, whose session consumers filter on a wildcard and a literal at the same
+// token and whose relays reset them, which a server below the floor cannot serve. The daemon's boot
+// ends on the error.
 // The version is decided on one the connection reports: a connection reconnecting or draining when
 // the boot reaches this is looked at again, within ctx (the boot attempt's 30 s bootTimeout, the
 // bound the stream lookup after this has), and is never read as a server of no version.
