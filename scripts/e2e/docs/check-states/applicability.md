@@ -8,6 +8,9 @@ The driver records results and a test handoff with the real `dispatch` command u
 The run does not show a tester's model recording results on its own.
 Each row has its own issue and Verification document; `k6` names the first branch, `k7` names the second branch only in `acme/infra`, and `k1` names no branch.
 Before opening an `acme/infra` pull request, the driver links its URL to the issue through Dispatch; `acme/legion` is the project's default repository.
+The daemon's record holds each issue's spec step of the design gate opened, as an issue in testing has it, since the merge bot reads that gate before it stages or lands a pull request.
+For `unnamed-gates`, the driver restarts Dispatch with the merge bot in land mode and the stand-in's branch rules requiring `merge-bot` from the bot's App.
+It first deletes the window reconcile's record of its current five-minute period (`duty_passes`), so the restarted Dispatch reads those rules at once, where a deployment reads them at its next period, and the row waits until it has.
 
 | Row | Input | Assertions |
 | :--- | :--- | :--- |
