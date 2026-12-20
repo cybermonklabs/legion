@@ -120,6 +120,10 @@ var routeCallers = []callerRow{
 		why: "client: the Go library every Go trade goes through (TokenPath)",
 	},
 	{
+		files: []string{"packages/daemon/internal/cipher/session.go"},
+		why:   "not a client: a role's forwarder asks for, reads and ends its grants on the session routes under a session proof its key signs (signSessionProof), with no token",
+	},
+	{
 		files: []string{"packages/daemon/internal/cipher/client.go"},
 		tests: []namedTest{
 			goTest("packages/daemon/internal/cipher", "TestALoginTheBrokerRateLimitedWaitsItsRetryAfter"),
