@@ -2,9 +2,11 @@
 // and under interest retention: nats-server scans the stream under its write lock on each consumer
 // delete of an interest stream (cleanupNoInterestMessages), up to 100,000 messages from the deleted
 // consumer's ack floor, and checks each against every other consumer. It fills a stream on
-// LEGION_TEST_NATS_URL with messages, adds session-like consumers and one durable over every subject
-// (the retention durable's shape), then publishes at a steady rate while it deletes and makes again
-// one session consumer a second, and prints the publish acknowledgement times for each retention.
+// LEGION_TEST_NATS_URL with messages, adds session-like consumers, one consumer over every subject
+// that acknowledges nothing (delivery-events' shape) and one durable over every subject (the
+// retention durable's shape), then publishes at a steady rate while it deletes and makes again one
+// consumer a second, the wide one every tenth, and prints the publish acknowledgement and delete
+// times for each retention.
 package main
 
 import (
@@ -56,6 +58,12 @@ func measure(js nats.JetStreamContext, retention nats.RetentionPolicy, stored, c
 			fail("create consumer %d: %v", i, err)
 		}
 	}
+	// wide is shaped like Dispatch's delivery-events: one consumer over every stored subject that
+	// acknowledges nothing, so its delete scans every stored message, as a take-over's does.
+	wide := &nats.ConsumerConfig{Durable: "wide", FilterSubject: "load.>", AckPolicy: nats.AckExplicitPolicy}
+	if _, err := js.AddConsumer(stream, wide); err != nil {
+		fail("create wide: %v", err)
+	}
 	began := time.Now()
 	for i := range stored {
 		if _, err := js.PublishAsync(fmt.Sprintf("load.agent.%d", i%consumers), make([]byte, 512)); err != nil {
@@ -71,7 +79,7 @@ func measure(js nats.JetStreamContext, retention nats.RetentionPolicy, stored, c
 	ctx, cancel := context.WithTimeout(context.Background(), length)
 	defer cancel()
 	var wg sync.WaitGroup
-	var deletes []time.Duration
+	var deletes, wideDeletes []time.Duration
 	wg.Go(func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -82,11 +90,18 @@ func measure(js nats.JetStreamContext, retention nats.RetentionPolicy, stored, c
 			case <-tick.C:
 			}
 			name := session(i % consumers)
+			if i%10 == 9 {
+				name = wide
+			}
 			start := time.Now()
 			if err := js.DeleteConsumer(stream, name.Durable); err != nil {
 				fail("delete %s: %v", name.Durable, err)
 			}
-			deletes = append(deletes, time.Since(start))
+			if name == wide {
+				wideDeletes = append(wideDeletes, time.Since(start))
+			} else {
+				deletes = append(deletes, time.Since(start))
+			}
 			if _, err := js.AddConsumer(stream, name); err != nil {
 				fail("create %s again: %v", name.Durable, err)
 			}
@@ -109,9 +124,10 @@ publish:
 		acks = append(acks, time.Since(start))
 	}
 	wg.Wait()
-	fmt.Printf("%s: %d publishes, ack p50 %s p99 %s max %s; %d consumer deletes, p50 %s max %s\n",
+	fmt.Printf("%s: %d publishes, ack p50 %s p99 %s max %s; %d session-consumer deletes, p50 %s max %s; %d wide-consumer deletes, p50 %s max %s\n",
 		retention, len(acks), quantile(acks, 0.5), quantile(acks, 0.99), quantile(acks, 1),
-		len(deletes), quantile(deletes, 0.5), quantile(deletes, 1))
+		len(deletes), quantile(deletes, 0.5), quantile(deletes, 1),
+		len(wideDeletes), quantile(wideDeletes, 0.5), quantile(wideDeletes, 1))
 	_ = js.DeleteStream(stream)
 }
 
