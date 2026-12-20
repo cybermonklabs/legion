@@ -1095,14 +1095,17 @@ def rejoinsUnread (s : State) (t : Task) : Bool :=
     !implements t && (unreadable s t || pullMovedAfterPass t)
 
 /-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
-its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
-22fa0ba1). Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
-contain (`lackingInputs`), which the start names for its implementer to merge; else no read can serve it
-(`unreadable`): its passed head, marked as having no run in this generation (`unread`). -/
+its id. Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
+contain (`lackingInputs`), which the start names for its implementer to merge; where its pull request moved after its
+pass (`pullMovedAfterPass`), its passed head, marked as moved (`movedHead`), so the implementer runs again at the new
+head; else no read can serve it (`unreadable`): its passed head, marked as having no run in this generation
+(`unread`). -/
 def lackingWhy (s : State) (t u : Task) : FailedInput :=
   if readLacksInput s t then
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead,
                                    lacking := lackingInputs s t }
+  else if pullMovedAfterPass t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, movedHead := true }
   else
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
 
