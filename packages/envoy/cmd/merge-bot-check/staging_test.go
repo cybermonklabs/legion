@@ -68,20 +68,79 @@ func TestStagingCacheReadsAnArchiveAboveTheResponseLimit(t *testing.T) {
 	}
 }
 
-// An archive above the checker's bound is refused, naming the artifact and the bound, and the
-// temporary file is gone after.
-func TestStagingCacheRefusesAnArchiveAboveItsBound(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	server := largeLegArchive(t, 2<<20)
+// A leg archive past archiveLimit is evidence the checker does not read, so staging gives UNKNOWN,
+// exit 3, naming the artifact and the bound, and neither PASS nor FAIL; the temporary archive is
+// gone, and the recording of that read replays the same verdict. The same archive within the bound
+// passes, so nothing else in the run decides the verdict.
+func TestStagingGivesUnknownForAnArchiveAboveItsBound(t *testing.T) {
+	archives, recordings := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", archives)
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	legs := stagingLiveHandler(t, fixture)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
+			legs(w, r)
+			return
+		}
+		z := zip.NewWriter(w)
+		stagingCacheMembers(t, z, fixture.Caches["bazel-bep-test-arm64-1"])
+		log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/execution-log.binpb.zst", Method: zip.Store})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// A checker that refuses the archive stops reading it, so a failed write here is no fault.
+		if _, err := io.CopyN(log, zeroReader{}, 2<<20); err == nil {
+			_ = z.Close()
+		}
+	}))
+	defer server.Close()
+	staging := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append([]string{"staging"}, args...), &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	live := []string{"--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+	if code, stdout, stderr := staging(live...); code != 0 || !strings.Contains(stdout, "PASS: staging") {
+		t.Fatalf("the archive within archiveLimit: exit %d: %s%s; want PASS", code, stdout, stderr)
+	}
+	defer func(limit int64) { archiveLimit = limit }(archiveLimit)
+	archiveLimit = 1 << 20
+	record := filepath.Join(recordings, "staging.json")
+	want := "UNKNOWN: artifact bazel-bep-test-arm64-1: GitHub /repos/acme/widgets/actions/artifacts/601/zip: " +
+		"the archive is larger than 1048576 bytes, the most the checker reads of one archive\n"
+	if code, stdout, stderr := staging(append(live, "--record", record)...); code != 3 || stdout != "" || stderr != want {
+		t.Fatalf("the archive past a bound of 1048576 bytes: exit %d, stdout %q, stderr %q; want exit 3, no stdout, stderr %q", code, stdout, stderr, want)
+	}
+	if left, err := os.ReadDir(archives); err != nil || len(left) != 0 {
+		t.Errorf("a temporary archive was left behind: %v, %v", left, err)
+	}
+	if code, stdout, stderr := staging("--from-file", record); code != 3 || stdout != "" || stderr != want {
+		t.Fatalf("the replay: exit %d, stdout %q, stderr %q; want exit 3, no stdout, stderr %q", code, stdout, stderr, want)
+	}
+}
+
+// A leg's ordinary/bep.json past inputLimit is refused, naming the artifact, the member and the
+// bound, though its archive is within archiveLimit.
+func TestStagingCacheRefusesABEPAboveItsBound(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		z := zip.NewWriter(w)
+		bep, err := z.Create("ordinary/bep.json")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := io.CopyN(bep, zeroReader{}, inputLimit+1); err == nil {
+			_ = z.Close()
+		}
+	}))
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
-	_, err := c.cacheEvidenceWithin(t.Context(), "acme/widgets", artifact{ID: 601, Name: "bazel-bep-test-arm64-1"}, 1<<20)
-	if err == nil || !strings.Contains(err.Error(), "artifact bazel-bep-test-arm64-1:") || !strings.Contains(err.Error(), "larger than 1048576 bytes") {
-		t.Fatalf("an archive above its bound: %v; want a refusal naming the artifact and 1048576 bytes", err)
-	}
-	if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
-		t.Errorf("the temporary archive was left behind: %v, %v", left, err)
+	_, err := c.cacheEvidence(t.Context(), "acme/widgets", artifact{ID: 601, Name: "bazel-bep-test-arm64-1"})
+	want := "artifact bazel-bep-test-arm64-1 ordinary/bep.json is larger than 67108864 bytes, the most the checker reads of it"
+	if err == nil || err.Error() != want {
+		t.Fatalf("a BEP past inputLimit: %v; want %q", err, want)
 	}
 }
 

@@ -104,8 +104,8 @@ Over 1,444 uploads of these two jobs in 112 passing runs of 2026-12-15, the long
 The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 49672638092, which uploaded in 4 s; 2 minutes uploads it at 0.5 MB/s.
 
 The artifact also holds each run's compact execution log, its one copy, which Bazel writes compressed with zstd, so the upload's zip does not shrink it.
-Its size follows the spawns the leg ran or took from the remote cache, and the 58 MB above was measured before any leg wrote one; the rows step prints each leg artifact's size, from the API, with its compact logs' sizes.
-`merge-bot-check staging` reads each `bazel-bep-*` archive from a temporary file it removes afterward, up to 1 GiB (`archiveLimit`, `packages/envoy/cmd/merge-bot-check/github.go`), and the one member it reads, `ordinary/bep.json`, up to 64 MiB (`inputLimit`); a larger archive is refused, naming the artifact and the bound.
+Its size follows the spawns the leg ran or took from the remote cache, and the 58 MB above was measured before any leg wrote one; the rows step prints each leg artifact's size, from the API, with its `ordinary/bep.json`'s and its compact logs' sizes.
+`merge-bot-check staging` reads each `bazel-bep-*` archive from a temporary file it removes afterward, up to 1 GiB (`archiveLimit`, `packages/envoy/cmd/merge-bot-check/github.go`), and the one member it reads, `ordinary/bep.json`, up to 64 MiB (`inputLimit`); past either it gives UNKNOWN, naming the artifact and the bound, and the rows step warns of a leg past 3/4 of either bound.
 Where `leg/` holds anything to upload, the evidence step adds `leg/source-run.json`, the run id and attempt that uploaded the artifact, so a downloaded copy names them; every reader takes the run and attempt from GitHub's API, never from that file.
 
 test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
@@ -126,7 +126,8 @@ An invocation of the leg that `report` cannot read (a log cut short, a run with 
 
 The rows are optional evidence, and the leg's job limit holds its required steps, so they take only what that limit leaves: a job its limit cancels is `cancelled`, and ci-ok fails it, whatever a step's `continue-on-error` says.
 `rows` reads the job's start from the API (`.github/scripts/job-time-left.sh`, the job whose check run is `job.check_run_id`, as a step of test-browser's container cannot read the runner's processes) and its limit from `targets`' `timeouts`, and keeps 120 s for what runs after the last step: the post steps, setup-bazel's remote-cache drain of up to 60 s among them, the containers' stop and Complete job.
-Of what is left it gives the upload its step's limit, 1 minute, and the decode the rest, which `timeout` holds it to; it decodes nothing where less than 90 s is left (the decode's least 30 s and the upload's 60), or where the time left is unknown.
+Of what is left it gives the upload its step's limit, 1 minute, and the decode the rest less a 5 s grace; it decodes nothing where less than 95 s is left (the decode's least 30 s, the grace and the upload's 60), or where the time left is unknown.
+`timeout` sends the decode SIGTERM at its deadline and SIGKILL 5 s later (`--kill-after`), since the reader takes SIGTERM as the end of its API reads alone and its decode of the leg runs on; so the decode ends by the time left less the upload's minute, whichever signal ends it, and then the leg publishes no rows.
 Each way the leg publishes no rows prints `derivative rows not published: <reason>`.
 The two steps are the leg's last on purpose: what runs before them is in the time they read, and a step added after them would spend the reserve, so a later step goes before them.
 

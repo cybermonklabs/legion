@@ -232,14 +232,17 @@
 #             metadata.json), which the next step uploads as ci-rows-<job>-<leg>, and rows=true in
 #             $GITHUB_OUTPUT. It decodes within the time job-time-left.sh gives (the job's limit,
 #             from JOB_MINUTES, less its age and a cleanup reserve) less the upload's minute
-#             (CI_LEG_ROWS_UPLOAD_SECONDS, 60), and publishes nothing where less than that and 30 s
-#             (CI_LEG_ROWS_DECODE_SECONDS) is left, where the time left is unknown, or where the
-#             decode reaches its deadline. Each way it publishes nothing prints "derivative rows not
-#             published: <reason>"; a leg no run of which left a BEP publishes nothing either. It
-#             fails by name with no reader, when the report fails, and when the report holds no
-#             source or unread invocation of the artifact, or one of another id: the API listed
-#             another artifact of that name, or none. Each invocation of the leg the report names
-#             unread is a warning: its rows are unread, as the daily reading reads them.
+#             (CI_LEG_ROWS_UPLOAD_SECONDS, 60) and a grace (CI_LEG_ROWS_GRACE_SECONDS, 5) after
+#             which a decode SIGTERM did not end gets SIGKILL, and publishes nothing where less
+#             than those and 30 s (CI_LEG_ROWS_DECODE_SECONDS) is left, where the time left is
+#             unknown, or where the decode reaches its deadline, whichever signal ends it. Each way
+#             it publishes nothing prints "derivative rows not published: <reason>"; a leg no run
+#             of which left a BEP publishes nothing either. It fails by name with no reader, when
+#             the report fails, and when the report holds no source or unread invocation of the
+#             artifact, or one of another id: the API listed another artifact of that name, or
+#             none. Each invocation of the leg the report names unread is a warning: its rows are
+#             unread, as the daily reading reads them. So is a leg archive past 3/4 of the 1 GiB,
+#             or an ordinary/bep.json past 3/4 of the 64 MiB, that merge-bot-check staging reads.
 #             why: .github/ci-notes/ci-job-test-arm64.md#the-result-rows
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
@@ -1232,23 +1235,30 @@ cmd_rows() {
   [ -x "$reader" ] || fail "derivative rows not published: no result reader at $reader, which prepare builds"
   # The rows steps are the leg's last, so the time left is what every step before them left, and a
   # step after them would spend the reserve. The upload's share is its step's timeout-minutes, 1.
+  # The reader takes SIGTERM as the end of its API reads alone, and its decode of the leg runs on,
+  # so timeout sends SIGKILL a grace after the deadline, and the decode's share leaves that grace.
   local left upload=${CI_LEG_ROWS_UPLOAD_SECONDS:-60} least=${CI_LEG_ROWS_DECODE_SECONDS:-30}
+  local grace=${CI_LEG_ROWS_GRACE_SECONDS:-5}
   if ! left=$(bash "$script_dir/job-time-left.sh"); then
     echo "$unpublished: the job's time left is unknown (job-time-left.sh's error is above)"
     return 0
   fi
-  if [ "$left" -lt $((least + upload)) ]; then
-    echo "$unpublished: $left s of the job's limit are left before its cleanup reserve, and the decode and the upload need $((least + upload)) s"
+  if [ "$left" -lt $((least + grace + upload)) ]; then
+    echo "$unpublished: $left s of the job's limit are left before its cleanup reserve, and the decode, the $grace s a stopped decode may take to end and the upload need $((least + grace + upload)) s"
     return 0
   fi
   rm -rf -- "$input" "$RUNNER_TEMP/ci-rows"
   mkdir -p "$input"
   # report reads each artifact of the run from the directory of its name under --input.
   ln -s "$legdir" "$input/$name"
-  local status=0
-  timeout "$((left - upload))" "$reader" report --input "$input" --out "$out" || status=$?
-  if [ "$status" -eq 124 ]; then
-    echo "$unpublished: the decode reached its deadline of $((left - upload)) s, the job's time left less the upload's $upload s"
+  local status=0 deadline=$((left - upload - grace)) started=$SECONDS
+  timeout --kill-after="$grace" "$deadline" "$reader" report --input "$input" --out "$out" || status=$?
+  # 124: SIGTERM ended the decode at its deadline. 137: SIGKILL ended it, after the grace when that
+  # is past its deadline, and otherwise from elsewhere, which fails the step below.
+  if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$deadline" ]; }; then
+    local how="SIGTERM ended it"
+    [ "$status" -eq 124 ] || how="SIGKILL ended it, $grace s after SIGTERM"
+    echo "$unpublished: the decode reached its deadline of $deadline s, the job's time left less the upload's $upload s and the $grace s a stopped decode may take to end, and $how"
     return 0
   fi
   [ "$status" -eq 0 ] || fail "derivative rows not published: ci-test-results report exited $status on $name (its error is above)"
@@ -1262,13 +1272,22 @@ cmd_rows() {
   while IFS= read -r line; do
     [ -z "$line" ] || echo "::warning::ci-leg: $job leg $leg: an invocation of $name is unread, $line" >&2
   done <<<"$unread"
-  local size logs=() run
+  local size logs=() run bep=0
   size=$(jq -r --argjson id "$id" '[.artifacts[] | select(.id == $id) | .size_in_bytes] | first // "unknown"' "$out/metadata.json")
   for run in ordinary fresh; do
     [ ! -f "$legdir/$run/execution-log.binpb.zst" ] || logs+=("$run $(wc -c < "$legdir/$run/execution-log.binpb.zst") bytes")
   done
+  [ ! -f "$legdir/ordinary/bep.json" ] || bep=$(wc -c < "$legdir/ordinary/bep.json")
+  # merge-bot-check staging reads a leg's archive up to 1 GiB and its ordinary/bep.json up to
+  # 64 MiB, and gives UNKNOWN past either, so a leg past 3/4 of a bound warns before it is there.
+  if [[ $size =~ ^[0-9]+$ ]] && [ "$size" -gt $((3 * (1 << 30) / 4)) ]; then
+    echo "::warning::ci-leg: $job leg $leg: $name is $size bytes, past 3/4 of the 1 GiB of a leg archive merge-bot-check staging reads" >&2
+  fi
+  if [ "$bep" -gt $((3 * (64 << 20) / 4)) ]; then
+    echo "::warning::ci-leg: $job leg $leg: its ordinary/bep.json is $bep bytes, past 3/4 of the 64 MiB of it merge-bot-check staging reads" >&2
+  fi
   echo "rows=true" >> "${GITHUB_OUTPUT:?ci-leg: rows writes its output to GITHUB_OUTPUT, which is unset}"
-  echo "ci-leg: $job leg $leg: $(wc -l < "$out/rows.jsonl") row(s) of $name, artifact $id of $size bytes (compact logs: ${logs[*]:-none}), in $out"
+  echo "ci-leg: $job leg $leg: $(wc -l < "$out/rows.jsonl") row(s) of $name, artifact $id of $size bytes (ordinary/bep.json $bep bytes; compact logs: ${logs[*]:-none}), in $out"
 }
 
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as

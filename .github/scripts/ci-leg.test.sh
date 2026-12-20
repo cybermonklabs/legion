@@ -48,12 +48,15 @@
 #     4711 attempt 2, and none in a leg with nothing to keep; rows' report over the leg alone, after
 #     it reads the job's time left, with the job's token and no Bazel command, into
 #     ci-rows-<job>-<leg>/, bound to the artifact id the upload gave; another id, none and no
-#     uploaded id refused, each naming its ids; an unread invocation of the leg a warning naming it;
-#     nothing published, each with its "derivative rows not published" reason, where the time left
-#     is too short (89 s against the 90 s the decode and upload need, and 90 s publishing) or
-#     unknown, where the decode reaches its deadline (stopped there), and for a leg no run of which
-#     left a BEP; a failed report and a reader prepare could not build refused by name; and no rows
-#     for an empty part;
+#     uploaded id refused, each naming its ids; an unread invocation of the leg a warning naming it,
+#     and so a leg archive a byte past 3/4 of 1 GiB or an ordinary/bep.json past 3/4 of 64 MiB, at
+#     3/4 none; nothing published, each with its "derivative rows not published" reason, where the
+#     time left is too short (94 s against the 95 s the decode, its 5 s grace and the upload need,
+#     and 95 s publishing) or unknown, where the decode reaches its deadline and SIGTERM ends it,
+#     or, as the reader's decode runs on after SIGTERM, SIGKILL after its grace (each within the
+#     deadline and grace, leaving no decoder process), and for a leg no run of which left a BEP; a
+#     failed report, one SIGKILL ended before its deadline, and a reader prepare could not build
+#     refused by name; and no rows for an empty part;
 #   - the leg verdict reads the reader's judgment, not its exit status: the FLAKY control, Bazel's
 #     captured flaky shape (attempt 1 FAILED, attempt 2 PASSED, overallStatus FLAKY, Bazel's exit
 #     SUCCESS), fails it;
@@ -419,13 +422,15 @@ STUB
 chmod +x "$work/execroot/bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs"
 # The stand-in result reader, which the stand-in Bazel's build of //tools/bazelci/cmd/ci-test-results
 # lays out under bazel-bin. `report --input <dir> --out <dir>` logs its arguments and GITHUB_TOKEN
-# to $STUB_LOG, exits $STUB_REPORT_EXIT where set, runs no further than a sleep of
-# $STUB_REPORT_SLEEP seconds where set, and otherwise writes the out directory as the
-# reader does for the one leg directory under --input, which must hold ordinary/bep.json:
-# report.json, whose sources hold that leg's artifact as id $STUB_REPORT_ID (901 by default; no
-# source where 0) and whose unread entries are another leg's, not downloaded, then
-# $STUB_REPORT_UNREAD; rows.jsonl, one row; and metadata.json, which lists that artifact at
-# $STUB_ARTIFACT_SIZE bytes (1000 by default) and the other leg's at 99999999999.
+# to $STUB_LOG, exits $STUB_REPORT_EXIT where set, and where $STUB_REPORT_SLEEP is set logs
+# `reader pid <pid> at <epoch seconds>` and runs no further than a sleep of that many seconds:
+# one SIGTERM ends, or, with $STUB_REPORT_KEEPS_ON set, a run that logs `reader caught SIGTERM`
+# and sleeps on, as the real reader's decode runs on after SIGTERM ends its API reads. Otherwise
+# it writes the out directory as the reader does for the one leg directory under --input, which
+# must hold ordinary/bep.json: report.json, whose sources hold that leg's artifact as id
+# $STUB_REPORT_ID (901 by default; no source where 0) and whose unread entries are another leg's,
+# not downloaded, then $STUB_REPORT_UNREAD; rows.jsonl, one row; and metadata.json, which lists
+# that artifact at $STUB_ARTIFACT_SIZE bytes (1000 by default) and the other leg's at 99999999999.
 cat > "$work/result-reader" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -435,7 +440,12 @@ if [ "$#" -ne 5 ] || [ "$1" != report ] || [ "$2" != --input ] || [ "$4" != --ou
   exit 2
 fi
 if [ -n "${STUB_REPORT_SLEEP:-}" ]; then
-  exec sleep "$STUB_REPORT_SLEEP"
+  printf 'reader pid %s at %s\n' "$$" "$EPOCHSECONDS" >> "$STUB_LOG"
+  [ -n "${STUB_REPORT_KEEPS_ON:-}" ] || exec sleep "$STUB_REPORT_SLEEP"
+  trap 'printf "reader caught SIGTERM\n" >> "$STUB_LOG"' TERM
+  # timeout signals the reader's whole process group, so each SIGTERM also ends the sleep running.
+  until [ "$SECONDS" -ge "$STUB_REPORT_SLEEP" ]; do sleep 1 || true; done
+  exit 0
 fi
 if [ -n "${STUB_REPORT_EXIT:-}" ]; then
   echo "stand-in reader: the report failed" >&2
@@ -553,7 +563,8 @@ new_case() {
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
     STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
     CI_LEG_ARTIFACT_ID GITHUB_TOKEN GITHUB_OUTPUT STUB_REPORT_EXIT STUB_REPORT_ID STUB_REPORT_UNREAD STUB_ARTIFACT_SIZE \
-    STUB_REPORT_SLEEP STUB_TIME_LEFT STUB_TIME_UNKNOWN CI_LEG_ROWS_UPLOAD_SECONDS CI_LEG_ROWS_DECODE_SECONDS
+    STUB_REPORT_SLEEP STUB_REPORT_KEEPS_ON STUB_TIME_LEFT STUB_TIME_UNKNOWN CI_LEG_ROWS_UPLOAD_SECONDS CI_LEG_ROWS_DECODE_SECONDS \
+    CI_LEG_ROWS_GRACE_SECONDS
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -2007,16 +2018,39 @@ check "warns, naming the artifact, the invocation and the reason" \
   "$(mentions "$(grep -F '::warning::' <<<"$err" || true)" "bazel-bep-test-arm64-1" "fresh" "the log is cut after entry 7")"
 check "says rows=true" "$(is "$(kept)" "rows=true")"
 
-new_case "rows publishes nothing where the job's time left cannot hold the decode and the upload"
+new_case "rows warns of a leg archive past 3/4 of 1 GiB, or an ordinary/bep.json past 3/4 of 64 MiB, merge-bot-check staging's bounds, and keeps its rows"
 rows_ready
-export STUB_TIME_LEFT=89
+export STUB_ARTIFACT_SIZE=805306368
+truncate -s 50331648 "$temp/leg/ordinary/bep.json"
 leg rows test-arm64 1
-check "89 s left exits 0" "$(is "$status" 0)"
-check "  naming the time left and the 90 s it needs" "$(mentions "$(unpublished "$out")" "89 s" "90 s")"
+check "3/4 of each bound exits 0, warning of neither" "$(is "$status|$(contains "$err" "::warning::")" "0|false")"
+check "  naming the BEP's size beside the artifact's" "$(mentions "$out" "artifact 901 of 805306368 bytes" "ordinary/bep.json 50331648 bytes")"
+rm -f "$temp/output"
+export STUB_ARTIFACT_SIZE=805306369
+leg rows test-arm64 1
+check "an archive a byte past 3/4 of 1 GiB exits 0" "$(is "$status" 0)"
+check "  warning, naming the artifact, its size and the 1 GiB" \
+  "$(mentions "$(grep -F '::warning::' <<<"$err" || true)" "bazel-bep-test-arm64-1 is 805306369 bytes" "1 GiB")"
+check "  and keeps its rows" "$(is "$(kept)" "rows=true")"
+rm -f "$temp/output"
+export STUB_ARTIFACT_SIZE=1000
+truncate -s 50331649 "$temp/leg/ordinary/bep.json"
+leg rows test-arm64 1
+check "an ordinary/bep.json a byte past 3/4 of 64 MiB exits 0" "$(is "$status" 0)"
+check "  warning, naming the file, its size and the 64 MiB" \
+  "$(mentions "$(grep -F '::warning::' <<<"$err" || true)" "ordinary/bep.json is 50331649 bytes" "64 MiB")"
+check "  and keeps its rows" "$(is "$(kept)" "rows=true")"
+
+new_case "rows publishes nothing where the job's time left cannot hold the decode, its grace to end and the upload"
+rows_ready
+export STUB_TIME_LEFT=94
+leg rows test-arm64 1
+check "94 s left exits 0" "$(is "$status" 0)"
+check "  naming the time left, the 5 s grace and the 95 s it needs" "$(mentions "$(unpublished "$out")" "94 s" "5 s" "95 s")"
 check "  and runs no report and keeps no rows" "$(is "$(count "$calls" "reader report")|$(kept)" "0|")"
-export STUB_TIME_LEFT=90
+export STUB_TIME_LEFT=95
 leg rows test-arm64 1
-check "90 s left decodes and keeps its rows" "$(is "$status $(kept)" "0 rows=true")"
+check "95 s left decodes and keeps its rows" "$(is "$status $(kept)" "0 rows=true")"
 rm -f "$temp/output"
 unset STUB_TIME_LEFT
 export STUB_TIME_UNKNOWN=1
@@ -2025,15 +2059,37 @@ check "an unknown time left exits 0" "$(is "$status" 0)"
 check "  saying so" "$(mentions "$(unpublished "$out")" "unknown")"
 check "  and runs no report and keeps no rows" "$(is "$(count "$calls" "reader report")|$(kept)" "1|")"
 
-new_case "a decode that reaches its deadline is stopped there and publishes nothing"
+# reader_pid: the pid the stand-in reader logged; reader_ran: the whole seconds from its start to now.
+reader_pid() { sed -n 's/^reader pid \([0-9]*\) at [0-9]*$/\1/p' <<<"$calls"; }
+reader_ran() { echo $((EPOCHSECONDS - $(sed -n 's/^reader pid [0-9]* at \([0-9]*\)$/\1/p' <<<"$calls"))); }
+# gone <pid>: whether no process has that pid.
+gone() { kill -0 "$1" 2> /dev/null && echo false || echo true; }
+
+new_case "a decode that SIGTERM ends at its deadline publishes nothing"
 rows_ready
-export STUB_TIME_LEFT=3 CI_LEG_ROWS_UPLOAD_SECONDS=1 CI_LEG_ROWS_DECODE_SECONDS=1 STUB_REPORT_SLEEP=30
-started=$SECONDS
+export STUB_TIME_LEFT=5 CI_LEG_ROWS_UPLOAD_SECONDS=1 CI_LEG_ROWS_DECODE_SECONDS=1 CI_LEG_ROWS_GRACE_SECONDS=2 STUB_REPORT_SLEEP=30
 leg rows test-arm64 1
+ran=$(reader_ran) pid=$(reader_pid)
 check "exits 0" "$(is "$status" 0)"
-check "  within its 2 s deadline, not the decode's 30 s" "$(is "$((SECONDS - started < 10))" 1)"
-check "  naming the deadline" "$(mentions "$(unpublished "$out")" "deadline" "2 s")"
+check "  within its 2 s deadline, less than its 30 s sleep (${ran} s, counting whole seconds)" "$(is "$((ran <= 2 + 2))" 1)"
+check "  naming the deadline and SIGTERM" "$(mentions "$(unpublished "$out")" "deadline of 2 s" "SIGTERM ended it")"
 check "  and keeps no rows" "$(is "$(kept)" "")"
+check "  and leaves no decoder process" "$(is "${pid:+$(gone "$pid")}" true)"
+
+new_case "a decode that runs on after SIGTERM, as the reader's does, is killed after its grace and publishes nothing"
+rows_ready
+export STUB_TIME_LEFT=5 CI_LEG_ROWS_UPLOAD_SECONDS=1 CI_LEG_ROWS_DECODE_SECONDS=1 CI_LEG_ROWS_GRACE_SECONDS=2 \
+  STUB_REPORT_SLEEP=30 STUB_REPORT_KEEPS_ON=1
+leg rows test-arm64 1
+ran=$(reader_ran) pid=$(reader_pid)
+check "exits 0" "$(is "$status" 0)"
+check "  the decode caught SIGTERM and ran on" "$(is "$(($(count "$calls" "reader caught SIGTERM") > 0))" 1)"
+check "  ending within its 2 s deadline and 2 s grace, less than its 30 s sleep (${ran} s, counting whole seconds)" \
+  "$(is "$((ran <= 2 + 2 + 2))" 1)"
+check "  naming the deadline and SIGKILL after the grace" \
+  "$(mentions "$(unpublished "$out")" "deadline of 2 s" "SIGKILL ended it, 2 s after SIGTERM")"
+check "  and keeps no rows" "$(is "$(kept)" "")"
+check "  and leaves no decoder process" "$(is "${pid:+$(gone "$pid")}" true)"
 
 new_case "a failed report, or no reader, fails rows by name and keeps no rows"
 rows_ready
@@ -2041,6 +2097,12 @@ export STUB_REPORT_EXIT=1
 leg rows test-arm64 1
 check "a failed report exits 1" "$(is "$status" 1)"
 check "  naming the report's exit and the artifact" "$(mentions "$(unpublished "$err")" "exited 1" "bazel-bep-test-arm64-1")"
+check "  and keeps no rows" "$(is "$(kept)" "")"
+export STUB_REPORT_EXIT=137
+leg rows test-arm64 1
+check "a report SIGKILL ended before its deadline, as from elsewhere, exits 1" "$(is "$status" 1)"
+check "  naming the report's exit, not a deadline" \
+  "$(is "$(mentions "$(unpublished "$err")" "exited 137")$(contains "$out$err" "deadline")" truefalse)"
 check "  and keeps no rows" "$(is "$(kept)" "")"
 unset STUB_REPORT_EXIT
 export STUB_FAILING_BUILD=//tools/bazelci/cmd/ci-test-results

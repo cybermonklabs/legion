@@ -22,8 +22,9 @@ const inputLimit = 64 << 20
 // logs; the largest measured before the logs joined it was 58 MB, near inputLimit, which still
 // bounds every answer read into memory and the one member of an archive that is read. 1 GiB is 16
 // times inputLimit, so an archive the logs double or treble is checked, and it stops a runaway
-// answer before it fills the disk of the runner or pod the checker runs on.
-const archiveLimit = 1 << 30
+// answer before it fills the disk of the runner or pod the checker runs on. It is a variable so
+// that a test of the command can pass it without sending a gibibyte.
+var archiveLimit int64 = 1 << 30
 
 // statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
 type statusError struct {

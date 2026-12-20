@@ -94,6 +94,15 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache) {
 	t.Helper()
 	z := zip.NewWriter(w)
+	stagingCacheMembers(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stagingCacheMembers writes the members of a leg artifact that holds evidence.
+func stagingCacheMembers(t *testing.T, z *zip.Writer, evidence stagingCache) {
+	t.Helper()
 	create := func(name string) *json.Encoder {
 		f, err := z.Create(name)
 		if err != nil {
@@ -123,9 +132,6 @@ func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCa
 		}
 	}
 	if err := create("ordinary/status").Encode(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 }

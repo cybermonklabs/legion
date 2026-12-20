@@ -132,19 +132,15 @@ type stagingCache struct {
 	Invocations []cacheInvocation `json:"invocations"`
 }
 
+// cacheEvidence reads the leg artifact's archive, at most archiveLimit bytes, from a temporary
+// file it removes before it returns, so an archive larger than inputLimit is read without holding
+// it in memory; the one member it reads, ordinary/bep.json, stays bounded by inputLimit.
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
-	return c.cacheEvidenceWithin(ctx, repo, a, archiveLimit)
-}
-
-// cacheEvidenceWithin reads the leg artifact's archive, at most limit bytes, from a temporary file
-// it removes before it returns, so an archive larger than inputLimit is read without holding it in
-// memory; the one member it reads, ordinary/bep.json, stays bounded by inputLimit.
-func (c *apiClient) cacheEvidenceWithin(ctx context.Context, repo string, a artifact, limit int64) (stagingCache, error) {
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
 	if a.Expired {
 		return evidence, fmt.Errorf("artifact %s expired", a.Name)
 	}
-	f, size, err := c.download(ctx, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), limit)
+	f, size, err := c.download(ctx, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), archiveLimit)
 	if err != nil {
 		return evidence, fmt.Errorf("artifact %s: %w", a.Name, err)
 	}
@@ -172,8 +168,11 @@ func (c *apiClient) cacheEvidenceWithin(ctx context.Context, repo string, a arti
 		}
 		data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
 		closeErr := reader.Close()
-		if readErr != nil || closeErr != nil || len(data) > inputLimit {
-			return evidence, fmt.Errorf("artifact %s %s is unreadable or too large", a.Name, file.Name)
+		if readErr != nil || closeErr != nil {
+			return evidence, fmt.Errorf("artifact %s %s is unreadable", a.Name, file.Name)
+		}
+		if len(data) > inputLimit {
+			return evidence, fmt.Errorf("artifact %s %s is larger than %d bytes, the most the checker reads of it", a.Name, file.Name, inputLimit)
 		}
 		bepData = data
 	}
