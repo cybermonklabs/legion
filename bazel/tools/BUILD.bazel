@@ -141,6 +141,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "bazelisk",
+    repository = "bazelisk",
+    target = "bazelisk",
+)
+
+linux_tool(
     name = "crane",
     repository = "crane",
     target = "crane",
