@@ -30,7 +30,8 @@ type guardFixture struct {
 	revisions map[string]map[string][]byte
 	diffCode  int
 	// entries is what the fake git lists for base-sha..HEAD on a run of a
-	// merged range: one merge commit unless a test names a group's.
+	// merged range: one merge commit unless a test names a group's. Each line
+	// may follow the entry with its parents; one with none merges nothing.
 	entries []string
 	// entryDiffs answers git diff --quiet for each step of a group, keyed by
 	// its revisions: "<below> <entry>", or "<below>" for the working tree.
@@ -97,7 +98,7 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 			return []byte("base-sha\n"), "", 0
 		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", readme}):
 			return nil, "", f.diffCode
-		case slices.Equal(args, []string{"-C", "/repo", "rev-list", "--first-parent", "--reverse", "base-sha..HEAD"}):
+		case slices.Equal(args, []string{"-C", "/repo", "rev-list", "--first-parent", "--reverse", "--parents", "base-sha..HEAD"}):
 			return []byte(strings.Join(f.entries, "\n") + "\n"), "", 0
 		case len(args) > 6 && slices.Equal(args[:4], []string{"-C", "/repo", "diff", "--quiet"}) &&
 			slices.Equal(args[len(args)-2:], []string{"--", readme}):

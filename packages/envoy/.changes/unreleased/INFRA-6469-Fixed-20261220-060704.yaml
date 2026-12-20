@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On a run that checks a merged range, the Dispatch server README guard judges each pull request
+  that an entry merges as that pull request's own run judges it, from where it leaves the entry's
+  first parent and any pull request of the entry it holds, to its head; it judged a merge of many
+  pull requests, as `jj new main A B C` makes, as one change, so one pull request's README edit
+  was refused for another's new route. A merge of main into a branch is an entry as before.
+time: 2026-12-20T06:07:04Z
+custom:
+    Issue: INFRA-6469
