@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -200,6 +201,48 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 				t.Errorf("close_comments holds %d rows of the comment's key, want %d", rows, wantRows)
 			}
 		})
+	}
+}
+
+// A configured rename moves the name the daemon writes to before the rename pass writes the issue,
+// so a close retried in that gap must key its comment as it did before the rename: the key names
+// the repository the issue's record names, which the pass rewrites together with the key. #1 is
+// open; the first run writes its comment and its close answers 502. A rename of acme/widgets to
+// acme/gadgets is configured, the pass has not run, and the fake serves the new name as the old
+// one. The retry finds the comment written and closes #1, so #1 holds one comment. The fault it
+// catches is a key of the served name, under which the retry admits a new key and writes again.
+func TestACloseCommentRetriedUnderARenameIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"})
+	closing := &closingGitHub{closeFault: &closingFault{status: http.StatusBadGateway}}
+	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
+	moved := func(r *http.Request) {
+		r.URL.Path = strings.Replace(r.URL.Path, "/repos/acme/gadgets/", "/repos/acme/widgets/", 1)
+	}
+	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) { moved(r); closing.closed(r) },
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			moved(r)
+			if !closing.handle(w, r) && !rig.github.Handler(w, r) {
+				githubtest.Unexpected(t, w, r)
+			}
+		}})
+	row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation,
+		Numbers: []int{1}, Comment: "Merged in #2."}, time.Now())
+	if err := rig.runner.execute(context.Background(), row); err == nil {
+		t.Fatal("the run whose close answered 502 = nil, want its failure")
+	}
+	rig.runner.repositories = newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "acme/gadgets")))
+
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the retry under the configured rename: %v", err)
+	}
+
+	if got := closing.bodies(1); len(got) != 1 {
+		t.Errorf("the comments on #1 = %q, want one", got)
+	}
+	if state := rig.pullRequestStates()[1]; state != "closed" {
+		t.Errorf("#1 on GitHub stands %s, want closed", state)
 	}
 }
 
