@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	session "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // resolvedEntry is the session record a caller of session.Resolve reads first: the registry's
@@ -30,7 +30,9 @@ func resolvedEntry(t *testing.T, sessions *session.SessionRegistry, sessionID st
 // error otherwise.
 func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID string) error {
 	t.Helper()
-	_, err := sessions.Refresh(testwait.Context(t), sessionID)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := sessions.Refresh(ctx, sessionID)
 	return err
 }
 
