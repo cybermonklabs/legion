@@ -298,7 +298,7 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hx.1, hx.done_eq, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- Two tasks alike but for the wait of a passed one, which the verifying's hold writes (`waitedTask`, LEGION's (B')
+/-- Two tasks alike but for the wait of a passed one, which the verifying's hold writes (`verifyingHeld`, LEGION's (B')
 of 2026-12-20 00:57:40Z): no reader of a join or of a need's being done reads that wait. -/
 def WaitAgree (x y : Task) : Prop := y = x ∨ (x.state = TaskPassed ∧ y = { x with wait := WaitVerifying })
 

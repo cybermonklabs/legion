@@ -311,19 +311,27 @@ theorem verifying_edge_only (reaches : Notice → Prop) (h : NextMove reaches ve
   · exact absurd hv (by decide +kernel)
   · exact ⟨y, hy, z, hw, hF, waitsFor_finished hw hF⟩
 
-/-- `u` of `verifyingStale` once its verifying ended: done, its wait still naming the verifying. -/
-def staleHoldMerge : Task := { verMerge with state := TaskDone, wait := WaitVerifying }
+/-- The tester `u` of `t` once the verifying that held it ended: passed at `hu`, its passed head on main, so finished
+(`standsOnMain`), its wait still naming the verifying, as the loader may give it before the next `Settle` releases it
+(`releaseVerifying`). -/
+def staleHoldMerge : Task :=
+  { (default : Task) with
+    id := "u", line := [testStep], «at» := 1, state := TaskPassed, wait := WaitVerifying, needs := ["t"],
+    passedHead := "hu", joinedHead := "hu", passedHeadOnMain := true,
+    joinedInputs := [{ key := "head:u", head := "hu" }, { key := "t", head := "h0" }] }
 
-/-- `verifyingStale` with no task verifying and `u`'s held wait not yet rewritten. -/
+/-- `verifyingStale` with no task verifying and `u`'s held wait not yet released. -/
 def staleHold : State := { verifyingStale with tasks := [passedInput, staleHoldMerge] }
 
 /-- **"No task verifies" alone does not release a held wait** (why `Progress.waitsOn_releases_noHold` also reads every
-task's wait): no task of `staleHold` verifies, `u` is finished, and `t` still waits for it through
-`WaitsFor.verifyingAttester`, as `u`'s wait names a verifying. -/
+task's wait): `staleHold` keeps `Inv` and `Kept`, no task of it verifies, `u` is finished, and `t` still waits for it
+through `WaitsFor.verifyingAttester`, as `u`'s wait names a verifying. Neither `Inv` nor `Kept` (`PassReadHead`, and
+`VerifyingGuardIdle`, which reads only a state where a task verifies) says that a wait for a verifying has a task that
+verifies; the close leaves that (`VerifyingStands`, `close_verifying`), the fact's first state need not. -/
 theorem stale_hold_keeps_wait :
-    (staleHold.tasks.any fun v => v.state == TaskVerifying) = false ∧ Finished staleHoldMerge = true ∧
-      WaitsFor staleHold passedInput staleHoldMerge :=
-  ⟨by decide +kernel, by decide +kernel,
+    Inv staleHold ∧ Kept staleHold ∧ (staleHold.tasks.any fun v => v.state == TaskVerifying) = false ∧
+      Finished staleHoldMerge = true ∧ WaitsFor staleHold passedInput staleHoldMerge :=
+  ⟨by inv_dec verRank, ⟨by decide +kernel, by decide +kernel⟩, by decide +kernel, by decide +kernel,
     WaitsFor.verifyingAttester (x := "t") (by simp [staleHold]) (by decide +kernel) (by decide +kernel)
       AttestReach.self (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)⟩
 

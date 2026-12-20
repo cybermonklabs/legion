@@ -1,11 +1,11 @@
-import Cores.Workflow.Step
+import Cores.Workflow.StepVerifying
 
 /-!
 # RejoinVerifyingFrame: what the wait for a verifying writes
 
 `waitVerifying` (`Step.lean`) writes only the wait of the task at its index, and only where that task is `holdable` (it
 passed, or it runs and waits for its attestation) and does not already wait for the verifying. Every other field of the
-stepping, and every other task, stays. These lemmas split on that condition (`Writes`) where `Step.lean`'s
+stepping, and every other task, stays. These lemmas split on that condition (`Writes`) where `StepVerifying.lean`'s
 `waitVerifying_cases` splits on the result.
 
 - `waitVerifying_noop`, `waitVerifying_eq`: the two branches of `waitVerifying`.

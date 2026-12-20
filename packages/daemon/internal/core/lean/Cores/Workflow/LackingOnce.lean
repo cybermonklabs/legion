@@ -15,12 +15,13 @@ nothing (`returnLacking_again`).
   of a run (`putRun`, which keeps every other task and place) and the children's mark (`beforeWait`).
 - `LowerLe a b`: `b` is `a` with some tasks lowered (`Lowered`: the same id, needs, line and passed head, its steps not
   passed), or held waiting for a verifying (`Waited`: only the wait changes, LEGION's (B') of 2026-12-20 00:57:40Z). A
-  return and a rejoin each lower the task they move; the rejoin while a task verifies holds it. A lowered task holds no
-  join ready and is no done input, a held one reads as it did, and each reads the same to every reader of other tasks,
-  so each reader of a task that holds on `b` holds on `a` (`readLacksInput_low`, `unreadable_low`).
-- `returnLacking_no_new_case`: every task the output returns is a task of the input, unchanged, that the input returns;
-  every task it rejoins is one the input rejoins, unchanged or held waiting for the verifying while a task verifies.
-  `returnLacking_again`: one more pass changes nothing.
+  return and a rejoin each lower the task they move; while a task verifies, the pass holds each task it would return
+  or rejoin (`verifyingHeld`). A lowered task holds no join ready and is no done input, a held one reads as it did,
+  and each reads the same to every reader of other tasks, so each reader of a task that holds on `b` holds on `a`
+  (`readLacksInput_low`, `unreadable_low`).
+- `returnLacking_no_new_case`: every task the output returns or rejoins is a task of the input that the input returns
+  or rejoins, unchanged or, while a task verifies, held waiting for that verifying. `returnLacking_again`: one more
+  pass changes nothing.
 -/
 
 namespace Workflow.LackingOnce
@@ -851,7 +852,7 @@ theorem int64_succ_ne' (a : Int64) : a + 1 ≠ a := by
   simp at this
 
 /-- What the last pass leaves of task `j`: as it was; or lowered and no case of the next pass; or, while a task
-verifies, held waiting for that verifying (`Waited`), a passed task the input rejoins. -/
+verifies, held waiting for that verifying (`Waited`), a task the input returns or rejoins. -/
 theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∨
       (Lowered (st.s.tasks.getD j default) ((returnLacking st).s.tasks.getD j default) ∧
@@ -859,14 +860,30 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
         ∀ s : State, returnsLacking s ((returnLacking st).s.tasks.getD j default) = false ∧
           rejoinsUnread s ((returnLacking st).s.tasks.getD j default) = false) ∨
       ((returnLacking st).s.tasks.getD j default = Waited (st.s.tasks.getD j default) ∧
-        rejoinsUnread st.s (st.s.tasks.getD j default) = true ∧
-        (st.s.tasks.any fun t => t.state == TaskVerifying) = true) := by
+        (returnsLacking st.s (st.s.tasks.getD j default) = true ∨
+          rejoinsUnread st.s (st.s.tasks.getD j default) = true) ∧
+        aTaskVerifies st.s.tasks = true) := by
   obtain ⟨hlen, hall, -, -⟩ := returnLacking_spec st hc
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   generalize hX : st.s.tasks.getD j default = X
   generalize hY : (returnLacking st).s.tasks.getD j default = Y
   by_cases hj : j < st.s.tasks.length
-  · obtain ⟨hR, hJ, hU⟩ := hall j hj
+  · cases hv : aTaskVerifies st.s.tasks
+    case true =>
+      obtain ⟨L, hL, -, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+      obtain ⟨-, -, hcase, hnone⟩ := hallV j hj
+      have hYL : L.getD j default = Y := by rw [← hY, hL]
+      rw [hX, hYL] at hcase hnone
+      by_cases hrq : returnsLacking st.s X = true ∨ rejoinsUnread st.s X = true
+      · rcases hcase hrq with h | h
+        · exact Or.inl h
+        · rcases verifyingHeld_cases X with h' | h'
+          · exact Or.inl (h.trans h')
+          · exact Or.inr (Or.inr ⟨h.trans h', hrq, rfl⟩)
+      · simp only [not_or, Bool.not_eq_true] at hrq
+        exact Or.inl (hnone hrq.1 hrq.2)
+    case false =>
+    obtain ⟨hR, hJ, hU⟩ := hall j hj
     rw [hX, hY] at hR hJ hU
     have hsh : DoneOnly.shape Y = DoneOnly.shape X := by
       have := (hKD.task j).1
@@ -874,7 +891,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       exact this
     obtain ⟨hid, hneeds, hline⟩ := DoneOnly.shape_eq hsh
     by_cases hr : returnsLacking st.s X = true
-    · obtain ⟨hret, -, hpH, hst, hwt⟩ := hR hr
+    · obtain ⟨hret, -, hpH, hst, hwt⟩ := hR hr hv
       have hpass : Y.pass = X.pass + 1 := by
         have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
         simpa [Rows.key] using this
@@ -884,14 +901,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · intro hrun
         rcases hwt with h | h <;> rw [h] <;> decide
     · by_cases hq : rejoinsUnread st.s X = true
-      · cases hv : (st.s.tasks.any fun t => t.state == TaskVerifying)
-        case true =>
-          rw [(hJ hq).2 hv]
-          rcases waitedTask_cases X with h | h
-          · exact Or.inl h
-          · exact Or.inr (Or.inr ⟨h, hq, rfl⟩)
-        case false =>
-        by_cases hok : (stepAt X (firstAttesting X)).2 = true
+      · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := ((hJ hq).1 hv).1 hok
           subst hYr
           refine Or.inr (Or.inl ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩)
@@ -917,26 +927,33 @@ theorem lacking_low (st : Stepping) (hc : Contract st.s) : Low st.s (returnLacki
   · exact Or.inr (Or.inl h)
   · exact Or.inr (Or.inr h)
 
-/-- **The last pass creates no case of its own.** Every task the output returns is the input's task at its index,
-unchanged, which the input returns; every task it rejoins is one the input rejoins, unchanged or, while a task
-verifies, held waiting for that verifying. -/
+/-- **The last pass creates no case of its own.** Every task the output returns or rejoins is the input's task at its
+index, unchanged or, while a task verifies, held waiting for that verifying, which the input returns or rejoins. -/
 theorem returnLacking_no_new_case (st : Stepping) (hc : Contract st.s) (j : Nat) :
     (returnsLacking (returnLacking st).s ((returnLacking st).s.tasks.getD j default) = true →
-      (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
+      ((returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∨
+        (returnLacking st).s.tasks.getD j default = Waited (st.s.tasks.getD j default) ∧
+          aTaskVerifies st.s.tasks = true) ∧
         returnsLacking st.s (st.s.tasks.getD j default) = true) ∧
     (rejoinsUnread (returnLacking st).s ((returnLacking st).s.tasks.getD j default) = true →
       ((returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∨
         (returnLacking st).s.tasks.getD j default = Waited (st.s.tasks.getD j default) ∧
-          (st.s.tasks.any fun t => t.state == TaskVerifying) = true) ∧
+          aTaskVerifies st.s.tasks = true) ∧
         rejoinsUnread st.s (st.s.tasks.getD j default) = true) := by
   have hL := lacking_low st hc
-  rcases lacking_task st hc j with he | ⟨-, -, hno⟩ | ⟨he, hq, hv⟩
-  · refine ⟨fun h => ⟨he, ?_⟩, fun h => ⟨Or.inl he, ?_⟩⟩
+  rcases lacking_task st hc j with he | ⟨-, -, hno⟩ | ⟨he, hr | hq, hv⟩
+  · refine ⟨fun h => ⟨Or.inl he, ?_⟩, fun h => ⟨Or.inl he, ?_⟩⟩
     · rw [he] at h; exact returnsLacking_low hL _ h
     · rw [he] at h; exact rejoinsUnread_low hL _ h
   · refine ⟨fun h => ?_, fun h => ?_⟩
     · rw [(hno _).1] at h; exact absurd h (by decide)
     · rw [(hno _).2] at h; exact absurd h (by decide)
+  · refine ⟨fun _ => ⟨Or.inr ⟨he, hv⟩, hr⟩, fun h => ?_⟩
+    have hi := not_implements_of_rejoinsUnread h
+    rw [he] at hi
+    have hi' : implements (st.s.tasks.getD j default) = false := hi
+    rw [implements_of_returnsLacking hr] at hi'
+    exact absurd hi' (by decide)
   · refine ⟨fun h => ?_, fun _ => ⟨Or.inr ⟨he, hv⟩, hq⟩⟩
     have hi := implements_of_returnsLacking h
     rw [he] at hi
@@ -944,14 +961,16 @@ theorem returnLacking_no_new_case (st : Stepping) (hc : Contract st.s) (j : Nat)
     rw [not_implements_of_rejoinsUnread hq] at hi'
     exact absurd hi' (by decide)
 
-/-- A last pass with no task to return, and none to rejoin but where no task verifies and its first attesting place
-is off its line (`rejoinAttester` rejoins nothing then), or where a task verifies and it waits for that verifying
-already if it passed (the hold writes nothing then), is nothing. -/
+/-- A last pass that returns nothing, holds nothing new and rejoins nothing is nothing: each task its return case names,
+with an implementing place, is one a task verifies over that is held already or not holdable (the hold writes nothing
+then), and each task its rejoin case names has its first attesting place off its line (`rejoinAttester` rejoins nothing
+then) or is such a task. -/
 theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (h : ∀ t ∈ x.s.tasks, returnsLacking x.s t = false ∧
-      (rejoinsUnread x.s t = true →
-        (x.s.tasks.any fun u => u.state == TaskVerifying) = false ∧ (stepAt t (firstAttesting t)).2 = false ∨
-        (x.s.tasks.any fun u => u.state == TaskVerifying) = true ∧ (t.state = TaskPassed → t.wait = WaitVerifying))) :
+    (h : ∀ t ∈ x.s.tasks,
+      (returnsLacking x.s t = true → lastImplementation t ≠ 0 →
+        aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying)) ∧
+      (rejoinsUnread x.s t = true → (stepAt t (firstAttesting t)).2 = false ∨
+        aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying))) :
     returnLacking x = x := by
   rw [returnLacking_eq]
   split
@@ -965,19 +984,34 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     have hget : p.s.tasks.getD i default = t := by simp [List.getD_eq_getElem?_getD, hi, hit]
     have hti : taskIndex p.s.tasks t.id = (i, true) := by
       rw [← hget]; exact SettleFrame.taskIndex_nodup hN hi
+    have hlt : lackingTask p t = t := by
+      show p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default = t
+      rw [hti]; exact hget
     unfold lackingStep
-    rw [hr, Bool.false_and, if_neg (by decide)]
+    rw [hlt, hti]
+    dsimp only
     split
-    · rename_i hq'
-      rw [hti]
-      rcases hq hq' with ⟨hv, hok⟩ | ⟨hv, hw⟩
-      · exact rejoin_noop p i hv (by rw [hget]; exact hok)
-      · rw [rejoin_verifying p i hv]
-        refine RejoinVerifyingFrame.waitVerifying_noop p i fun hW => ?_
-        unfold RejoinVerifyingFrame.Writes at hW
-        rw [hget] at hW
-        exact hW.2 (hw hW.1)
-    · rfl
+    · rename_i hrl
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hrl
+      obtain ⟨hv, hw⟩ := hr hrl.1 hrl.2
+      rw [if_pos hv]
+      exact waitVerifying_of_not_holdable p i (by rw [hget]; exact hw)
+    · split
+      · rename_i hq'
+        rcases hq hq' with hok | ⟨hv, hw⟩
+        · exact rejoin_noop p i (by rw [hget]; exact hok)
+        · rcases rejoin_of_verifying p i hv with h' | h'
+          · exact h'
+          · rw [h']; exact waitVerifying_of_not_holdable p i (by rw [hget]; exact hw)
+      · rfl
+
+/-- A task its pass holds for a verifying (`verifyingHeld`) is held already or not holdable. -/
+theorem held_settled {t : Task} (h : t = verifyingHeld t) : holdable t = false ∨ t.wait = WaitVerifying := by
+  unfold verifyingHeld at h
+  by_cases hho : holdable t = true
+  · rw [if_pos hho] at h
+    exact Or.inr (by rw [h])
+  · exact Or.inl (by simpa using hho)
 
 /-- One more last pass, with nothing between, changes nothing: the single pass is enough. -/
 theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
@@ -993,34 +1027,40 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
   obtain ⟨hlen, hall, -, hver⟩ := returnLacking_spec st hc
   have hj' : j < st.s.tasks.length := by rw [← hlen]; exact hj
   obtain ⟨hRet, hRej, -⟩ := hall j hj'
-  refine ⟨?_, fun hq => ?_⟩
-  · cases hrl : returnsLacking (returnLacking st).s t
-    · rfl
-    · obtain ⟨he, hr0⟩ := hR hrl
-      obtain ⟨hret, -⟩ := hRet hr0
-      rw [hget, ← he] at hret
-      have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
-      simp only [Rows.key] at this
-      exact absurd this.symm (int64_succ_ne' _)
+  refine ⟨fun hrl hli => ?_, fun hq => ?_⟩
+  · obtain ⟨he, hr0⟩ := hR hrl
+    cases hv : aTaskVerifies st.s.tasks
+    case false =>
+      rcases he with he | ⟨-, hv'⟩
+      · obtain ⟨hret, -⟩ := hRet hr0 hv
+        rw [hget, ← he] at hret
+        have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
+        simp only [Rows.key] at this
+        exact absurd this.symm (int64_succ_ne' _)
+      · rw [hv] at hv'; exact absurd hv' (by decide)
+    case true =>
+    refine ⟨hver.trans hv, ?_⟩
+    rcases he with he | ⟨he, -⟩
+    · obtain ⟨L, hL, -, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+      have hh := (hallV j hj').1 hr0 (by rw [← he]; exact hli)
+      have htL : t = L.getD j default := by rw [← hget, hL]
+      have ht2 := htL.trans hh
+      rw [← he] at ht2
+      exact held_settled ht2
+    · exact Or.inr (by rw [he]; rfl)
   · obtain ⟨he, hq0⟩ := hJ hq
     have hJb := hRej hq0
     rcases he with he | ⟨he, hv⟩
     · rw [hget, ← he] at hJb
-      cases hv : (st.s.tasks.any fun u => u.state == TaskVerifying)
-      case true =>
-        refine Or.inr ⟨hver.trans hv, fun hp => ?_⟩
-        have hw := hJb.2 hv
-        unfold waitedTask at hw
-        rw [if_pos hp] at hw
-        exact (congrArg Task.wait hw).trans rfl
-      case false =>
       cases hok : (stepAt t (firstAttesting t)).2
-      · exact Or.inl ⟨hver.trans hv, rfl⟩
-      · have hrj := (hJb.1 hv).1 hok
+      · exact Or.inl rfl
+      cases hv : aTaskVerifies st.s.tasks
+      case true => exact Or.inr ⟨hver.trans hv, held_settled (hJb.2 hv hok)⟩
+      case false =>
+        have hrj := (hJb.1 hv).1 hok
         have := congrArg Task.pass hrj
         exact absurd this.symm (int64_succ_ne' _)
-    · rw [he]
-      exact Or.inr ⟨hver.trans hv, fun _ => rfl⟩
+    · exact Or.inr ⟨hver.trans hv, Or.inr (by rw [he]; rfl)⟩
 
 /-- info: 'Workflow.LackingOnce.returnLacking_no_new_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnLacking_no_new_case
