@@ -25,7 +25,10 @@
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
-#   runs the command it was given.
+#   runs the command it was given;
+# - for cc: CC and CXX name the runfile zig-cc.sh and LEGION_ZIG the runfile Zig, cgo is on, and
+#   with a host gcc, cc and clang that fail planted first on PATH, CC compiles, links and runs a
+#   threaded C program, searches no header directory but Zig's lib/ and links no host file.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -172,6 +175,46 @@ case $tool in
     done
     [ "$panes" = "control sleep" ] || fail "the server's panes are '$panes', not the one session running sleep"
     echo "tools.test.sh $tool: a detached session runs its command: $panes"
+    ;;
+  cc)
+    for variable in CC CXX LEGION_ZIG; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    [ "${CC##*/}" = zig-cc.sh ] || fail "CC is $CC, not the runfile zig-cc.sh"
+    [ "$CXX" = "$CC" ] || fail "CXX is $CXX, not CC's $CC"
+    [ "${CGO_ENABLED:-}" = 1 ] || fail "CGO_ENABLED is '${CGO_ENABLED:-}', not 1"
+    out=$("$LEGION_ZIG" version 2>&1) || fail "zig version failed: $out"
+    [[ $out =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "zig version printed '$out', which names no release"
+    echo "tools.test.sh $tool: zig version printed: $out"
+    host=$TEST_TMPDIR/host-bin
+    mkdir -p "$host"
+    for name in gcc cc clang; do
+      printf '#!/bin/sh\necho "%s $*" >>%q\nexit 1\n' "$name" "$TEST_TMPDIR/host-compiler-calls" >"$host/$name"
+      chmod +x "$host/$name"
+    done
+    printf '#include <pthread.h>\n#include <stdio.h>\nint main(void) { printf("%%d\\n", pthread_self() != 0); return 0; }\n' >"$TEST_TMPDIR/probe.c"
+    out=$(PATH="$host:$PATH" "$CC" -v "$TEST_TMPDIR/probe.c" -o "$TEST_TMPDIR/probe" 2>&1) || fail "CC could not compile and link a threaded C program: $out"
+    [ ! -e "$TEST_TMPDIR/host-compiler-calls" ] || fail "a host C compiler ran: $(cat "$TEST_TMPDIR/host-compiler-calls")"
+    ran=$("$TEST_TMPDIR/probe") || fail "the program CC built failed to run"
+    [ "$ran" = 1 ] || fail "the program CC built printed '$ran', not 1"
+    lib=$(dirname "$(readlink -f "$LEGION_ZIG")")/lib
+    listing=$("$CC" -E -v -x c /dev/null -o /dev/null 2>&1) || fail "CC -E -v failed: $listing"
+    searched=$(sed -n '/^#include <...> search starts here:$/,/^End of search list\.$/p' <<<"$listing" | sed '1d;$d')
+    [ -n "$searched" ] || fail "CC -E -v listed no header directory: the check would see nothing"
+    while read -r directory; do
+      case $directory in "$lib"/*) ;; *) fail "CC searches $directory for headers, outside Zig's $lib" ;; esac
+    done <<<"$searched"
+    linked=$(printf '%s\n' "$out" | grep -E '^(ld\.lld|"?[^ ]*ld\.lld"?) ' || true)
+    [ -n "$linked" ] || fail "CC -v printed no linker command: the check would see nothing: $out"
+    read -ra words <<<"$linked"
+    for i in "${!words[@]}"; do
+      case ${words[i]} in
+        /usr/* | /lib/* | /lib64/* | -L/usr* | -L/lib*)
+          [ "${words[i - 1]}" = --dynamic-linker ] || fail "the link reads the host file ${words[i]}: $linked"
+          ;;
+      esac
+    done
+    echo "tools.test.sh $tool: CC built and ran a threaded C program from Zig's headers ($(wc -l <<<"$searched") directories) and stubs, with no host compiler"
     ;;
   uv)
     names LEGION_TEST_UV uv

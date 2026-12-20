@@ -6,12 +6,14 @@ load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 # with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
-# action runs, that every module zip it keeps has an h1: line in the checked-in sums.
+# action runs, that every module zip it keeps has an h1: line in the checked-in sums. zig-cc.sh:
+# the cc tool's C compiler, the pinned `zig cc`.
 exports_files(
     [
         "bun-checkout.sh",
         "go-module-pinned.sh",
         "with-tools.sh",
+        "zig-cc.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -219,11 +221,28 @@ linux_tool(
     target = "jq",
 )
 
+# The cc tool's Zig (MODULE.bazel's zig archives): the static binary, and the lib/ directory beside
+# it, where it finds the C headers, glibc stubs and compiler sources it compiles and links with.
+linux_tool(
+    name = "zig",
+    repository = "zig",
+    row = False,
+    target = "zig",
+)
+
+linux_tool(
+    name = "zig_lib",
+    repository = "zig",
+    row = False,
+    target = "lib",
+)
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins; the go tool also reads its modules from the declared tree alone,
 # each nats-server prints the release its variable names, Quint simulates on its pinned evaluator,
-# and the source_tree tools give a tree of the declared files that bazel/sh/checkout.sh runs from
+# the cc tool's Zig builds and runs a C program while a host gcc, cc and clang fail, and the
+# source_tree tools give a tree of the declared files that bazel/sh/checkout.sh runs from
 # (tools.test.sh). A test per tool, so each runs again only when its own tool changes,
 # each under block-network, so a tool that reads the network fails here. Each tool's control runs
 # on both CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the
@@ -243,6 +262,7 @@ linux_tool(
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
+        "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
         "codex": ["codex"],

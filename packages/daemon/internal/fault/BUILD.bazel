@@ -45,20 +45,22 @@ go_test(
         "provider_test.go",
         "rules_test.go",
     ],
-    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
-    # command reads the workspace and module files (//:go_work) and the trees of the modules the
-    # daemon builds from.
+    # The boundary inventory lists and type-checks every daemon package, as cgo builds it, in the
+    # tree of these declared files (source_tree): the go tool's pinned SDK and module tree, and the
+    # cc tool's pinned Zig as cgo's C compiler, with caches of the test's own. The PostgreSQL
+    # cases use this target's own server (services).
     data = glob(["testdata/**"]) + [
         "//:go_work",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/envoy:tree",  # keep
     ],
     embed = [":fault"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
+    tools = [
+        "cc",
+        "go",
+        "source_tree",
+    ],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
