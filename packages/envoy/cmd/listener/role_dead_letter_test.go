@@ -338,16 +338,7 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 	}
 }
 
-// TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry holds the production builder of a role dead
-// letter (internal/rolenotice) to the reason of a recipient's refusal: of one unqualified notice -
-// no forward that may have reached the holder, no read state - that differs only in its reason, the
-// refusal's letter and the expiry's have different summaries and different texts, with and without
-// a known holder, in the service's letter (rolenotice.ServiceDeadLetter) and in the listener's
-// (rolenotice.ListenerDeadLetter). A refusal's notice carries no read state, so the letter's
-// summary and text are all that tell its sender the holder refused the message.
-//
-// It fails if the builder tells recipient_refused as an expiry: each refusal letter is then its
-// expiry letter.
+// With no read state, a refusal's summary and text must distinguish it from expiry.
 func TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry(t *testing.T) {
 	t.Parallel()
 	const role, sender = "refusal-letter-role", "ses_refusal_letter_sender"

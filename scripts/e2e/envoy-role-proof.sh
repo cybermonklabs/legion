@@ -37,8 +37,8 @@
 # report's format.
 #
 # It needs a clone whose history holds the commits it names (a shallow CI checkout holds none but
-# its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar and
-# date on PATH: go builds the inventory from this checkout's lib/role-proof/*.go, runs go list in
+# its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar,
+# tee and date on PATH: go builds the inventory from this checkout's lib/role-proof/*.go, runs go list in
 # the head's modules (which reads the module proxy or cache for the head's dependencies) and runs
 # the head's architecture-check, and builds the capture's binaries from the head's packages/envoy.
 # The capture also needs curl, jq, sha256sum and od, two free loopback ports the kernel chooses,

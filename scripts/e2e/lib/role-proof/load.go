@@ -126,6 +126,8 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 		goarch = defaultGOARCH()
 	}
 	l := &listing{r: r, mod: mod, build: build, goarch: goarch, pkgs: map[string]*listedPkg{}, typed: map[string]*typedPkg{}}
+	activity := r.activity("loading", l.where(), 0)
+	defer activity.end()
 	env := build.env()
 	args := []string{"list", "-e", "-test", "-deps", "-export", "-compiled"}
 	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
@@ -154,6 +156,7 @@ func (r *runner) list(mod module, build goBuild, importPaths []string) *listing 
 			break
 		}
 		l.pkgs[pkg.ImportPath] = pkg
+		activity.advance(len(l.pkgs))
 	}
 	l.gc = importer.ForCompiler(r.fset, "gc", func(id string) (io.ReadCloser, error) {
 		pkg := l.pkgs[id]

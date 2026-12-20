@@ -236,9 +236,13 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	cache := r.baseCacheFile()
 	if cache != "" {
 		if data, err := os.ReadFile(cache); err == nil {
+			r.progress("cache hit file=%q", cache)
 			if err := json.Unmarshal(data, &held); err != nil {
+				r.progress("cache miss file=%q reason=%q", cache, err)
 				held = map[string]map[string][]string{}
 			}
+		} else {
+			r.progress("cache miss file=%q reason=%q", cache, err)
 		}
 	}
 	b := newRunner(r.baseTree)
@@ -266,6 +270,7 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 			bins[rec.bin] = binRef{rec.pkg, rec.key.build}
 		}
 	}
+	r.progress("cache file=%q held=%d missing=%d", cache, len(held), len(b.wanted))
 	defer func() { r.basePhases = b.phases }()
 	tree, err := indexTree(b.headTree)
 	if err != nil {

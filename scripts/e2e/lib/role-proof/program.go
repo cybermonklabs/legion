@@ -16,13 +16,13 @@ import (
 const natsPath = "github.com/nats-io/nats.go"
 
 // funcNode is one function body of a repository package: a declaration, a literal, or the
-// package-level variable initializers of one package, which run as one body before main.
+// initializer of one package-level variable specification, which runs before main.
 type funcNode struct {
 	id      int
 	pkg     *typedPkg
 	decl    *ast.FuncDecl
 	lit     *ast.FuncLit
-	specs   []*ast.ValueSpec
+	spec    *ast.ValueSpec
 	body    *ast.BlockStmt
 	sig     *types.Signature
 	outer   *funcNode
@@ -31,7 +31,7 @@ type funcNode struct {
 }
 
 // holder is the declaration whose body holds the node, nil for a literal at package level and for
-// a package's initializers.
+// a package-level variable's initializer.
 func (n *funcNode) holder() *ast.FuncDecl {
 	for n.decl == nil && n.outer != nil {
 		n = n.outer
@@ -47,7 +47,7 @@ func (n *funcNode) describe(fset *token.FileSet) string {
 		at := fset.Position(n.lit.Pos())
 		return fmt.Sprintf("the function literal at %s:%d", at.Filename, at.Line)
 	}
-	return "the package-level variable initializers of " + n.pkg.id
+	return "the initializer of the package-level " + specKey(n.spec) + " of " + n.pkg.id
 }
 
 // node is an abstract location: a variable or a field (one for every value of the struct type),
@@ -207,8 +207,8 @@ type program struct {
 }
 
 // newProgram indexes every repository package the listing type-checked: each function body,
-// literals included, the package-level initializers of each package, its init functions, and each
-// variable, and each type of element, whose address is taken.
+// literals included, the initializer of each package-level variable specification, each init
+// function, and each variable, and each type of element, whose address is taken.
 func newProgram(l *listing) *program {
 	p := &program{
 		l:         l,
@@ -276,29 +276,31 @@ func socketTypes(l *listing) []types.Type {
 
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
 
-// markAltered lists the bodies the range adds or alters: each function it adds or alters, by the
-// funcKey names of each changed file in files, each package's variable initializers where one of
-// their specifications is so named, by specKey, and each function literal whose own text it adds
-// or alters, by its line and column in lits. A package's initializers are one body, so an altered
-// specification alters all of them.
-func (p *program) markAltered(files map[string]map[string]bool, lits map[string]map[string]bool) {
+// markAltered lists the bodies the range adds or alters: each function, package-level variable
+// specification's initializer and function literal whose own text it adds or alters, by line and
+// column in files, specs and lits.
+func (p *program) markAltered(files, specs, lits map[string]map[string]bool) {
+	at := func(pos token.Pos) (string, string) {
+		position := p.fset.Position(pos)
+		return position.Filename, fmt.Sprintf("%d:%d", position.Line, position.Column)
+	}
 	for _, n := range p.decls {
-		if n.decl != nil && files[p.fset.Position(n.decl.Pos()).Filename][funcKey(n.decl)] {
+		if file, place := at(n.decl.Pos()); files[file][place] {
 			p.altered = append(p.altered, n)
 		}
 	}
 	for _, roots := range p.roots {
 		for _, n := range roots {
-			if slices.ContainsFunc(n.specs, func(spec *ast.ValueSpec) bool {
-				return files[p.fset.Position(spec.Pos()).Filename][specKey(spec)]
-			}) {
+			if n.spec == nil {
+				continue
+			}
+			if file, place := at(n.spec.Pos()); specs[file][place] {
 				p.altered = append(p.altered, n)
 			}
 		}
 	}
 	for _, n := range p.lits {
-		at := p.fset.Position(n.lit.Pos())
-		if lits[at.Filename][fmt.Sprintf("%d:%d", at.Line, at.Column)] {
+		if file, place := at(n.lit.Pos()); lits[file][place] {
 			p.altered = append(p.altered, n)
 		}
 	}
@@ -334,12 +336,16 @@ func (p *program) newFunc(t *typedPkg, outer *funcNode) *funcNode {
 
 func (p *program) index(t *typedPkg) {
 	info := t.info
-	initializers := p.newFunc(t, nil)
+	initializers := map[*ast.ValueSpec]*funcNode{}
+	var specs []*funcNode
 	for _, f := range t.files {
 		for _, declared := range f.Decls {
 			if gen, ok := declared.(*ast.GenDecl); ok && gen.Tok == token.VAR {
 				for _, spec := range gen.Specs {
-					initializers.specs = append(initializers.specs, spec.(*ast.ValueSpec))
+					node := p.newFunc(t, nil)
+					node.spec = spec.(*ast.ValueSpec)
+					initializers[node.spec] = node
+					specs = append(specs, node)
 				}
 			}
 		}
@@ -377,7 +383,11 @@ func (p *program) index(t *typedPkg) {
 			case *ast.FuncLit:
 				node := p.newFunc(t, outer)
 				if outer == nil {
-					node.outer = initializers
+					for i := len(stack) - 1; i >= 0 && node.outer == nil; i-- {
+						if spec, ok := stack[i].(*ast.ValueSpec); ok {
+							node.outer = initializers[spec]
+						}
+					}
 				}
 				node.lit, node.body = x, x.Body
 				node.sig, _ = info.TypeOf(x).(*types.Signature)
@@ -411,7 +421,7 @@ func (p *program) index(t *typedPkg) {
 			return true
 		})
 	}
-	p.roots[t] = append(p.roots[t], initializers)
+	p.roots[t] = append(p.roots[t], specs...)
 }
 
 // addressed is the variable or field an & or an implicit address names.
@@ -536,7 +546,7 @@ func (p *program) funcObj(fn *types.Func) *object {
 func (p *program) litObj(n *funcNode) *object { return p.obj(objKey{kind: objLit, lit: n}) }
 
 // nodeObj is the value of a function, method or function literal body, or nil for a body that is
-// none, such as a package's initializers.
+// none, such as a package-level variable's initializer.
 func (p *program) nodeObj(n *funcNode) *object {
 	switch {
 	case n.lit != nil:
@@ -796,8 +806,8 @@ func (p *program) template(n *funcNode) *template {
 	if n.body != nil {
 		ast.Inspect(n.body, g.visit)
 	}
-	for _, spec := range n.specs {
-		ast.Inspect(spec, g.visit)
+	if n.spec != nil {
+		ast.Inspect(n.spec, g.visit)
 	}
 	return g.t
 }
@@ -900,7 +910,11 @@ func (g *generator) visit(n ast.Node) bool {
 		if len(x.Lhs) == len(x.Rhs) {
 			for i := range x.Lhs {
 				target := info.TypeOf(x.Lhs[i])
-				g.store(x.Lhs[i], g.value(x.Rhs[i], target))
+				from := g.value(x.Rhs[i], target)
+				if _, through := ast.Unparen(x.Lhs[i]).(*ast.StarExpr); through {
+					from = g.written(x.Rhs[i], from)
+				}
+				g.store(x.Lhs[i], from)
 				g.convert(x.Rhs[i], target)
 			}
 			break
@@ -1224,8 +1238,19 @@ func (g *generator) atomicWrite(call *ast.CallExpr) {
 		return
 	}
 	if t := g.info.TypeOf(addr.X); g.p.tracked(t) {
-		g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: g.src(addr.X)})
+		g.t.writes = append(g.t.writes, write{place: pointerPlace(t), from: g.written(addr.X, g.src(addr.X))})
 	}
+}
+
+// written is every source of the value a write stores, from an expression's sources. A read of a
+// variable or a field whose address is taken gives a value the walk cannot see, yet what the
+// write stores is what that variable or field was given, so its own location is a source too, as
+// a setter that stores the address of its own parameter writes what its callers pass it.
+func (g *generator) written(e ast.Expr, srcs []source) []source {
+	if v := addressed(g.info, e); v != nil && g.p.addr[v] {
+		return append(slices.Clone(srcs), source{node: g.p.varNode(v)})
+	}
+	return srcs
 }
 
 // pointerPlace names the place a pointer's target of type t is, by its type, with a function

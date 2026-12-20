@@ -135,7 +135,7 @@ type testEntry struct {
 // and clock evidence judgeTests judges.
 func (r *runner) testInventory(changes []change) []testEntry {
 	r.altered = map[string]map[string]bool{}
-	r.alteredLits = map[string]map[string]bool{}
+	r.alteredSpecs, r.alteredLits = map[string]map[string]bool{}, map[string]map[string]bool{}
 	r.changedPkgs, r.changedTests = map[string]bool{}, map[string]bool{}
 	changed := func(file string) {
 		if strings.HasSuffix(file, "_test.go") {
@@ -167,12 +167,12 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		case 'R':
 			old = c.old
 		}
-		altered, err := r.changedDecls(c.path, old)
+		funcs, specs, err := r.changedDecls(c.path, old)
 		if err != nil && !strings.HasSuffix(c.path, "_test.go") {
 			r.finding("boundary", "%s: cannot tell which of its functions changed: %v", c.path, err)
 			r.finding("clock", "%s: cannot tell which of its functions changed: %v", c.path, err)
 		}
-		r.altered[c.path] = altered
+		r.altered[c.path], r.alteredSpecs[c.path] = funcs, specs
 		r.alteredLits[c.path] = r.changedLits(c.path, old)
 	}
 	changedRoots := map[module]map[string]string{}
@@ -286,6 +286,8 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 	started := time.Now()
 	picked := map[string]string{}
 	where := buildWhere(mod, build)
+	activity := r.activity("selection", where, 0)
+	defer activity.end()
 	env := build.env()
 	args := []string{"list", "-e", "-deps", "-test"}
 	if slices.Contains(strings.Split(build.tags, ","), "odatrace") {
@@ -327,6 +329,7 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 			continue
 		}
 		binaries++
+		activity.advance(binaries)
 		main := pkgs[id]
 		dir, inTree := r.treeDir(main)
 		links := len(r.changedIn(main, dirOf)) > 0
@@ -387,6 +390,8 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	l.reportErrors(rootIDs)
 	started := time.Now()
+	activity := r.activity("typecheck", l.where(), len(roots))
+	checked := 0
 	var files []testFile
 	seen := map[string]bool{}
 	for _, dir := range slices.Sorted(maps.Keys(roots)) {
@@ -405,6 +410,8 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 				files = append(files, testFile{dir, importPath, t, f})
 			}
 		}
+		checked++
+		activity.advance(checked)
 	}
 	for _, file := range slices.Sorted(maps.Keys(only)) {
 		if !seen[file] {
@@ -413,8 +420,9 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	l.reportTypeErrors()
 	p := newProgram(l)
-	p.markAltered(r.altered, r.alteredLits)
+	p.markAltered(r.altered, r.alteredSpecs, r.alteredLits)
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
+	activity.end()
 	var entries []testEntry
 	for first := 0; first < len(files); {
 		end := first + 1
@@ -458,13 +466,16 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	if build := l.build.String(); build != "" {
 		name += " (" + build + ")"
 	}
+	unit := l.where() + " binary " + name
 	bin := binaryUnit(importPath, l.build)
 	var b *binary
 	solve := func() {
 		if b == nil {
 			r.progress("binary %s: solving its fixpoint", name)
 			started := time.Now()
+			activity := r.activity("fixpoint", unit, 0)
 			b = p.newBinary(importPath, links)
+			activity.end()
 			r.progress("binary %s: its fixpoint from %s reaches %s in %s", name, count(b.roots, "root", "roots"), count(len(b.state.order), "body", "bodies"), r.lap("fixpoint", started))
 		}
 	}
@@ -472,6 +483,8 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	walked, refined := 0, 0
 	var walks, fixpoints time.Duration
 	shared := r.wanted != nil && r.wanted[bin]
+	walk := r.activity("walk", unit, 0)
+	defer walk.end()
 	for _, tf := range files {
 		info := r.logic[tf.dir]
 		for _, declared := range tf.file.Decls {
@@ -511,7 +524,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			groups := entry.evidence(info, found)
 			if found.bubbles || len(groups) > 0 {
 				started := time.Now()
+				activity := r.activity("refinement", unit+" test "+fn.Name.Name, 0)
 				found = b.testFixpoint(node)
+				activity.end()
 				entry.setEvidence(found, info.logic && linksNATS)
 				fixpoints += time.Since(started)
 				refined++
@@ -526,6 +541,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 				shared = shared || (r.wanted == nil && rec.holdsShared())
 			}
 			entries = append(entries, entry)
+			walk.advance(walked)
 		}
 	}
 	if shared {
@@ -741,42 +757,45 @@ func (r *runner) hasNonTestGoFile(dir string) (bool, string) {
 	return false, ""
 }
 
-// changedDecls names the functions and methods, by funcKey, and the package-level variable
-// specifications, by specKey, of a changed Go file whose declaration the head added or whose text
-// matches no unused declaration of the same name in the base's file at old ("" for an added
-// file), each base declaration matching once.
-func (r *runner) changedDecls(file, old string) (map[string]bool, error) {
+// changedDecls names, by line and column, the declarations of a changed Go file that the head
+// added or whose text matches no unused declaration of the same name in the base's file at old
+// ("" for an added file), each base declaration matching once: functions and methods by funcKey,
+// and package-level variable specifications by specKey.
+func (r *runner) changedDecls(file, old string) (funcs, specs map[string]bool, err error) {
 	head, err := declTexts(filepath.Join(r.headTree, filepath.FromSlash(file)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	base := map[string][]string{}
+	base := map[string][]litText{}
 	if old != "" {
 		base, err = declTexts(filepath.Join(r.baseTree, filepath.FromSlash(old)))
 		if err != nil {
-			return nil, fmt.Errorf("the base's %s: %w", old, err)
+			return nil, nil, fmt.Errorf("the base's %s: %w", old, err)
 		}
 	}
-	changed := map[string]bool{}
-	for key, texts := range head {
+	funcs, specs = map[string]bool{}, map[string]bool{}
+	for key, decls := range head {
 		unused := map[string]int{}
-		for _, text := range base[key] {
-			unused[text]++
+		for _, d := range base[key] {
+			unused[d.text]++
 		}
-		for _, text := range texts {
-			if unused[text] > 0 {
-				unused[text]--
-			} else {
-				changed[key] = true
+		for _, d := range decls {
+			switch {
+			case unused[d.text] > 0:
+				unused[d.text]--
+			case strings.HasPrefix(key, "var "):
+				specs[d.at] = true
+			default:
+				funcs[d.at] = true
 			}
 		}
 	}
-	return changed, nil
+	return funcs, specs, nil
 }
 
-// declTexts lists the text of each function declaration of a file by funcKey, and of each
-// package-level variable specification by specKey, in source order.
-func declTexts(file string) (map[string][]string, error) {
+// declTexts lists, in source order, the line and column and the text of each function
+// declaration of a file by funcKey, and of each package-level variable specification by specKey.
+func declTexts(file string) (map[string][]litText, error) {
 	src, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -786,25 +805,26 @@ func declTexts(file string) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	texts := map[string][]string{}
-	text := func(n ast.Node) string {
-		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	decls := map[string][]litText{}
+	add := func(key string, n ast.Node) {
+		at := fset.Position(n.Pos())
+		decls[key] = append(decls[key], litText{fmt.Sprintf("%d:%d", at.Line, at.Column), string(src[at.Offset:fset.Position(n.End()).Offset])})
 	}
 	for _, declared := range parsed.Decls {
 		switch d := declared.(type) {
 		case *ast.FuncDecl:
-			texts[funcKey(d)] = append(texts[funcKey(d)], text(d))
+			add(funcKey(d), d)
 		case *ast.GenDecl:
 			if d.Tok != token.VAR {
 				continue
 			}
 			for _, spec := range d.Specs {
 				vs := spec.(*ast.ValueSpec)
-				texts[specKey(vs)] = append(texts[specKey(vs)], text(vs))
+				add(specKey(vs), vs)
 			}
 		}
 	}
-	return texts, nil
+	return decls, nil
 }
 
 // specKey names a package-level value specification by its names.

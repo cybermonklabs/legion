@@ -46,7 +46,17 @@ role_proof_logged() {
   local name=$1 started rc=0
   shift
   started=$(date +%s)
-  "$@" >"$role_proof_out/logs/$name.out" 2>"$role_proof_out/logs/$name.err" || rc=$?
+  if [ "$name" = inventory ]; then
+    local stream stream_fd stream_rc=0
+    exec {stream_fd}> >(tee "$role_proof_out/logs/$name.err" >&2)
+    stream=$!
+    "$@" >"$role_proof_out/logs/$name.out" 2>&"$stream_fd" || rc=$?
+    exec {stream_fd}>&-
+    wait "$stream" || stream_rc=$?
+    [ "$rc" -ne 0 ] || rc=$stream_rc
+  else
+    "$@" >"$role_proof_out/logs/$name.out" 2>"$role_proof_out/logs/$name.err" || rc=$?
+  fi
   printf '%s\n' "$rc" >"$role_proof_out/logs/$name.exit"
   printf '%s\t%ss\texit %s\n' "$name" "$(($(date +%s) - started))" "$rc" >>"$role_proof_out/run-times.txt"
   return "$rc"

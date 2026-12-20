@@ -227,6 +227,13 @@ At the base, the script is the base tree's own, and where the base holds none, a
 Each listing then runs with each line of `<dir>/go.env` added to its environment and the lines of `<dir>/go.flags` before its `-tags`.
 A preparation that fails leaves that build's selection incomplete, one finding on the boundary and clock rows naming the script's log, and so does a listing or a type check in the prepared workspace that fails.
 
+This selection follows Go's in-process package links, not the full Bazel graph or every possible execution of Go code.
+An extra build judges only newly included test files, not tagged variants of default-build tests or every combination of tags.
+Changed non-Go build inputs do not select Go tests.
+Fuzz functions are roots of the binary's fixpoint, but have no standalone boundary or clock row, and the inventory does not expand fuzz inputs.
+Opaque `any` container elements preserve socket and NATS values, not arbitrary function identity; a reached type assertion remains unresolved.
+The resolver and unseen-value rules below define what the inventory can judge.
+
 ### The reach of a test
 
 The reach is computed by Rapid Type Analysis with context-insensitive fixpoints, written with the standard library alone, one test binary at a time.
@@ -291,7 +298,10 @@ For the walks, the functions used as values that reach `synctest.Test` or `synct
 For each signature through which a call that does not resolve may start a bubble, the binary keeps the first such function, or `synctest.Test` or `synctest.Run` itself where its reach names one as a value.
 A test's own fixpoint judges such a call with the functions its own reach uses as values.
 
-The inventory writes its progress to standard error, which `architecture.sh` keeps as `logs/inventory.err`: for each selection listing the test binaries it lists and how many link a changed package, for each listing the packages it lists, for each type check the repository packages it checks, and for each test binary the roots and the bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
+The inventory writes timestamped phase-start, progress and phase-end lines to standard error, which `architecture.sh` streams live and keeps as `logs/inventory.err`.
+Each line identifies the head or base, module and build, and the binary or test where the phase has one, with completed units, a total where known and elapsed time.
+Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs and compared commits, and the base pass records cache hits and misses.
+For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, and for each test binary the roots and bodies its fixpoint reaches, the tests walked and selected and the per-test fixpoints run, each with its time.
 Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check` (with the indexing of each body), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints`.
 Each phase has the base's time beside it; the base pass selects nothing, so its `selection` is 0.
 
@@ -353,8 +363,9 @@ Shared package state, where another test or `TestMain` can leave a value, is eve
 So a write through a pointer that code the range adds or alters makes, in any test of the binary or in its `TestMain` or initializers, fails the finding in each selected test of the binary whose fixpoint reads through a pointer of that type.
 Such a write fails a correct change too where the read it fails can only see another target; the run lists that failure as a finding like any other, for the reader of the result to decide.
 A changed candidate that no write routes fails by its count alone, since the fixpoint walks it.
-Code the range adds or alters is each function or method whose text the range adds or changes, each function literal the range adds or changes, and a package's variable initializers, which run as one body, where the range adds or changes the text of one of its package-level variable specifications.
-A function, a method or a specification matches an unused base declaration of the same name, a specification by its names, with identical text, and each base declaration matches once; so an altered specification makes the writes of its package's other specifications count too.
+Code the range adds or alters is each function or method whose text the range adds or changes, each function literal the range adds or changes, and the initializer of each package-level variable specification whose text the range adds or changes: that specification's initializer expressions, not the package's other specifications.
+A function, a method or a specification matches an unused base declaration of the same name, a specification by its names, with identical text, and each base declaration matches once.
+A function or a specification the range edits counts as altered as a whole, so each unchanged write in it counts as the range's write, apart from the function literals the next sentence matches; such a failure of a correct change is listed as a finding like any other, for the reader of the result to decide.
 A literal matches an unused base literal with identical text in the same enclosing declaration, a function or method or a package-level variable specification, and each base literal matches once; a literal that matches none is altered, so neither the literals' order nor a change elsewhere in their declaration alters one.
 
 The candidates of a call that does not resolve are what Rapid Type Analysis takes as its callees, and the fixpoint walks them as callees, so what they reach is keyed and counted like any other finding.
@@ -372,7 +383,7 @@ A test or a package that the base's tree holds, but whose base the run read noth
 A key that does not fail is listed in its row's `preexisting` with its counts, sorted, so the same range gives the same bytes.
 
 An occurrence already counted under its key adds nothing when a socket value, or a call path, reaches it by another route, and a new occurrence adds nothing while the range removes another occurrence of the same key, since a key fails only when the head's count of its occurrences is greater than the base's: the run accepts that limit.
-So does a store of a value into shared package state that already held it at the base.
+So, for a call the fixpoint resolves, does a new write of a value that the written place already held at the base; the write rule still fails a call that does not resolve, or a bubble whose callback the walk cannot see, whose place the range writes, whatever value it writes.
 A write through a pointer of a function type that several pointer reads of one test binary share routes to each of those reads.
 
 ## The notice-meaning capture
@@ -513,7 +524,7 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar` and `date` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
+It needs `go`, `git`, `tar`, `tee` and `date` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
 A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about half a gigabyte under `${TMPDIR:-/tmp}` for the head's tree.
 It starts no NATS, reads no database and reaches no deployed service.

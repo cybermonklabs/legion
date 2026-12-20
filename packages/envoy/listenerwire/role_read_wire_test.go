@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A vacant lease - a lease answer whose holder is null, with its epoch pair and its serving side -
-// and a no-lease answer are two answers: each text decodes to its own result, neither read equals
-// the other, and each read encodes back to its own text, never to the other's.
-//
-// It fails if the encoder writes a vacant lease as no_lease, or if the decoder reads a null holder
-// as no lease.
 func TestRoleReadWireDistinguishesNoLeaseFromVacantLease(t *testing.T) {
 	t.Parallel()
 	const noLeaseText = `{"protocol":1,"result":"no_lease"}`
@@ -56,13 +50,6 @@ func TestRoleReadWireDistinguishesNoLeaseFromVacantLease(t *testing.T) {
 	}
 }
 
-// A lease answer keeps its holder's session, client instance id (the process its presence names,
-// "" for the session's connections that sent no instance id) and holder state, its holder
-// generation and epoch, and its serving side, for each holder state on both sides: each field the
-// text holds is the decoded read's, and the read encodes back to that text. A lease read request
-// keeps its role and its project, the project-less one included, and encodes back to its text.
-//
-// It fails if the decoder drops holder_state or holder_generation, or swaps the pair.
 func TestRoleReadWireCarriesHolderStatePairAndSide(t *testing.T) {
 	t.Parallel()
 	const session = "ses_holder"
@@ -118,14 +105,6 @@ func TestRoleReadWireCarriesHolderStatePairAndSide(t *testing.T) {
 	}
 }
 
-// Each incomplete or malformed answer is refused, and none decodes as no_lease: a missing or
-// unknown result discriminator, a partial epoch pair on either side, a missing or malformed holder
-// state, a missing holder field (client_instance_id among them), malformed lease data, a no_lease
-// answer that carries a lease's fields, and text that is no answer at all. The encoder likewise
-// refuses a read with no result, a holder with no holder state and a lease with no serving side.
-//
-// It fails if the decoder takes an incomplete lease answer as no_lease, or reads a holder with no
-// client_instance_id as the empty-id holder.
 func TestRoleReadWireRefusesIncompleteAnswers(t *testing.T) {
 	t.Parallel()
 	const (
@@ -211,7 +190,6 @@ func TestRoleReadWireRefusesIncompleteAnswers(t *testing.T) {
 	}
 }
 
-// requireLeaseReadText fails unless read encodes to text.
 func requireLeaseReadText(t *testing.T, name string, read native.RoleLeaseRead, text string) {
 	t.Helper()
 	encoded, err := native.EncodeRoleLeaseRead(read)
@@ -222,7 +200,6 @@ func requireLeaseReadText(t *testing.T, name string, read native.RoleLeaseRead, 
 	}
 }
 
-// leaseReadText is r as a failure names it, with its holder's fields rather than its pointer.
 func leaseReadText(r native.RoleLeaseRead) string {
 	holder := "null"
 	if r.Holder != nil {

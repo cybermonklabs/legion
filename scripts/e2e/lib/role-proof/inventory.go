@@ -35,8 +35,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -99,8 +101,9 @@ type checkerEntry struct {
 // workspace), and how long each phase of the test inventory has taken. headTree is the tree the
 // runner reads: the head's, or the base's in the base pass's runner (side "base"), which names its
 // logs with logPrefix, its tree in messages with treeMark, and reads only the tests and binaries
-// in wanted. altered names, by file, the functions and package-level variable specifications the
-// range adds or alters, changedPkgs each directory a non-test Go file the range adds, changes or
+// in wanted. altered names, by file, the functions the range adds or alters, alteredSpecs and
+// alteredLits by line and column its package-level variable specifications and function
+// literals, changedPkgs each directory a non-test Go file the range adds, changes or
 // deletes is in, and changedTests each such directory of a _test.go file; records are the
 // boundary and clock evidence of each test read, shared that of each binary's shared bodies, read
 // the tests and binaries whose listing was complete, and preexisting the findings judgeTests lists
@@ -123,7 +126,8 @@ type runner struct {
 	treeMark                  string
 	wanted                    map[string]bool
 	read                      map[string]bool
-	altered, alteredLits      map[string]map[string]bool
+	altered, alteredSpecs     map[string]map[string]bool
+	alteredLits               map[string]map[string]bool
 	changedPkgs, changedTests map[string]bool
 	records, shared           []testRecord
 	basePhases                map[string]time.Duration
@@ -146,11 +150,60 @@ func newRunner(tree string) *runner {
 // progress writes one line of the test inventory's progress to standard error, which no byte of
 // architecture.json depends on.
 func (r *runner) progress(format string, args ...any) {
-	side := ""
+	side := "head "
 	if r.side != "" {
 		side = r.side + " "
 	}
-	fmt.Fprintf(os.Stderr, "inventory: "+side+format+"\n", args...)
+	fmt.Fprintf(os.Stderr, "inventory: %s %s"+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339Nano), side}, args...)...)
+}
+
+type activity struct {
+	r           *runner
+	phase, unit string
+	total       int
+	completed   atomic.Int64
+	started     time.Time
+	stop, ended chan struct{}
+}
+
+func (r *runner) activity(phase, unit string, total int) *activity {
+	a := &activity{r: r, phase: phase, unit: unit, total: total, started: time.Now(), stop: make(chan struct{}), ended: make(chan struct{})}
+	a.log("start")
+	go func() {
+		defer close(a.ended)
+		tick := time.NewTicker(15 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-a.stop:
+				return
+			case <-tick.C:
+				a.log("progress")
+			}
+		}
+	}()
+	return a
+}
+
+func (a *activity) advance(completed int) {
+	a.completed.Store(int64(completed))
+	if completed == 1 {
+		a.log("progress")
+	}
+}
+
+func (a *activity) log(event string) {
+	total := "unknown"
+	if a.total > 0 {
+		total = fmt.Sprint(a.total)
+	}
+	a.r.progress("phase=%s event=%s unit=%q completed=%d total=%s elapsed=%s", a.phase, event, a.unit, a.completed.Load(), total, seconds(time.Since(a.started)))
+}
+
+func (a *activity) end() {
+	close(a.stop)
+	<-a.ended
+	a.log("end")
 }
 
 // lap adds the time since started to a phase, and prints it as seconds does.
@@ -207,6 +260,7 @@ func run() int {
 	}
 	r := newRunner(headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
+	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), head, base, baseTreeID, baseCache)
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
