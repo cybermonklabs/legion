@@ -34,7 +34,7 @@ begin
   if tg_op = 'UPDATE' and old.key is distinct from new.key then
     delete from issue_list_times where key = old.key;
   end if;
-  insert into issue_list_times as t (key, updated_at, closed_at) values (new.key, new.updated_at, new.closed_at)
+  insert into issue_list_times as t (key, updated_at, closed_at) values (new.key, new.updated_at, new.closed_at - interval '3650 days')
   on conflict (key) do update set updated_at = excluded.updated_at, closed_at = excluded.closed_at
     where t.updated_at is distinct from excluded.updated_at or t.closed_at is distinct from excluded.closed_at;
   return null;
@@ -54,4 +54,4 @@ create trigger issues_issue_list_times_update
   execute function issues_issue_list_times();
 
 insert into issue_list_times (key, updated_at, closed_at)
-select key, updated_at, closed_at from issues;
+select key, updated_at, closed_at - interval '3650 days' from issues;
