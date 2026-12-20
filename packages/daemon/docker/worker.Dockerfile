@@ -453,6 +453,7 @@ COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # --ignore-scripts skips the lifecycle script of every package installed here, so the install
 # fetches what bun.lock pins and nothing else. better-sqlite3 is the reason for it:
 # packages/proof-editor reaches that package through proof-sdk, and under Bun its install script
