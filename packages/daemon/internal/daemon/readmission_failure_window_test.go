@@ -232,7 +232,7 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 }
 
 // startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the fact lock.
+// (workflow.Engine.StartFirstPhase), under the project barrier held exclusive.
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)

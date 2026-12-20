@@ -2150,9 +2150,9 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 }
 
 // A fact takes its pool's gate before it takes a connection (store.Pool.FactGate), so a burst of
-// facts waiting on the fact lock holds one connection, not one each: with one fact inside its
+// facts waiting on the barrier holds one connection, not one each: with one fact inside its
 // handler and twice the pool's size of facts waiting behind it, a read of the pool still answers
-// at once. Before the turn every waiting fact held a connection, the burst held them all, and the
+// at once. Before the gate every waiting fact held a connection, the burst held them all, and the
 // read waited for the whole burst (the boot replay's read of which facts are applied, which ran out
 // its budget so in 1 of 20 race-soak runs of internal/daemon).
 func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
@@ -2194,7 +2194,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 	defer cancel()
 	var one int
 	if err := pool.QueryRow(read, `select 1`).Scan(&one); err != nil {
-		t.Fatalf("a read of the pool beside %d facts waiting on the fact lock = %v, want it answered at once", 2*raw.Config().MaxConns, err)
+		t.Fatalf("a read of the pool beside %d facts waiting on the barrier = %v, want it answered at once", 2*raw.Config().MaxConns, err)
 	}
 	letFirstFinish()
 	applied.Wait()

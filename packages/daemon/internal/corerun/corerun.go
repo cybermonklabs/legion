@@ -14,7 +14,9 @@ import (
 
 // Pool is the database a Runner applies on: its transactions, and the gate of its facts
 // (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
-// (store.TransactScoped).
+// (store.TransactScoped). Nothing in this package calls FactGate, since the runner takes the gate
+// through store.TransactScoped; the method is here so that a pool with no fact gate cannot be
+// handed to a Runner at compile time.
 type Pool interface {
 	store.TxPool
 	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
