@@ -367,9 +367,13 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
-	// user is the caller the CONNECT's proxy credential named (proxyCredential), which every
+	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
 	// call on the connection logs. It decides nothing.
-	user proxyUser
+	caller proxyCaller
+	// route is, on the copy one request reads, that request's route when it is a call to the
+	// GitHub API host (githubRoute), which every call line of the request names: serveBound sets
+	// it from the path, and again once it has read a GraphQL body. "" on the connection's own.
+	route string
 	// grant is what that password proved when the connection was opened. Nothing is decided
 	// from it - each request is decided from the grant it read for itself - and what it is
 	// here for is the line a request logs before that read answers. On the copy one request
@@ -600,15 +604,16 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.grants.AirlockConnection(reads, placeholder)
 	if err != nil {
 		// No grant to name, so the refusal names the password by the start of its hash
-		// (presentedPlaceholder).
-		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder)}, "connection", err)
+		// (presentedPlaceholder), and the caller the proxy user names, as every refusal from here
+		// on does (refusalFields).
+		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder), caller: user}, "connection", err)
 		return
 	}
 	// The person the grant's session acts for, asked of the hold before anything else of the
 	// request is read: a connection a held person opens is refused, a tunnel no less than a bound
 	// host, and so is each of their plain requests (holdRefusal).
 	if status, code, why := s.holdRefusal(reads, grant.Operator); status != 0 {
-		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, status, code, why)
+		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, status, code, why)
 		return
 	}
 	// Every dial below this point is made for this grant, and the lines it writes name it
@@ -619,54 +624,54 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.serveConnect(reads, w, r, placeholder, user, grant)
 		return
 	}
-	s.servePlain(reads, w, r, grant)
+	s.servePlain(reads, w, r, user, grant)
 }
 
 // proxyCredential is what a proxy request's Proxy-Authorization Basic credential says: its
 // password, the placeholder the request authenticates with, and the caller its user names
-// (proxyUserOf). The third answer is why there is no password, which the caller answers 407. The
+// (proxyCallerOf). The third answer is why there is no password, which the caller answers 407. The
 // user never refuses a request: a command puts anything there, and several of the measured
 // clients put the secret's own name.
-func proxyCredential(r *http.Request) (proxyUser, string, string) {
+func proxyCredential(r *http.Request) (proxyCaller, string, string) {
 	credential := r.Header.Get("Proxy-Authorization")
 	if credential == "" {
-		return proxyUser{}, "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
+		return proxyCaller{}, "", "this port takes a Proxy-Authorization: Basic credential whose password is a placeholder of a live grant, and this request carries none"
 	}
 	scheme, payload, ok := strings.Cut(credential, " ")
 	if !ok || !strings.EqualFold(scheme, "basic") {
-		return proxyUser{}, "", "the Proxy-Authorization credential is not Basic"
+		return proxyCaller{}, "", "the Proxy-Authorization credential is not Basic"
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.Trim(payload, " \t"))
 	if err != nil {
-		return proxyUser{}, "", "the Basic credential is not base64"
+		return proxyCaller{}, "", "the Basic credential is not base64"
 	}
 	user, password, _ := strings.Cut(string(decoded), ":")
-	return proxyUserOf(user), password, ""
+	return proxyCallerOf(user), password, ""
 }
 
-// proxyUser is the caller a proxy credential's user names, as `agent-secrets gh` writes it for
+// proxyCaller is the caller a proxy credential's user names, as `agent-secrets gh` writes it for
 // each gh call (cipheraddr.AirlockProxyUserFor): the session it runs for, the machine it runs on
 // and the invocation, a word of its own per call. Each is "" where the user names none, which is
 // every user but that form. It is self-asserted and decides nothing: it is what the call's line
 // names, so an hour of calls is counted by session, machine and invocation, which the grant cannot
 // name, since every session of a box spends its enrollment's grant.
-type proxyUser struct {
+type proxyCaller struct {
 	session, machine, invocation string
 }
 
-// proxyUserOf is the caller user names (cipheraddr.AirlockProxyCaller), and none for a user of
+// proxyCallerOf is the caller user names (cipheraddr.AirlockProxyCaller), and none for a user of
 // any other form.
-func proxyUserOf(user string) proxyUser {
+func proxyCallerOf(user string) proxyCaller {
 	session, machine, invocation, ok := cipheraddr.AirlockProxyCaller(user)
 	if !ok {
-		return proxyUser{}
+		return proxyCaller{}
 	}
-	return proxyUser{session: session, machine: machine, invocation: invocation}
+	return proxyCaller{session: session, machine: machine, invocation: invocation}
 }
 
 // fields is the caller's fields of a line: session, machine and invocation, each where it is
 // named.
-func (u proxyUser) fields() []any {
+func (u proxyCaller) fields() []any {
 	var fields []any
 	for _, field := range [...]struct{ name, value string }{{"session", u.session}, {"machine", u.machine}, {"invocation", u.invocation}} {
 		if field.value != "" {
@@ -895,8 +900,9 @@ func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, s
 // servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked
 // for http:// rather than https://, or that sent an https URL to the proxy as it is rather than
 // as a CONNECT. reads is the context of the request's grant reads (grantReads), which its
-// enrollment read runs under; the forward keeps the request's own.
-func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection) {
+// enrollment read runs under; the forward keeps the request's own. user is the caller the
+// request's proxy credential named, which each refusal of it names.
+func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection) {
 	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
 	// The port as the number it names (portNumber), and the scheme's own for a URL that names
 	// none, which is the port the transport dials for it.
@@ -909,13 +915,13 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	}
 	number, ok := portNumber(port)
 	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusBadRequest, codeProxyTarget, "the request to "+host+" names no port from 1 to 65535")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeProxyTarget, "the request to "+host+" names no port from 1 to 65535")
 		return
 	}
 	port = strconv.FormatUint(uint64(number), 10)
 	// A minted capability's plain request is refused here whatever its host: to a host its grant
 	// does not bind by mintedHostOnly, and to its bound host as every grant's is, below.
-	if s.mintedHostOnly(w, r, grant, host, number) {
+	if s.mintedHostOnly(w, r, user, grant, host, number) {
 		return
 	}
 	// The authority the transport dials, in the one spelling every check and line here reads:
@@ -934,14 +940,14 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	// whatever port it was asked for on.
 	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, 443)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
 	}
 	if bound {
 		// Plain HTTP to a bound host is refused rather than swapped into: the value would
 		// cross the network in the clear, and no rule of the airlock says a secret may. The
 		// command asks again over https, where the proxy's own certificate covers it.
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codePlainHTTP, "refusing plain http to "+host+", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codePlainHTTP, "refusing plain http to "+host+", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https")
 		return
 	}
 	// The name's addresses, checked before anything is forwarded so that the refusal is a 403
@@ -949,7 +955,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	// the name again (dialForwarded), which is what makes the address it opens a socket to one
 	// it checked itself.
 	if _, err := s.checkedAddresses(r.Context(), host, port); err != nil {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeAddressRefused, err.Error())
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
 	// A host no name of a live grant of the session is bound to: the proxy forwards it and puts

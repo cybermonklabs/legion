@@ -269,13 +269,16 @@ func githubSlotOf(routed []routedSecret, picked githubAccount) string {
 // key and the call line read the mutation it makes. Its body is the request's bytes as read, which
 // readGitHubGraphQL put back on the request for the call to send, byte for byte; its document and
 // variables are the body read as GitHub reads it (parseGitHubGraphQL), and its tokens the
-// document's (graphQLTokens). The zero value is a request that is no GraphQL POST, or whose body
-// was not read whole, and holds nothing.
+// document's (graphQLTokens); operationName is the body's, which names the operation of the
+// document GitHub runs (graphqlRoute). The zero value is a request that is no GraphQL POST, or
+// whose body was not read whole, and holds nothing.
 type githubGraphQL struct {
 	body      []byte
 	document  string
 	variables map[string]any
 	tokens    []graphQLToken
+	// operationName is the body's operationName, "" where it names none or names it as no string.
+	operationName string
 	// read says the body is a JSON object with a string query, and so that document, variables
 	// and tokens are its.
 	read bool
@@ -286,7 +289,7 @@ type githubGraphQL struct {
 // for byte, and parsed (parseGitHubGraphQL). For every other request, and for a body that could
 // not be read whole or is larger than the bound, which is sent on whole, it is the zero value.
 func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
-	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" || r.Body == nil || r.Body == http.NoBody {
+	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != githubGraphQLPath || r.Body == nil || r.Body == http.NoBody {
 		return githubGraphQL{}
 	}
 	body, whole := readBoundedBody(r)
@@ -313,13 +316,13 @@ func readBoundedBody(r *http.Request) ([]byte, bool) {
 }
 
 // parseGitHubGraphQL reads a GraphQL request's body as GitHub reads it: the document under
-// "query" and the variables under "variables", keys matched byte for byte, which a decode into a
-// struct would match without regard to case, and the document's tokens. A body that is no JSON
-// object with a string query keeps its bytes and is not read. Only the variables the document
-// names ($name, where it declares or uses one) are kept: GitHub runs a document with the
-// variables it declares, refuses one that declares a variable and never uses it, and ignores the
-// rest of the request's variables, so a name in any other variable names nothing GitHub acts on,
-// and no reader of the request sees it.
+// "query", the variables under "variables" and the operation's name under "operationName", keys
+// matched byte for byte, which a decode into a struct would match without regard to case, and the
+// document's tokens. A body that is no JSON object with a string query keeps its bytes and is not
+// read. Only the variables the document names ($name, where it declares or uses one) are kept:
+// GitHub runs a document with the variables it declares, refuses one that declares a variable and
+// never uses it, and ignores the rest of the request's variables, so a name in any other variable
+// names nothing GitHub acts on, and no reader of the request sees it.
 func parseGitHubGraphQL(body []byte) githubGraphQL {
 	graphql := githubGraphQL{body: body}
 	var fields map[string]json.RawMessage
@@ -327,6 +330,7 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 		return githubGraphQL{body: body}
 	}
 	_ = json.Unmarshal(fields["variables"], &graphql.variables)
+	_ = json.Unmarshal(fields["operationName"], &graphql.operationName)
 	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
 	named := map[string]bool{}
 	for i := 0; i+1 < len(graphql.tokens); i++ {

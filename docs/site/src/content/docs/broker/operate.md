@@ -3605,7 +3605,10 @@ A refusal of the airlock's proxy port has more fields:
   is proved and only where the enrollment names one, as the `airlock proxy: a tunnel` line names
   them. A pod's enrollment's runtime is the pod's uid. A minted capability's grant names its
   session alone. A `GRANT_NOT_LIVE` of a password whose row the broker still holds names the
-  session and the runtime of the ended grant's enrollment too.
+  session and the runtime of the ended grant's enrollment too. Where the proxy credential's user
+  names a caller (`agent-secrets+<session>+<machine>+<invocation>`), `session` is that caller's
+  session instead, beside `machine` and `invocation`: a grant's enrollment names every session of
+  its box alike.
 - `slot`: which of the secret's values the call used, where the line names one.
 - `placeholder_grant`: the grant a placeholder was minted for. It is on the refusal of a request
   that still carried a whole placeholder after the swap (`PLACEHOLDER_NOT_SWAPPED`): a release's
@@ -3637,9 +3640,10 @@ A refusal of the airlock's proxy port has more fields:
 
 The proxy port's `method`, `path`, `host`, `reason` and `correlation_id` are the command's own
 text, and each has a placeholder in it written as `[placeholder]` (below). Its `client_address`,
-`session`, `runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
+`runtime`, `placeholder_grant`, `placeholder_sha256_prefix`, `not_live`, `ended_at` and
 `revoked_by` are the broker's own reading of the connection, of the grant and its enrollment, and
-of the password.
+of the password; its `session` is too, except where the proxy credential's user names a caller,
+whose `session`, `machine` and `invocation` are that caller's own claim.
 
 The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder outside its selected scope.
 The default allows only `GET` and `HEAD` at or under `/app` on the configured GitHub API host, normally `api.github.com`.
@@ -3672,11 +3676,17 @@ The line also names who the call was made for, where the proxy credential's user
 (`cipheraddr.AirlockProxyUserFor`), and the line names `session`, `machine` and `invocation`
 from it. A grant cannot say this, since every session of a box spends its enrollment's grant. The
 user is the caller's own claim and decides nothing; a user of any other form names none of the
-three. A refusal line names that `session` in place of the enrollment's. A call to the GitHub API
-host also names its `route`: the path with each owner, repository, number, commit and file path
-made a placeholder (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`), or `graphql <operation>
-<field>` for a GraphQL call (`graphql mutation addComment`). A call whose answer carried GitHub's
-rate headers names `ratelimit_resource`, `ratelimit_remaining` and `ratelimit_used` from them.
+three. A refusal line names that `session` in place of the enrollment's, the refusal of a
+`CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
+host also names its `route`: the path with the owner and the repository, each number, each
+40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+`git/matching-refs` and `releases/tags` made placeholders
+(`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
+label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
+(`graphql mutation addComment`), the operation the body's `operationName` names, or the
+document's one operation where it names none. A call to the GitHub API host whose answer carried
+GitHub's rate headers names `ratelimit_resource`, `ratelimit_remaining` and `ratelimit_used` from
+them. Like every text field of the line, `route` is cut to its first 256 bytes.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
