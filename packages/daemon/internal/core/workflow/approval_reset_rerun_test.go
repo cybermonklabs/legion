@@ -289,3 +289,49 @@ func TestAResetJoinsNoRerunsToATaskWaitingForItsJoin(t *testing.T) {
 			a.Reruns, rrOwed(effects, Tester, 3) != 0, atMerge.PullRequest.Approval.Yes)
 	}
 }
+
+// The last rerun passes while the task's own pull request is already merged to main: the merge is
+// taken then (CHECK's S3OnMain stall of 2026-12-20 22:09Z, Main's ruling). A task idle at its merge
+// whose pull request a person merged by hand while its stale step ran again takes that merge where
+// the entry would have (takesMergeNow), since the entry ran before the merge: the pass ends the run,
+// drops the rerun and emits take_merge, with the task in verifying and the merger told nothing more
+// (the pull request is no longer open).
+//
+// Its controls: with the pull request still open the same pass tells the merger instead and takes
+// nothing, and with another rerun still owed it takes nothing and owes that rerun's start.
+func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
+	t.Parallel()
+	merged := func(change func(*State)) State {
+		s := with(abRerunOwed(), func(s *State) {
+			s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "h2"
+			s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
+			s.PullRequest.State, s.PullRequest.Head = PullRequestMerged, "h2"
+		})
+		if change != nil {
+			change(&s)
+		}
+		return s
+	}
+	report := reviewerReport()
+	report.Key, report.Entry = "reviewer-rerun", 2
+	for _, c := range []struct {
+		name  string
+		start State
+		takes bool
+		owes  int64
+	}{
+		{name: "the pull request merged by hand while the rerun ran", start: merged(nil), takes: true},
+		{name: "control: the pull request still open", start: abRerunOwed()},
+		{name: "control: another rerun still owed", start: merged(func(s *State) { s.Tasks[0].Reruns = []int64{4, 5} }), owes: 5},
+	} {
+		got, effects := rrStep(t, c.start, NewReport(400, report))
+		takes := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
+		told := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRoleMessage && f.Message.Role == Merger })
+		a := got.Tasks[0]
+		if takes != c.takes || (c.takes && a.State != TaskVerifying) || told == c.takes ||
+			(c.owes != 0) != (rrOwed(effects, Reviewer, c.owes) != 0 || rrOwed(effects, Tester, c.owes) != 0) {
+			t.Errorf("%s: the pass took the merge %v (task %s), told the merger %v, owed place %d %v; want taken %v, told %v, a start owed %v: %v",
+				c.name, takes, a.State, told, c.owes, c.owes != 0, c.takes, !c.takes, c.owes != 0, effectKinds(effects))
+		}
+	}
+}
