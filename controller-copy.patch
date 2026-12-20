@@ -14,15 +14,15 @@ index 06ebea74ab..12137b2d91 100644
  	}
  	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
 diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
-index 97b8abf0f8..e94fc8ef55 100644
+index 86131fe499..96e3add10c 100644
 --- a/packages/daemon/internal/record/outbox.go
 +++ b/packages/daemon/internal/record/outbox.go
-@@ -743,6 +743,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
- 	ClosedCheckFailedNotice:   ClassWake,
- 	MergeUnreadNotice:         ClassWake,
- 	"next-change-count":       ClassWake,
+@@ -793,6 +793,8 @@ type OwedStart struct {
+ 	ProviderErrorsNotice:           ClassWake,
+ 	ClosedCheckFailedNotice:        ClassWake,
+ 	MergeUnreadNotice:              ClassWake,
 +	// Mutant controller-copy: the controller takes a copy of a refresh-held telling again.
 +	RefreshHeldNotice: ClassWake,
- 	"held":                    ClassEscalation,
- 	ArchitectEscalationNotice: ClassEscalation,
- 	ClaimWriteRefusedNotice:   ClassAlert,
+ 	"held":                         ClassEscalation,
+ 	ArchitectEscalationNotice:      ClassEscalation,
+ 	ClaimWriteRefusedNotice:        ClassAlert,
