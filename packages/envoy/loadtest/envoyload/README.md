@@ -93,7 +93,8 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **A native run's limits.**
   The deciding fan-out benchmark records its NATS and replica limits as inputs, so a native run's containers run at those alone, each request equal to its limit (`nativeNATSCPU` and `jobReplicaCPU` with their memories in `job.go`).
-  Each NATS server's container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`, with `4Gi` of ephemeral storage, its JetStream store on the pod's work volume; a native run file that sets another `nats.memory` is refused.
+  Each NATS server's container runs at 5 CPU and `32Gi`, under the hub's `GOMEMLIMIT` for it, `26214MiB`; a native run file that sets another `nats.memory` is refused.
+  Each server's JetStream `max_file_store` follows the clustered hub's rule for the run's stream byte limits (`infra/gcp/clusteredhub.go`): ⌈(1.1 × the sum of ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' limits + 1 GiB) / 1 GiB⌉, 5 GiB for limits of 2e9 and 1e9 bytes, in place of the chart's 2 GiB, which cannot hold both streams; the pod's work volume holds the three stores beside the driver's 16 GiB, and each NATS container's ephemeral storage, request and limit, its store beside its own 4 GiB; the record holds all three (`cluster.native_storage`).
   Each replica's container runs at 2 CPU and `8Gi`, with no ephemeral storage and no `GOMEMLIMIT`, which the inputs do not name; the run measures each layout against 60% of these limits, and a layout above that mark is the run's result, never a reason to raise them.
   The pod's containers request 23 CPU and 118 GiB with two replicas: the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, two replicas' 4 and `16Gi`, every request equal to its limit, which a `c4d-highmem-32` node of the build class holds; the manager's server dry run and the launcher's admission record show whether the class admits it.
 

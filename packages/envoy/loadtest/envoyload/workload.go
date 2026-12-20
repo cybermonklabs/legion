@@ -708,6 +708,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}, "auth")
 		if w.native != nil {
 			opts.NativeAccounts = w.native.accounts
+			opts.MaxFileStore = nativeStorage(w.native.run.Settings).MaxFileStoreBytes
 		}
 		config, err := RenderServerConfig(natsConfTemplate, opts)
 		if err != nil {

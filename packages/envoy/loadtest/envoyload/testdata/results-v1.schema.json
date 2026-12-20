@@ -842,6 +842,16 @@
             "admission_requests": { "$ref": "#/$defs/count" }
           }
         },
+        "native_storage": {
+          "$comment": "A native run's disk: each server's JetStream max_file_store, the clustered hub's rule applied to the sum of the run's stream byte limits, the size limit of the pod's work volume that holds the three stores beside the driver's, and each NATS container's ephemeral storage, request and limit.",
+          "type": "object",
+          "required": ["max_file_store_bytes", "work_size_limit", "nats_ephemeral_storage"],
+          "properties": {
+            "max_file_store_bytes": { "type": "integer", "minimum": 1 },
+            "work_size_limit": { "type": "string", "minLength": 1 },
+            "nats_ephemeral_storage": { "type": "string", "minLength": 1 }
+          }
+        },
         "native_setup": {
           "$comment": "A native run's provisioning: the arm's layout and partitions, the byte limits and changes it applied, the configuration of the two streams fan-out writes as their leaders answered it (ENVOY_NOTIFICATIONS refuses every delete, purge and message TTL), and fan-out's user's grant, which holds no delete of ENVOY_NOTIFICATIONS.",
           "type": "object",

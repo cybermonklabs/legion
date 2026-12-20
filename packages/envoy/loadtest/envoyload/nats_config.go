@@ -137,6 +137,9 @@ type ServerConfigOptions struct {
 	// at, which a peer that learns of it from another's gossip dials: on a native run its route
 	// delay proxy's.
 	ClusterAdvertise string
+	// MaxFileStore, where above 0, is the server's JetStream max_file_store in bytes in place of
+	// the chart's: on a native run nativeStorage's.
+	MaxFileStore int64
 	// IncludeNOJS adds the control runs' account NOJS, without JetStream, which exports the
 	// advisory stream to AUDIT, and AUDIT's import of that stream under prefix NOJS.
 	IncludeNOJS bool
@@ -203,6 +206,9 @@ func RenderServerConfig(baseTemplate string, opts ServerConfigOptions) (string, 
 		cluster["advertise"] = opts.ClusterAdvertise
 	}
 	jetstream["store_dir"] = opts.StoreDir
+	if opts.MaxFileStore > 0 {
+		jetstream["max_file_store"] = opts.MaxFileStore
+	}
 
 	if opts.MaxConsumers > 0 {
 		for _, account := range accounts {

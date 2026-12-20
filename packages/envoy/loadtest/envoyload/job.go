@@ -393,6 +393,10 @@ type jobTemplateData struct {
 	NATSCPU        string
 	NATSMemory     string
 	NATSGoMemLimit string
+	// WorkSizeLimit is the size limit of the pod's work volume and NATSEphemeral each NATS
+	// container's ephemeral storage: on a native run nativeStorage's, which hold its stores.
+	WorkSizeLimit string
+	NATSEphemeral string
 	// NATSSizePurpose is where each NATS container's size annotation says its size comes from.
 	NATSSizePurpose string
 	// NATSBin is the nats-server each node runs: a native run's, which the driver fetches from the
@@ -480,6 +484,8 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		NATSSizePurpose:     "template default allocation",
 		NATSMemory:          plan.Run.NATS.Memory,
 		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
+		WorkSizeLimit:       "16Gi",
+		NATSEphemeral:       "4Gi",
 		ReplicaCPU:          jobReplicaCPU,
 		ReplicaMemory:       jobReplicaMemory,
 	}
@@ -489,6 +495,8 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 			data.Replicas = append(data.Replicas, fanoutInstanceID(i))
 		}
 		data.Native, data.Worker, data.RouteProxyFile = true, opts.Worker, routeProxyFile
+		storage := nativeStorage(plan.Native.Settings)
+		data.WorkSizeLimit, data.NATSEphemeral = storage.WorkSizeLimit, storage.NATSEphemeralStorage
 		data.PodsReadyTimeoutSeconds = int64(NativePodReadyBound.Seconds())
 	}
 	var out bytes.Buffer

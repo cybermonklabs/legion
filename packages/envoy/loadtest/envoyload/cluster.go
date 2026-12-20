@@ -173,7 +173,7 @@ func (w *loadWorkload) startNativeCluster() {
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
 	w.cluster = map[string]any{"chart_archive": natsChartArchive, "servers": []any{}, "accounts": []any{}, "streams": []any{},
-		"native_jobs": w.nativeJobsRecord(nil)}
+		"native_jobs": w.nativeJobsRecord(nil), "native_storage": nativeStorage(w.native.run.Settings)}
 }
 
 // nativeCluster is a native run's cluster section with native_jobs as the run has read it so far,

@@ -78,7 +78,7 @@ spec:
       volumes:
         - name: work
           emptyDir:
-            sizeLimit: 16Gi
+            sizeLimit: {{.WorkSizeLimit}}
       containers:
         - name: driver
           image: {{q .Image}}
@@ -181,8 +181,8 @@ spec:
         - name: {{.}}
           image: {{q $.Image}}
           resources:
-            requests: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
-            limits: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: 4Gi}
+            requests: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: {{$.NATSEphemeral}}}
+            limits: {cpu: {{q $.NATSCPU}}, memory: {{q $.NATSMemory}}, ephemeral-storage: {{$.NATSEphemeral}}}
           volumeMounts:
             - {name: work, mountPath: /work}
           env:

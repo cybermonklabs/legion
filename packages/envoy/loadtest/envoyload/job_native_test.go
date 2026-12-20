@@ -243,7 +243,7 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			if got := eff.Native.RouteRTT; got == nil || !reflect.DeepEqual(*got, *nativeTestRouteRTT) {
 				t.Errorf("the staged route round trip is %+v, want production's reading %+v", got, nativeTestRouteRTT)
 			}
-			want := NativeSettings{ContextCap: 4, Replicas: 3, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}
+			want := NativeSettings{ContextCap: 4, Replicas: 2, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}
 			if eff.Native.Settings != want {
 				t.Errorf("the native settings are %+v, want %+v", eff.Native.Settings, want)
 			}
@@ -274,8 +274,11 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			if _, ok := yamlAt(t, job, "spec", "template", "spec", "affinity").(map[string]any)["nodeAffinity"]; ok {
 				t.Error("the pod carries a node affinity, which no zone of production needs")
 			}
+			if limit := yamlAt(t, job, "spec", "template", "spec", "volumes", 0, "emptyDir", "sizeLimit"); limit != "31Gi" {
+				t.Errorf("the work volume's size limit is %v, want three 5 GiB stores beside the driver's 16 GiB", limit)
+			}
 			containers := yamlAt(t, job, "spec", "template", "spec", "containers").([]any)
-			replicas := []string{"fanoutproto-0", "fanoutproto-1", "fanoutproto-2"}
+			replicas := []string{"fanoutproto-0", "fanoutproto-1"}
 			var names []string
 			for _, c := range containers {
 				names = append(names, c.(map[string]any)["name"].(string))
@@ -315,11 +318,11 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 					}
 				}
 			}
-			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "4Gi"}
+			natsResources := map[string]any{"cpu": "5", "memory": "32Gi", "ephemeral-storage": "9Gi"}
 			for i, server := range jobServers {
 				container := containers[1+i].(map[string]any)
 				if got := yamlAt(t, container, "resources", "limits"); !reflect.DeepEqual(got, natsResources) {
-					t.Errorf("%s's limits are %v, want %v", server, got, natsResources)
+					t.Errorf("%s's limits are %v, want %v, its ephemeral storage its 5 GiB store beside 4 GiB of its own", server, got, natsResources)
 				}
 				if env := containerEnv(container); env["GOMEMLIMIT"] != "26214MiB" {
 					t.Errorf("%s runs with GOMEMLIMIT %v, want the hub's rule for 32Gi, 26214MiB", server, env["GOMEMLIMIT"])
@@ -434,7 +437,7 @@ func TestAReplicaIsGivenNoSoftLimitReserveOrSenderRate(t *testing.T) {
 	t.Parallel()
 	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{
 		Setup:    NativeSetup{Layout: NativeLayoutScan, Partitions: 4},
-		Settings: NativeSettings{ContextCap: 4, Replicas: 3, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000},
+		Settings: NativeSettings{ContextCap: 4, Replicas: 2, MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000},
 	}}}
 	env, err := w.nativeFanoutEnv("fanoutproto-0")
 	if err != nil {

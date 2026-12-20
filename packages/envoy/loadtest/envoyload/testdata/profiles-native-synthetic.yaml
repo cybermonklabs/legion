@@ -60,7 +60,7 @@ versions:
         capture: "testdata/profiles-native-synthetic.yaml"
     native_inputs:
       context_cap: {value: "4", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
-      replicas: {value: "3", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      replicas: {value: "2", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
       stream_limits:
         ENVOY_MAILBOXES: {value: "1000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
         ENVOY_NOTIFICATIONS: {value: "2000000000", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}

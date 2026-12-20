@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -180,7 +181,8 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	ctx := testwait.Context(t)
 	store := newMemoryStore()
 	pod := NativePod{Name: "envoy-harness-run-1-abcde-xyz12", UID: "uid-1", Node: "gk3-node-1", Job: "envoy-harness-run-1-abcde"}
-	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.3", RouteRTT: nativeTestRouteRTT, GateOnly: true}},
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.3", RouteRTT: nativeTestRouteRTT, GateOnly: true,
+		Settings: NativeSettings{MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}}},
 		opts: WorkloadRuntimeOptions{ClusterFolder: store}, nativePod: pod}
 	w.startNativeCluster()
 	finish := func() (map[string]any, NativeJobsRecord) {
@@ -247,6 +249,9 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	}
 	if _, ok := cluster["servers"]; !ok {
 		t.Errorf("the record's cluster %s names no servers, not even none", workloadRaw(cluster))
+	}
+	if got, want := cluster["native_storage"], (map[string]any{"max_file_store_bytes": float64(5 << 30), "work_size_limit": "31Gi", "nats_ephemeral_storage": "9Gi"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the record's storage is %v, want %v", got, want)
 	}
 
 	w.native.run.NATSVersion = "2.15.4"
