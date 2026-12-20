@@ -1538,11 +1538,11 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 // token as it counts any call.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
-	if asked.nodes > 0 {
+	if asked.graphql {
 		lookup = &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/graphql"}}
 	}
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
-	if asked.nodes > 0 {
+	if asked.graphql {
 		fields = append(fields, "node_ids", asked.nodes)
 	}
 	if asked.status != 0 {

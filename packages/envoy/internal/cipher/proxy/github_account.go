@@ -143,12 +143,13 @@ type routedValue struct {
 
 // repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
 // /repositories/{id} with under the first routed secret of the grant, in order, that it answers
-// 200 to, and ErrRepositoryUnknown when every one of them is answered 404; and which repository
-// node ids are in, as GitHub reads them under a stored token secret's token (RepositoriesOfNodes).
-// githubOwnerLookup is the proxy's; a row reads its own behind the same rule.
+// 200 to, and ErrRepositoryUnknown when every one of them is answered 404; and where a stored
+// token's write lands, as GitHub reads it under that secret's token: its own account and each node
+// id's repository (RepositoriesOfNodes). githubOwnerLookup is the proxy's; a row reads its own
+// behind the same rule.
 type repositoryOwners interface {
 	OwnerOf(ctx context.Context, repositoryID int64, routed []routedSecret) (fullName string, err error)
-	RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string) (map[string]githubNode, error)
+	RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string) (githubNodeRead, error)
 }
 
 // ErrRepositoryUnknown is a repository id no routed secret of the grant can read: GitHub answered

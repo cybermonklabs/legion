@@ -10,6 +10,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,8 +26,8 @@ import (
 // storedTokenScope and storedGraphQLScope are what a stored token secret's refusal says the
 // broker sends it for, before the part of the call it refused.
 const (
-	storedTokenScope   = "is a stored token, which the broker sends on a write (a method but GET and HEAD) only where its path names a repository it serves, /repos/OWNER/REPO/… or git's /OWNER/REPO on github.com, and its body names no account (organization, owner or new_owner) whose every repository it does not serve"
-	storedGraphQLScope = "is a stored token, which the broker sends on a GraphQL mutation only where the document is that one operation, each of its root fields is a mutation of one repository's object (the repository, an issue, a pull request, or a comment or review of one) named by a node id, and GitHub, asked under the token, reads each such id as an object of a repository it serves"
+	storedTokenScope   = "is a stored token, which the broker sends on a write (a method but GET and HEAD) only where its path names a repository it serves, /repos/OWNER/REPO/… or git's /OWNER/REPO on github.com, its body names no account (organization, owner or new_owner) whose every repository it does not serve, and a fork or generated repository whose body names none lands in an account it serves whole"
+	storedGraphQLScope = "is a stored token, which the broker sends on a GraphQL mutation only where the document is that one operation, each of its root fields is a mutation of one repository's object (the repository, an issue, a pull request, or a comment or review of one) named by a node id, and GitHub, asked under the token, reads each such id, every other node id its input holds and a branch update's head repository inside what it serves"
 )
 
 // storedTokenMutations is the one list of GraphQL mutations a stored token is sent on, each with
@@ -71,17 +72,32 @@ var storedTargetTypes = map[string]bool{"Repository": true, "Issue": true, "Pull
 // something in: a fork's organization, a generated repository's owner, a transfer's new_owner.
 var bodyAccountFields = []string{"organization", "owner", "new_owner"}
 
+// storedWrite is what a stored token's write is held to beyond its own text, which only GitHub can
+// say (storedLandingRefusal): the node ids of a mutation's targets, the other node ids its input
+// holds, the targets whose write lands in the pull request's head repository
+// (updatePullRequestBranch), and whether the write lands in the token owner's own account (a fork
+// or a generated repository whose body names no account).
+type storedWrite struct {
+	targets, others, heads []string
+	ownAccount             bool
+}
+
+// asks reports whether the write needs GitHub's reading before it goes out.
+func (w storedWrite) asks() bool {
+	return len(w.targets) > 0 || len(w.others) > 0 || w.ownAccount
+}
+
 // holdToStoredToken is picked where its secret is an App's, or a stored token's whose rule the
-// call keeps (storedTokenRefusal, and for a GraphQL mutation storedTargetsRefusal, which asks
-// GitHub under the token through owners), and the refusal where it does not.
+// call keeps (storedTokenRefusal, and for a write GitHub must place storedLandingRefusal, which
+// asks GitHub under the token through owners), and the refusal where it does not.
 func (s *Server) holdToStoredToken(ctx context.Context, r *http.Request, graphql githubGraphQL, picked githubAccount, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
 	for _, secret := range routed {
 		if secret.Name != picked.Secret || secret.App {
 			continue
 		}
-		targets, refusal := storedTokenRefusal(r, s.gitHubAPIHost, graphql, secret)
-		if refusal == nil && len(targets) > 0 {
-			refusal = storedTargetsRefusal(ctx, owners, secret, targets)
+		write, refusal := storedTokenRefusal(r, s.gitHubAPIHost, graphql, secret)
+		if refusal == nil && write.asks() {
+			refusal = storedLandingRefusal(ctx, owners, secret, write)
 		}
 		if refusal != nil {
 			return githubAccount{}, refusal
@@ -91,36 +107,38 @@ func (s *Server) holdToStoredToken(ctx context.Context, r *http.Request, graphql
 }
 
 // storedTokenRefusal is why a call the chooser handed the stored token secret is refused, 403
-// GITHUB_REPOSITORY_NOT_SERVED, and nil where it is carried, with the node ids of a GraphQL
-// mutation's targets, which GitHub is to be asked about (storedTargetsRefusal). A GET or HEAD is a
-// read and is carried. Any other REST call is a write, carried only where its path names a
-// repository - /repos/OWNER/REPO/…, or git's /OWNER/REPO on github.com - which the chooser has
-// held to the secret's serves: a Cipher-Repository header names the repository a call is for, but
-// not what a write to a path of no repository changes, so a write named by the header alone, to an
-// account's route (/user/…, /orgs/OWNER/…, /users/OWNER/…), to a repository by id or to Event
-// Streams is refused. A write on GitHub's API host is held to its JSON body too
-// (bodyAccountRefusal). A GraphQL call is held to graphQLStoredTokenRefusal.
-func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, secret routedSecret) ([]string, *accountRefusal) {
+// GITHUB_REPOSITORY_NOT_SERVED, and nil where it is carried, with what of the write GitHub is to be
+// asked about (storedWrite). A GET or HEAD is a read and is carried. Any other REST call is a
+// write, carried only where its path names a repository - /repos/OWNER/REPO/…, or git's
+// /OWNER/REPO on github.com - which the chooser has held to the secret's serves: a
+// Cipher-Repository header names the repository a call is for, but not what a write to a path of
+// no repository changes, so a write named by the header alone, to an account's route (/user/…,
+// /orgs/OWNER/…, /users/OWNER/…), to a repository by id or to Event Streams is refused. A write on
+// GitHub's API host is held to its JSON body too (bodyAccountRefusal). A GraphQL call is held to
+// graphQLStoredTokenRefusal.
+func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, secret routedSecret) (storedWrite, *accountRefusal) {
 	host := fold.ASCII(hostHeaderOf(r.Host))
 	if host == apiHost && r.Method == http.MethodPost && r.URL.Path == "/graphql" {
-		why, targets := graphQLStoredTokenRefusal(graphql)
+		why, write := graphQLStoredTokenRefusal(graphql)
 		if why != "" {
-			return nil, storedRefusal(secret, storedGraphQLScope, why)
+			return storedWrite{}, storedRefusal(secret, storedGraphQLScope, why)
 		}
-		return targets, nil
+		return write, nil
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return nil, nil
+		return storedWrite{}, nil
 	}
 	if name, named := pathName(host, r.URL.Path); !named || name.repository == "" {
-		return nil, storedRefusal(secret, storedTokenScope, "this "+r.Method+"'s path names none")
+		return storedWrite{}, storedRefusal(secret, storedTokenScope, "this "+r.Method+"'s path names none")
 	}
-	if host == apiHost {
-		if why := bodyAccountRefusal(r, secret); why != "" {
-			return nil, storedRefusal(secret, storedTokenScope, why)
-		}
+	if host != apiHost {
+		return storedWrite{}, nil
 	}
-	return nil, nil
+	why, own := bodyAccountRefusal(r, secret)
+	if why != "" {
+		return storedWrite{}, storedRefusal(secret, storedTokenScope, why)
+	}
+	return storedWrite{ownAccount: own}, nil
 }
 
 // storedRefusal is the 403 GITHUB_REPOSITORY_NOT_SERVED of a call the stored token secret's rule
@@ -130,21 +148,26 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 }
 
 // bodyAccountRefusal is why a REST write on GitHub's API host is refused for its body, and "" where
-// it is not: a body the broker cannot read whole (past maxGraphQLBody) could name any account, and
-// a JSON body that names an account in one of bodyAccountFields makes something in that account,
-// so the account must be one the secret serves whole (an "OWNER/*" entry). The body is read once
+// it is not, and whether it lands in the token owner's own account. A body the broker cannot read
+// whole (past maxGraphQLBody) could name any account, and a JSON body that names an account in one
+// of bodyAccountFields makes something in that account, so the account must be one the secret
+// serves whole (an "OWNER/*" entry). A fork (POST /repos/OWNER/REPO/forks) or a generated
+// repository (…/generate) whose body names no such account, or that has no body, lands in the
+// token owner's own account, which GitHub is to say (storedLandingRefusal). The body is read once
 // and put back for the call (readBoundedBody).
-func bodyAccountRefusal(r *http.Request, secret routedSecret) string {
+func bodyAccountRefusal(r *http.Request, secret routedSecret) (string, bool) {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	lands := len(parts) == 4 && parts[0] == "repos" && (parts[3] == "forks" || parts[3] == "generate")
 	if r.Body == nil || r.Body == http.NoBody {
-		return ""
+		return "", lands
 	}
 	body, whole := readBoundedBody(r)
 	if !whole {
-		return "its body is larger than the broker reads (1 MiB), so the broker cannot tell which account it names"
+		return "its body is larger than the broker reads (1 MiB), so the broker cannot tell which account it names", false
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return ""
+	if len(body) > 0 && json.Unmarshal(body, &fields) != nil {
+		return "", false
 	}
 	for _, key := range bodyAccountFields {
 		var account string
@@ -152,55 +175,65 @@ func bodyAccountRefusal(r *http.Request, secret routedSecret) string {
 			continue
 		}
 		if !covers(secret.Serves, githubName{account: fold.ASCII(account)}) {
-			return "its body's " + key + " names " + account + ", an account it does not serve whole"
+			return "its body's " + key + " names " + account + ", an account it does not serve whole", false
 		}
+		lands = false
 	}
-	return ""
+	return "", lands
 }
 
 // graphQLStoredTokenRefusal is why a GraphQL call is not carried under a stored token, and ""
-// where it is, with the node ids of its mutation's targets. A document of no mutation is a read
-// and is carried. One that holds a mutation is a write, carried only where it is that one
+// where it is, with what of its mutation GitHub is to be asked about. A document of no mutation is
+// a read and is carried. One that holds a mutation is a write, carried only where it is that one
 // operation (GitHub runs the one operationName picks, so a second could be the write the broker
 // did not read); where each of its root fields is on storedTokenMutations, its targets named by
 // node id (graphQLMutationTargets); and where every node id it holds is one whose repository the
 // broker reads (repositoryIDOfNodeID), since a project's, a user's, an organization's or a team's
 // id reaches what it names under the token. A body the broker does not read is refused, since it
-// cannot tell a read of it from a write. The targets, at most maxNodeRepositories, are then asked
-// of GitHub (storedTargetsRefusal), since GitHub reads a node id by the object it names, not the
-// repository id written in it; so what the header or any other name says of the repository does
-// not decide a write, which its targets alone do.
-func graphQLStoredTokenRefusal(graphql githubGraphQL) (string, []string) {
+// cannot tell a read of it from a write. Its targets and every other node id it holds, at most
+// maxNodeRepositories, are then asked of GitHub (storedLandingRefusal), since GitHub reads a node
+// id by the object it names, not the repository id written in it, and a write's input may place
+// what it makes by an id beside its target (a parent issue, a label, a milestone); so what the
+// header or any other name says of the repository does not decide a write.
+func graphQLStoredTokenRefusal(graphql githubGraphQL) (string, storedWrite) {
 	if !graphql.read {
-		return "its body is no GraphQL request the broker reads, so the broker cannot tell whether it writes", nil
+		return "its body is no GraphQL request the broker reads, so the broker cannot tell whether it writes", storedWrite{}
 	}
 	operations := graphQLOperationTypes(graphql.tokens)
 	if !slices.Contains(operations, "mutation") {
-		return "", nil
+		return "", storedWrite{}
 	}
 	if len(operations) != 1 {
-		return "it holds a mutation among " + strconv.Itoa(len(operations)) + " operations, and the broker sends a write only as the one operation of its document", nil
+		return "it holds a mutation among " + strconv.Itoa(len(operations)) + " operations, and the broker sends a write only as the one operation of its document", storedWrite{}
 	}
-	targets, why := graphQLMutationTargets(graphql)
+	targets, heads, why := graphQLMutationTargets(graphql)
 	if why != "" {
-		return why, nil
+		return why, storedWrite{}
 	}
 	if id, unread := unreadNodeID(graphql); unread {
-		return "it holds the node id " + strconv.Quote(id) + ", whose repository the broker does not read", nil
+		return "it holds the node id " + strconv.Quote(id) + ", whose repository the broker does not read", storedWrite{}
 	}
-	if len(targets) > maxNodeRepositories {
-		return "its mutation targets more than " + strconv.Itoa(maxNodeRepositories) + " objects, more than the broker asks GitHub about for one call", nil
+	write := storedWrite{targets: targets, heads: heads}
+	visitGraphQLStrings(graphql, func(text string) bool {
+		if nodeIDForm(text) && !slices.Contains(write.targets, text) && !slices.Contains(write.others, text) {
+			write.others = append(write.others, text)
+		}
+		return true
+	})
+	if len(write.targets)+len(write.others) > maxNodeRepositories {
+		return "its mutation holds more than " + strconv.Itoa(maxNodeRepositories) + " node ids, more than the broker asks GitHub about for one call", storedWrite{}
 	}
-	return "", targets
+	return "", write
 }
 
 // graphQLMutationTargets is the node ids of the targets of a document's mutation, each root field's
-// in order, and "" where each root field is one of storedTokenMutations and names its target by
-// node id (mutationTargets); else why it is not: a root field not on the list, under its alias or
-// none, is named; a fragment at the root, spread or inline, is refused, since its fields are root
-// fields the broker would not read; and so is a mutation of no root field. A root field's
-// directives and selection set are passed over.
-func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
+// in order, those of them whose write lands in the pull request's head repository
+// (updatePullRequestBranch's), and "" where each root field is one of storedTokenMutations and
+// names its target by node id (mutationTargets); else why it is not: a root field not on the
+// list, under its alias or none, is named; a fragment at the root, spread or inline, is refused,
+// since its fields are root fields the broker would not read; and so is a mutation of no root
+// field. A root field's directives and selection set are passed over.
+func graphQLMutationTargets(graphql githubGraphQL) (targets, heads []string, why string) {
 	tokens := graphql.tokens
 	open := -1
 	for i := 0; i < len(tokens) && open < 0; {
@@ -223,14 +256,13 @@ func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
 		}
 		i = graphQLSkip(tokens, i, "{", "}")
 	}
-	var targets []string
 	fields := 0
 	for i := open + 1; open >= 0 && i < len(tokens) && !graphQLPunct(tokens, i, "}"); {
 		switch token := tokens[i]; {
 		case token.kind == 'o' && strings.HasPrefix(token.text, "..."):
-			return nil, "its mutation's root holds a fragment, whose fields the broker does not read as root fields"
+			return nil, nil, "its mutation's root holds a fragment, whose fields the broker does not read as root fields"
 		case token.kind != 'n':
-			return nil, "its mutation's root holds " + strconv.Quote(token.text) + ", which the broker does not read"
+			return nil, nil, "its mutation's root holds " + strconv.Quote(token.text) + ", which the broker does not read"
 		}
 		field := tokens[i].text
 		i++
@@ -240,7 +272,7 @@ func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
 		}
 		inputs, listed := storedTokenMutations[field]
 		if !listed {
-			return nil, "its root field " + field + " is no mutation of one repository's object the broker sends a stored token on"
+			return nil, nil, "its root field " + field + " is no mutation of one repository's object the broker sends a stored token on"
 		}
 		var arguments []graphQLToken
 		if graphQLPunct(tokens, i, "(") {
@@ -250,9 +282,12 @@ func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
 		}
 		named := mutationTargets(arguments, inputs, graphql.variables)
 		if len(named) == 0 {
-			return nil, "its root field " + field + " names its target by no node id the broker reads (" + strings.Join(inputs, " or ") + ")"
+			return nil, nil, "its root field " + field + " names its target by no node id the broker reads (" + strings.Join(inputs, " or ") + ")"
 		}
 		targets = append(targets, named...)
+		if field == "updatePullRequestBranch" {
+			heads = append(heads, named...)
+		}
 		fields++
 		for graphQLPunct(tokens, i, "@") {
 			if i += 2; graphQLPunct(tokens, i, "(") {
@@ -264,9 +299,9 @@ func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
 		}
 	}
 	if fields == 0 {
-		return nil, "its mutation holds no root field the broker reads"
+		return nil, nil, "its mutation holds no root field the broker reads"
 	}
-	return targets, ""
+	return targets, heads, ""
 }
 
 // mutationTargets is the node ids a root field's arguments name its target by: the string each of
@@ -327,31 +362,56 @@ func mutationTargets(arguments []graphQLToken, inputs []string, variables map[st
 	return nil
 }
 
-// storedTargetsRefusal is why a stored token's mutation is refused for its targets, and nil where
-// each is in a repository the secret serves, as GitHub reads it: one nodes(ids:) read under the
-// token (owners.RepositoriesOfNodes), since GitHub reads a node id by the object it names and
-// ignores the repository id written in it, which the chooser read. A target GitHub shows the token
-// no node for, or reads as a type no mutation of storedTokenMutations targets, or as an object of
-// a repository the secret does not serve, is refused 403 GITHUB_REPOSITORY_NOT_SERVED naming it; a
-// read GitHub did not answer is 502 UPSTREAM_UNREACHABLE.
-func storedTargetsRefusal(ctx context.Context, owners repositoryOwners, secret routedSecret, targets []string) *accountRefusal {
+// storedLandingRefusal is why a stored token's write is refused for where GitHub would land it,
+// and nil where each place is inside the secret's serves, as GitHub reads it under the token in one
+// read (owners.RepositoriesOfNodes): GitHub reads a node id by the object it names and ignores the
+// repository id written in it, which the chooser read. A target GitHub shows the token no node
+// for, or reads as a type no mutation of storedTokenMutations targets, or as an object of a
+// repository the secret does not serve, is refused; so is a branch update whose pull request's
+// head repository it does not serve, or that GitHub shows none of; any other node id the input
+// holds (a parent issue, a label, a milestone) that GitHub shows the token none of, or reads in a
+// repository the secret does not serve; and a write that lands in the token owner's own account
+// where the secret does not serve that account whole. Each is 403 GITHUB_REPOSITORY_NOT_SERVED
+// naming it; a read GitHub did not answer is 502 UPSTREAM_UNREACHABLE.
+func storedLandingRefusal(ctx context.Context, owners repositoryOwners, secret routedSecret, write storedWrite) *accountRefusal {
 	if owners == nil {
-		return &accountRefusal{http.StatusBadGateway, codeUpstream, "the broker cannot ask GitHub which repository the node ids this mutation targets are in"}
+		return &accountRefusal{http.StatusBadGateway, codeUpstream, "the broker cannot ask GitHub where this write lands"}
 	}
-	nodes, err := owners.RepositoriesOfNodes(ctx, secret, targets)
+	read, err := owners.RepositoriesOfNodes(ctx, secret, append(slices.Clone(write.targets), write.others...))
 	if err != nil {
-		return &accountRefusal{http.StatusBadGateway, codeUpstream, "GitHub did not say which repository the node ids this mutation targets are in: " + err.Error()}
+		return &accountRefusal{http.StatusBadGateway, codeUpstream, "GitHub did not say where this write lands: " + err.Error()}
 	}
-	for _, id := range targets {
-		node, shown := nodes[id]
-		owner, repository, named := splitRepository(node.repository)
+	scope := storedTokenScope
+	if len(write.targets) > 0 {
+		scope = storedGraphQLScope
+	}
+	served := func(full string) bool {
+		owner, repository, named := splitRepository(full)
+		return named && covers(secret.Serves, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository)})
+	}
+	if write.ownAccount && (read.viewer == "" || !covers(secret.Serves, githubName{account: fold.ASCII(read.viewer)})) {
+		return storedRefusal(secret, scope, "it lands in its token's own account, "+cmp.Or(read.viewer, "which GitHub did not name")+", which it does not serve whole")
+	}
+	for _, id := range write.targets {
+		node, shown := read.nodes[id]
 		switch {
 		case !shown:
-			return storedRefusal(secret, storedGraphQLScope, "GitHub shows its token no node "+strconv.Quote(id))
+			return storedRefusal(secret, scope, "GitHub shows its token no node "+strconv.Quote(id))
 		case !storedTargetTypes[node.typename]:
-			return storedRefusal(secret, storedGraphQLScope, "GitHub reads the node id "+strconv.Quote(id)+" as a "+node.typename+", which no mutation the broker sends it on targets")
-		case !named || !covers(secret.Serves, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository)}):
-			return storedRefusal(secret, storedGraphQLScope, "GitHub reads the node id "+strconv.Quote(id)+" as an object of "+node.repository+", which it does not serve")
+			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" as a "+node.typename+", which no mutation the broker sends it on targets")
+		case !served(node.repository):
+			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" as an object of "+node.repository+", which it does not serve")
+		case slices.Contains(write.heads, id) && !served(node.head):
+			return storedRefusal(secret, scope, "the branch update of the pull request "+strconv.Quote(id)+" lands in its head repository, "+cmp.Or(node.head, "which GitHub shows its token none of")+", which it does not serve")
+		}
+	}
+	for _, id := range write.others {
+		node, shown := read.nodes[id]
+		switch {
+		case !shown:
+			return storedRefusal(secret, scope, "GitHub shows its token no node "+strconv.Quote(id)+" its input names")
+		case !served(node.repository):
+			return storedRefusal(secret, scope, "GitHub reads the node id "+strconv.Quote(id)+" its input names as an object of "+cmp.Or(node.repository, "no repository")+", which it does not serve")
 		}
 	}
 	return nil
