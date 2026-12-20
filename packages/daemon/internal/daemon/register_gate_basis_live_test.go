@@ -451,6 +451,12 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Tidal gauge calibration, phase one"})
 	r.quiet(root.Key)
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after the approval", seeds, root.Key)
+	}
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)
