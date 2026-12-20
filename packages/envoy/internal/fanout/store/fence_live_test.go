@@ -142,9 +142,10 @@ func TestARefreshedMailboxFenceKeepsExactlyOneVersion(t *testing.T) {
 
 // The copy fence deletes nothing: its versions leave ENVOY_NOTIFICATIONS by age. A's refresh
 // stores a new copy-fence version beside the one it replaced, B's takeover stores its own beside
-// both, each naming the version before it, and neither A nor B sends a delete on
-// ENVOY_NOTIFICATIONS. Each still deletes its mailbox fence's replaced version, so the mailbox
-// fence holds one version after each write.
+// both, each naming the version before it, and neither A's refresh nor B's takeover and cleanup
+// sends a delete on ENVOY_NOTIFICATIONS. A's refresh deletes the mailbox-fence version it replaced
+// at once, and B's cleanup (store.Owner.CleanUpFence) the one B's takeover replaced, so the mailbox
+// fence holds one version after each.
 func TestACopyFenceWriteDeletesNothing(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -165,15 +166,18 @@ func TestACopyFenceWriteDeletesNothing(t *testing.T) {
 	}
 
 	b, _, bProxy := w.acquire(t, 1, config(p, holderB))
+	if err := b.CleanUpFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's cleanup: %v", err)
+	}
 	if sent := bProxy.TakeSubjects(t); slices.Contains(sent, deleteSubject(bus.Stream)) {
-		t.Fatalf("B's takeover sent a delete on %s: %v", bus.Stream, sent)
+		t.Fatalf("B's takeover and cleanup sent a delete on %s: %v", bus.Stream, sent)
 	}
 	taken := w.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 1, 2)
 	if taken[0].seq != installed.seq || taken[1].seq != refreshed[1].seq || taken[2].seq != b.CopyFence().Seq || taken[2].fence.FenceSeq != refreshed[1].seq {
 		t.Fatalf("the copy fence after B's takeover holds %+v, want A's two versions at %d and %d and B's at %d naming A's newest", taken, installed.seq, refreshed[1].seq, b.CopyFence().Seq)
 	}
 	if got := w.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 2); got[0].seq != b.MailboxFence().Seq {
-		t.Fatalf("the mailbox fence after B's takeover holds %+v, want B's version at %d alone", got, b.MailboxFence().Seq)
+		t.Fatalf("the mailbox fence after B's takeover and cleanup holds %+v, want B's version at %d alone", got, b.MailboxFence().Seq)
 	}
 }
 
@@ -327,83 +331,174 @@ func TestAMissingMailboxFenceRefusesStaleWritesUntilReinstalled(t *testing.T) {
 	w.requireStored(t, native.MailboxStream, "the copy stored under the fence", first.Sequence)
 }
 
-// The schedule of a mailbox fence's writes, the one fence whose writes delete: before an owner
-// stores a new version it deletes every
-// version older than the fence's current one, a former owner's leftover among them; then it
-// stores; then it deletes the version it replaced. A's refresh stores its new version and stops
-// before it deletes the one it replaced, so its leftover stays beside the new version. B takes the
-// partition over: its first write is the delete of A's leftover, which the test holds back, and
-// the fence holds A's two versions then and none of B's, so an install that deletes the leftover
-// only after its store, or never, is seen with three versions stored. B then stops after storing
-// its version, before deleting the one it replaced: it deleted A's leftover first, so the fence
-// holds two versions then, never three. Once B's delete goes on, the fence holds B's version
-// alone. The writer's message stored just below each stored version stays stored.
-func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *testing.T) {
+// A mailbox fence holds at most two versions at every read, and one once its owner's cleanup has
+// ended (store.Owner.CleanUpFence), until the owner's next fence store. Its writes keep one order:
+// before an owner stores a new version it deletes every version older than the fence's current
+// one, a former owner's leftover among them; then it stores; then it deletes the version it
+// replaced, a takeover's owner only once the partition's first copy is stored.
+//
+// A's refresh stores its new version and stops before it deletes the one it replaced, so its
+// leftover stays beside the new version. B takes the partition over: its install's first write is
+// the delete of A's leftover, which the test holds back, and the fence holds A's two versions then
+// and none of B's. B's store leaves A's newest version beside its own, through its activation and
+// its first copy, with no delete of it sent; then B's cleanup deletes it, while the fence holds
+// those two, and once the cleanup has ended the fence holds B's version alone, also just before
+// B's next refresh and at its first store, of the copy fence, which the test holds back. B's trace
+// of its publishes sends that delete after its first copy and before that store. On a second
+// partition, D's takeover from C stores no copy and runs no cleanup: the fence holds C's version
+// and D's at D's refresh's first store, and D's alone after the refresh, whose mailbox-fence install
+// deletes C's version before its store; D's cleanup then sends nothing. The writer's message stored
+// just below each stored version stays stored.
+func TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded(t *testing.T) {
 	w := startWorld(t)
-	for i, fence := range fenceKinds[1:] {
-		t.Run(fence.name, func(t *testing.T) {
-			p := uint32(i)
-			a, _, aProxy := w.acquire(t, 0, config(p, holderA))
-			installed := w.requireVersions(t, fence.stream, fence.subject(p), 1)[0]
-
-			belowA := w.beside(t, fence.stream, p)
-			held := aProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
-			ctx, cancel := context.WithCancel(testnats.Context(t))
-			refreshed := make(chan error, 1)
-			go func() { refreshed <- a.RefreshFences(ctx) }()
-			testwait.Receive(t, "A's delete of the version its refresh replaced to leave A", held.Held())
-			leftover := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
-			if leftover[0].seq != installed.seq || leftover[1].seq != belowA+1 {
-				t.Fatalf("A's stopped refresh left %+v, want its first version at %d and its new one at %d", leftover, installed.seq, belowA+1)
-			}
-			cancel()
-			if err := testwait.Receive(t, "A's stopped refresh to end", refreshed); err == nil {
-				t.Fatalf("A's refresh completed with its delete held back")
-			}
-
-			belowB := w.beside(t, fence.stream, p)
-			b, _, bProxy := w.contender(t, 1, config(p, holderB))
-			takeKey(t, b)
-			fence.before(t, b)
-			heldLeftover := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(installed.seq))
-			heldB := bProxy.Withhold(deleteSubject(fence.stream), deleteRequestOf(leftover[1].seq))
-			installedB := make(chan error, 1)
-			go func() { installedB <- fence.install(b, testnats.Context(t)) }()
-			first := testwait.Until(t, "B's first delete, of A's leftover or of the version its install replaced", func() (string, bool) {
-				select {
-				case <-heldLeftover.Held():
-					return "A's leftover", true
-				default:
-				}
-				select {
-				case <-heldB.Held():
-					return "the version it replaced", true
-				default:
-				}
-				return "", false
-			})
-			before := w.requireVersions(t, fence.stream, fence.subject(p), 1, 1)
-			if first != "A's leftover" || before[0].seq != installed.seq || before[1].seq != leftover[1].seq {
-				t.Fatalf("B's install held at its delete of %s with %+v stored, want it held at its delete of A's leftover at %d, with A's two versions alone stored", first, before, installed.seq)
-			}
-			heldLeftover.Release()
-			testwait.Receive(t, "B's delete of the version its install replaced to leave B", heldB.Held())
-			during := w.requireVersions(t, fence.stream, fence.subject(p), 1, 2)
-			if during[0].seq != leftover[1].seq || during[1].seq != belowB+1 {
-				t.Fatalf("B's stopped install left %+v, want A's newest version at %d and B's at %d", during, leftover[1].seq, belowB+1)
-			}
-
-			heldB.Release()
-			if err := testwait.Receive(t, "B's install to end", installedB); err != nil {
-				t.Fatalf("B's install of %s: %v", fence.name, err)
-			}
-			after := w.requireVersions(t, fence.stream, fence.subject(p), 2)
-			if after[0].seq != during[1].seq || after[0].fence.FenceSeq != leftover[1].seq {
-				t.Fatalf("B's install left %+v, want its version at %d naming A's at %d", after, during[1].seq, leftover[1].seq)
-			}
-			w.requireStored(t, fence.stream, "the writer's message beside the fence", belowA, belowB)
-		})
+	deletes := deleteSubject(native.MailboxStream)
+	read := func(p uint32, when string, want ...uint64) {
+		t.Helper()
+		var got []uint64
+		for _, v := range w.versions(t, native.MailboxStream, native.MailboxFenceSubject(uint64(p))) {
+			got = append(got, v.seq)
+		}
+		if len(got) > 2 || !slices.Equal(got, want) {
+			t.Fatalf("%s the mailbox fence of partition %d holds versions at %v, want %v", when, p, got, want)
+		}
 	}
+
+	const p = 0
+	a, _, aProxy := w.acquire(t, 0, config(p, holderA))
+	installed := a.MailboxFence().Seq
+	belowA := w.beside(t, native.MailboxStream, p)
+	held := aProxy.Withhold(deletes, deleteRequestOf(installed))
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- a.RefreshFences(ctx) }()
+	testwait.Receive(t, "A's delete of the version its refresh replaced to leave A", held.Held())
+	newest := belowA + 1
+	read(p, "while A's refresh deletes the version it replaced,", installed, newest)
+	cancel()
+	if err := testwait.Receive(t, "A's stopped refresh to end", refreshed); err == nil {
+		t.Fatalf("A's refresh completed with its delete held back")
+	}
+
+	belowB := w.beside(t, native.MailboxStream, p)
+	b, bJS, bProxy := w.contender(t, 1, config(p, holderB))
+	takeKey(t, b)
+	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's copy fence: %v", err)
+	}
+	heldLeftover := bProxy.Withhold(deletes, deleteRequestOf(installed))
+	installedB := make(chan error, 1)
+	go func() { installedB <- b.InstallMailboxFence(testnats.Context(t)) }()
+	var installErr error
+	ended := testwait.Until(t, "B's delete of A's leftover, or B's install to end", func() (bool, bool) {
+		select {
+		case <-heldLeftover.Held():
+			return false, true
+		case installErr = <-installedB:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	read(p, "at B's delete of A's leftover, before its store,", installed, newest)
+	if ended {
+		t.Fatalf("B's install ended (%v) with no delete of A's leftover", installErr)
+	}
+	heldLeftover.Release()
+	if err := testwait.Receive(t, "B's install to end", installedB); err != nil {
+		t.Fatalf("B's mailbox-fence install: %v", err)
+	}
+	stored := belowB + 1
+	read(p, "after B's install,", newest, stored)
+	owner, err := b.Activate(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("B's activation: %v", err)
+	}
+	read(p, "after B's activation,", newest, stored)
+	if sent := bProxy.TakeSubjects(t); countOf(sent, deletes) != 1 {
+		t.Fatalf("B's takeover sent %d deletes, want one, of A's leftover: %v", countOf(sent, deletes), sent)
+	}
+
+	copied, _ := mailbox(t, p)
+	if _, err := w.copyUnder(t, bJS, p, w.source(t, p), owner.MailboxFence().Seq); err != nil {
+		t.Fatalf("B's first copy: %v", err)
+	}
+	read(p, "after B's first copy,", newest, stored)
+	heldReplaced := bProxy.Withhold(deletes, deleteRequestOf(newest))
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- owner.CleanUpFence(testnats.Context(t)) }()
+	var cleanErr error
+	ended = testwait.Until(t, "B's cleanup's delete of the version its install replaced, or its end", func() (bool, bool) {
+		select {
+		case <-heldReplaced.Held():
+			return false, true
+		case cleanErr = <-cleaned:
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	if ended {
+		read(p, fmt.Sprintf("once B's cleanup has ended (%v) with no delete sent,", cleanErr), stored)
+		t.Fatalf("B's cleanup ended (%v) with no delete of the version its install replaced", cleanErr)
+	}
+	read(p, "while B's cleanup deletes the version its install replaced,", newest, stored)
+	heldReplaced.Release()
+	if err := testwait.Receive(t, "B's cleanup to end", cleaned); err != nil {
+		t.Fatalf("B's cleanup: %v", err)
+	}
+	read(p, "once B's cleanup has ended, just before B's next refresh,", stored)
+
+	heldStore := bProxy.Withhold(native.CopyFenceSubject(p), "")
+	refreshedB := make(chan error, 1)
+	go func() { refreshedB <- owner.RefreshFences(testnats.Context(t)) }()
+	testwait.Receive(t, "B's next fence store, its refresh's store of the copy fence", heldStore.Held())
+	read(p, "at B's next fence store,", stored)
+	heldStore.Release()
+	if err := testwait.Receive(t, "B's refresh to end", refreshedB); err != nil {
+		t.Fatalf("B's refresh: %v", err)
+	}
+	read(p, "after B's refresh,", owner.MailboxFence().Seq)
+	sent := bProxy.TakeSubjects(t)
+	first, deleted, store := slices.Index(sent, copied), slices.Index(sent, deletes), slices.Index(sent, native.CopyFenceSubject(p))
+	if first < 0 || deleted < first || store < deleted {
+		t.Fatalf("B sent its first copy at %d, the delete of the version its install replaced at %d and its next fence store at %d of its publishes %v; want them in that order",
+			first, deleted, store, sent)
+	}
+	w.requireStored(t, native.MailboxStream, "the writer's message beside the fence", belowA, belowB)
+
+	const q = 1
+	c, _, _ := w.acquire(t, 0, config(q, holderC))
+	d, _, dProxy := w.acquire(t, 1, config(q, holderD))
+	installedD := d.MailboxFence().Seq
+	read(q, "after D's takeover,", c.MailboxFence().Seq, installedD)
+	dProxy.TakeSubjects(t)
+	heldStore = dProxy.Withhold(native.CopyFenceSubject(q), "")
+	refreshedD := make(chan error, 1)
+	go func() { refreshedD <- d.RefreshFences(testnats.Context(t)) }()
+	testwait.Receive(t, "D's first fence store since its takeover, its refresh's store of the copy fence", heldStore.Held())
+	read(q, "at D's first fence store since its takeover, with no cleanup run,", c.MailboxFence().Seq, installedD)
+	heldStore.Release()
+	if err := testwait.Receive(t, "D's refresh to end", refreshedD); err != nil {
+		t.Fatalf("D's refresh: %v", err)
+	}
+	if err := d.CleanUpFence(testnats.Context(t)); err != nil {
+		t.Fatalf("D's cleanup after its refresh: %v", err)
+	}
+	read(q, "after D's refresh and cleanup,", d.MailboxFence().Seq)
+	if sent := dProxy.TakeSubjects(t); countOf(sent, deletes) != 2 {
+		t.Fatalf("D's refresh and cleanup sent %d deletes, want two, of C's version and of the one D's refresh replaced: %v", countOf(sent, deletes), sent)
+	}
+}
+
+// countOf is how many of subjects are subject.
+func countOf(subjects []string, subject string) int {
+	n := 0
+	for _, s := range subjects {
+		if s == subject {
+			n++
+		}
+	}
+	return n
 }
 
 // A mailbox-fence delete before a store that never gets an answer stores nothing. A's refresh stores

@@ -30,9 +30,10 @@ type Config struct {
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
 	// Clock is the clock Run's intervals run on; nil is clock.Real.
 	Clock clock.Clock
-	// Logger takes what an owner reports and does not stop for: a liveness renewal that failed, and
-	// a replaced mailbox-fence version it could not delete, which the fence's next write deletes
-	// before it stores; nil is slog.Default.
+	// Logger takes what an owner reports and does not stop for: a liveness renewal that failed, a
+	// replaced mailbox-fence version a refresh could not delete, which the fence's next write deletes
+	// before it stores, and an attempt of the owner's cleanup that failed (Owner.CleanUpFence);
+	// nil is slog.Default.
 	Logger *slog.Logger
 	// ClockSkew is the replica's reading of its clock against the NATS servers', which each of its
 	// contenders and owners shares: their STREAM.INFO reads are its readings, and the owner's
@@ -125,8 +126,9 @@ type Contender struct {
 	record   listenerwire.FanoutOwner
 	revision uint64
 	// copySeq and mailboxSeq are the sequences of this term's fence versions; 0 before each is
-	// installed.
-	copySeq, mailboxSeq uint64
+	// installed. replaced is the mailbox-fence version the install of mailboxSeq replaced, 0 for
+	// none, which the owner deletes after the partition's first copy (Owner.CleanUpFence).
+	copySeq, mailboxSeq, replaced uint64
 	// deletes is the delete budget both installs share.
 	deletes                                deleteBudget
 	stateRead                              *takeoverRead
@@ -328,7 +330,7 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 // control records (install), and deletes no older version. A fence that holds a higher term's
 // version refuses it.
 func (c *Contender) InstallCopyFence(ctx context.Context) error {
-	seq, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
+	seq, _, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
 	if err != nil {
 		return err
 	}
@@ -338,31 +340,33 @@ func (c *Contender) InstallCopyFence(ctx context.Context) error {
 
 // InstallMailboxFence is the second half of step 2: it installs this term's mailbox fence,
 // notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES, which guards the owner's copies
-// and markers (install). A fence that holds a higher term's version refuses it, and ENVOY_MAILBOXES
-// under another identity than step 1's reads found, which a delete of a version reads first, stops
-// it restored (ErrRestored).
+// and markers (install), deleting a crashed owner's leftover before its store. The version its
+// store replaced stays until the owner's cleanup after the partition's first copy
+// (Owner.CleanUpFence), so its delete never delays that copy. A fence that holds a higher term's
+// version refuses it, and ENVOY_MAILBOXES under another identity than step 1's reads found, which a
+// delete of a version reads first, stops it restored (ErrRestored).
 func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	if c.cfg.Partition == RouterSlot {
 		return errors.New("store: the router holds no mailbox fence")
 	}
-	seq, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
+	seq, replaced, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
 	if err != nil {
 		return err
 	}
-	c.mailboxSeq = seq
+	c.mailboxSeq, c.replaced = seq, replaced
 	return nil
 }
 
-func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
+func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error) {
 	if c.revision == 0 {
-		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
+		return 0, 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes, logger(c.cfg))
+	seq, replaced, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes)
 	if err != nil {
-		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+		return 0, 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
 	}
-	return seq, nil
+	return seq, replaced, nil
 }
 
 // Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its
@@ -408,6 +412,9 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	}
 	owner := newOwner(c.cfg, c.h, record, revision, nonces)
 	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
+	if c.replaced != 0 {
+		owner.owed = &owedDelete{replaced: c.replaced, stored: c.mailboxSeq}
+	}
 	return owner, nil
 }
 

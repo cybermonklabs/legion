@@ -25,8 +25,8 @@ import (
 // version below its newest; B takes the owner key and installs its copy fence, and its first
 // mailbox-fence install's read from the fence's first version answers no message. The fence then
 // holds A's two versions alone, never a third of B's. B's next install reads the older version,
-// deletes it before its store, stores its own and deletes the version it replaced: the fence holds
-// B's version alone.
+// deletes it before its store, stores its own and leaves the version it replaced, A's newest, for
+// its owner's cleanup after the partition's first copy: the fence holds A's newest and B's.
 func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -53,8 +53,9 @@ func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) 
 	if err := b.InstallMailboxFence(testnats.Context(t)); err != nil {
 		t.Fatalf("B's mailbox-fence install once its read answers: %v", err)
 	}
-	fanouttest.RequireNewVersionAlone(t, leader, native.MailboxStream, subject, newest)
-	w.requireVersions(t, native.MailboxStream, subject, 2)
+	if got := w.requireVersions(t, native.MailboxStream, subject, 1, 2); got[0].seq != newest {
+		t.Fatalf("after B's install the mailbox fence holds %+v, want A's newest at %d and B's", got, newest)
+	}
 }
 
 // A missing exact read confirms neither ownership nor a collision. A raw-id attempt records one

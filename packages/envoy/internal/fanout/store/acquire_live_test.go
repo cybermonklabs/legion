@@ -98,7 +98,9 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		requireStop(t, "A's activation after B acquired", err, store.ErrActivationRefused)
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
 		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
-		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+		// B's store replaced A's mailbox-fence version, which stays until B's first copy
+		// (store.Owner.CleanUpFence).
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 1, 2)
 	})
 
 	t.Run("A active at term 1; B takes the key; A's next state batch is refused and A stops pulls and acknowledgements", func(t *testing.T) {
@@ -313,7 +315,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		}
 		w.requireOwner(t, p, 2, holderC, listenerwire.FanoutPhaseActive, owner)
 		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
-		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 1, 2)
 	})
 
 	t.Run("B active with A's stale fence version; B repairs only after its owner revision holds", func(t *testing.T) {

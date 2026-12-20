@@ -120,6 +120,9 @@ type Partition struct {
 	routed, started bool
 	// retirements are the retirement requests the core owed that the owner has not stored yet.
 	retirements []protocol.Write
+	// cleaning is whether the term's first copy is stored, which starts the owner's delete of the
+	// mailbox-fence version its takeover replaced (store.Owner.CleanUpFence).
+	cleaning bool
 
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
@@ -1382,9 +1385,29 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 			p.retryAt = p.clock.Now().Add(p.retryEvery())
 			return nil
 		}
+		p.cleanUpFence(ctx)
 	}
 	o.refusal = nil
 	return nil
+}
+
+// cleanUpFence starts, once the term's first copy is stored, the owner's delete of the
+// mailbox-fence version its takeover replaced, beside the partition's steps: that delete's wait
+// never delays the first copy. The cleanup ends with ctx, the run of the step that stored the copy,
+// with the partition's intervals (Close), or at the owner's stop: an arm that stops without a drain
+// closes no partition.
+func (p *Partition) cleanUpFence(ctx context.Context) {
+	if p.cleaning {
+		return
+	}
+	p.cleaning = true
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.running, cancel)
+	go func() {
+		defer stop()
+		defer cancel()
+		_ = p.owner.CleanUpFence(ctx)
+	}()
 }
 
 // checkpointState is where the next checkpoint goes, the last source before the first unsettled

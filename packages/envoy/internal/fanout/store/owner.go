@@ -58,6 +58,9 @@ type Owner struct {
 	// contender's opening read's, or the one its copy writer took at a recovery in place, after
 	// both fences were found the owner's (CopyWriter.RecoverInPlace).
 	mailboxes string
+	// owed is the mailbox-fence version the owner's takeover replaced while its delete is owed
+	// (CleanUpFence), and nil after.
+	owed *owedDelete
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
 	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
 	// the owner's clock (ReadSkipped).
@@ -70,6 +73,9 @@ type Owner struct {
 	retirementMu sync.Mutex
 	retirements  map[retirementKey]Fence
 }
+
+// owedDelete is the mailbox-fence version at replaced that a takeover's store at stored replaced.
+type owedDelete struct{ replaced, stored uint64 }
 
 // progress is the checkpoint and state the next batch writes: the checkpoint encoded, its source
 // sequence and the identity it is a sequence of, and the state keys.
@@ -384,14 +390,15 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // through the protocol that installed them. It confirms first that the owner key is still at the
 // owner's revision, by writing the owner's record again at that revision, which the key's leader
 // alone judges; installs each fence as a contender does (install), the copy fence deleting no
-// version and the mailbox fence deleting every older version before it stores and the version it
-// replaced after; and records both new sequences in the owner key. The same call repairs a fence
-// whose versions are gone, or whose current version is a former owner's late install. A write it
-// cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or
-// an owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
-// owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it
-// restored (ErrRestored). While the replica's clock skew holds its writes (ClockSkew.Held) it
-// writes nothing and stops nothing, and answers the hold.
+// version and the mailbox fence deleting every older version before it stores, the one the
+// owner's takeover replaced among them where its cleanup has not deleted it (CleanUpFence), and the
+// version it replaced after; and records both new sequences in the owner key. The same call
+// repairs a fence whose versions are gone, or whose current version is a former owner's late
+// install. A write it cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a
+// higher term's version, or an owner key that moved, stops it superseded; and ENVOY_MAILBOXES under
+// another identity than the owner's (Owner.mailboxes), which a delete of a mailbox-fence version
+// reads first, stops it restored (ErrRestored). While the replica's clock skew holds its writes
+// (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -404,6 +411,12 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 	if err := o.writeRecordLocked(ctx, o.record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
 	}
+	stop := func(what string, err error) error {
+		if errors.Is(err, ErrRestored) {
+			return o.stopLocked(ErrRestored, fmt.Errorf("%s: %w", what, err))
+		}
+		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("%s: %w", what, err))
+	}
 	record := o.record
 	var deletes deleteBudget
 	for _, fence := range []struct {
@@ -414,20 +427,94 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, &deletes, o.log)
-		if errors.Is(err, ErrRestored) {
-			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
-		}
+		seq, replaced, err := install(ctx, o.h, fence.f, o.mailboxes, version, &deletes)
 		if err != nil {
-			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
+			return stop("refresh "+fence.f.Subject, err)
 		}
 		// Every write under the replaced version is refused from here on: the owner's writes take
 		// the new sequence at once.
 		*fence.seq = seq
 		o.record = record
+		if replaced == 0 {
+			continue
+		}
+		if err := deleteReplaced(ctx, o.h, fence.f, o.mailboxes, replaced, seq, &deletes); err != nil {
+			if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRestored) {
+				return stop("delete the version of "+fence.f.Subject+" the refresh replaced", err)
+			}
+			o.log.Warn("a mailbox fence's replaced version stays until its next write deletes it",
+				"fence", fence.f.Subject, "stream", fence.f.Stream, "replaced", replaced, "stored", seq, "error", err)
+		}
 	}
+	o.owed = nil
 	if err := o.writeRecordLocked(ctx, record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("record the refreshed fences in the owner key: %w", err))
+	}
+	return nil
+}
+
+// cleanupRetryEvery is how long the owner's cleanup waits after an attempt that failed before it
+// reads and deletes again: the attempt's own lost answers have already cost it up to
+// MaxLostDeleteAnswers DeleteTimeouts, and the version stays harmless meanwhile.
+const cleanupRetryEvery = time.Second
+
+// CleanUpFence deletes the mailbox-fence version the owner's takeover replaced
+// (Contender.InstallMailboxFence), once a read at ENVOY_MAILBOXES' leader shows it still there, under
+// the identity the owner's deletes there are sent under (Owner.mailboxes). The arm calls it once the
+// partition's first copy of the term is stored, so the delete's wait never comes before that copy;
+// until then the fence holds that version and the owner's. It runs beside the owner's other writes:
+// a refresh before it ends deletes the version itself, as one older than the fence's current
+// version (RefreshFences). An attempt that fails, past MaxLostDeleteAnswers lost answers or at a
+// read that decides nothing among the causes, is reported and made again cleanupRetryEvery later on
+// the owner's clock, until the version is gone: the cleanup never stops the owner. It answers nil
+// once no delete is owed, at once where the takeover replaced no version or a refresh deleted it,
+// and ctx's error, or the owner's stop, where either ends first.
+func (o *Owner) CleanUpFence(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(o.ctx, cancel)()
+	for {
+		if stop := o.Err(); stop != nil {
+			return stop
+		}
+		err := o.cleanUp(ctx)
+		if err == nil {
+			return nil
+		}
+		if stop := o.Err(); stop != nil {
+			return stop
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		o.log.Warn("the owner could not delete the mailbox-fence version its takeover replaced; it reads and deletes again",
+			"partition", o.cfg.Partition, "term", o.term, "error", err)
+		if err := o.clock.Sleep(ctx, cleanupRetryEvery); err != nil {
+			if stop := o.Err(); stop != nil {
+				return stop
+			}
+			return err
+		}
+	}
+}
+
+// cleanUp is one attempt of the owner's cleanup, with a delete budget of its own: it deletes the
+// version owed (deleteReplaced), and owes it no more once it is gone.
+func (o *Owner) cleanUp(ctx context.Context) error {
+	o.mu.Lock()
+	owed, identity := o.owed, o.mailboxes
+	o.mu.Unlock()
+	if owed == nil {
+		return nil
+	}
+	var budget deleteBudget
+	if err := deleteReplaced(ctx, o.h, mailboxFenceOf(o.cfg.Partition), identity, owed.replaced, owed.stored, &budget); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.owed == owed {
+		o.owed = nil
 	}
 	return nil
 }

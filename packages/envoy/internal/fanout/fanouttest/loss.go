@@ -3,6 +3,7 @@
 package fanouttest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -256,10 +257,22 @@ func FenceVersions(t testing.TB, leader *bus.Client, stream, subject string) []u
 // AwaitLeftoverDelete waits for a takeover's delete of the leftover at leftover of the fence on
 // subject of stream, which held holds back (HoldDelete), requires the fence to hold the crashed
 // owner's two versions alone then, leftover and newest, none of the takeover's, and lets the delete
-// go on AnsweredDeleteLate after it was held.
+// go on AnsweredDeleteLate after it was held. A read while it waits that finds a version past the
+// crashed owner's two fails t at once: the takeover stored before it deleted the leftover.
 func AwaitLeftoverDelete(t testing.TB, leader *bus.Client, held *testnats.Withheld, stream, subject string, leftover, newest uint64) {
 	t.Helper()
-	testwait.Receive(t, "the takeover's delete of the crashed owner's leftover", held.Held())
+	testwait.Until(t, "the takeover's delete of the crashed owner's leftover", func() ([]uint64, bool) {
+		select {
+		case <-held.Held():
+			return nil, true
+		default:
+		}
+		got := FenceVersions(t, leader, stream, subject)
+		if !slices.Equal(got, []uint64{leftover, newest}) {
+			t.Fatalf("%s holds versions at %v before the takeover deletes the crashed owner's leftover, want the crashed owner's two alone, at %d and %d", subject, got, leftover, newest)
+		}
+		return got, false
+	})
 	heldAt := time.Now()
 	if got := FenceVersions(t, leader, stream, subject); !slices.Equal(got, []uint64{leftover, newest}) {
 		t.Fatalf("%s holds versions at %v while the takeover deletes the crashed owner's leftover, want the crashed owner's two alone, at %d and %d: a store before that delete makes three", subject, got, leftover, newest)
@@ -275,6 +288,96 @@ func RequireNewVersionAlone(t testing.TB, leader *bus.Client, stream, subject st
 	if got := FenceVersions(t, leader, stream, subject); len(got) != 1 || got[0] <= newest {
 		t.Fatalf("%s holds versions at %v once the takeover copied, want the new owner's alone, stored after the crashed owner's newest at %d", subject, got, newest)
 	}
+}
+
+// AwaitNewVersionAlone waits until the mailbox fence on subject holds one version alone, stored
+// after newest, the crashed owner's newest: the new owner's, once its cleanup after the first copy
+// has deleted the version its takeover replaced (store.Owner.CleanUpFence). It fails t at a read
+// that finds more than two versions.
+func AwaitNewVersionAlone(t testing.TB, leader *bus.Client, subject string, newest uint64) {
+	t.Helper()
+	testwait.Until(t, subject+" to hold the new owner's version alone", func() ([]uint64, bool) {
+		got := FenceVersions(t, leader, native.MailboxStream, subject)
+		if len(got) > 2 {
+			t.Fatalf("%s holds versions at %v, want at most two at every read", subject, got)
+		}
+		return got, len(got) == 1 && got[0] > newest
+	})
+}
+
+// RequireReplacedDeletedAfterTheFirstCopy fails t unless exchanges, a surviving replica's trace of
+// its storage connection, holds a delete of the mailbox-fence version at replaced, the one its
+// takeover's install replaced, and each such delete was written only once the store of window's
+// last request, the takeover's first copy (TakeoverWindow), was answered.
+func RequireReplacedDeletedAfterTheFirstCopy(t testing.TB, exchanges, window []Exchange, replaced uint64) {
+	t.Helper()
+	copied := window[len(window)-1]
+	answer, ok := copied.Last()
+	_, request := deleteOf(native.MailboxStream, replaced)
+	sent := 0
+	for _, e := range Deletes(exchanges, native.MailboxStream) {
+		if !bytes.HasPrefix(e.Data, []byte(request)) {
+			continue
+		}
+		sent++
+		if !ok || e.Wrote <= answer.Read {
+			t.Fatalf("the survivor wrote its delete of the mailbox-fence version at %d its takeover replaced at %d, before the answer to its first copy at %d (answered %t):\n%s",
+				replaced, e.Wrote, answer.Read, ok, Describe(window))
+		}
+	}
+	if sent == 0 {
+		t.Fatalf("the survivor sent no delete of the mailbox-fence version at %d its takeover replaced", replaced)
+	}
+}
+
+// LastRenewal is when the liveness bucket stored slot's key last, read at its stream's leader as
+// the operator of its account.
+func LastRenewal(t testing.TB, ops Operators, slot uint32) time.Time {
+	t.Helper()
+	return LastOn(t, ops.Leader(LivenessStream), LivenessStream, LivenessSubject(store.LivenessKey(slot))).Time
+}
+
+// DescribeTakeover is window, a takeover's requests from the liveness read that found its key gone
+// to its first copy (TakeoverWindow), one line each: its API subject, when it was written and its
+// first answer read, from the first request's write, and whether it was written once the request
+// before it was answered (serial), while that one waited (overlapping), or after one that drew no
+// answer; then the count of requests, of serial ones, and the time from the first write to the
+// first copy's answer.
+func DescribeTakeover(window []Exchange) string {
+	if len(window) == 0 {
+		return "  (no request)\n"
+	}
+	origin := window[0].WroteAt
+	ms := func(d time.Duration) string { return fmt.Sprintf("%8.1f ms", float64(d.Microseconds())/1000) }
+	var out strings.Builder
+	serial := 0
+	for i, e := range window {
+		kind := "first"
+		if i > 0 {
+			switch before := window[i-1]; {
+			case len(before.Replies) == 0:
+				kind = "after-unanswered"
+			case e.Wrote > before.Replies[0].Read:
+				kind = "serial"
+			default:
+				kind = "overlapping"
+			}
+			if kind != "overlapping" {
+				serial++
+			}
+		}
+		answer := "      no answer"
+		if len(e.Replies) > 0 {
+			answer = ms(e.Replies[0].ReadAt.Sub(origin))
+		}
+		fmt.Fprintf(&out, "  %3d %-16s start %s answer %s  %s %s\n", i, kind, ms(e.WroteAt.Sub(origin)), answer, strings.TrimPrefix(e.Subject, "$JS.API."), clip(e.Data))
+	}
+	total := "no answer"
+	if last, ok := window[len(window)-1].Last(); ok {
+		total = ms(last.ReadAt.Sub(origin))
+	}
+	fmt.Fprintf(&out, "  %d requests, %d written after the one before was answered or drew none; the first copy answered %s after the first write\n", len(window), serial, total)
+	return out.String()
 }
 
 // FenceStreamLossBound is the time within which each affected partition resumes copying once a
@@ -351,31 +454,34 @@ func RequireCopyFenceKept(t testing.TB, leader *bus.Client, subject string, cras
 }
 
 // LogTakeovers logs, for each slot of renewed, from exchanges, a surviving replica's trace of its
-// storage connection: the slot's last liveness renewal before the kill, the liveness read of the
-// slot's key at which the survivor found it gone and when it wrote that read, and when the survivor
-// wrote the slot's owner key, its takeover's first write, each from the renewal.
+// storage connection: the slot's last liveness renewal before the kill; the liveness read of the
+// slot's key at which the survivor found it gone, by its count among the survivor's reads of that
+// key, and when it wrote that read; when its takeover started, at its first read of the slot's
+// owner key after it; and when it wrote the owner key, each from the renewal.
 func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Time) {
 	t.Helper()
 	for _, slot := range slices.Sorted(maps.Keys(renewed)) {
-		read, n := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot))), 0
-		var gone, owner *Exchange
+		read, key, n := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot))), StateSubject(store.OwnerKey(slot)), 0
+		var gone, start, owner *Exchange
 		for i := range exchanges {
 			e := &exchanges[i]
-			if gone == nil && e.Subject == read {
+			switch {
+			case gone == nil && e.Subject == read:
 				n++
 				if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
 					gone = e
 				}
-			}
-			if gone != nil && owner == nil && e.Subject == StateSubject(store.OwnerKey(slot)) {
+			case gone != nil && start == nil && e.Subject != key && strings.HasSuffix(e.Subject, key):
+				start = e
+			case gone != nil && owner == nil && e.Subject == key:
 				owner = e
 			}
 		}
-		if gone == nil || owner == nil {
-			t.Logf("the survivor's trace holds no liveness read that found the key %s gone, or no owner-key write after it", store.LivenessKey(slot))
+		if gone == nil || start == nil || owner == nil {
+			t.Logf("the survivor's trace holds no liveness read that found the key %s gone, or no owner-key read or write after it", store.LivenessKey(slot))
 			continue
 		}
-		t.Logf("the key %s: last renewal before the kill at %s; found gone at the survivor's liveness read %d, written %v after the renewal; the takeover's owner-key write %v after it",
-			store.LivenessKey(slot), renewed[slot].Format(time.RFC3339Nano), n, gone.WroteAt.Sub(renewed[slot]), owner.WroteAt.Sub(renewed[slot]))
+		t.Logf("the key %s: last renewal before the kill at %s; found gone at the survivor's liveness read %d of it, written %v after the renewal; the takeover started %v after it and wrote the owner key %v after it",
+			store.LivenessKey(slot), renewed[slot].Format(time.RFC3339Nano), n, gone.WroteAt.Sub(renewed[slot]), start.WroteAt.Sub(renewed[slot]), owner.WroteAt.Sub(renewed[slot]))
 	}
 }

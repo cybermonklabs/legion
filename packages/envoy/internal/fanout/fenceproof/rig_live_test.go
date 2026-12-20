@@ -203,13 +203,15 @@ func (w *world) move(enabled bool) {
 	w.moves++
 }
 
-// checkFences fails the test unless the mailbox fence holds one version between acquisitions. The
-// copy fence keeps each version until ENVOY_NOTIFICATIONS' age removes it, so it has no such bound.
-func (w *world) checkFences() {
+// checkFences fails the test unless the mailbox fence holds at most two versions, and, where
+// cleaned, one: once the cleanup of the owner whose takeover stored its newest version has ended
+// (store.Owner.CleanUpFence). The copy fence keeps each version until ENVOY_NOTIFICATIONS' age
+// removes it, so it has no such bound.
+func (w *world) checkFences(cleaned bool) {
 	w.t.Helper()
 	subject := native.MailboxFenceSubject(0)
-	if versions := w.messages(native.MailboxStream, subject); len(versions) != 1 {
-		w.t.Fatalf("between acquisitions %s holds %d versions, want one", subject, len(versions))
+	if versions := w.messages(native.MailboxStream, subject); len(versions) > 2 || cleaned && len(versions) != 1 {
+		w.t.Fatalf("%s holds %d versions, want at most two, and one once its owner's cleanup has ended (ended: %t)", subject, len(versions), cleaned)
 	}
 }
 
@@ -252,7 +254,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 		}
 		conn.Close()
 		if partition == 0 {
-			w.checkFences()
+			w.checkFences(false)
 		}
 	}
 	return afterTerm
@@ -369,7 +371,10 @@ func (w *world) provePausedHolder(moving bool) {
 	if err := old.Hold(eligible.Seq, store.Delivery{Ack: func() error { t.Error("a stopped holder acknowledged a source"); return nil }}); !errors.Is(err, store.ErrStateWriteRefused) {
 		t.Fatalf("a stopped holder accepted an acknowledgement: %v", err)
 	}
-	w.checkFences()
+	if err := newOwner.CleanUpFence(w.ctx()); err != nil {
+		t.Fatalf("the completed takeover's cleanup: %v", err)
+	}
+	w.checkFences(true)
 	w.startArm(nil)
 	w.awaitCheckpoint(eligible.Seq)
 	w.requireCopies(c, eligible.Seq)

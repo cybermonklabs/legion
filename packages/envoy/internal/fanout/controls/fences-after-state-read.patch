@@ -6,9 +6,9 @@ It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -359,6 +359,14 @@
- // control records (install), a settling write from that stream's reserve. A fence that holds a
- // higher term's version refuses it.
+@@ -330,6 +330,14 @@
+ // control records (install), and deletes no older version. A fence that holds a higher term's
+ // version refuses it.
  func (c *Contender) InstallCopyFence(ctx context.Context) error {
 +	// Control fences-after-state-read: the fence branch starts once the raw-state branch has ended.
 +	if c.stateRead != nil {
@@ -18,6 +18,6 @@ It must fail TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip:
 +			return ctx.Err()
 +		}
 +	}
- 	seq, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
+ 	seq, _, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
  	if err != nil {
  		return err

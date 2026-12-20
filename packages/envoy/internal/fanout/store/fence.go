@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -37,44 +36,46 @@ type fenceVersion struct {
 //
 // A mailbox fence, whose versions ENVOY_MAILBOXES would keep for ever, never holds a third version:
 // before its store, install deletes every version older than the current one (deleteOlder), a
-// crashed owner's leftover among them, and after it the version it replaced (deleteReplaced),
-// never the current one, or leaves that one for the fence's next write, reported to log, where its
-// delete fails. Each delete before a store, and each delete no answer comes back for, is spent from
-// budget, which one takeover attempt's or one refresh's installs share: past MaxLostDeleteAnswers
-// the install fails unavailable (ErrUnavailable) and sends no further delete, the replaced
-// version's delete among them. Each delete is sent only under identity, the stream identity the
-// fence's holder took at its activation, or at its last recovery in place (deleteVersion): a
-// restore since then may hold another message at the version's sequence, and stops the install
-// restored (ErrRestored) with no delete sent.
+// crashed owner's leftover among them, and the version a takeover replaced where its owner's
+// cleanup has not deleted it yet. The current one, the version the store replaces, it leaves
+// stored, and answers its sequence, 0 where it replaced none: its delete is the caller's
+// (deleteReplaced), a refresh's at once and a takeover's owner's after the partition's first copy
+// (Owner.CleanUpFence), so no delete wait comes before that copy but a leftover's. Each delete
+// before a store, and each delete no answer comes back for, is spent from budget, which one
+// takeover attempt's or one refresh's installs share: past MaxLostDeleteAnswers the install fails
+// unavailable (ErrUnavailable) and sends no further delete. Each delete is sent only under identity,
+// the stream identity the fence's holder took at its activation, or at its last recovery in place
+// (deleteVersion): a restore since then may hold another message at the version's sequence, and
+// stops the install restored (ErrRestored) with no delete sent.
 //
 // A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
 // install stores nothing for it and answers 0.
-func install(ctx context.Context, h handles, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget, log *slog.Logger) (uint64, error) {
+func install(ctx context.Context, h handles, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
 	if f.Subject == "" {
-		return 0, nil
+		return 0, 0, nil
 	}
 	deletes := f.Stream == native.MailboxStream
 	var moved error
 	for range maxAttempts {
 		current, err := currentVersion(ctx, h.client, f)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		version.FenceSeq, version.Unknown = 0, nil
 		if current != nil {
 			if current.fence.Term > version.Term {
-				return 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
+				return 0, 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
 			}
 			if deletes {
 				if err := deleteOlder(ctx, h, f, identity, current.seq, budget); err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 			}
 			version.FenceSeq, version.Unknown = current.seq, current.fence.Unknown
 		}
 		body, err := listenerwire.EncodeFanout(version)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
 		if errors.Is(err, bus.ErrWrongLastSequence) {
@@ -82,20 +83,14 @@ func install(ctx context.Context, h handles, f Fence, identity string, version l
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		if current != nil && deletes {
-			if err := deleteReplaced(ctx, h, f, identity, current.seq, seq, budget); err != nil {
-				if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRestored) {
-					return 0, err
-				}
-				log.Warn("a mailbox fence's replaced version stays until its next write deletes it",
-					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
-			}
+		if deletes {
+			replaced = version.FenceSeq
 		}
-		return seq, nil
+		return seq, replaced, nil
 	}
-	return 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
+	return 0, 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
 }
 
 // currentVersion is f's newest version, read at the stream's leader, or nil where the fence holds
@@ -155,11 +150,13 @@ func deleteOlder(ctx context.Context, h handles, f Fence, identity string, below
 }
 
 // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
-// read at the stream's leader shows it still there; a version already gone needs nothing.
+// read at the stream's leader shows it still there; a version already gone needs nothing. The read
+// ends only at an answer at or past replaced: the version at stored is above it, so a "no message"
+// answer decides nothing (ErrUndecided).
 func deleteReplaced(ctx context.Context, h handles, f Fence, identity string, replaced, stored uint64, budget *deleteBudget) error {
 	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return nil
+		return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its version at %d: %w", ErrUndecided, f.Subject, replaced, stored, err)
 	}
 	if err != nil {
 		return err
@@ -220,9 +217,10 @@ func sameIdentity(ctx context.Context, h handles, f Fence, identity string, seq 
 	return nil
 }
 
-// deleteBudget counts the fence deletes of one takeover attempt, or of one refresh, that can each
-// cost it a DeleteTimeout beyond the deletes of the versions its installs replace: each delete sent
-// before a store, and each delete no answer came back for.
+// deleteBudget counts the fence deletes of one takeover attempt, of one refresh, or of one attempt
+// of an owner's cleanup (Owner.CleanUpFence), that can each cost it a DeleteTimeout: each delete
+// sent before a store, and each delete no answer came back for. A delete of the version a store
+// replaced, answered, counts for nothing.
 type deleteBudget struct{ n int }
 
 // spend counts a delete of the version at seq of f, before a store or left unanswered as why says,

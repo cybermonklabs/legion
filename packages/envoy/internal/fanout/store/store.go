@@ -24,12 +24,14 @@
 // ENVOY_NOTIFICATIONS at the stream's age. ENVOY_MAILBOXES keeps every message without a TTL for
 // ever, so the mailbox fence's versions are written in one order: before an owner stores a new
 // version, it deletes every version older than the fence's current one, a former owner's leftover
-// among them; then it stores; then it deletes the version it replaced. So a mailbox fence holds at
-// most two versions while a write is under way, and one between writes. The owner deletes only by
-// sequence ($JS.API.STREAM.MSG.DELETE), and only once a read at the stream's leader shows that
-// sequence holding the fence's own subject and a fence version below the one it keeps or stores;
-// it never purges, since NATS grants the delete for a whole stream, and the stream holds every
-// other writer's messages beside the fence.
+// among them; then it stores; then it deletes the version it replaced, a refresh at once and a
+// takeover's owner once the partition's first copy of its term is stored (Owner.CleanUpFence), so
+// that delete's wait never delays the copy, and in any case before its next fence store. So a
+// mailbox fence holds at most two versions at any read, and one from the end of that delete to the
+// owner's next fence store. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
+// only once a read at the stream's leader shows that sequence holding the fence's own subject and
+// a fence version below the one it keeps or stores; it never purges, since NATS grants the delete
+// for a whole stream, and the stream holds every other writer's messages beside the fence.
 //
 // # State batches and the acknowledgement bound
 //

@@ -485,7 +485,8 @@ const holderD = "replica-d"
 // envoy_fanout is snapshotted; B and then C take it over, at terms 2 and 3, and C's term stands in
 // both fences; envoy_fanout is restored from the snapshot, so its owner key names A, active at term
 // 1, at A's revision again. Contender D acquires in every step at its first attempt: at term 4, the
-// owner key active at D's fence sequences, and each fence holding one version, D's. A copy and a
+// owner key active at D's fence sequences, and the mailbox fence holding D's version beside C's,
+// which D's cleanup deletes after its first copy (store.Owner.CleanUpFence). A copy and a
 // control record under each former owner's fence are refused, and A's state batch, whose owner
 // revision the restore made current again, is refused once D holds the key; D's copy, control
 // record and state batch are stored. The writer hold of the restore stops a former owner whose
@@ -501,7 +502,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 		t.Fatalf("B and C hold terms %d and %d, want 2 and 3", b.Term(), c.Term())
 	}
 	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3)
-	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 2, 3)
 	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
 	r.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseActive, a)
 
@@ -511,7 +512,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 	}
 	r.requireOwner(t, p, 4, holderD, listenerwire.FanoutPhaseActive, d)
 	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3, 4)
-	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 4)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3, 4)
 
 	for _, former := range []struct {
 		name  string
