@@ -107,7 +107,7 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 // by that stream alone.
 func keptClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -23,7 +23,7 @@ import (
 // cfg, and removes it when the test ends.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, append([]ConnectOption{startDeadline(t)}, opts...)...)
+	client, err := Connect([]string{uri}, answeredOnTheWallClock(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	uri := testnats.URL(t)
 	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
 
-	watcher, err := Connect([]string{uri}, startDeadline(t))
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect watcher: %v", err)
 	}

@@ -83,13 +83,18 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	}
 }
 
-// sessionRegistryThroughRelay is a session registry on its production defaults over a client on
-// its production defaults, the client itself, whose connection reaches the hub through a relay
-// that counts, holds and drops the client's sends on sessionID's key.
+// sessionRegistryThroughRelay is a session registry on its production defaults over a client that
+// keeps the bus's own request wait, which the rows read, with its start deadline and the bound of the
+// bucket reads the bus bounds itself at the test's give-up, and the client itself, whose connection
+// reaches the hub through a relay that counts, holds and drops the client's sends on sessionID's key.
 func sessionRegistryThroughRelay(t *testing.T, sessionID string) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()}, bus.StartDeadline(t))
+	options := []bus.ConnectOption{bus.StartDeadline(t)}
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		options = append(options, bus.WithBucketReadTimeout(time.Until(end)))
+	}
+	client, err := bus.Connect([]string{relay.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

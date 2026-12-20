@@ -929,6 +929,33 @@ func startDeadline(t testing.TB) DialOption {
 	return WithStartDeadline(end)
 }
 
+// startAnswered is answered without its request wait: the start's hang guard of the time left to
+// the test's give-up and the start deadline at the give-up, put first, for a start the row needs
+// answered whose verdict is the client's own request wait, which the row asserts or needs one of
+// its requests to end at, so the client keeps the bus's wait. Under -timeout 0 it puts neither
+// first, as answered does.
+func startAnswered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return options
+	}
+	return append([]ConnectOption{WithStartHangGuard(time.Until(end)), WithStartDeadline(end)}, options...)
+}
+
+// answeredOnTheWallClock is answered with the bound the bus arms itself, on the client's clock, for
+// each bucket read on the client's connection whose caller holds no deadline of its own
+// (WithBucketReadTimeout) the time left to the test's give-up too, put first, as
+// bustest.AnsweredOnTheWallClock gives it outside the package: a client that keeps the real clock
+// would otherwise end such a read at RequestTimeout's ten seconds, a margin a loaded runner can
+// pass. Under -timeout 0 it is answered's.
+func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOption {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return answered(t, options...)
+	}
+	return answered(t, append([]ConnectOption{WithBucketReadTimeout(time.Until(end))}, options...)...)
+}
+
 // movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
 // moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
 // then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming

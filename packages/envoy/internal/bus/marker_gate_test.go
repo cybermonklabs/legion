@@ -244,7 +244,7 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 			t.Fatal(err)
 		}
 		hold := testnats.StartHandshakeHold(t, url)
-		consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, startDeadline(t))
+		consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 		if err != nil {
 			t.Fatal(err)
 		}

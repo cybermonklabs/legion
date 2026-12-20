@@ -91,12 +91,13 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			// Answered, so, while the test's give-up is still ahead, the start's hang guard and the
-			// client's request wait (bus.WithRequestWait) are the time left to the test's give-up,
-			// not the bus's 36 s and ten seconds; the CI writer's open keeps the bus's own bucket-read
-			// bound. The delete the stop sends keeps its own bound: it goes through the push context
-			// nats.go made for the watch, which no option of the client's reaches (KeyValue.WatchKeys).
-			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.Answered(t, bus.WithReplicas(1),
+			// AnsweredOnTheWallClock, so, while the test's give-up is still ahead, the start's hang
+			// guard, the client's request wait (bus.WithRequestWait) and the bound of the CI writer's
+			// open, a bucket read the bus bounds itself (bus.WithBucketReadTimeout), are the time left
+			// to the test's give-up, not the bus's 36 s and ten seconds. The delete the stop sends
+			// keeps its own bound: it goes through the push context nats.go made for the watch, which
+			// no option of the client's reaches (KeyValue.WatchKeys).
+			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1),
 				bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)

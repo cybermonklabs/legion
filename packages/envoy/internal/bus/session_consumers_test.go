@@ -1372,7 +1372,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1380,7 +1380,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, append([]ConnectOption{startDeadline(t)}, options...)...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -2023,12 +2023,12 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, startDeadline(t))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, startDeadline(t))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

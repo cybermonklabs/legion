@@ -20,9 +20,9 @@ import (
 func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 	t.Parallel()
 	var watches atomic.Int64
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithReplicas(1),
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1),
 		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))
+		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,8 +187,8 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		proxy := testnats.StartProxy(t, hold.URL())
-		client, err := ConnectOwningStream([]string{proxy.URL()}, startDeadline(t), WithReplicas(1),
-			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+		client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,8 +253,8 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, startDeadline(t), WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answeredOnTheWallClock(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatal(err)
 	}

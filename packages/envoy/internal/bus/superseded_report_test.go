@@ -87,7 +87,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, startDeadline(t), WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+				client, err := Connect([]string{uri}, answered(t, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}

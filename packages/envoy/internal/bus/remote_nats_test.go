@@ -49,7 +49,7 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	// The deployment says so, and the start reconciles that server as it always did.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	proxy := reachThroughTestProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{remote}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -179,7 +179,7 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 
 	remote := remoteLookingURL(t, uri)
 	proxy := reachThroughTestProxy(t, uri)
-	client, err := bus.Connect([]string{remote}, bus.StartDeadline(t))
+	client, err := bus.Connect([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect to %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -252,7 +252,7 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.StartDeadline(t), bus.WithEnvironment(environment))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
 				client.Close()
 			}

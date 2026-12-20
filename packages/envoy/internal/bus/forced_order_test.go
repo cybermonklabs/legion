@@ -129,7 +129,7 @@ func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions .
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{startDeadline(t), WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)
+	owner, err := ConnectOwningStream(r.urls, answered(t, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

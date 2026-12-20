@@ -18,7 +18,7 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -83,9 +83,9 @@ func TestAFlushKeepsItsTimeoutDistinctFromItsCallersEnd(t *testing.T) {
 	for _, ending := range []string{"client timeout", "caller cancel", "caller deadline"} {
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
-			fake := clocktest.New(time.Now())
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithClock(fake))
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithClock(fake))...)
 			if err != nil {
 				t.Fatal(err)
 			}

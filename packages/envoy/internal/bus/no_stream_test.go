@@ -543,7 +543,7 @@ func (p *countedPublisher) messages() []uint64 {
 // reads a change a row makes to the stream.
 func countedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, append([]ConnectOption{startDeadline(t), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}, options...)...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, append([]ConnectOption{WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -743,7 +743,7 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 // an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, startDeadline(t), WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -834,7 +834,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 
 	logs := captureLogs()
-	client, err := Connect([]string{server.URL()}, startDeadline(t), WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))
+	client, err := Connect([]string{server.URL()}, answeredOnTheWallClock(t, WithEnvironment(testnats.SeedOnly(seed)), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect granted client: %v", err)
 	}
@@ -889,14 +889,14 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{server.URL()}, startDeadline(t),
+	client, err := ConnectOwningStream([]string{server.URL()}, answered(t,
 		WithEnvironment(testnats.SeedOnly(seed)),
 		WithLogger(logs.logger),
 		WithReplicas(1),
 		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
 		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
-	)
+	)...)
 	if err != nil {
 		t.Fatalf("connect granted client owning stream: %v", err)
 	}

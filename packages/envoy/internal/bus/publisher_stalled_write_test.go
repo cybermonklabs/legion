@@ -50,7 +50,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	// Not parallel: each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client, hold := heldHandshakeClient(t, WithClock(fake))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))

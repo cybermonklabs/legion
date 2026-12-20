@@ -27,7 +27,7 @@ import (
 func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := Connect([]string{proxy.URL()}, startDeadline(t))
+	client, err := Connect([]string{proxy.URL()}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -84,11 +84,11 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	// armed hands the next watch read, the row's own, to the gate: it waits for the drain to take
 	// the drop's report, reads, and only then lets the drain end the life at that report.
 	var armed atomic.Bool
-	// The keeper's passes run on the test's clock, which nothing moves, and the deployed stream's
-	// subjects are read again only after an hour, so no background call of the client's takes the
-	// row's gate.
-	fake := clocktest.New(time.Now())
-	client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+	// The keeper's passes run on the test's clock, which nothing moves before the give-up, and the
+	// deployed stream's subjects are read again only after an hour, so no background call of the
+	// client's takes the row's gate.
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
@@ -99,7 +99,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 				readDone()
 				return watch
 			}
-		}))
+		}))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -165,11 +165,11 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			// own, which follows nothing for the bus.
 			var armed atomic.Bool
 			var reconnecting chan nats.Status
-			// The keeper's passes run on the test's clock, which nothing moves, and the deployed
-			// stream's subjects are read again only after an hour, so no background call of the
-			// client's follows the connection or takes the row's gate.
-			fake := clocktest.New(time.Now())
-			client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			// The keeper's passes run on the test's clock, which nothing moves before the give-up,
+			// and the deployed stream's subjects are read again only after an hour, so no
+			// background call of the client's follows the connection or takes the row's gate.
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -181,7 +181,7 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 						}
 						return take()
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -268,13 +268,13 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
-			fake := clocktest.New(time.Now())
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			// armed hands the next watch read, the call's own, to the gate, which closes watched
 			// once the watch has been read.
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, startDeadline(t), WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -284,7 +284,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 						watchRead()
 						return watch
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

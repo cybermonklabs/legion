@@ -560,7 +560,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, startDeadline(t), WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, startAnswered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}

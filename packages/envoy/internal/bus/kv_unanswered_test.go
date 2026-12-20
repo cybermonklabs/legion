@@ -383,7 +383,7 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_create"
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(bucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	// The bucket is not there, so the call under test takes the create path. It is deleted however
@@ -571,7 +571,7 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_info"
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), accountInfoSubject())
 	conn, js := relayedJetStream(t, relay, fake)
 	// The bucket is not there, so the call under test takes the create path, the only path that
@@ -631,7 +631,7 @@ func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clo
 func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(unansweredBucket))
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 
@@ -664,7 +664,7 @@ func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 func TestAnUnansweredHandleOpenOfAFoundBucketIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(unansweredBucket))
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 

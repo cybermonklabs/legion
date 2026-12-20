@@ -234,7 +234,7 @@ func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{startDeadline(t), WithReplicas(1)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, answeredOnTheWallClock(t, append([]ConnectOption{WithReplicas(1)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

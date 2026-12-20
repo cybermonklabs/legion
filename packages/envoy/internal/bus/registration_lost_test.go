@@ -22,7 +22,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	// Not parallel: the write must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()}, bus.StartDeadline(t))
+	client, err := bus.Connect([]string{relay.URL()}, bustest.AnsweredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()}, bus.StartDeadline(t))
+	client, err := bus.Connect([]string{relay.URL()}, bustest.AnsweredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *test
 	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_refresh_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()}, bus.StartDeadline(t))
+	client, err := bus.Connect([]string{relay.URL()}, bustest.AnsweredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

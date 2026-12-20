@@ -74,7 +74,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	t.Parallel()
 	uri := testnats.URL(t)
 	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-	client, err := ConnectOwningStream([]string{uri}, startDeadline(t), WithStreamSubjectsRefresh(100*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStreamSubjectsRefresh(100*time.Millisecond), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -459,7 +459,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	// A client's connection, as every caller of OpenKeyValue holds one: the refusal is read from the
 	// record of the client that owns it (clientOwning). The seed comes from a lookup of the test's
 	// own rather than the process environment, so the test runs beside the others.
-	client, err := Connect([]string{grant.URL}, startDeadline(t), WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}

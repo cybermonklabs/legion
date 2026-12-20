@@ -51,7 +51,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 	t.Parallel()
 	const count = 500
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.StartDeadline(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -258,7 +258,7 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
-	client, err := bus.Connect([]string{url}, bus.StartDeadline(t))
+	client, err := bus.Connect([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the window's client: %v", err)
 	}
