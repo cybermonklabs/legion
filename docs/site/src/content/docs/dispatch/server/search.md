@@ -138,10 +138,15 @@ A search whose one strong narrowing is its projects, and whose projects are ever
 Every other search scans each kind's own index, which walks that kind's postings alone:
 
 - a search that also names an author, an issue status or a date window: the filter keeps few of the rows the scan hands back;
+
 - a search whose question writes a condition (an operator query): the same; it reads first the rows of each kind that meet the condition (below);
+
 - a restricted member's search of every project: its label names every project while the owner tests keep only the few that member sees;
+
 - a search of projects its caller can read none of (`searchParameters.readableProjects`): no row passes the access tests, so every kind's wide scan would walk its words' postings to the end;
+
 - a search of smaller projects;
+
 - every search while the index over every kind is missing.
 
 A search's record names the path its read took on its `bm25_read` step (`path`, `wide` or `narrow`; [Search records](#search-records)).
