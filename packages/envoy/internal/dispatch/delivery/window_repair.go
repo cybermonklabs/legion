@@ -66,8 +66,9 @@ type WindowStream struct {
 // answers: whether a holder is bound to it, and its acknowledgement floor, the stream sequence below
 // which every message its filters take has been acknowledged, so its window write committed.
 type WindowConsumer struct {
-	Bound    bool
-	AckFloor uint64
+	Bound               bool
+	AckFloor            uint64
+	Pending, AckPending int // declared for the round-3 tests; this red head reads neither
 }
 
 // WindowEventFeed reads the notification stream (WindowStream) and the delivery durable
@@ -162,6 +163,10 @@ func (r *WindowReconcile) Repair(ctx context.Context) error {
 // windowGapKeep is how long a gap stays recorded: a gap owes the repositories whose last complete
 // read began before it a cold start, and every repository reads whole at least hourly.
 const windowGapKeep = 7 * 24 * time.Hour
+
+// windowUnknownReads is declared for the round-3 tests; this red head owes no read for an unknown
+// mergeable answer.
+const windowUnknownReads = 3
 
 // sweep reads each repository, then repairs stale mergeability with what time is left, within one
 // windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs

@@ -58,7 +58,9 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Fatalf("control: the cold start stamped read_at %s and complete_read_at %s, want one time", cold, complete)
 	}
 
-	feed.consumer.AckFloor = feed.stream.LastSeq - 1
+	// Behind: a window event the durable has not delivered, below the stream's last sequence. A
+	// floor below that sequence with nothing pending is caught up (another lane's message came last).
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass while the events lag: %v", err)
 	}
@@ -66,7 +68,7 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 		t.Errorf("read_at after a pass whose durable had not reached the stream's last sequence = %s, want it left at %s", lagging, cold)
 	}
 
-	feed.consumer.AckFloor = feed.stream.LastSeq + 5
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq+5, 0
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the repair pass caught up: %v", err)
 	}
@@ -106,6 +108,117 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 	}
 }
 
+// The window's events count as applied where the delivery durable is bound and the stream holds
+// nothing for it, undelivered or unacknowledged, even where its acknowledgement floor lies below
+// the stream's last sequence: the floor moves only when a message the durable's filters take
+// arrives, and ENVOY_NOTIFICATIONS carries the agent, Dispatch, Slack and CI subjects its filters
+// leave out, so one message of another lane after the last window event leaves a caught-up durable
+// below that sequence for as long as the lane is quiet. Measured on the build cluster (run
+// 20261220T220830Z-134c80c33b70-701d): after one notifications.dispatch.* message, the stream's
+// last sequence 2, the durable's floor 1, nothing pending or unacknowledged. A repair pass then
+// stamps the repository read. A durable with a message still pending, or one unacknowledged, below
+// the stream's last sequence stamps nothing, and neither does one no holder is bound to.
+//
+// Fails where the floor alone decides: the pass stamps no read_at.
+func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		consumer WindowConsumer
+		stamps   bool
+	}{
+		{"a message of another lane after the last window event", WindowConsumer{Bound: true, AckFloor: 1}, true},
+		{"the floor at the stream's last sequence", WindowConsumer{Bound: true, AckFloor: 10}, true},
+		{"a message of the window's own still pending", WindowConsumer{Bound: true, AckFloor: 1, Pending: 1}, false},
+		{"a message delivered and unacknowledged", WindowConsumer{Bound: true, AckFloor: 1, AckPending: 1}, false},
+		{"no holder bound", WindowConsumer{AckFloor: 10}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			cold, _ := windowReadAt(t, ctx, r.pool)
+			feed.consumer = row.consumer
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass: %v", err)
+			}
+			stamped, _ := windowReadAt(t, ctx, r.pool)
+			if stamped.After(cold) != row.stamps {
+				t.Errorf("with %+v the pass left read_at at %s and the cold start stamped %s; want stamped = %t", row.consumer, stamped, cold, row.stamps)
+			}
+		})
+	}
+}
+
+// A complete read after a push moved the base that leaves an open pull request with no mergeable
+// answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
+// pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
+// The next pass reads the repository whole again, and goes on while the answers are missing, at
+// most windowUnknownReads passes in a row; once GitHub answers, no pass reads it whole again. A
+// read at no base move owes none: a pull request GitHub leaves unanswered then is one more reads
+// cannot help.
+//
+// Fails where an unknown answer owes nothing: the pass after the first reads no list.
+func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(7, "main")}
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.pulls[0]["mergeable"] = "UNKNOWN"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the read after the base move: %v", err)
+	}
+	lists := windowGitHubReadsOf(fake).lists
+	// The base move's own complete read is the first of the run; windowUnknownReads more follow it
+	// while an answer is missing.
+	for pass := 1; pass <= windowUnknownReads; pass++ {
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("the pass after %d unknown answers: %v", pass, err)
+		}
+		if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
+			t.Fatalf("after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", pass, got, want)
+		}
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass past the bound: %v", err)
+	}
+	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
+		t.Errorf("past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", windowUnknownReads, got, want)
+	}
+
+	fake.mu.Lock()
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set mergeable_unknown_reads = 1 where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that answers: %v", err)
+	}
+	answered := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the answer: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != answered {
+		t.Errorf("after GitHub answered MERGEABLE the next pass read the list %d more times, want none", got-answered)
+	}
+}
+
 // Each way events of the window's stream can be lost before the window applies them records a gap,
 // and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
 // stream created again (its identity, bus.StreamIDMetadataKey, changed); the delivery durable
@@ -136,7 +249,7 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 			}
 		}},
 		{"an outage past the stream's MaxAge", func(t *testing.T, r *WindowReconcile, feed *windowTestFeed) {
-			feed.consumer.AckFloor = 0
+			feed.consumer.AckFloor, feed.consumer.Pending = 0, 1
 			if _, err := r.pool.Exec(t.Context(), `update merge_window_event_stream set caught_up_at = clock_timestamp() - interval '72 hours'`); err != nil {
 				t.Fatal(err)
 			}
