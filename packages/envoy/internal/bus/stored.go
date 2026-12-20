@@ -788,10 +788,11 @@ func tokensContain(patternTokens, subjectTokens []string) bool {
 // JetStream requires of one consumer's filters, matching every subject any of them matched: a
 // subject another contains (SubjectContains) is dropped, and two that overlap without either
 // containing the other are replaced by their longest common prefix of whole tokens followed by `>`
-// (`>` alone when the first tokens differ), until no two overlap. Two that both name the copies'
-// kind on GitHub's lane (contracts.NamesGithubCI) are replaced by the least filter that contains
-// both, which names it too. Where the common prefix would take a CI delivery's copy and neither of
-// the two does, they are replaced by the filters of every other kind of the lane that contain both
+// (`>` alone when the first tokens differ), until no two overlap. Two that both name a kind of
+// GitHub's lane a subscriber gets only by naming it (contracts.NamesGithubNamedOnlyKind, the CI
+// copies' or the Event Streams events') are replaced by the least filter that contains both, which
+// names it too. Where the common prefix would take a subject of such a kind and neither of the two
+// does, they are replaced by the filters of every other kind of the lane that contain both
 // instead (mergeTokens). `X` and `X.>` do not overlap (one matches X alone, the other only what
 // lies under X), so both stay. The result is sorted and holds each subject once, so the same set
 // always reduces to the same list.
@@ -921,36 +922,51 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
-// ciKindTokens cover every subject under the CI kind on GitHub's lane.
-var ciKindTokens = strings.Split(contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+".>", ".")
+// namedOnlyTokens cover every subject under each kind of GitHub's lane a subscriber gets only by
+// naming it (contracts.GithubKindNamedOnly): the CI copies' and the Event Streams events'.
+var namedOnlyTokens = func() [][]string {
+	var named [][]string
+	for _, kind := range contracts.GithubTopicKinds {
+		if contracts.GithubKindNamedOnly(kind) {
+			named = append(named, []string{"notifications", "github", "*", "*", kind, ">"})
+		}
+	}
+	return named
+}()
+
+// takesNamedOnly reports whether a filter of tokens takes a subject of a kind a subscriber gets
+// only by naming it (namedOnlyTokens).
+func takesNamedOnly(tokens []string) bool {
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
+}
 
 // mergeTokens is what a and b, two filters that overlap with neither containing the other, merge
-// into: their longest common prefix followed by `>`, one filter. Two filters that both name the
-// CI kind (contracts.NamesGithubCI) merge into their generalization (generalTokens), which keeps
-// the kind and the tokens after it they share. Where the common prefix would take a subject under
-// the CI kind (ciKindTokens), neither a nor b takes one, and their generalization is a filter of
-// GitHub's lane, it is that generalization's filters of every kind of the lane but ci
-// (contracts.GithubTopicWithoutCI): a session that names the CI kind nowhere gets none of its
-// subjects from a merge, as it gets none from a topic of its own (cmd/listener sessionFilter). A
-// pair whose generalization is no filter of GitHub's lane, such as one with a wildcard where the
-// lane's name goes, merges into the common prefix and `>`.
+// into: their longest common prefix followed by `>`, one filter. Two filters that both name a kind
+// a subscriber gets only by naming it (contracts.NamesGithubNamedOnlyKind) merge into their
+// generalization (generalTokens), which keeps the kind and the tokens after it they share. Where
+// the common prefix would take a subject of such a kind (namedOnlyTokens), neither a nor b takes
+// one, and their generalization is a filter of GitHub's lane, it is that generalization's filters
+// of every other kind of the lane (contracts.GithubSessionTopics): a session that names those
+// kinds nowhere gets none of their subjects from a merge, as it gets none from a topic of its own
+// (cmd/listener sessionFilter). A pair whose generalization is no filter of GitHub's lane, such as
+// one with a wildcard where the lane's name goes, merges into the common prefix and `>`.
 func mergeTokens(a, b filterSubject) [][]string {
-	if contracts.NamesGithubCI(a.subject) && contracts.NamesGithubCI(b.subject) {
+	if contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
 	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")
-	if !tokensOverlap(merged, ciKindTokens) || tokensOverlap(a.tokens, ciKindTokens) || tokensOverlap(b.tokens, ciKindTokens) {
+	if !takesNamedOnly(merged) || takesNamedOnly(a.tokens) || takesNamedOnly(b.tokens) {
 		return [][]string{merged}
 	}
 	general := strings.Join(generalTokens(a.tokens, b.tokens), ".")
 	if !strings.HasPrefix(general, contracts.GithubTopicPrefix) {
 		return [][]string{merged}
 	}
-	parts := contracts.GithubTopicWithoutCI(general)
+	parts := contracts.GithubSessionTopics(general)
 	split := make([][]string, 0, len(parts))
 	for _, part := range parts {
 		tokens := strings.Split(part, ".")
-		if tokensOverlap(tokens, ciKindTokens) {
+		if takesNamedOnly(tokens) {
 			return [][]string{merged}
 		}
 		split = append(split, tokens)

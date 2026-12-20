@@ -1,6 +1,6 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (every kind of GitHub's lane but ci, githubIntakeSubjects), for live updates between the
-// five-minute reconcile's passes.
+// NATS (every kind of GitHub's lane but ci and stream, githubIntakeSubjects), for live updates
+// between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
 // that fails here is logged and the message is still acked, because the reconcile that runs every
@@ -517,15 +517,17 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 }
 
 // githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
-// repository, but the copy of each CI delivery that GitHub's lane carries whole under the ci kind
-// (contracts.GithubFiltersWithoutCI). Those copies are the busiest kinds of the lane, and no
-// handler here reads one. The subscription callback uses intakeKey to identify wanted messages and
-// acknowledges messages with unhandled subjects without decoding them. route decides what to do
-// with the rest.
+// repository, but those of the kinds a reader gets only by naming them
+// (contracts.GithubFiltersWithoutNamedOnly): the copy of each CI delivery that GitHub's lane
+// carries whole under the ci kind, the busiest kinds of the lane, and GitHub's Event Streams
+// events under the stream kind, neither of which any handler here reads. A reader that comes to
+// read one names its kind, and its filters take a new generation. The subscription callback uses
+// intakeKey to identify wanted messages and acknowledges messages with unhandled subjects without
+// decoding them. route decides what to do with the rest.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
-var githubIntakeSubjects = contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
+var githubIntakeSubjects = contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix + "*.*")
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
@@ -602,9 +604,10 @@ const deliveryFallbackGeneration = 2
 // creates the durable with it while the connection's grant refuses config (heldDurable.fallback),
 // as a grant from before generation 3 does: it admits only a create that names its filter in its
 // subject, and a consumer of several filter subjects is created on a subject naming none
-// (natsgrant.Dispatch). Under it the durable hears the copies of CI deliveries too, which the
-// intake acknowledges unread (intakeKey wants no ci subject), as it did at generation 2, and a
-// reader of the durable's filters sees that it takes them. A build of generation 2 keeps such a
+// (natsgrant.Dispatch). Under it the durable hears the kinds a reader gets only by naming them too,
+// the copies of CI deliveries and GitHub's Event Streams events, which the intake acknowledges
+// unread (intakeKey wants no ci or stream subject), as it did at generation 2, and a reader of the
+// durable's filters sees that it takes them. A build of generation 2 keeps such a
 // durable as its own.
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
 	config.FilterSubject = contracts.GithubTopicPrefix + ">"

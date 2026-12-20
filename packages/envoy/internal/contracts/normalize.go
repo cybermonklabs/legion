@@ -16,12 +16,17 @@ import (
 	"unicode/utf8"
 )
 
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -81,6 +86,11 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body.
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -782,13 +792,13 @@ const githubMentionKind = "mention"
 const githubDefaultBranchKind = "default_branch"
 
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// and parent kind the two tables name, githubMentionKind, githubJobKind, githubDefaultBranchKind
+// and githubStreamKind (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A
+// token there that is none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubStreamKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -799,15 +809,31 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix
-// but the CI copies (GithubCIKind): prefix.<kind> and prefix.<kind>.> for each other kind of
-// GithubTopicKinds, in its order. prefix is a repository's (GithubRepositoryPrefix), or
-// GithubTopicPrefix followed by `*.*` for every repository's. A reader that filters on prefix.>
-// instead is handed the body of every CI delivery whole, the busiest kinds of GitHub's lane.
+// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix,
+// the Event Streams events (githubStreamKind) among them, but the CI copies (GithubCIKind):
+// prefix.<kind> and prefix.<kind>.> for each other kind of GithubTopicKinds, in its order. prefix
+// is a repository's (GithubRepositoryPrefix), or GithubTopicPrefix followed by `*.*` for every
+// repository's. They are the keeper's, which holds every kind a reader may name but the copies; a
+// reader of the lane's events takes GithubFiltersWithoutNamedOnly.
 func GithubFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
+}
+
+// GithubFiltersWithoutNamedOnly are the filter subjects of a reader of every GitHub subject under
+// prefix but those of the kinds a subscriber gets only by naming them (githubKindsNamedOnly): the
+// CI copies, which carry each CI delivery's body whole, the busiest subjects of the lane, and the
+// Event Streams events, which a reader that does not decode them would give up. prefix is as
+// GithubFiltersWithoutCI's. A reader that filters on prefix.> instead takes both.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
+}
+
+// githubFiltersWithout are prefix.<kind> and prefix.<kind>.> for each kind of GithubTopicKinds
+// but those of left, in GithubTopicKinds' order.
+func githubFiltersWithout(prefix string, left []string) []string {
 	filters := make([]string, 0, 2*len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind {
+		if !slices.Contains(left, kind) {
 			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
 		}
 	}

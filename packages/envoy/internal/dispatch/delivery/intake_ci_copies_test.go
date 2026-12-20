@@ -19,10 +19,11 @@ import (
 // The durable a real intake creates and binds takes, on a real hub, a message of every kind of
 // GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
 // repository and with more tokens after it, a pull request's pr.<n> among them, and none of the
-// copies the listener publishes of a CI delivery under the ci kind, ci.<event>.<action>. The
-// copies are stored first, so a filter that took one would hand it over ahead of the kinds it
-// takes.
-func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
+// subjects of the kinds a reader gets only by naming them: the copies the listener publishes of a
+// CI delivery under the ci kind, ci.<event>.<action>, and GitHub's Event Streams events under the
+// stream kind, stream.<n>.<type>. Those are stored first, so a filter that took one would hand it
+// over ahead of the kinds it takes.
+func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -41,9 +42,12 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
+	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
+		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
+	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
-		if kind == contracts.GithubCIKind {
+		if contracts.GithubKindNamedOnly(kind) {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))

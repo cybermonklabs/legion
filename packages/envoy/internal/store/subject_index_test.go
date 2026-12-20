@@ -289,10 +289,11 @@ func requireOnlyNamingTopicsMatch(t *testing.T, kind, subject string, wildcards,
 	}
 }
 
-// ciFollowFixture is packages/contracts/fixtures/github-ci-follow.json, which the client's follow
-// filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts): one table, so the
-// listener never hands a session a frame the client then drops, or drops one the client would take.
-type ciFollowFixture struct {
+// namedOnlyFollowFixture is packages/contracts/fixtures/github-named-only-follow.json, which the
+// client's follow filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts):
+// one table, so the listener never hands a session a frame the client then drops, or drops one the
+// client would take.
+type namedOnlyFollowFixture struct {
 	Cases []struct {
 		Topic   string `json:"topic"`
 		Subject string `json:"subject"`
@@ -300,20 +301,21 @@ type ciFollowFixture struct {
 	} `json:"cases"`
 }
 
-// Each row of the shared CI follow table: a live row and a stopped row of its topic are matched
-// by its subject exactly when the row says the topic follows it.
-func TestTheIndexFollowsTheSharedCIFollowTable(t *testing.T) {
+// Each row of the shared table of the kinds a session follows only by naming them, ci and stream:
+// a live row and a stopped row of its topic are matched by its subject exactly when the row says
+// the topic follows it.
+func TestTheIndexFollowsTheSharedNamedOnlyFollowTable(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../../contracts/fixtures/github-ci-follow.json")
+	raw, err := os.ReadFile("../../../contracts/fixtures/github-named-only-follow.json")
 	if err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	var fixture ciFollowFixture
+	var fixture namedOnlyFollowFixture
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the shared cases: %v", err)
 	}
 	if len(fixture.Cases) == 0 {
-		t.Fatal("the shared CI follow table holds no case, so this proves nothing")
+		t.Fatal("the shared named-only follow table holds no case, so this proves nothing")
 	}
 	for _, row := range fixture.Cases {
 		r := holding(t, map[string]Interest{
