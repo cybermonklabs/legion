@@ -25,14 +25,14 @@ func init() { Register(StatusHandler()) }
 // a commit status (the listener copies one only from its App's webhook, plan D17), a marker standing
 // for one whose body the lane left out, or a repair or backfill answer of one context, whose body is
 // statuses of it from its commit's status list (contracts.StatusListAnswer). It keeps one
-// ci_commit_statuses row a context at a commit, keyed by (lower(repo), head_sha, context), and one
-// ci_commit_status_by_creator row for each known creator of that context (plan D5, D17):
+// ci_commit_statuses row a context at a commit, keyed by (lower(repo), head_sha, context), the
+// context's newest status (plan D5, D17):
 //
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
 //     then GitHub's status id) replaces the row whole, its creator included: no earlier creator
 //     carries over. An answer carries the list's ids, so it is ordered as a delivery is.
 //   - The creator is a delivery's sender or the status list's creator; GitHub's ghost placeholder,
-//     or none, is an unknown creator, both columns null, and writes no by-creator row.
+//     or none, is an unknown creator, both columns null.
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
 //     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
@@ -99,11 +99,6 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 			}
 			if tag.RowsAffected() != 1 {
 				continue
-			}
-		}
-		for _, state := range in.states {
-			if err := in.byCreator(ctx, tx, state, next.RepositoryID); err != nil {
-				return Applied{}, err
 			}
 		}
 		return applied, nil
@@ -396,44 +391,4 @@ func (in incomingStatus) clearsMarker(facts rowFacts) bool {
 		return in.readsAfterMarker(facts)
 	}
 	return positionAfter(in.epoch, in.seq, facts.StreamEpoch, facts.StreamSeq)
-}
-
-// byCreatorColumns are ci_commit_status_by_creator's columns, in byCreator's order.
-const byCreatorColumns = `repo, repository_id, head_sha, context, creator_id, creator_login, status_id, state, created_at,
-	target_url, description, first_stored_at, last_message_at, stream_seq, stream_epoch`
-
-// byCreator writes state, a status of the message's context, as its creator's newest status of
-// that context in ci_commit_status_by_creator where it is newer than the held one, by
-// cievidence.CompareStatus as the context's row; an unknown creator writes nothing (plan D17,
-// INFRA-4843 R29). Every write keeps the row's first_stored_at and moves its last_message_at and
-// stream position to the message's.
-func (in incomingStatus) byCreator(ctx context.Context, tx pgx.Tx, state statusState, repositoryID int64) error {
-	if state.CreatorID == nil || state.CreatorLogin == nil {
-		return nil
-	}
-	var held statusState
-	err := tx.QueryRow(ctx, `select status_id, state, created_at, target_url, description, creator_login, creator_id
-		from ci_commit_status_by_creator where lower(repo) = lower($1) and head_sha = $2 and context = $3 and creator_id = $4
-		for update`, in.repo, in.sha, in.context, *state.CreatorID).
-		Scan(&held.StatusID, &held.State, &held.CreatedAt, &held.TargetURL, &held.Description, &held.CreatorLogin, &held.CreatorID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return fmt.Errorf("cievents: read creator %d's status %q at %s: %w", *state.CreatorID, in.context, in.sha, err)
-	case cievidence.CompareStatus(held.status(in.context), state.status(in.context)) != cievidence.Newer:
-		return nil
-	}
-	epoch, seq := in.observed()
-	if _, err := tx.Exec(ctx, `insert into ci_commit_status_by_creator (`+byCreatorColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14)
-		on conflict (lower(repo), head_sha, context, creator_id) do update set repo = excluded.repo,
-			repository_id = excluded.repository_id, creator_login = excluded.creator_login, status_id = excluded.status_id,
-			state = excluded.state, created_at = excluded.created_at, target_url = excluded.target_url,
-			description = excluded.description, last_message_at = excluded.last_message_at,
-			stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch`,
-		in.repo, repositoryID, in.sha, in.context, *state.CreatorID, *state.CreatorLogin, state.StatusID, *state.State,
-		*state.CreatedAt, state.TargetURL, state.Description, in.publishedAt, seq, epoch); err != nil {
-		return fmt.Errorf("cievents: store creator %d's status %q at %s: %w", *state.CreatorID, in.context, in.sha, err)
-	}
-	return nil
 }

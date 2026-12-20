@@ -58,43 +58,4 @@ create table ci_commit_statuses (
     )
 );
 
--- ci_commit_status_by_creator: the newest status of each known creator of a context at a commit, one
---   row per (lower(repo), head_sha, context, creator_id), written in the same transaction as the
---   context's ci_commit_statuses row from deliveries and from repair and backfill answers (plan v12.6
---   D17; INFRA-4843 R29's verification repair, which must see an older status of one bot that another
---   account's newer status hides). An unknown creator writes no row here. ci_commit_statuses and its
---   readers keep the context's newest status, creator included.
---   repo, repository_id, head_sha, context
---                        the context, as ci_commit_statuses names it.
---   creator_id, creator_login
---                        the creator.
---   status_id, state, created_at, target_url, description
---                        that creator's newest status of the context, ordered as the context's row
---                        (cievidence.CompareStatus: created_at, then status id).
---   first_stored_at, last_message_at, stream_seq, stream_epoch
---                        when the row was first stored and last written, and the stream position
---                        where the status it holds was observed.
-create table ci_commit_status_by_creator (
-    repo text not null,
-    repository_id bigint not null,
-    head_sha text not null,
-    context text not null,
-    creator_id bigint not null,
-    creator_login text not null,
-    status_id bigint,
-    state text not null,
-    created_at timestamptz not null,
-    target_url text not null default '',
-    description text not null default '',
-    first_stored_at timestamptz not null,
-    last_message_at timestamptz not null,
-    stream_seq bigint not null,
-    stream_epoch bigint not null
-);
-
-create unique index ci_commit_status_by_creator_key on ci_commit_status_by_creator (lower(repo), head_sha, context, creator_id);
-
--- A head's creators' statuses by the repository's id (INFRA-4843 R29's reader).
-create index ci_commit_status_by_creator_repository_head on ci_commit_status_by_creator (repository_id, head_sha);
-
 create unique index ci_commit_statuses_context on ci_commit_statuses (lower(repo), head_sha, context);

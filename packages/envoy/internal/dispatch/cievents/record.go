@@ -63,20 +63,17 @@ type Gap struct {
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
 // Facts, the record's further facts of each of its runs by check-run id; Statuses, the newest
 // status of each context the record holds a status of, in any state, with its creator, by context;
-// StatusesByCreator, the newest status of each known creator of each context, by context and then
-// creator id, which INFRA-4843's verification repair reads (plan D17); Known, whether the record
-// holds any row of the head; Missing, its gaps; and Generation, the stream sequence of the newest
-// stream position among its rows, epoch first.
+// Known, whether the record holds any row of the head; Missing, its gaps; and Generation, the
+// stream sequence of the newest stream position among its rows, epoch first.
 type Head struct {
-	Runs              []cievidence.CheckRun
-	Facts             map[int64]RunFacts
-	Suites            []Suite
-	Placed            map[int64]int
-	Statuses          []cievidence.Status
-	StatusesByCreator []cievidence.Status
-	Known             bool
-	Missing           []Gap
-	Generation        uint64
+	Runs       []cievidence.CheckRun
+	Facts      map[int64]RunFacts
+	Suites     []Suite
+	Placed     map[int64]int
+	Statuses   []cievidence.Status
+	Known      bool
+	Missing    []Gap
+	Generation uint64
 }
 
 // RunFacts are a run's facts the record keeps beside its cievidence state: GitHub's external_id
