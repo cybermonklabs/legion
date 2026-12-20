@@ -1980,7 +1980,7 @@ which the grader never sees.
 
 ```bash
 DATABASE_URL=<corpus> DISPATCH_COMMAND_BAR_MODEL_KIND=... packages/envoy/scripts/card-questions.sh ask \
-  --questions <card-questions.tsv> --meaning-query <words> --meaning-project <key> --meaning-hit <href> \
+  --questions <card-questions.tsv> (--meaning-query <words> --meaning-project <key> --meaning-hit <href> | --frozen-hits <file>) \
   [--embedder-env <file>] [--binary <envoy-dispatch>] [--tries 3] [--bar 5000] [--delay-first-text 6000] \
   [--need-thinking] [--out <dir>]
 packages/envoy/scripts/card-questions.sh grade-file --out <dir> <dir>/runs.jsonl
@@ -1993,6 +1993,11 @@ the embedder's settings from `--embedder-env`, a file of `NAME=value` lines. `--
 `--server-log <file>` use a server already running instead. Before it times a card it searches
 each question with `keywords_only=false`, and the meaning control's query, which must find its hit
 with meaning search and not with keywords alone; a degraded answer or a failed control is UNKNOWN.
+`--frozen-hits` names a JSONL file of production's own search hits for each question (`words`,
+`where`, `read_at`, `hits`), read once with a reader's token. With it the meaning control is not
+applied, and the output says so, because the hits already came from production's search, meaning
+half included. Each run line then carries `where`, `production_hits` and `production_read_at`, so
+a reader can compare the card's answer with what production's search found.
 It then asks each question `--tries` times, one run after another, and writes one line per run to
 `runs.jsonl`: the client's time to the first text that stays (a `replace` frame voids the text
 before it) and to the end frame, the answer, its citations, and what the run's record (`dispatch:

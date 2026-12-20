@@ -252,6 +252,25 @@ for meaning in off everywhere; do
     "exit $status: $(tail -n 3 "$WORK/meaning-$meaning/stdout")"
 done
 
+# 7b. A frozen-hit corpus: production's own hits are recorded with each question, so the meaning
+# control is not applied, says so, and each run line carries the question's production hits.
+printf '%s\n' '{"words": "What is the status of DEMO-1?", "where": "dispatch://DEMO-1", "read_at": "2026-12-20T01:26:06Z", "hits": [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1?q=x"}, {"kind": "comment", "id": "c1", "href": "/issues/DEMO-2#comment-c1"}]}' \
+  >"$WORK/frozen-hits.jsonl"
+mkdir -p "$WORK/frozen"
+status=0
+bash "$HARNESS" ask --questions "$WORK/one.tsv" --tries 1 --server "$BASE" --server-log "$LOG" --out "$WORK/frozen" \
+  --frozen-hits "$WORK/frozen-hits.jsonl" >"$WORK/frozen/stdout" 2>&1 || status=$?
+seen="$(jq -r '[(.production_hits | length), .where] | @tsv' "$WORK/frozen/runs.jsonl" 2>/dev/null || true)"
+judge "$([ "$status" = 0 ] && grep -q '^meaning control: not applied' "$WORK/frozen/stdout" &&
+  [ "$seen" = "$(printf '2\tdispatch://DEMO-1')" ] && echo 0 || echo 1)" \
+  "with --frozen-hits, the meaning control is not applied and each line carries its production hits" \
+  "exit $status, line $seen: $(tail -n 3 "$WORK/frozen/stdout")"
+status=0
+bash "$HARNESS" ask --questions "$WORK/one.tsv" --tries 1 --server "$BASE" --server-log "$LOG" --out "$WORK/frozen" \
+  >"$WORK/frozen/bare" 2>&1 || status=$?
+judge "$([ "$status" = 2 ] && echo 0 || echo 1)" \
+  "without --frozen-hits, a run with no meaning control is refused with exit 2" "exit $status: $(tail -n 2 "$WORK/frozen/bare")"
+
 # 8. Grading.
 graded="$WORK/graded"
 status=0

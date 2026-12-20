@@ -33,7 +33,7 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   card-questions.sh ask --questions <tsv> --meaning-query <words> --meaning-hit <href>
-      [--meaning-project <key>] [--tries <n>] [--binary <envoy-dispatch> | --server <url> --server-log <file>]
+      [--meaning-project <key> | --frozen-hits <frozen-hits.jsonl>] [--tries <n>] [--binary <envoy-dispatch> | --server <url> --server-log <file>]
       [--embedder-env <file>] [--person <login>] [--build <commit>] [--window-ms <ms>]
       [--bar <ms>] [--delay-first-text <ms>] [--need-thinking] [--out <dir>]
   card-questions.sh grade-file [--out <dir>] <runs.jsonl>...
@@ -195,6 +195,11 @@ def search_check(args, questions, out):
             problems.append("the search of %r answered %d" % (question["words"], status))
         elif degraded:
             problems.append("the search of %r was degraded: %s" % (question["words"], degraded))
+    if args.frozen_hits:
+        lines.append("meaning control: not applied (frozen production hits)")
+        with open(os.path.join(out, "search-check.txt"), "w", encoding="utf-8") as kept:
+            kept.write("\n".join(lines) + "\n")
+        return problems
     found = {}
     for keywords_only in (False, True):
         status, body = search(args, args.meaning_query, args.meaning_project, keywords_only)
@@ -280,6 +285,11 @@ def run_line(args, question, attempt):
     line = {"kind": question["kind"], "project": question["project"], "words": question["words"], "try": attempt,
             "build": args.build or None, "run": None, "outcome": "failed", "code": None, "text": "",
             "first_text_ms": None, "end_ms": None, "cited": []}
+    frozen = args.frozen.get(question["words"])
+    if frozen is not None:
+        line["where"] = frozen.get("where")
+        line["production_hits"] = [{key: hit.get(key) for key in ("kind", "id", "href")} for hit in frozen.get("hits", [])]
+        line["production_read_at"] = frozen.get("read_at")
     if status != 201 or not isinstance(answer, dict) or not answer.get("id"):
         line["code"] = "POST_%d" % status
         line["end_ms"] = int((time.monotonic() - started) * 1000)
@@ -327,6 +337,14 @@ def ask(args):
     questions = questions_of(args.questions)
     if not questions:
         unknown("no question read from %s" % args.questions)
+    args.frozen = {}
+    if args.frozen_hits:
+        with open(args.frozen_hits, encoding="utf-8") as frozen:
+            args.frozen = {row["words"]: row for row in map(json.loads, filter(str.strip, frozen))}
+        print("meaning control: not applied (frozen production hits; the local server's search is keyword-only)")
+    elif not (args.meaning_query and args.meaning_hit):
+        print("--meaning-query and --meaning-hit are required without --frozen-hits", file=sys.stderr)
+        sys.exit(2)
     problems = search_check(args, questions, out)
     if problems:
         unknown("the search check refused the measurement: " + "; ".join(problems))
@@ -449,8 +467,9 @@ def main():
     asking.add_argument("--base", required=True)
     asking.add_argument("--server-log", required=True)
     asking.add_argument("--questions", required=True)
-    asking.add_argument("--meaning-query", required=True)
-    asking.add_argument("--meaning-hit", required=True)
+    asking.add_argument("--meaning-query", default="")
+    asking.add_argument("--meaning-hit", default="")
+    asking.add_argument("--frozen-hits", default="")
     asking.add_argument("--meaning-project", default="")
     asking.add_argument("--tries", type=int, default=3)
     asking.add_argument("--person", default="card-questions@example.test")
@@ -529,7 +548,7 @@ while (($# > 0)); do
     --build) build="${2:?}"; shift 2 ;;
     --out) out="${2:?}"; shift 2 ;;
     --need-thinking) passed+=("$1"); shift ;;
-    --questions | --meaning-query | --meaning-hit | --meaning-project | --tries | --person | --window-ms | --bar | \
+    --questions | --frozen-hits | --meaning-query | --meaning-hit | --meaning-project | --tries | --person | --window-ms | --bar | \
       --delay-first-text)
       passed+=("$1" "${2:?}")
       shift 2
