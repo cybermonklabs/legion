@@ -9,7 +9,8 @@ body: |-
   `GET /api/v2/merge-window/decisions`, and fails a day whose 95th percentile from event to
   decision is over 30 seconds, an event with no decided row, a Dispatch row timed by GitHub's
   clock, or, while the CI gate writes labels, a changed verdict with no label write of
-  Dispatch's after it.
+  Dispatch's after it. Every `merge-bot-check` subcommand now names a Dispatch read in its errors
+  by the read's path below `/api/v2/`, such as `Dispatch merge-bot/journal: HTTP 404`.
 time: 2026-12-20T07:19:42Z
 custom:
     Issue: INFRA-7964

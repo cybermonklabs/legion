@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestDispatchGetKeepsItsErrors holds the errors writer, goal and private-names report for a
-// merge-bot read Dispatch does not answer, whatever read the request goes through.
-func TestDispatchGetKeepsItsErrors(t *testing.T) {
+// TestDispatchGetNamesTheReadByItsPath holds the errors writer, goal and private-names report for
+// a merge-bot read Dispatch does not answer: each names the read by its path below /api/v2/.
+func TestDispatchGetNamesTheReadByItsPath(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if query := r.URL.Query(); r.URL.Path != "/api/v2/merge-bot/journal" || query.Get("repo") != "acme/widgets" || query.Get("day") != "2026-12-07" {
@@ -27,10 +27,10 @@ func TestDispatchGetKeepsItsErrors(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	for _, tc := range []struct{ name, url, token, want string }{
-		{"no URL", "", "", "DISPATCH_URL is unset for journal"},
-		{"absent", server.URL, "", "Dispatch journal: HTTP 404"},
-		{"refused", server.URL, "refused", "Dispatch journal: HTTP 403"},
-		{"not JSON", server.URL, "garbled", "Dispatch journal: invalid JSON"},
+		{"no URL", "", "", "DISPATCH_URL is unset for merge-bot/journal"},
+		{"absent", server.URL, "", "Dispatch merge-bot/journal: HTTP 404"},
+		{"refused", server.URL, "refused", "Dispatch merge-bot/journal: HTTP 403"},
+		{"not JSON", server.URL, "garbled", "Dispatch merge-bot/journal: invalid JSON"},
 		{"answered", server.URL, "good", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
