@@ -4146,6 +4146,35 @@ theorem forIn_yields {α β : Type} (I : β → Prop) (f : α → β → Id (For
     rw [List.forIn_cons, hy]
     exact forIn_yields I f hf xs y hI
 
+/-- `forIn_yields` with the place of each element: the invariant reads how many elements the loop has taken, and each
+pass is given its element's own place in the list it walks. -/
+theorem forIn_yields_at {α β : Type} [Inhabited α] (xs : List α) (I : Nat → β → Prop)
+    (f : α → β → Id (ForInStep β))
+    (hf : ∀ (n : Nat) (x : β), n < xs.length → I n x →
+      ∃ y, f (xs.getD n default) x = pure (ForInStep.yield y) ∧ I (n + 1) y) :
+    ∀ (b : β), I 0 b → I xs.length (forIn xs b f).run := by
+  suffices h : ∀ (d k : Nat), xs.length - k = d → k ≤ xs.length → ∀ b, I k b →
+      I xs.length (forIn (xs.drop k) b f).run by
+    intro b hb
+    simpa using h xs.length 0 (by omega) (Nat.zero_le _) b hb
+  intro d
+  induction d with
+  | zero =>
+    intro k hd hk b hb
+    have hke : k = xs.length := by omega
+    subst hke
+    rw [List.drop_length]
+    simpa using hb
+  | succ m ih =>
+    intro k hd hk b hb
+    have hklt : k < xs.length := by omega
+    have hget : xs.getD k default = xs[k] := by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hklt]
+    obtain ⟨y, hy, hI⟩ := hf k b hklt hb
+    rw [hget] at hy
+    rw [List.drop_eq_getElem_cons hklt, List.forIn_cons, hy]
+    exact ih (k + 1) (by omega) (by omega) y hI
+
 /-! ## Group 1: the late review (rule 14b) -/
 
 /-- The late review's word to the worker of an input the review failed: `r`'s report and the decision it read. -/
@@ -5110,18 +5139,25 @@ theorem HeldTaken.last {s : State} {t : Core.Time} {r : Report} {x : State} (h :
 
 /-! ## What the settle of the attestations does to one task -/
 
-/-- Task `i` of `b` is task `i` of `a`, or that task made done with its wait left (Go's `finishAttested`). -/
+/-- Task `i` of `b` is task `i` of `a`, or that task, which had passed, made done with its wait left (Go's
+`finishAttested`, which skips every task that has not passed: `attest.go`'s `if t.State != TaskPassed { continue }`).
+The state it names is what lets a reader carry a task of another state, a verifying one among them, through a finish
+(`Kept`, clause 14; LEGION's ruling of 2026-12-20 06:40Z, INFRA-3570). -/
 def DoneAt (a b : List Task) (i : Nat) : Prop :=
-  b.getD i default = a.getD i default ∨ b.getD i default = { a.getD i default with state := TaskDone, wait := "" }
+  b.getD i default = a.getD i default ∨
+    ((a.getD i default).state = TaskPassed ∧
+      b.getD i default = { a.getD i default with state := TaskDone, wait := "" })
 
 theorem DoneAt.refl (a : List Task) (i : Nat) : DoneAt a a i := Or.inl rfl
 
 theorem DoneAt.trans {a b c : List Task} {i : Nat} (h1 : DoneAt a b i) (h2 : DoneAt b c i) : DoneAt a c i := by
-  rcases h1 with h1 | h1 <;> rcases h2 with h2 | h2
+  rcases h1 with h1 | ⟨hp1, h1⟩ <;> rcases h2 with h2 | ⟨hp2, h2⟩
   · exact Or.inl (h2.trans h1)
-  · exact Or.inr (by rw [h2, h1])
-  · exact Or.inr (h2.trans h1)
-  · exact Or.inr (by rw [h2, h1])
+  · refine Or.inr ⟨by rw [← h1]; exact hp2, by rw [h2, h1]⟩
+  · exact Or.inr ⟨hp1, h2.trans h1⟩
+  · exfalso
+    rw [h1] at hp2
+    exact absurd hp2 (by decide)
 
 /-- Every task of `b` is that of `a` or made done, and the tasks keep their ids and number. -/
 def DoneEvery (a b : List Task) : Prop :=
@@ -5136,7 +5172,7 @@ theorem getD_set_ne_proof {α : Type} [Inhabited α] {l : List α} {i j : Nat} {
     (l.set j x).getD i default = l.getD i default := by
   simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
 
-theorem doneEvery_set_done (l : List Task) (k : Nat) :
+theorem doneEvery_set_done (l : List Task) (k : Nat) (hp : (l.getD k default).state = TaskPassed) :
     DoneEvery l (l.set k { l.getD k default with state := TaskDone, wait := "" }) := by
   refine ⟨by simp, ?_, fun i => ?_⟩
   · rw [List.map_set]
@@ -5144,7 +5180,7 @@ theorem doneEvery_set_done (l : List Task) (k : Nat) :
   · by_cases h : i = k
     · subst h
       by_cases hl : i < l.length
-      · exact Or.inr (getD_set_self_proof hl)
+      · exact Or.inr ⟨hp, getD_set_self_proof hl⟩
       · left
         simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simpa using hl), hl]
     · exact Or.inl (getD_set_ne_proof h)
@@ -5169,35 +5205,69 @@ theorem tellInputHead_tasks (st : Stepping) (input source verdict head : String)
 theorem DoneEvery.of_eq {a b : List Task} (h : b = a) : DoneEvery a b := by
   subst h; exact DoneEvery.refl _
 
+/-- The first loop of a finish pass tells the input heads and writes no task. -/
+theorem finishPass_first_tasks (st : Stepping) (f : Task → Stepping → Id (ForInStep Stepping))
+    (hf : ∀ t x, ∃ y, f t x = pure (ForInStep.yield y) ∧ y.s.tasks = x.s.tasks) :
+    (Id.run (forIn (m := Id) st.s.tasks st f)).s.tasks = st.s.tasks := by
+  refine forIn_yields (fun x : Stepping => x.s.tasks = st.s.tasks) _ ?_ _ _ rfl
+  intro t x hx
+  obtain ⟨y, hy, ht⟩ := hf t x
+  exact ⟨y, hy, ht.trans hx⟩
+
 theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).s.tasks := by
   unfold finishPass
   show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1.s.tasks
-  refine forIn_yields (fun x : Stepping × Nat => DoneEvery st.s.tasks x.1.s.tasks) _ ?_ _ _ ?_
-  · intro _ x hx
+  -- the first loop writes no task
+  have hfirst : (Id.run (forIn (m := Id) st.s.tasks st _)).s.tasks = st.s.tasks := by
+    refine finishPass_first_tasks st _ fun t x => ?_
     dsimp only
     split
-    · exact ⟨_, rfl, hx⟩
-    · split
-      · refine ⟨_, rfl, ?_⟩
-        show DoneEvery st.s.tasks (queueAttestationRead x.1 st.s _).s.tasks
-        rw [queueAttestationRead_tasks]; exact hx
-      · refine ⟨_, rfl, hx.trans ?_⟩
-        show DoneEvery x.1.s.tasks (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _)
-        rw [queueAttestationRead_tasks]
-        exact doneEvery_set_done _ _
-  · show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _)).s.tasks
-    refine forIn_yields (fun x : Stepping => DoneEvery st.s.tasks x.s.tasks) _ ?_ _ _ (DoneEvery.refl _)
-    intro _ x hx
-    dsimp only
-    split
-    · exact ⟨_, rfl, hx⟩
+    · exact ⟨x, rfl, rfl⟩
     · refine ⟨_, rfl, ?_⟩
-      show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.evidence x _)).s.tasks
-      refine forIn_yields (fun y : Stepping => DoneEvery st.s.tasks y.s.tasks) _ ?_ _ _ hx
+      show (Id.run (forIn (m := Id) st.s.evidence x _)).s.tasks = x.s.tasks
+      refine forIn_yields (fun y : Stepping => y.s.tasks = x.s.tasks) _ ?_ _ _ rfl
       intro _ y hy
       split
       · exact ⟨_, rfl, by rw [tellInputHead_tasks]; exact hy⟩
       · exact ⟨_, rfl, hy⟩
+  -- the second loop, which writes the task at the place it counts, and only where that task passed
+  refine (forIn_yields_at st.s.tasks (fun n (p : Stepping × Nat) => p.2 = n ∧
+    DoneEvery st.s.tasks p.1.s.tasks ∧
+    ∀ i, n ≤ i → p.1.s.tasks.getD i default = st.s.tasks.getD i default) _ ?_ _
+    ⟨rfl, DoneEvery.of_eq hfirst, fun i _ => by rw [hfirst]⟩).2.1
+  intro n x hn hx
+  obtain ⟨hcount, hdone, hkeep⟩ := hx
+  subst hcount
+  dsimp only
+  split
+  · exact ⟨_, rfl, rfl, hdone, fun i hi => hkeep i (by omega)⟩
+  · split
+    · refine ⟨_, rfl, rfl, ?_, fun i hi => ?_⟩
+      · show DoneEvery st.s.tasks (queueAttestationRead x.1 st.s _).s.tasks
+        rw [queueAttestationRead_tasks]; exact hdone
+      · show (queueAttestationRead x.1 st.s _).s.tasks.getD i default = _
+        rw [queueAttestationRead_tasks]
+        exact hkeep i (by omega)
+    · rename_i hpass _
+      have hp : (st.s.tasks.getD x.2 default).state = TaskPassed := by
+        revert hpass
+        cases h : (st.s.tasks.getD x.2 default).state == TaskPassed
+        · simp
+        · intro _
+          simpa using h
+      have hat : (queueAttestationRead x.1 st.s (st.s.tasks.getD x.2 default)).s.tasks.getD x.2 default =
+          st.s.tasks.getD x.2 default := by
+        rw [queueAttestationRead_tasks]
+        exact hkeep x.2 (Nat.le_refl _)
+      refine ⟨_, rfl, rfl, ?_, fun i hi => ?_⟩
+      · refine hdone.trans ?_
+        show DoneEvery x.1.s.tasks (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _)
+        rw [queueAttestationRead_tasks]
+        rw [show x.1.s.tasks.getD x.2 default = st.s.tasks.getD x.2 default from hkeep x.2 (Nat.le_refl _)]
+        exact doneEvery_set_done _ _ (by rw [hkeep x.2 (Nat.le_refl _)]; exact hp)
+      · show (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _).getD i default = _
+        rw [putTask, getD_set_ne_proof (by omega), queueAttestationRead_tasks]
+        exact hkeep i (by omega)
 
 theorem finishRounds_tasks : ∀ (fuel : Nat) (st : Stepping), DoneEvery st.s.tasks (finishRounds fuel st).s.tasks
   | 0, st => DoneEvery.refl _
