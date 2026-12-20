@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -100,6 +101,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
 		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
 		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		{"c-rank-readers-bot", false, false, (*deliveryRankProof).readersBot},
 		// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command read the rank as Dispatch answers it.
 		{"c-clients", false, false, (*deliveryRankProof).clients},
 		// c-rank-source: exact dependency explanations, private done boundaries and stored stack lending.
@@ -718,7 +720,7 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 func (p *deliveryRankProof) orderHolders() {
 	board := p.board()
 	r := board.project("A", 2)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
 	h := r.putHolder("H: prerequisite holding a slot")

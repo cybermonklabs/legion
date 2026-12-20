@@ -63,12 +63,23 @@ function profileWords(record: StepRecord): string[] {
   return profile === "" ? [] : ["profile", profile];
 }
 
+/** What a run's line says of the pull request the run worked on, after its profile:
+ *  `pr <owner/name>#<number>` where the record names one, and nothing where it names none, as a
+ *  record of a Legion daemon before the field and a record an older Dispatch answers do. Dispatch
+ *  holds the repository to the owner/name form GitHub allows, which holds no space, so it keeps the
+ *  line's columns. */
+function pullRequestWords(record: StepRecord): string[] {
+  const repo = record.repo ?? "";
+  const number = record.pull_request ?? null;
+  return repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+}
+
 /** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
  *  A run that has not ended holds no end and no result, and prints `running` for both. The model
  *  is the one that answered last. Then `set` names the model the run's role was set to, and
  *  `answered` the models that answered its agent (`setModelText`, `answeredText`); then the role
- *  profile its agent's launch ran (`profileWords`), and last its commits and the check a fix fixes
- *  (`commitsAndFix`). */
+ *  profile its agent's launch ran (`profileWords`), the pull request it worked on
+ *  (`pullRequestWords`), and last its commits and the check a fix fixes (`commitsAndFix`). */
 function stepLine(record: StepRecord): string {
   return [
     orDash(record.task),
@@ -89,6 +100,7 @@ function stepLine(record: StepRecord): string {
     "answered",
     answeredText(record),
     ...profileWords(record),
+    ...pullRequestWords(record),
     ...commitsAndFix(record),
   ].join(" ");
 }

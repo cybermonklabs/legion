@@ -27,9 +27,9 @@ import (
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
 // hands t, where no earlier test made a session bucket. Its connection is a fixture's
 // (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
-func setupNATS(t *testing.T) *bus.Client {
+func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -674,11 +674,17 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 }
 
 // putForInstanceDelete registers sessionID for instanceID, which is empty for a client that
-// predates the field.
+// predates the field. The registration is a fixture's write, sent until a stream takes it
+// (testnats.AwaitWrite): on the replicated rows' bucket of three copies, just after the move of its
+// leader, a write sent once can draw no answer at all, and Put's context has no deadline. A send
+// again registers the same entry over the one a first send that landed unanswered wrote.
 func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanceID string) {
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
-	if err := reg.Put(sessionID, entry); err != nil {
+	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
+		_, err := reg.PutWithin(ctx, sessionID, entry)
+		return err
+	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
 	}
 }
