@@ -57,7 +57,7 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 			link = &parent
 		}
 		exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
-			values ($1, $2, $3, $1, 'in_progress', lpad($3::text, 8, '0'), $4, '{"kind":"user","id":"alice"}'::jsonb, $5)`,
+			values ($1, $2, $3::int, $1, 'in_progress', lpad($3::int::text, 8, '0'), $4, '{"kind":"user","id":"alice"}'::jsonb, $5)`,
 			key, project, number, link, after(float64(number)))
 	}
 	moment := 0

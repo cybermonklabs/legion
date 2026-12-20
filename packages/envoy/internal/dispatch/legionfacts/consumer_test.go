@@ -1168,7 +1168,7 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 // each statement it sends that reads issues answers at most the first tree's 50 issues, each that
 // reads legion_current and not issues at most that tree's rows of it and the project's own, under
 // legion.AdmissionKey, and one statement answers the tree whole, which is the tree the pass
-// computed. A pass that read the project whole would answer the project's 212 issues and every
+// computed. A pass that read the project whole would answer the project's 200 issues and every
 // row of its daemon's report.
 func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	run := newConsumer(t, 2)
