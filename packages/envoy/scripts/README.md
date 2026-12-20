@@ -92,57 +92,6 @@ stopped on exit with the listener and the two fake clients. CI runs
 with Bazel-built binaries and the pinned Bun install, in a sandbox with no network, so
 Bazel reuses its result until a file it declares changes.
 
-## e2e-merge-state.sh
-
-Proves on the real listener and the real `envoy-dispatch` that a session subscribed to a pull
-request's topics gets one conflict event when a push makes the pull request's head conflict with
-its base, none while GitHub reads it mergeable, and none twice for one head
-(`internal/mergestate`). It starts the stack `e2e-local.sh` starts (natsd of this checkout's
-build, fixturebuckets and the listener with the GitHub webhook route), Dispatch with its
-merge-state reader on a database of the run's own, a GitHub stand-in (`e2e-merge-state.ts
-github`) and a session that takes its messages from its own durable consumer
-(`e2e-merge-state.ts session`).
-
-```bash
-LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  packages/envoy/scripts/e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
-```
-
-`packages/envoy/scripts/e2e-local.sh --merge-state` runs the same script.
-`LEGION_TEST_PG_DSN` names a loopback PostgreSQL with pgvector, where the run creates a database of
-its own and drops it at the end, and the checkout's Bun dependencies must be installed.
-Dispatch reaches the stand-in through `DISPATCH_GITHUB_API_BASE` with a throwaway App key the run
-generates, under `DISPATCH_DEV_SIGNIN=1`, whose boot refuses a GitHub base that is not loopback.
-The stand-in verifies each App JWT against the key's public half and each installation token
-against the tokens it minted, serves the installation catalog the reader resolves a subscribed
-topic through, and answers the GraphQL merge-state query with the head, base and `mergeable` the
-run sets.
-The webhooks are signed with the run's secret.
-
-Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends the run:
-
-- `first-read`: the session subscribes to `notifications.github.<owner>.<repo>.pr.<n>.>` and the
-  listener's scan owes the pull request its first read.
-- `mergeable-true`: a push to the base answered `MERGEABLE` is read, and no conflict event reaches
-  the session in a whole confirmation window.
-- `base-conflict`: a push to the base answered `CONFLICTING` gives exactly one conflict event of the
-  head, after two `CONFLICTING` reads at least `mergestate.ConfirmWait` (a minute) apart.
-- `same-head`: a second push to the base with the same head is read, and no second event comes in a
-  whole confirmation window.
-- `new-head`: a `pull_request` synchronize to a new head that still conflicts gives exactly one
-  more event, of the new head.
-- `durable-consumer`: the session's consumer is the durable `s-<session id>`, it acked both events,
-  and the stream stores each on the session's own subject.
-- `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
-
-No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
-alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
-`--listener-bin` and `--dispatch-bin` run other builds, for a control against another commit.
-The evidence stays in `--out` (default a new directory under `$TMPDIR`): each process's log, the
-stand-in's requests, the session's frames and offers, each webhook's body and answer,
-`stream.json` and `phases.jsonl`, the seconds and times each step read.
-The binaries, the App key and the NATS store go in a work directory removed at the end.
-
 ## scrub-github-fixture
 
 Scrubs one recorded GitHub webhook body (JSON) for the load corpus
@@ -156,9 +105,6 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
 Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
-A mention, `@<login>` as the corpus generator's scan reads one, makes its login such a login too, numbered after the `login` and `username` values and the emails' local parts, so one login in any letter case takes one value in a login field, in a mention and in every other word of it.
-The scrub reads a mention where the scan does (`mentionRE` in `loadtest/cmd/webhook-corpus/scan.go`), so the scan finds no mention the scrub did not map: outside a URL's scheme, host and userinfo and an email, an `@` at a text's start or after a character other than a letter, a digit, `_`, `.`, `@`, `/` or `-`, then a letter or digit and the letters, digits and `-` after it, with no `.` and letter or digit after those.
-So an email, a URL's userinfo, a git address's `git@`, an `@` glued to the word before it (`ci.yaml@main`) and an `@` before a dotted name, which the scan's host rule judges (`@api.github.com`), are no mentions and keep their own rules, and the `@biomejs` of `@biomejs/biome` is one.
 A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
 Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
@@ -195,10 +141,8 @@ The scan converts the name with `golang.org/x/net/idna` before the public-suffix
 The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
 The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
 A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
-The list holds exact tokens alone, each with the committed payloads and fields that hold it: `README.md`, and the file names that the retained captures' texts name, such as `AGENTS.md`, `ci.md` and `cost.py`.
-No pattern or suffix is exempt, so `notes.md`, `docs.md` and `README.MD` stay hosts.
 A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
-It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix, or a mention's login), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no login and no email: the scrub cannot tell such a word from a number.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
 Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
@@ -210,8 +154,7 @@ A URL glued to the character before it (`-https://user@host`) is refused for its
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the
-same body on standard input, checks a comment's text and the mentions in a text, and checks each
-refusal and exit status.
+same body on standard input, checks a comment's text, and checks each refusal and exit status.
 It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
 Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
 The `test-x86_64` legs of `.github/workflows/ci.yaml` run that target wherever a change reaches it.
@@ -829,54 +772,6 @@ under a bound of their own, up to 30 minutes. The stack runs in a session of its
 is stopped as one process group, so a stop during the build ends that build with the
 stack.
 
-## proxy-role-check.sh
-
-Runs a Legion role's GitHub access through its forwarder (`legion forwarder`, built from
-this tree) and the broker's proxy on `dev-airlock.sh`'s stack, and says whether each step
-worked. It is the driver of `runtime.kubernetes.agent_secrets.github`
-(`docs/kubernetes.md`).
-
-```bash
-DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-role-check.sh
-# on a machine whose loopback port 443 this user may not bind:
-DEV_BROKER_POSTGRES_URL=postgres://<user>:<password>@127.0.0.1:<port>/<db> packages/envoy/scripts/proxy-role-check.sh --isolate
-```
-
-It starts `dev-airlock.sh --one-broker`, a minting stand-in GitHub with the App installed
-on two accounts, a TLS stand-in GitHub (`proxy-role/github_standin.py`) on port 443 of
-127.0.0.20 for `api.github.com`, `github.com` and `uploads.github.com`, whose certificate the
-stand-ins' authority signs, a broker of its own on the stack's database whose profiles add
-`PROXY_ROLE_APP` (behind the proxy) and `PROXY_ROLE_PLAIN` (the same App, released as its
-tokens) and whose memory store adds their two sources, after it gives the ca stand's policy
-that profiles file's hosts, and `legion forwarder` asking that broker with the stack's enrolled
-session's key. It checks `gh api`, `gh pr list`,
-`gh api graphql`, `gh stack --help`, `git ls-remote` and `git push --dry-run`, the stand-in
-recording each account's installation token for a call naming that account, from one grant;
-a revocation, after which the role's gh works again within 60 seconds and no placeholder
-reached the stand-in; a renewal, in which a second forwarder asks for `PROXY_ROLE_RENEW`, whose
-first grant a trigger back-dates in the broker's database to 49 min 45 s of its hour, so the
-forwarder renews 15 seconds in, and a new connection carrying the previous grant's placeholder,
-read before the renewal, must still get the account's token while that grant lives, then that
-forwarder's stop must leave neither of its grants live in the broker's grants table; a public
-fetch while the broker's proxy port answers nothing, with the control that a bound host fails
-then; and that the role's `hosts.yml` files and `legion git-credential` hold placeholders
-alone (`proxy-role/assert.sh`). The renewal check passes only on a broker that swaps the
-placeholder of another live grant of the session on one connection.
-
-Its negative control runs that placeholder assertion over a `hosts.yml` holding the token
-the daemon reads without the role map (`agent-secrets PROXY_ROLE_PLAIN -- printenv
-PROXY_ROLE_PLAIN`), which must fail. It prints a `PASS` or `FAIL` line for each property,
-then `proxy-role-check: passed (<n> of <n>)` or `failed (<k> of <n>)` and a last line naming
-the scenario's outcome, the head commit and the run's duration. It exits 0 only when every
-property passed, 1 when one did not, and 2 on a usage error. No line it prints is a
-credential: the stand-in records each credential by kind and the first 16 hex digits of its
-SHA-256. `--isolate` runs it in a user and network namespace of its own, bridging the
-database's port in through a unix socket, and needs `unshare`, `ip` and `socat`; `--keep`
-leaves the work directory, each step's output under `steps/`. It needs bash, curl, jq, go,
-python3, openssl, git and a gh binary with the `gh-stack` extension (`PROXY_ROLE_GH`, else
-the first gh on `PATH` that is no script). `proxy-role-check.test.sh` tests its usage, its
-placeholder assertion and its stand-in with no stack.
-
 ## project-secrets-check.sh
 
 Shows on the local stack that a private Dispatch project's secret goes only to a
@@ -1175,9 +1070,8 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+`forced_order_daemon_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+When `go.mod` moves to a nats-server with no hooks, both unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 

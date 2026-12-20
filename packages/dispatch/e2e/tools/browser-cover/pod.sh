@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # pod.sh, the browser-cover Job's container script: render.sh puts it into the Job's args, and the
 # container runs it with bash -c, $1 the repository URL. One shard of the Dispatch browser full lane
 # of cybermonklabs/legion with coverage, in the image ci.yaml's test-browser job runs in, as its uid

@@ -224,9 +224,13 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	// document's next version, so the delete settles nothing for it either.
 	var settled *docs.VersionResult
 	if rejectedInsert && !s.deleteLeavesSettlement {
-		if settled, err = s.settleVersionInRequest(documentCtx, comment.Anchor.ArtifactID, actor); err != nil {
+		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if written.Wrote {
+			settled = &written
 		}
 	}
 	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its

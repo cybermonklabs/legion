@@ -2982,6 +2982,16 @@ export default function routeProbe(pi) {
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
           PI_NO_TITLE: "1",
+          // The listing reads the pinned build's bundled catalog alone, on every runner. With an
+          // empty cache `omp models` fetches the models.dev catalog online (the strategy
+          // "online-if-uncached", which packages/coding-agent/src/cli/models-cli.ts:411 hard-codes
+          // at the pin, with no flag or variable that turns it off), and that adds models the
+          // bundle lacks: the GPT file 73 and its control 80 with network, 63 and 70 without, as
+          // CI's Bazel sandbox runs it (build-cluster Job builds/legion-rt-q2xwt, INFRA-9170). Bun's
+          // fetch honours HTTPS_PROXY and NO_PROXY, so every outbound request goes to a closed port
+          // and fails, and the stand-in gateway on loopback still answers.
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          NO_PROXY: "127.0.0.1,localhost",
           ROUTE_PROBE_OUT: out,
           ROUTE_PROBE_PROVIDER: provider,
         },
@@ -3083,12 +3093,17 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
-      // A listing that read nothing passes no reading: the control and the file each list exactly
-      // the rows of their registry, each once, and at least 70 models (the file 73 and the control
-      // 80 at the pin).
-      for (const reading of [control, gpt]) {
+      // A listing that read nothing, or shrank, passes no reading: the control and the file each
+      // list exactly the rows of their registry, each once, and at least the pin's bundled count,
+      // which registryRows reads with no network on every runner: 70 for the control and 63 for
+      // the file (build-cluster Job builds/legion-rt-q2xwt). A pin that adds models passes; one
+      // that drops them updates these floors on purpose.
+      for (const [reading, floor] of [
+        [control, 70],
+        [gpt, 63],
+      ] as const) {
         expect({
-          enough: reading.read.listed.length >= 70,
+          enough: reading.read.listed.length >= floor,
           listed: [...reading.read.listed].sort(),
         }).toEqual({ enough: true, listed: reading.selectors });
       }

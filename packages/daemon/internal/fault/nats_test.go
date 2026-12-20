@@ -80,7 +80,6 @@ func TestTheNATSPolicySortsEachErrorOfTheBus(t *testing.T) {
 	network := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("refused")}
 	check(fault.NATSConnect, network, fault.Transient, "network_operation")
 	check(fault.NATSConnect, nats.ErrNoServers, fault.Transient, "no_servers")
-	check(fault.NATSConnect, fmt.Errorf("open ENVOY_NOTIFICATIONS: %w", nats.ErrReconnectBufExceeded), fault.Transient, "reconnect_buffer_exceeded")
 	check(fault.NATSConnect, errors.Join(network, nats.ErrPermissionViolation), fault.Permanent, "permission_violation")
 	check(fault.NATSConnect, errors.Join(network, nats.ErrAuthorization), fault.Permanent, "authorization_violation")
 	check(fault.NATSConnect, errors.Join(network, tls.AlertError(40)), fault.Permanent, "tls_alert")

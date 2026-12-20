@@ -149,12 +149,6 @@ type Options struct {
 	// and a registration registers the controller only from a launch of the controller's claim.
 	// Unset (`controller: operator`), only the operator's capability registers it.
 	ControllerLaunched bool
-	// ControllerRegistered is told each registration of the operator's controller
-	// (registerController), which holds no claim, so no machine tells supervise.Deps.Registered of
-	// it: the daemon records the session as the project's controller's conversation and writes it
-	// to the Envoy listener's Legion agent registry (agenthistory.Recorder.Registered). Nil records
-	// nothing.
-	ControllerRegistered func(ctx context.Context, c supervise.Claim)
 	// PluginRelaunchable is supervise.Deps.PluginRelaunchable as the API sees it: whether this
 	// daemon can relaunch a stale process onto a plugin at all. False is Kubernetes's degraded
 	// mode, where a stale registration is recorded and the process is left running: nothing here
@@ -485,8 +479,6 @@ type server struct {
 	controllerSkills     func() []RepositorySkillFile
 	// controllerLaunched is Options.ControllerLaunched.
 	controllerLaunched bool
-	// controllerRegistered is Options.ControllerRegistered.
-	controllerRegistered func(ctx context.Context, c supervise.Claim)
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
 	pluginRelaunchable bool
 	noPluginInstall    func(ctx context.Context, c supervise.Claim) (bool, error)
@@ -633,7 +625,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
-		controllerRegistered:     opts.ControllerRegistered,
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,

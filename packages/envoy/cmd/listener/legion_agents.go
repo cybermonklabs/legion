@@ -310,36 +310,21 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 }
 
 // refuseRegistryWrite answers a write of the Legion agent registry with its refusal, if it has
-// one, and reports whether it answered, and, for a write it lets through, the Legion project token
-// the write must be of: a Legion daemon's own broker token writes its project's alone, and project
-// is "" for every other credential, which may write any project's. The edge refuses every such
-// write 403 (edgeLegionWriteRefusal); elsewhere a caller whose credential names a session that is
-// no daemon's is refused 403 (registryWriteRule), which logs that refusal to logger. The
-// edge's rule is read first, so a broker token at the edge gets the edge's answer. Each handler
-// that writes the registry calls it before it reads the body, so a refused write writes nothing,
-// and holds what it writes to project (refuseOtherProject) before it writes.
-func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
+// one, and reports whether it answered. The edge refuses every such write 403
+// (edgeLegionWriteRefusal); elsewhere a caller whose credential names a session is refused 403
+// (registryWriteBySession), which logs that refusal to logger. The edge's rule is read first, so
+// a broker token at the edge gets the edge's answer. Each handler that writes the registry calls
+// it before it reads the body, so a refused write writes nothing.
+func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) bool {
 	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
 		refusal.write(w)
-		return "", true
+		return true
 	}
-	refusal, project := registryWriteRule(r, logger)
-	if refusal != "" {
+	if refusal := registryWriteBySession(r, logger); refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
-		return "", true
+		return true
 	}
-	return project, false
-}
-
-// refuseOtherProject answers 403 a write of written, a Legion project token, under a Legion
-// daemon's own broker token that may write project's alone (refuseRegistryWrite), and reports
-// whether it answered; a project of "" refuses nothing.
-func refuseOtherProject(w http.ResponseWriter, project, written string) bool {
-	if project == "" || written == project {
-		return false
-	}
-	writeJSONError(w, http.StatusForbidden, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry of project %s", project, written))
-	return true
+	return false
 }
 
 // legionAgentSessionHandler serves /v1/legion/agents/sessions/<session_id>. GET answers the
@@ -391,8 +376,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
-			project, refused := refuseRegistryWrite(w, r, logger)
-			if refused {
+			if refuseRegistryWrite(w, r, logger) {
 				return
 			}
 			if err := legionagents.ValidateSessionID(sessionID); err != nil {
@@ -405,9 +389,6 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			if entry.SessionID != sessionID {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
-				return
-			}
-			if refuseOtherProject(w, project, entry.LegionProject) {
 				return
 			}
 			registry, ok := d.legionAgents.serving(w)
@@ -517,8 +498,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			}
 			writeJSON(w, http.StatusOK, list)
 		case http.MethodPut:
-			project, refused := refuseRegistryWrite(w, r, logger)
-			if refused {
+			if refuseRegistryWrite(w, r, logger) {
 				return
 			}
 			var body listenerwire.LegionAgentBatch
@@ -528,11 +508,6 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if body.Entries == nil {
 				writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
 				return
-			}
-			for _, entry := range body.Entries {
-				if refuseOtherProject(w, project, entry.LegionProject) {
-					return
-				}
 			}
 			registry, ok := d.legionAgents.serving(w)
 			if !ok {
@@ -562,16 +537,12 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		writable, refused := refuseRegistryWrite(w, r, logger)
-		if refused {
+		if refuseRegistryWrite(w, r, logger) {
 			return
 		}
 		project := strings.TrimPrefix(r.URL.Path, "/v1/legion/projects/")
 		if project == "" {
 			writeJSONError(w, http.StatusBadRequest, "legion_project is required", "legion_project")
-			return
-		}
-		if refuseOtherProject(w, writable, project) {
 			return
 		}
 		if err := legionagents.ValidateProject(project); err != nil {
