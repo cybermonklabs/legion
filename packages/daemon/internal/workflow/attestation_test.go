@@ -1386,7 +1386,7 @@ func TestARejectedReviewOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 		// The reviewer is told that the work is on main and that its completion's verdict decides,
 		// not to approve and pass, which would drop the failure from the step's report.
 		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "is already on main") ||
-			!strings.Contains(messages[0].Body, "Complete this step with your verdict, naming those tasks if it fails them") ||
+			!strings.Contains(messages[0].Body, "Complete this step with your verdict: a pass records nothing, and a fail records a defect") ||
 			strings.Contains(messages[0].Body, "then pass this step") {
 			t.Fatalf("the messages %s = %+v, want one to C's reviewer that the work is on main, leaving the verdict to its completion", when, messages)
 		}

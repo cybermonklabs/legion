@@ -643,7 +643,8 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 			"A fail records a defect of the issue, which the issue's next change carries. Nothing was sent back.", pull, head, s.walk.Task, s.walk.Task)
 	} else {
 		body = fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task the request fails, %v, is already on main, so no return can take that work back. Nothing was sent back. "+
-			"Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries.",
+			"Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; "+
+			"name the tasks it fails where the step attests more than one.",
 			pull, head, s.walk.Task, slices.Sorted(slices.Values(failed)))
 	}
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})

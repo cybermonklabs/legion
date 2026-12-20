@@ -542,11 +542,13 @@
 //     work already on main is no refusal: it stands (rule 17, "To take a failure of work on main").
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its verdict
-//     is fail (verdictOf: a reviewer's verdict only where T's own work is on main, where its report
-//     alone decides the round; elsewhere none yet, which INFRA-3570 plan task p-mc-review-pass
-//     widens), or r.Role is the reviewer and it named failed tasks, or its row requested changes
+//     is fail (verdictOf: a reviewer's verdict only where GitHub does not decide the step, that is
+//     where T's own work is on main or every input it attests is, where its report alone decides the
+//     round; elsewhere none yet, which INFRA-3570 plan task p-mc-review-pass widens), or r.Role is the
+//     reviewer and it named failed tasks without a pass verdict, or its row requested changes
 //     where GitHub decides the step (githubDecides: not where T's own work is on main, nor where
-//     every input it attests is). failed is r.FailedTasks, each a distinct input, and the one input
+//     every input it attests is). A reviewer's pass that names failed tasks fails nothing, so it is
+//     refused FAILED_TASKS_NEED_FAILURE as a tester's is. failed is r.FailedTasks, each a distinct input, and the one input
 //     of a failure that names none. Refusals, each 409 and unspent, in this order:
 //     FAILED_TASKS_UNEXPECTED (failed tasks named where the step attests none),
 //     FAILED_TASKS_NEED_FAILURE (a pass names failed tasks), FAILED_TASK_INVALID (a failed task is
@@ -767,7 +769,7 @@
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed (a reviewer's fail counts only where its task's own work is on main, verdictOf) or GitHub
+// failed (a reviewer's fail counts only where GitHub does not decide the step, verdictOf) or GitHub
 // requested changes on it where its own work is not on main, but for a failure the row marks recorded, which holds no task,
 // or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
