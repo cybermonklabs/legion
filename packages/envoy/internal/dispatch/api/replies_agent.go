@@ -85,7 +85,7 @@ func agentSessionOf(target string) string {
 // unreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
 // actor id the Clear, the asymmetry that file records. It is materialized and read once per
 // statement rather than per root - a person has a row here per session they have ever read or
-// cleared, a handful, where the roots are every one-off message they ever sent.
+// cleared, a handful, where the roots are every direct message they ever sent.
 const myAgentMarks = `
 	with marks as materialized (
 		select coalesce(marked.session_id, cleared.session_id) as session_id,
@@ -127,7 +127,7 @@ func myAgentRootFilter(row string) string {
 
 // myAgentRootIsDirect asks that of the root a dismissal mark names, read by the message's primary
 // key. Two fences, both load-bearing. The outer `offset 0` stops the planner pulling the test up
-// into a join, which would drive the read from messages_direct_roots - every one-off message the
+// into a join, which would drive the read from messages_direct_roots - every direct message the
 // person ever sent - rather than from the marks the page is cut from. The inner one leaves the
 // lookup with one condition, the id, so it is a primary-key read: given the author test as well,
 // the planner reads messages_direct_roots and filters it by id instead, which walks that index to
@@ -290,11 +290,11 @@ var (
 )
 
 var (
-	// myAgentRowsQuery reads the one-off roots holding a reply the caller has not read, and
+	// myAgentRowsQuery reads the direct roots holding a reply the caller has not read, and
 	// myAgentCountedRowsQuery the same rows with the state's own total beside each.
 	myAgentRowsQuery        = myAgentUnreadRoots + myAgentRowsSelect + myAgentRowsOrder
 	myAgentCountedRowsQuery = myAgentUnreadRoots + myAgentCountedRowsSelect + myAgentRowsOrder
-	// myAgentInboxRowsQuery reads every undismissed one-off root holding a session reply, read or
+	// myAgentInboxRowsQuery reads every undismissed direct root holding a session reply, read or
 	// not, and myAgentDismissedRowsQuery the dismissed ones, newest dismissal first, from the
 	// cursor in myAgentDismissedFromQuery's case.
 	myAgentInboxRowsQuery        = myAgentInboxRoots + myAgentRowsSelect + myAgentRowsOrder
