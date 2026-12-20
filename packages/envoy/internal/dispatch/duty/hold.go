@@ -274,7 +274,7 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 	} else if err != nil {
 		// Every caller can stop while this answer is lost. Free a row the commit may have left
 		// before returning, on a context that survives the caller's cancellation.
-		cleanup, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
+		cleanup, cancel := opts.Clock.WithTimeout(ctx, opts.Renew)
 		_, lapseErr := LapseHeldBy(cleanup, db, name, holder)
 		cancel()
 		if lapseErr != nil {
