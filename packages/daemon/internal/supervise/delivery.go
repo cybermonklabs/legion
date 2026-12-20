@@ -2591,6 +2591,13 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// adopts (growLease), until a fact ends it (CopyLease).
 	at, _ := d.phaseCopy(m.claim.Issue)
 	m.growLease(at)
+	// The lease reaches the claim's row before the send's goroutine starts, so a daemon start and a
+	// rebuild after a refused claim write read it from there. A write the store refuses sends
+	// nothing: the decision ends by building the machine again over the row (settleRefusal). One
+	// the store owes goes on, and the write it owes carries the lease.
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
+		return err
+	}
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}

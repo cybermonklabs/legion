@@ -3194,9 +3194,13 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// the machine knows. A mark a release older than Delivery.MarkedIn set names no process, and
 	// puts the agent in the task's copy as that release read it.
 	//
-	// A mark of the row's own process on a task no turn confirmed is a prompt that process took,
-	// whose turn may still start (leasePrompt). Where the row holds no lease of its own, that prompt
-	// starts one over that process (restoredLease).
+	// The claim's lease is the row's (Claim.CopyLease), which the build never clears: only a fact
+	// ends it (CopyLease). A prompt of the pending task the row's own process may still start the
+	// turn of is open under it (leasePrompt): one that process acknowledged (a mark it set on a task
+	// no turn confirmed), or one a send under the lease put to it, whose frame may have been written
+	// (Delivery.Prompted) and whose answer the row does not hold. The sweep then asks the agent of
+	// the second kind, and the runtime of a lease over a process the row no longer records
+	// (askLeaseOver).
 	m.agentCopy, m.fresh = "", false
 	m.promptSettled()
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
@@ -3206,8 +3210,10 @@ func (m *Machine) buildOver(c Claim, event string) {
 		}
 		if bound && p.ConfirmedAt.IsZero() {
 			m.promptTaken(p.ID, true)
-			m.restoredLease()
 		}
+	}
+	if p := c.Pending; p != nil && c.CopyLease.Held() && m.leasePrompt == "" && p.Prompted && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() {
+		m.promptTaken(p.ID, false)
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -4401,8 +4407,8 @@ func (m *Machine) current() Claim {
 // its own, and the store holds none of the fields current overlays on the claim the machine
 // reports: a suspension held for its turn (SuspensionHeld, SuspensionHeldBy, SuspensionHeldStep), a compaction in
 // flight (Compacting), a process the runtime reported gone (ProcessGone), the pod a launch waits
-// on and since when (AwaitsPod, AwaitsPodSince), the pods an agent of the claim registered in
-// (RegisteredPods) and the claim's lease on working copies (CopyLease). Only the
+// on and since when (AwaitsPod, AwaitsPodSince) and the pods an agent of the claim registered in
+// (RegisteredPods). Only the
 // machine holds them, in memory, and internal/store writes none of them, so the one statement
 // below clears every one, and no stored claim, nor a claim compared with one, carries any of
 // them. A field that current comes to overlay belongs in that statement too.
@@ -4415,7 +4421,6 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
-	c.CopyLease = CopyLease{}
 	return c
 }
 
@@ -5510,6 +5515,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if err == nil {
 			if prev := m.previous; prev != nil {
 				m.leaseProcessStopped(prev.Incarnation, "the start of the claim's new process waited out the process before it")
+			} else if l := m.claim.CopyLease; l.Held() && l.Process.Incarnation != loc.Incarnation {
+				// A lease a daemon start read back over a process no launch of this daemon let go:
+				// the runtime is asked of it (probeLeaseProcess).
+				m.probeLeaseProcess(starting)
 			}
 			m.previous, m.fresh = nil, true
 			// The process this launch let go is the one the start was handed and waits out

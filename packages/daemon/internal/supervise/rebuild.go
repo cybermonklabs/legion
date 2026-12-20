@@ -394,13 +394,12 @@ func (m *Machine) giveBackHeld() {
 //     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
 //     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
 //   - fresh: kept where the row records the process memory holds, which this daemon launched.
-//   - the claim's lease (Claim.CopyLease): kept where the row holds none, since memory's covers a
-//     send whose goroutine may still adopt and prompt, or a prompt whose turn may still start, and
-//     only a fact ends it (CopyLease); a row that records the end of the lease's process ends it
-//     (leaseProcessStopped). The prompt of the lease and the lease's sends still running are kept
-//     where the row records the process memory holds (leasePrompt, leaseSends). The rebuild
-//     publishes the claim once with them, so no reader sees the copy free between the build and
-//     the keep.
+//   - the prompt of the claim's lease and the lease's sends still running (leasePrompt,
+//     leaseSends): kept where the row records the process memory holds, since memory may know of a
+//     frame written whose answer did not come, and a send whose goroutine still runs. The lease
+//     itself is the row's (Claim.CopyLease): each send writes it before its goroutine starts
+//     (startSend), so the row holds every lease a send of memory's took. A row that records the end
+//     of the lease's process ends it (leaseProcessStopped).
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -434,13 +433,10 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		// process memory no longer holds has ended (letGo).
 		m.workedCopies = nil
 	}
-	lease, fresh := m.claim.CopyLease, m.fresh && same
+	fresh := m.fresh && same
 	prompt, written, acked := m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked
 	m.buildOver(row, doubtEventRefusedWrite)
 	m.fresh = fresh
-	if lease.Held() && !m.claim.CopyLease.Held() {
-		m.claim.CopyLease = lease
-	}
 	if same && m.leasePrompt == "" && prompt != "" {
 		m.leasePrompt, m.leasePromptWritten, m.leasePromptAcked = prompt, written, acked
 	}

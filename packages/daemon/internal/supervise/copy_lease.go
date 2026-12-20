@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // CopyLease is the claim's hold on working copies of its issue against another claim's adoption
@@ -32,19 +33,20 @@ import (
 // An architect's turn supervises the phase while its workers run, and holds no copy: its lease
 // covers its sends and the prompts sent under them, and ends once the turn of each has started.
 //
-// The zero value is no lease.
+// The zero value is no lease. The claim's row keeps it (claims.copy_lease), in the JSON below.
 type CopyLease struct {
 	// Since is when the lease began; the zero time is no lease.
-	Since time.Time
-	// Incarnation is the process the lease is held over (runtime.Locator.Incarnation): the one
-	// whose confirmed stop ends it.
-	Incarnation string
+	Since time.Time `json:"since"`
+	// Process is the process the lease is held over: the one whose confirmed stop ends it. A daemon
+	// start that reads a lease over a process its row no longer records asks the runtime of it at
+	// the sweep (askLeaseOver).
+	Process runtime.Locator `json:"process"`
 	// Unplaced is whether the agent's placement was unknown at some moment of the lease: a process
 	// a daemon start found running with no read mark of its own (Machine.placement). The lease then
 	// covers every copy of the issue beside Copies.
-	Unplaced bool
+	Unplaced bool `json:"unplaced,omitempty"`
 	// Copies is each working copy the lease covers, by its branch.
-	Copies []string
+	Copies []string `json:"copies,omitempty"`
 }
 
 // leaseSendAnsweredCause is the cause of a lease that ends at a send's outcome (fenceOutcome,
@@ -94,7 +96,7 @@ func (m *Machine) growLease(sends ...string) {
 	}
 	l := m.claim.CopyLease
 	if !l.Held() {
-		l = CopyLease{Since: m.deps.Clock.Now(), Incarnation: loc.Incarnation}
+		l = CopyLease{Since: m.deps.Clock.Now(), Process: *loc}
 	}
 	copies, unplaced := m.placement()
 	grown := slices.Clone(l.Copies)
@@ -118,29 +120,21 @@ func (m *Machine) leaseOpen() bool {
 	return m.claim.State == StateWorking && m.claim.Role != claim.RoleArchitect
 }
 
-// restoredLease starts the lease of a claim built from a row that holds none, over the prompt the
-// row's own process acknowledged and no turn confirmed (build): that process may still start the
-// prompt's turn, while a live agent of the claim runs over it, with no end of it recorded. The
-// caller holds mu.
-func (m *Machine) restoredLease() {
-	c := &m.claim
-	if c.CopyLease.Held() || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+// askLeaseOver checks the ends of a ready or idle claim's lease at the runtime's sweep (observe),
+// so a lease nothing ends otherwise — a frame written whose answer never came, a lease a rebuild or
+// a daemon start read back — ends once the agent can start no work under it. A lease held over a
+// process the claim no longer records ends where the runtime reports that process gone
+// (probeLeaseProcess, end 2). For the claim's own process, a frame of the lease the agent never
+// acknowledged is settled by the agent's answer that it is in no prompt (inNoPrompt); an agent that
+// cannot be asked or does not answer settles nothing. The lease then ends where nothing under it is
+// open (endLeaseIfDone, end 1). The caller holds mu.
+func (m *Machine) askLeaseOver(ctx context.Context) {
+	l := m.claim.CopyLease
+	if !l.Held() || m.leaseSends > 0 {
 		return
 	}
-	switch c.State {
-	case StateReady, StateIdle, StateWorking:
-		m.growLease()
-	}
-}
-
-// askLeaseOver checks end 1 of a ready or idle claim's lease at the runtime's sweep (observe), so a
-// lease nothing ends otherwise — a frame written whose answer never came, a lease a rebuild or a
-// daemon start read back — ends once the agent can start no work under it. A frame of the lease the
-// agent never acknowledged is settled by the agent's answer that it is in no prompt (inNoPrompt);
-// an agent that cannot be asked or does not answer settles nothing. The lease then ends where
-// nothing under it is open (endLeaseIfDone). The caller holds mu.
-func (m *Machine) askLeaseOver(ctx context.Context) {
-	if !m.claim.CopyLease.Held() || m.leaseSends > 0 {
+	if loc := m.claim.Locator; loc == nil || loc.Incarnation != l.Process.Incarnation {
+		m.probeLeaseProcess(ctx)
 		return
 	}
 	if m.leasePrompt != "" && m.leasePromptWritten && !m.leasePromptAcked {
@@ -156,6 +150,25 @@ func (m *Machine) askLeaseOver(ctx context.Context) {
 	m.endLeaseIfDone("the sweep found nothing under the lease open")
 }
 
+// probeLeaseProcess asks the runtime of the process the claim's lease is held over, which the
+// claim no longer records: a let-go whose stop the daemon that made it never saw return, read back
+// by a daemon start. The runtime's report that it is gone ends the lease (end 2); any other report,
+// or none, leaves it. The caller holds mu.
+func (m *Machine) probeLeaseProcess(ctx context.Context) {
+	l := m.claim.CopyLease
+	reading, cancel := context.WithTimeout(ctx, processReadBound)
+	observation, err := m.deps.Runtime.Probe(reading, l.Process)
+	cancel()
+	if err != nil {
+		m.log.Warn("supervise: the runtime could not read the process the claim's copy lease is held over",
+			"incarnation", l.Process.Incarnation, "error", err)
+		return
+	}
+	if processReadOf(observation.Kind) == ProcessGone {
+		m.leaseProcessStopped(l.Process.Incarnation, "the runtime reported the process the lease is held over gone")
+	}
+}
+
 // endLeaseIfDone ends the claim's lease (endLease) for cause, end 1 or end 3 of CopyLease, where
 // nothing under it is open (leaseOpen) and its process is the one the claim records: the lease of
 // a process the claim let go ends only at that process's confirmed stop (leaseProcessStopped). The
@@ -165,7 +178,7 @@ func (m *Machine) endLeaseIfDone(cause string) {
 	if !l.Held() || m.leaseOpen() {
 		return
 	}
-	if loc := m.claim.Locator; loc == nil || loc.Incarnation != l.Incarnation {
+	if loc := m.claim.Locator; loc == nil || loc.Incarnation != l.Process.Incarnation {
 		return
 	}
 	m.endLease(cause)
@@ -174,7 +187,7 @@ func (m *Machine) endLeaseIfDone(cause string) {
 // leaseProcessStopped ends the claim's lease for cause where it is held over the process whose
 // incarnation is incarnation, which is confirmed stopped: end 2 of CopyLease. The caller holds mu.
 func (m *Machine) leaseProcessStopped(incarnation, cause string) {
-	if l := m.claim.CopyLease; l.Held() && incarnation != "" && l.Incarnation == incarnation {
+	if l := m.claim.CopyLease; l.Held() && incarnation != "" && l.Process.Incarnation == incarnation {
 		m.endLease(cause)
 	}
 }
@@ -218,7 +231,7 @@ func (m *Machine) endLease(cause string) {
 		return
 	}
 	m.log.Info("supervise: the claim's copy lease ended", "cause", cause, "copies", l.Copies, "unplaced", l.Unplaced,
-		"incarnation", l.Incarnation, "since", l.Since)
+		"incarnation", l.Process.Incarnation, "since", l.Since)
 	m.claim.CopyLease = CopyLease{}
 	m.promptSettled()
 	m.releasedHold = true
