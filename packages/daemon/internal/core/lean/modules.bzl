@@ -515,6 +515,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
+        "Cores.Workflow.Faults.HeldWithoutWait",
         "Cores.Workflow.Faults.InferredRecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
@@ -857,6 +858,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
+    ],
+    "Cores.Workflow.Faults.HeldWithoutWait": [
+        "Cores.Workflow.LackingRules",
     ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",

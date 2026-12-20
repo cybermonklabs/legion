@@ -1378,6 +1378,91 @@ theorem taskIndex_putTask {l : List Task} {i : Nat} (hN : (l.map (·.id)).Nodup)
   have := C5Frames.taskIndex_nodup hN' (show i < (putTask l i u).length by simpa [putTask] using hi)
   rwa [getD_putTask_self hi] at this
 
+/-! ## The wait for a verifying, and its end (LEGION's rule and ruling (a), INFRA-3570) -/
+
+/-- A task the verifying guard holds is no occupant's: it is neither idle nor waiting for its join. -/
+theorem holdable_not_occupant {T : Task} (hh : holdable T = true) :
+    ¬ (Idle T ∨ T.state = TaskRunning ∧ T.wait = WaitJoin) := by
+  unfold holdable at hh
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hh
+  rintro (⟨hs, hw⟩ | ⟨hs, hw⟩)
+  · rcases hh with hp | ⟨-, hw'⟩
+    · rw [hs] at hp; exact absurd hp (by decide)
+    · rw [hw] at hw'; exact absurd hw' (by decide)
+  · rcases hh with hp | ⟨-, hw'⟩
+    · rw [hs] at hp; exact absurd hp (by decide)
+    · rw [hw] at hw'; exact absurd hw' (by decide)
+
+/-- A write of the task at `i` that changes its wait alone keeps the invariant, where no occupant can name that task (it
+is neither idle nor waiting for its join), the new wait is no wait for its agent, and the written task carries what it
+must where the task did. -/
+theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
+    (hi : i < st.s.tasks.length) (w : String)
+    (hnot : InvAt P st.s → ¬ (Idle (st.s.tasks.getD i default) ∨
+      (st.s.tasks.getD i default).state = TaskRunning ∧ (st.s.tasks.getD i default).wait = WaitJoin))
+    (hw : w ≠ WaitAgent)
+    (hc : InvAt P st.s → Carried st.s (st.s.tasks.getD i default) →
+      Carried { st.s with tasks := putTask st.s.tasks i { st.s.tasks.getD i default with wait := w } }
+        { st.s.tasks.getD i default with wait := w }) :
+    Keeps P { st with s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with wait := w } } := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_putTask _ _ _))
+  have hcore := (invAt_iff.mp hI).1
+  have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
+  refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
+    (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
+      (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
+    (Ledger.always hcore.ledger _ hTm) (fun _ o hm he => ?_) (fun x hx _ => hx) ?_
+  · exfalso
+    obtain ⟨t, htm, htid, hti⟩ := hcore.occupants.2 o hm
+    have ht : t = st.s.tasks.getD i default :=
+      C5Frames.eq_of_ids_nodup hcore.contract.nodup htm hTm (htid.trans he)
+    subst ht
+    exact hnot hI (hti.imp (fun h => h.1) id)
+  · by_cases hp : ((st.s.tasks.getD i default).id, (st.s.tasks.getD i default).«at») ∈ P
+    · exact Or.inl ⟨hp, hw⟩
+    · exact Or.inr fun _ => hc hI (Ledger.carried hcore.ledger _ hTm hp)
+
+/-- The wait for a verifying keeps the invariant: it writes the wait of one task the guard holds (`Carried.held`). -/
+theorem waitVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
+    Keeps P (waitVerifying st ti) := by
+  rcases waitVerifying_cases st ti with e | ⟨hh, e⟩ <;> rw [e]
+  · exact h
+  · have hti : ti < st.s.tasks.length := by
+      rcases Nat.lt_or_ge ti st.s.tasks.length with hn | hn
+      · exact hn
+      · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at hh
+        exact absurd hh (by decide)
+    exact waitWrite_keeps h hti WaitVerifying (fun _ => holdable_not_occupant hh) (by decide)
+      (fun _ hc => Carried.held hc hh rfl)
+
+/-- The end of the waits for a verifying keeps the invariant: each writes the wait of one task that waited for a
+verifying (`Carried.released`). -/
+theorem releaseVerifying_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) :
+    Keeps P (releaseVerifying st) := by
+  unfold releaseVerifying
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (Keeps P) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  · rename_i hw
+    have hV : (b.s.tasks.getD ti default).wait = WaitVerifying := by simpa using hw
+    have hti : ti < b.s.tasks.length := by
+      rcases Nat.lt_or_ge ti b.s.tasks.length with hn | hn
+      · exact hn
+      · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at hV
+        exact absurd hV (by decide)
+    have hr : releasedTask (b.s.tasks.getD ti default) = { b.s.tasks.getD ti default with
+        wait := if ((b.s.tasks.getD ti default).state == TaskRunning) = true then WaitAttestation else "" } := by
+      simp only [releasedTask, hw, Bool.false_eq_true, ↓reduceIte]
+    refine waitWrite_keeps hb hti _ (fun _ => ?_) (by split <;> decide) (fun _ hc => ?_)
+    · rintro (⟨-, hw'⟩ | ⟨-, hw'⟩) <;> rw [hV] at hw' <;> exact absurd hw' (by decide)
+    · rw [← hr]
+      exact Carried.released hc rfl
+
 /-! ## `rejoinAttester` -/
 
 /-- The clear of the round a rejoin enters (`clearRejoinedRound`, LEGION 2026-12-19 11:30:16Z) writes the rows and the
@@ -1418,8 +1503,10 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   split
   · exact Or.inr hI
   rename_i hok
+  split
+  · exact waitVerifying_keeps (Or.inr hI) ti
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
-  obtain ⟨⟨himp, hok⟩, -⟩ := hok
+  obtain ⟨himp, hok⟩ := hok
   generalize hT : st.s.tasks.getD ti default = T at himp hok ⊢
   have hti : ti < st.s.tasks.length := by
     rcases Nat.lt_or_ge ti st.s.tasks.length with hn | hn

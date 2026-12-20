@@ -292,7 +292,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     obtain ⟨L, hL, hids, hall⟩ := returnLacking_verifying st hc.1 hv
     rw [hL]
     refine ⟨by simpa using congrArg List.length hids, fun j hj => ⟨fun _ h => absurd h (by decide),
-      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2 hr hu⟩, fun i => Nat.le_of_eq rfl⟩
+      fun _ h => absurd h (by decide), fun hr hu => (hall j hj).2.2 hr hu⟩, fun i => Nat.le_of_eq rfl⟩
   have hnd := hc.1
   let X := fun j => st.s.tasks.getD j default
   let P : Nat → Stepping → Prop := fun n x =>
@@ -485,19 +485,51 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           · exact (hall j hj).2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
 /-- The statement over a settle pass `pass` (the copy's `returnLacking`, or a planted one): from every stepping whose
-tasks keep the rows' contract, each task the pass's return cases name (`returnsLacking`: its own pull request did not
-merge to main, it passed or waits for attestation at the merge's gate, and its own head's read lacks an input, or it
-implements and no run of it at its place stands in the current generation, LEGION's decisions of 2026-12-17 06:33Z
-and 08:05Z) is returned to its last implementation step, its start owed or held: no such task is left neither done
-nor returned. -/
+tasks keep the rows' contract and none of which verifies, each task the pass's return cases name (`returnsLacking`: its
+own pull request did not merge to main, it passed or waits for attestation at the merge's gate, and its own head's read
+lacks an input, or it implements and no run of it at its place stands in the current generation, LEGION's decisions of
+2026-12-17 06:33Z and 08:05Z) is returned to its last implementation step, its start owed or held: no such task is left
+neither done nor returned. While a task verifies the pass returns nothing (`HeldRecorded`). -/
 def ReturnsLacking (pass : Stepping → Stepping) : Prop :=
-  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, returnsLacking st.s (st.s.tasks.getD j default) = true →
+  ∀ st : Stepping, Contract st.s → aTaskVerifies st.s.tasks = false → ∀ j < st.s.tasks.length,
+    returnsLacking st.s (st.s.tasks.getD j default) = true →
     ReturnedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 
 /-- The copy's settle returns each task whose own head's read lacks an input, and each task that implements and that
-it cannot read, passed or at the merge's gate. -/
-theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc j hj hr =>
-  ((returnLacking_spec st hc).2.1 j hj).1 hr
+it cannot read, passed or at the merge's gate, where no task verifies. -/
+theorem returnLacking_returns : ReturnsLacking returnLacking := fun st hc hv j hj hr =>
+  ((returnLacking_spec st hc).2.1 j hj).1 hr hv
+
+/-- The companion while a task verifies (LEGION's rule, INFRA-3570), over a settle pass: from every stepping whose tasks
+keep the rows' contract and a task of which verifies, each task the pass's return cases name stays where it stands and
+records the verifying it waits for (`verifyingHeld`): it is neither returned nor held with no wait to read. -/
+def HeldRecorded (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → aTaskVerifies st.s.tasks = true → ∀ j < st.s.tasks.length,
+    returnsLacking st.s (st.s.tasks.getD j default) = true →
+    (pass st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default)
+
+/-- The copy's settle holds each task its return cases name while a task verifies, the task's wait recorded. -/
+theorem returnLacking_holds : HeldRecorded returnLacking := by
+  intro st hc hv j hj hr
+  obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying st hc.1 hv
+  rw [hL]
+  have h0 : lastImplementation (st.s.tasks.getD j default) ≠ 0 :=
+    (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
+  exact (hall j hj).1 hr h0
+
+/-- The same companion over a rejoin `rj` (the copy's `rejoinAttester`, or a planted one): while a task verifies, a
+task that implements nothing and has an attesting step to go back to, passed or waiting for its attestation, stays
+where it stands and records the verifying it waits for (`verifyingHeld`). -/
+def RejoinRecordsHold (rj : Stepping → Nat → Stepping) : Prop :=
+  ∀ x n, n < x.s.tasks.length → aTaskVerifies x.s.tasks = true → implements (x.s.tasks.getD n default) = false →
+    (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true →
+    (rj x n).s.tasks.getD n default = verifyingHeld (x.s.tasks.getD n default)
+
+/-- The copy's rejoin holds such a task while a task verifies, its wait recorded. -/
+theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
+  intro x n hn hv hi hok
+  rw [rejoin_verifying x n hi hok hv]
+  exact waitVerifying_getD_self x n hn
 
 /-! ## A task whose own pull request merged -/
 
