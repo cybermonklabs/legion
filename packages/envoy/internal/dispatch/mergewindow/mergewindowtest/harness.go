@@ -143,6 +143,18 @@ type GitHub struct {
 	// files, from the default branch's head to its head.
 	codeOwners   string
 	changedFiles func(base, head string) ([]string, error)
+	// counter is CountGitHub's: the githubtest.Counter every client of the fake reaches it
+	// through, nil where each client reaches it on a server of its own. graphQLQueries is the
+	// query of each GraphQL request the fake answered, in order.
+	counter        *githubtest.Counter
+	graphQLQueries []string
+}
+
+// GraphQLQueries is the query of each GraphQL request the fake answered, in order.
+func (g *GitHub) GraphQLQueries() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.graphQLQueries)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -461,8 +473,8 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.Reader). A head has no record
-// until Failed, Running or Lacks gives it one; Absent and Refuse can override that record. Each run
-// is GitHub Actions', in one check suite.
+// until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that record. Each
+// run Failed, Running and Lacks give is GitHub Actions', in one check suite.
 type CIRecords struct {
 	mu      sync.Mutex
 	heads   map[string]cievents.Head
@@ -488,6 +500,20 @@ func (c *CIRecords) Running(head string, names ...string) {
 // passing run of lint. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Lacks(head string, names ...string) {
 	c.give(head, "lint", names, nil)
+}
+
+// Add adds runs, as they are, to head's record beside the runs it holds, a record present again, at
+// a generation one past the last: runs of another App, such as the approval check's run by its App
+// or a run of the window's own check, which Failed, Running and Lacks give none of. A later Failed,
+// Running or Lacks passes them as it passes every run the record holds.
+func (c *CIRecords) Add(head string, runs ...cievidence.CheckRun) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record := c.heads[head]
+	record.Runs = append(slices.Clone(record.Runs), runs...)
+	record.Known = true
+	record.Generation++
+	c.heads[head], c.absent[head], c.refused[head] = record, false, false
 }
 
 // give is the record of head that Failed, Running and Lacks give it: a run of always and of each
@@ -575,6 +601,10 @@ type Harness struct {
 	reviews   int
 	// approvalCheck is WithApprovalCheck's, Name "" for none.
 	approvalCheck mergewindow.ApprovalCheck
+	// Counter is CountGitHub's, nil without it.
+	Counter *githubtest.Counter
+	// reader is the CI record the reconcile reads, CI unless WithCIReader gives another.
+	reader cievents.Reader
 }
 
 // Option configures a Harness NewHarness builds.
@@ -592,6 +622,21 @@ func WithApprovalCheck(check mergewindow.ApprovalCheck) Option {
 	}
 }
 
+// CountGitHub serves the fake GitHub through a githubtest.Counter, Harness.Counter, by which every
+// client of the harness reaches it, so a test counts the reads of GitHub the window makes by kind.
+func CountGitHub() Option {
+	return func(h *Harness) {
+		h.GitHub.counter = githubtest.NewCounter(h.t, githubtest.Spec{Handle: h.GitHub.serve})
+		h.Counter = h.GitHub.counter
+	}
+}
+
+// WithCIReader has the reconcile (Reconcile, Refresh) read Dispatch's CI record through reader in
+// place of CIRecords, such as the record a database holds (cievents.StoreReader).
+func WithCIReader(reader cievents.Reader) Option {
+	return func(h *Harness) { h.reader = reader }
+}
+
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
 // just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
 // evaluator for Repo on a held fake clock.
@@ -603,6 +648,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+	h.reader = h.CI
 	for _, option := range options {
 		option(h)
 	}
@@ -1048,10 +1094,10 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
-// windowReconcile is the window reconcile of Repo against the fake GitHub and CIRecords, with the
-// harness's approval check (WithApprovalCheck).
+// windowReconcile is the window reconcile of Repo against the fake GitHub and the CI record the
+// harness reads (CIRecords, or WithCIReader's), with the harness's approval check (WithApprovalCheck).
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -1105,7 +1151,13 @@ func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp
 func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
+	var base string
+	if gh.counter != nil {
+		base = gh.counter.URL()
+	} else {
+		base = githubtest.Server(t, githubtest.Spec{Handle: gh.serve})
+	}
+	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, base, options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
@@ -1494,6 +1546,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
 	}
+	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
 	switch {
