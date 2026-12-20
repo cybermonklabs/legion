@@ -155,8 +155,10 @@ func (l line) rowKey(p int64) (string, int) {
 
 // lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
 // claim its start runs under (record.StepRunClaim), whether its step is of the type
-// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
-// and whether the owner does it.
+// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type,
+// whether the owner does it, and whether it runs together with the step before it
+// (record.PlanStep.Together). Only a step place can be joined: the retro and the merge stand after
+// the line's steps, and a run with no plan rows has no stored step to join.
 func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
@@ -174,6 +176,7 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 			Implements: tp.Kind == record.PlaceStep && step.Type == plan.TypeImplementation}
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+			read.Together = step.Together
 		}
 		steps[i] = read
 	}
