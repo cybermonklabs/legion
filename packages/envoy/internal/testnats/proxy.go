@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,9 @@ import (
 // either. Withhold holds back the publishes a test names while every other operation crosses, as a
 // network that delays one message does, until the Withheld's Release, and LoseAnswers drops the
 // server's answers to the requests a test names, as a network that loses those replies does.
+// StaleAnswers and NoMessageAnswers put an answer the test chooses in place of the server's answer
+// to the reads a test names, as a deposed stream leader or a store that fails a load answers them,
+// and RecordAnswers keeps the server's answers, so a test can hand one back later as stale.
 // KeepServerEnds keeps the server's end of a connection whose client goes, as a TCP proxy or load
 // balancer that has not seen the client go does, and Traffic is what the proxy read of the
 // operations it relays: the clients' JetStream pull requests, and the stream messages the server
@@ -335,11 +339,32 @@ func (p *Proxy) answers(subject, contains string, l *LostAnswers) *LostAnswers {
 	if l.n == 0 {
 		close(l.lost)
 	}
-	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{}), lose: l}
+	p.matchAnswers(subject, contains, l)
+	return l
+}
+
+// matchAnswers puts taker in force on the publishes on subject whose message contains contains,
+// and returns the Withheld that matches them.
+func (p *Proxy) matchAnswers(subject, contains string, taker answerTaker) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{}), takes: taker}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), w)
-	return l
+	return w
+}
+
+// answerTaker is what a LoseAnswers, a SlowAnswers, a StaleAnswers, a NoMessageAnswers or a
+// RecordAnswers does with each publish it matches: it takes the publish's reply subject, where the
+// server sends its answer, before the publish crosses to the server.
+type answerTaker interface {
+	take(reply string)
+}
+
+// awaitAnswer puts answer, the server's Withheld for the answer to one request, in force.
+func (p *Proxy) awaitAnswer(answer *Withheld) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), answer)
 }
 
 // LostAnswers is a LoseAnswers or a SlowAnswers in force.
@@ -382,10 +407,7 @@ func (l *LostAnswers) take(reply string) {
 	if !late {
 		l.left--
 	}
-	answer := &Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l, late: late || l.slow}
-	l.proxy.mu.Lock()
-	defer l.proxy.mu.Unlock()
-	l.proxy.replies = append(slices.Clip(l.proxy.replies), answer)
+	l.proxy.awaitAnswer(&Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l, late: late || l.slow})
 }
 
 // hold takes answer out of the server's Withholds once it holds its message: it releases a late
@@ -414,6 +436,224 @@ func (l *LostAnswers) count() {
 	}
 }
 
+// UntilReleased is the count that has a StaleAnswers or a NoMessageAnswers answer every request it
+// matches, until its Release.
+const UntilReleased = -1
+
+// Answer is a message the server sent a client in answer to a request, as it crossed the wire: its
+// header block, from its NATS/1.0 line to the blank line that ends it, empty for a message with no
+// headers, and its payload. RecordAnswers keeps each answer it matches as one, and StaleAnswers
+// sends one in place of the server's; a test can also make one, from a recorded one or anew.
+type Answer struct {
+	Header []byte
+	Data   []byte
+}
+
+// StaleAnswers lets each publish a client sends through the proxy on subject whose message contains
+// contains reach the server, and sends the client answer in place of the server's answer to each
+// of the next n, or to every one until Release where n is UntilReleased: the server acts on each
+// request, and its client hears answer, one the server gave earlier (RecordAnswers) or one the
+// test makes, as a client of a deposed stream leader hears that leader's older store. The proxy
+// sends answer on the subject and the subscription of the server's own answer, so the client takes
+// it for that answer. A publish with no reply subject is not counted. Replaced says when the nth
+// answer is replaced.
+//
+// A stream message get ($JS.API.STREAM.MSG.GET.<stream>, whose JSON request names seq,
+// last_by_subj or next_by_subj), a direct get ($JS.API.DIRECT.GET.<stream>, or
+// $JS.API.DIRECT.GET.<stream>.<subject> for the last message on subject) and a stream info
+// ($JS.API.STREAM.INFO.<stream>) are publishes as any other: contains is matched against the
+// request's bytes, so it names a JSON field as encoding/json writes it.
+func (p *Proxy) StaleAnswers(subject, contains string, n int, answer Answer) *ReplacedAnswers {
+	r := &ReplacedAnswers{proxy: p, answer: answer, n: n, left: n, replaced: make(chan struct{})}
+	if n == 0 {
+		close(r.replaced)
+	}
+	r.matcher = p.matchAnswers(subject, contains, r)
+	return r
+}
+
+// NoMessageAnswers is StaleAnswers with the answer nats-server v2.15.4 gives a read that finds no
+// message: to a stream message get, subject $JS.API.STREAM.MSG.GET.<stream>, the JetStream error
+// 10037, "no message found", of code 404, and to a direct get, a subject that begins with
+// $JS.API.DIRECT.GET., a message of the status header "NATS/1.0 404 Message Not Found" alone. The
+// server gives each for a message its store does not hold and for any error loading one it does
+// (jsMsgGetRequest, server/jetstream_api.go; getDirectRequest, server/stream.go), so it is what a
+// deposed leader whose store lacks the message answers, and what a failed load answers. It fails t
+// for a subject of any other request, which has no such answer.
+func (p *Proxy) NoMessageAnswers(t testing.TB, subject, contains string, n int) *ReplacedAnswers {
+	t.Helper()
+	switch {
+	case strings.HasPrefix(subject, messageGetSubjects):
+		return p.StaleAnswers(subject, contains, n, noMessageFound)
+	case strings.HasPrefix(subject, directGetSubjects):
+		return p.StaleAnswers(subject, contains, n, messageNotFound)
+	}
+	t.Fatalf("NoMessageAnswers on %q: only a stream message get (%s<stream>) or a direct get (%s<stream>[.<subject>]) has a no-message answer", subject, messageGetSubjects, directGetSubjects)
+	return nil
+}
+
+// The subjects of the reads NoMessageAnswers answers, each followed by the stream's name.
+const (
+	messageGetSubjects = "$JS.API.STREAM.MSG.GET."
+	directGetSubjects  = "$JS.API.DIRECT.GET."
+)
+
+// The answers of nats-server v2.15.4 to a read that finds no message (NoMessageAnswers):
+// noMessageFound is the JSApiMsgGetResponse that jsMsgGetRequest sends, with no headers, carrying
+// NewJSNoMessageFoundError, as encoding/json writes it; messageNotFound is the message of a status
+// header alone that getDirectRequest sends.
+var (
+	noMessageFound  = Answer{Data: []byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`)}
+	messageNotFound = Answer{Header: []byte("NATS/1.0 404 Message Not Found\r\n\r\n")}
+)
+
+// ReplacedAnswers is a StaleAnswers or a NoMessageAnswers in force.
+type ReplacedAnswers struct {
+	proxy *Proxy
+	// matcher is the client's Withheld that takes the reply subject of each publish it matches,
+	// answer is what the server's answer to each is replaced with, and replaced is closed once n
+	// answers are replaced, or the first where n is UntilReleased.
+	matcher  *Withheld
+	answer   Answer
+	n        int
+	replaced chan struct{}
+
+	mu sync.Mutex
+	// left is how many more publishes have their answers replaced, UntilReleased for every one,
+	// requests how many publishes it matched, and done how many answers it replaced; released
+	// says Release has run, from which on it matches none.
+	left, requests, done int
+	released             bool
+}
+
+// Replaced is closed once the proxy has sent the chosen answer in place of the server's to the nth
+// request matched, or to the first where n is UntilReleased.
+func (r *ReplacedAnswers) Replaced() <-chan struct{} { return r.replaced }
+
+// Requests is how many publishes it has matched so far, their answers replaced or not.
+func (r *ReplacedAnswers) Requests() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requests
+}
+
+// Release ends it: each publish the proxy reads after it is answered as the server answers it. A
+// request the proxy read before it still gets the chosen answer. Release acts once however often
+// it is called.
+func (r *ReplacedAnswers) Release() {
+	r.mu.Lock()
+	r.released = true
+	r.mu.Unlock()
+	r.proxy.stopWithholding(r.matcher)
+}
+
+// take has the server's next message to reply, a matched publish's reply subject, replaced while
+// the ReplacedAnswers has answers left to replace.
+func (r *ReplacedAnswers) take(reply string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.released {
+		return
+	}
+	r.requests++
+	if r.left == 0 {
+		return
+	}
+	if r.left > 0 {
+		r.left--
+	}
+	r.proxy.awaitAnswer(&Withheld{proxy: r.proxy, subject: reply, replaces: r})
+}
+
+// instead takes answer, the server's Withheld that has met the answer it stands for (meet), out of
+// force, counts that answer replaced, and returns the message to send in its place: line is the
+// control line of the server's.
+func (r *ReplacedAnswers) instead(answer *Withheld, line []byte) []byte {
+	r.proxy.stopWithholding(answer)
+	r.mu.Lock()
+	r.done++
+	if r.done == r.n || r.n == UntilReleased && r.done == 1 {
+		close(r.replaced)
+	}
+	r.mu.Unlock()
+	return r.answer.in(line)
+}
+
+// in returns the message the server would send with a's header and data on the subject and the
+// subscription of line, a whole MSG or HMSG line the server sent (serverMessageLine): an HMSG
+// where a has a header, else a MSG, with line's subject, sid and reply subject, where it has one.
+func (a Answer) in(line []byte) []byte {
+	// MSG <subject> <sid> [reply-to] <#bytes>, or HMSG <subject> <sid> [reply-to] <#header bytes>
+	// <#total bytes>.
+	fields := bytes.Fields(line)
+	names := fields[1 : len(fields)-1]
+	if bytes.Equal(fields[0], []byte("HMSG")) {
+		names = names[:len(names)-1]
+	}
+	message := make([]byte, 0, len(line)+len(a.Header)+len(a.Data)+len("\r\n"))
+	if len(a.Header) > 0 {
+		message = append(message, "HMSG"...)
+	} else {
+		message = append(message, "MSG"...)
+	}
+	for _, name := range names {
+		message = append(append(message, ' '), name...)
+	}
+	if len(a.Header) > 0 {
+		message = fmt.Appendf(message, " %d", len(a.Header))
+	}
+	message = fmt.Appendf(message, " %d\r\n", len(a.Header)+len(a.Data))
+	return append(append(append(message, a.Header...), a.Data...), "\r\n"...)
+}
+
+// RecordAnswers lets each publish a client sends through the proxy on subject whose message
+// contains contains reach the server, and keeps, from the call on, the server's answer to each, the
+// message the server sends to the publish's reply subject, which the proxy passes on unchanged:
+// Answers hands them over, so a test can send one in place of a later answer (StaleAnswers). It
+// keeps the server's answer also where a StaleAnswers or a NoMessageAnswers replaces it or a
+// LoseAnswers drops it, so a test reads there what the server answered the request it received. A
+// publish with no reply subject is not counted. The proxy keeps an answer before it passes it on,
+// so once a client has its answer, Answers holds the server's.
+func (p *Proxy) RecordAnswers(subject, contains string) *RecordedAnswers {
+	r := &RecordedAnswers{proxy: p}
+	p.matchAnswers(subject, contains, r)
+	return r
+}
+
+// RecordedAnswers is a RecordAnswers in force.
+type RecordedAnswers struct {
+	proxy *Proxy
+
+	mu sync.Mutex
+	// answers are the answers kept so far, in the order the proxy read them.
+	answers []Answer
+}
+
+// Answers returns a copy of each answer kept so far, in the order the proxy read them.
+func (r *RecordedAnswers) Answers() []Answer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	answers := make([]Answer, len(r.answers))
+	for i, answer := range r.answers {
+		answers[i] = Answer{Header: bytes.Clone(answer.Header), Data: bytes.Clone(answer.Data)}
+	}
+	return answers
+}
+
+// take has the server's next message to reply, a matched publish's reply subject, kept.
+func (r *RecordedAnswers) take(reply string) {
+	r.proxy.awaitAnswer(&Withheld{proxy: r.proxy, subject: reply, records: r})
+}
+
+// keep takes answer, the server's Withheld that has met the answer it stands for (meet), out of
+// force, and keeps that answer: header and data, which the proxy goes on reading.
+func (r *RecordedAnswers) keep(answer *Withheld, header, data []byte) {
+	r.proxy.stopWithholding(answer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answers = append(r.answers, Answer{Header: bytes.Clone(header), Data: bytes.Clone(data)})
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -434,17 +674,23 @@ type Withheld struct {
 	contains    []byte
 	ackStream   string
 	ackSequence uint64
-	// lose is set on the client's Withheld of a LoseAnswers, which holds nothing back and takes the
-	// reply subject of each publish it matches; answers on the server's Withheld that holds one of
-	// their answers, late where it releases it after the LoseAnswers's late, else for good.
-	lose    *LostAnswers
-	answers *LostAnswers
-	late    bool
+	// takes is set on the client's Withheld of a LoseAnswers, a SlowAnswers, a StaleAnswers, a
+	// NoMessageAnswers or a RecordAnswers, which holds nothing back and has takes take the reply
+	// subject of each publish it matches. answers is set on the server's Withheld that holds one of
+	// a LoseAnswers's answers, late where it releases it after the LoseAnswers's late, else for
+	// good; replaces on the one that replaces one of a StaleAnswers's answers, and records on the
+	// one that keeps one of a RecordAnswers's.
+	takes    answerTaker
+	answers  *LostAnswers
+	late     bool
+	replaces *ReplacedAnswers
+	records  *RecordedAnswers
 	// held is closed at the first publish held back.
 	held chan struct{}
 
 	mu sync.Mutex
-	// released is set by Release, from which on nothing is held back.
+	// released is set by Release, or for the Withheld of one answer once it meets it (meet), from
+	// which on nothing is held back, replaced or kept.
 	released bool
 	// ops are the publishes held back, in the order they were held.
 	ops []withheldOp
@@ -495,6 +741,19 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 		close(w.held)
 	}
 	w.ops = append(w.ops, withheldOp{queue: queue, data: op})
+	return true
+}
+
+// meet reports true the first time w, the server's Withheld for one answer of a StaleAnswers or a
+// RecordAnswers, meets a message to its reply subject, and false after: the reads it stands for, a
+// stream message get, a direct get of one message and a stream info, each have one answer.
+func (w *Withheld) meet() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.released {
+		return false
+	}
+	w.released = true
 	return true
 }
 
@@ -899,7 +1158,8 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 // once its message is whole, and subscribed the sid and the subject of each SUB line once the line
 // is whole (Traffic).
 // With server set it reads MSG and HMSG lines with serverMessageLine instead, so a
-// WithholdPublishAck can hold a whole server reply; pull and subscription tracking is client-only.
+// WithholdPublishAck can hold a whole server reply, and a StaleAnswers replace one and a
+// RecordAnswers keep one; pull and subscription tracking is client-only.
 type clientOperations struct {
 	// server says this is the server's stream to the client rather than the client's to the server.
 	server bool
@@ -918,11 +1178,13 @@ type clientOperations struct {
 	payload int
 	// message is the message kept for the Withholds, from its control line on, or nil while none
 	// is kept; subject is where its subject lies in it, reply where a client's reply subject lies
-	// (zero for none), and body where its headers and payload start.
+	// (zero for none), body where its headers and payload start, and headers how many bytes of a
+	// server's message after body are its headers (zero for none).
 	message []byte
 	subject [2]int
 	reply   [2]int
 	body    int
+	headers int
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
 	// pulled takes each pull request once its message is whole, and pull is the pull request whose
@@ -939,10 +1201,11 @@ type clientOperations struct {
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
 // what of it crosses now, in order: all of it but what is kept for the Withholds and what one of
 // them holds back, which it holds with queue, the write queue of the stream's connection, for its
-// Release. Before it offers the Withholds a whole message, it queues what of data crossed ahead of
-// that message as a chunk of its own, due at due as the reader queues the rest, so a Release that
-// runs once a Withhold holds the message, while split still reads, queues the held publish after
-// those bytes, as the client sent them.
+// Release, with the answer a StaleAnswers sends in place of a server's message it replaces. Before
+// it offers the Withholds a whole message, it queues what of data crossed ahead of that message as
+// a chunk of its own, due at due as the reader queues the rest, so a Release that runs once a
+// Withhold holds the message, while split still reads, queues the held publish after those bytes,
+// as the client sent them.
 func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *relayQueue, due time.Time) []byte {
 	out := make([]byte, 0, len(data))
 	for len(data) > 0 {
@@ -978,9 +1241,7 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 				queue.chunks <- proxyChunk{data: out, due: due}
 				out = make([]byte, 0, len(data))
 			}
-			if !s.withhold(withholds, queue) {
-				out = append(out, s.message...)
-			}
+			out = append(out, s.withhold(withholds, queue)...)
 			s.message = nil
 		}
 	}
@@ -1037,10 +1298,10 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
 		var subject, reply [2]int
-		var size int
+		var headers, size int
 		var err error
 		if s.server {
-			subject, size, err = serverMessageLine(s.line)
+			subject, headers, size, err = serverMessageLine(s.line)
 		} else {
 			subject, reply, size, err = messageLine(s.line)
 		}
@@ -1062,7 +1323,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		case !kept:
 		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
-			s.subject, s.reply, s.body = subject, reply, len(s.line)
+			s.subject, s.reply, s.headers, s.body = subject, reply, headers, len(s.line)
 		default:
 			out = append(out, s.line...)
 		}
@@ -1072,16 +1333,24 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 }
 
 // withhold offers the message just kept whole to withholds, in the order they were made, and
-// reports whether one of them held it back, with queue for its Release. A LoseAnswers's Withheld
-// holds nothing back: it takes the reply subject of a publish it matches.
-func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
+// returns what of it crosses: the message, none where one of them held it back, with queue for its
+// Release, or the answer a StaleAnswers or a NoMessageAnswers sends in its place. The first that
+// holds it back or replaces it decides, and the Withholds after it judge it no more, but for the
+// server's Withheld of a RecordAnswers, which keeps the server's answer whatever crosses. The
+// client's Withheld of a LoseAnswers, a SlowAnswers, a StaleAnswers, a NoMessageAnswers or a
+// RecordAnswers holds nothing back: it takes the reply subject of a publish it matches.
+func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) []byte {
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
+	crosses, decided := s.message, false
 	for _, w := range withholds {
+		if decided && w.records == nil {
+			continue
+		}
 		matches := (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains)
-		if w.lose != nil {
+		if w.takes != nil {
 			if matches && s.reply[1] > s.reply[0] {
-				w.lose.take(string(s.message[s.reply[0]:s.reply[1]]))
+				w.takes.take(string(s.message[s.reply[0]:s.reply[1]]))
 			}
 			continue
 		}
@@ -1094,14 +1363,24 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 				continue
 			}
 		}
-		if matches && w.hold(queue, s.message) {
+		switch {
+		case !matches:
+		case w.records != nil:
+			if w.meet() {
+				w.records.keep(w, body[:s.headers], body[s.headers:])
+			}
+		case w.replaces != nil:
+			if w.meet() {
+				crosses, decided = w.replaces.instead(w, s.message[:s.body]), true
+			}
+		case w.hold(queue, s.message):
 			if w.answers != nil {
 				w.answers.hold(w)
 			}
-			return true
+			crosses, decided = nil, true
 		}
 	}
-	return false
+	return crosses
 }
 
 // mayBeLineOf reports whether a control line, of which kept is what was kept so far and next the
@@ -1321,16 +1600,25 @@ func (p *Proxy) close() {
 	})
 }
 
-// serverMessageLine reads MSG/HMSG framing, including its subscription ID.
-func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
+// serverMessageLine reads line, a whole MSG or HMSG line the server sent, LF included: MSG <subject>
+// <sid> [reply-to] <#bytes> or HMSG <subject> <sid> [reply-to] <#header bytes> <#total bytes>. It
+// returns where the line's subject lies in it, how many bytes of its message are headers, none for
+// a MSG, and how many bytes its message holds before the message's CRLF.
+func serverMessageLine(line []byte) (subject [2]int, headers, size int, err error) {
 	fields := bytes.Fields(line)
-	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
-		return subject, 0, fmt.Errorf("not a server message: %q", line)
+	hmsg := len(fields) >= 5 && bytes.Equal(fields[0], []byte("HMSG"))
+	if len(fields) < 4 || !hmsg && !bytes.Equal(fields[0], []byte("MSG")) {
+		return subject, 0, 0, fmt.Errorf("not a server message: %q", line)
 	}
 	size, ok := messageSize(fields[len(fields)-1])
 	if !ok {
-		return subject, 0, fmt.Errorf("not a server message size: %q", line)
+		return subject, 0, 0, fmt.Errorf("not a server message size: %q", line)
+	}
+	if hmsg {
+		if headers, ok = messageSize(fields[len(fields)-2]); !ok || headers > size {
+			return subject, 0, 0, fmt.Errorf("not a server message's header size: %q", line)
+		}
 	}
 	start := bytes.Index(line, fields[1])
-	return [2]int{start, start + len(fields[1])}, size, nil
+	return [2]int{start, start + len(fields[1])}, headers, size, nil
 }
