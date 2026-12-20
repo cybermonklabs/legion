@@ -94,6 +94,7 @@
       "Cores.Workflow.Faults.ProgressLackingWaits",
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
+      "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
       "Cores.Workflow.Faults.ReadmitOwesApart",
       "Cores.Workflow.Faults.ReadmittedDropsWaiters",
@@ -123,6 +124,7 @@
       "Cores.Workflow.ProgressHeldChain",
       "Cores.Workflow.ProgressHolds",
       "Cores.Workflow.ProgressKept",
+      "Cores.Workflow.ProgressMemberWaits",
       "Cores.Workflow.ProgressPassHead",
       "Cores.Workflow.ProgressReadmit",
       "Cores.Workflow.ProgressRelease",
@@ -7474,6 +7476,16 @@
       "test": "TestLean_ProgressReadmit_readmit_available_withdraws_held"
     },
     {
+      "name": "Workflow.MemberWaits.member_waits_on_record",
+      "module": "Cores.Workflow.ProgressMemberWaits",
+      "test": "TestLean_MemberWaits_member_waits_on_record"
+    },
+    {
+      "name": "Workflow.MemberWaits.treeWaits_ruled",
+      "module": "Cores.Workflow.ProgressMemberWaits",
+      "test": "TestLean_MemberWaits_treeWaits_ruled"
+    },
+    {
       "name": "Workflow.Progress.headOf_putInput_unsorted",
       "module": "Cores.Workflow.ProgressRelease",
       "test": "TestLean_Progress_headOf_putInput_unsorted"
@@ -10228,6 +10240,56 @@
       "test": "TestLean_Faults_ReadmittedDropsWaiters_refutes",
       "valid": "Workflow.Faults.ReadmittedDropsWaiters.control",
       "valid_test": "TestLean_Faults_ReadmittedDropsWaiters_control"
+    },
+    {
+      "id": "member-wait-in-line-unrecorded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+      "refutes": "Workflow.MemberWaits.member_waits_on_record",
+      "witness": "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_inLine",
+      "test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_inLine",
+      "valid": "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_inLine",
+      "valid_test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_control_inLine"
+    },
+    {
+      "id": "member-wait-stop-unrecorded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+      "refutes": "Workflow.MemberWaits.member_waits_on_record",
+      "witness": "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_stopped",
+      "test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_stopped",
+      "valid": "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_stopped",
+      "valid_test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_control_stopped"
+    },
+    {
+      "id": "member-wait-gate-without-ask",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+      "refutes": "Workflow.MemberWaits.member_waits_on_record",
+      "witness": "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_gated",
+      "test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_gated",
+      "valid": "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_gated",
+      "valid_test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_control_gated"
+    },
+    {
+      "id": "member-wait-merge-read-unrecorded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+      "refutes": "Workflow.MemberWaits.member_waits_on_record",
+      "witness": "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_mergeRead",
+      "test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_mergeRead",
+      "valid": "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_mergeRead",
+      "valid_test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_control_mergeRead"
+    },
+    {
+      "id": "member-wait-operator-hold-unrecorded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+      "refutes": "Workflow.MemberWaits.member_waits_on_record",
+      "witness": "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_operatorHold",
+      "test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_operatorHold",
+      "valid": "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_operatorHold",
+      "valid_test": "TestLean_Faults_ProgressMemberWaitsUnrecorded_control_operatorHold"
     }
   ]
 }

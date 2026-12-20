@@ -974,6 +974,9 @@ MODULES = {
     "Cores.Workflow.Faults.ProgressLinkedRejection": [
         "Cores.Workflow.ProgressStalls",
     ],
+    "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded": [
+        "Cores.Workflow.ProgressMemberWaits",
+    ],
     "Cores.Workflow.Faults.ProgressMergedGateWaits": [
         "Cores.Workflow.ProgressStated",
     ],
@@ -1318,6 +1321,7 @@ MODULES = {
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
     ],
+    "Cores.Workflow.ProgressMemberWaits": [],
     "Cores.Workflow.ProgressPassHead": [
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.DoneOnly",
@@ -1784,6 +1788,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressGateUnreadWaits",
             "Cores.Workflow.Faults.ProgressLackingWaits",
             "Cores.Workflow.Faults.ProgressLinkedRejection",
+            "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.ReadmitOwesApart",
@@ -1821,6 +1826,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressHeldChain",
             "Cores.Workflow.ProgressHolds",
             "Cores.Workflow.ProgressKept",
+            "Cores.Workflow.ProgressMemberWaits",
             "Cores.Workflow.ProgressPassHead",
             "Cores.Workflow.ProgressReadmit",
             "Cores.Workflow.ProgressRelease",

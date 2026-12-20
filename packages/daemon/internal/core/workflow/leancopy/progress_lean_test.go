@@ -1147,6 +1147,70 @@ func TestLean_ProgressReadmit_readmit_available_withdraws_held(t *testing.T) {
 	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_available_withdraws_held")
 }
 
+var progressModProgressMemberWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressMemberWaits",
+	"Workflow.MemberWaits.member_waits_on_record",
+	"Workflow.MemberWaits.treeWaits_ruled")
+
+func TestLean_MemberWaits_member_waits_on_record(t *testing.T) {
+	progressModProgressMemberWaits.Check(t, "Workflow.MemberWaits.member_waits_on_record")
+}
+
+func TestLean_MemberWaits_treeWaits_ruled(t *testing.T) {
+	progressModProgressMemberWaits.Check(t, "Workflow.MemberWaits.treeWaits_ruled")
+}
+
+var progressModFaultsProgressMemberWaitsUnrecorded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressMemberWaitsUnrecorded",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_inLine",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.control_inLine",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_stopped",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.control_stopped",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_gated",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.control_gated",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_mergeRead",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.control_mergeRead",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_operatorHold",
+	"Workflow.Faults.ProgressMemberWaitsUnrecorded.control_operatorHold")
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_inLine(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_inLine")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_control_inLine(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_inLine")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_stopped(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_stopped")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_control_stopped(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_stopped")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_gated(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_gated")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_control_gated(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_gated")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_mergeRead(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_mergeRead")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_control_mergeRead(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_mergeRead")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_refutes_operatorHold(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.refutes_operatorHold")
+}
+
+func TestLean_Faults_ProgressMemberWaitsUnrecorded_control_operatorHold(t *testing.T) {
+	progressModFaultsProgressMemberWaitsUnrecorded.Check(t, "Workflow.Faults.ProgressMemberWaitsUnrecorded.control_operatorHold")
+}
+
 var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease",
 	"Workflow.Progress.headOf_putInput_unsorted",
 	"Workflow.Progress.owed_releases",

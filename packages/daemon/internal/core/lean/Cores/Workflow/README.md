@@ -102,7 +102,8 @@ next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form,
 `fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
 (`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
 event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the opening of a
-generation ([Readmitted.lean](Readmitted.lean), [ProgressReadmit.lean](ProgressReadmit.lean)), the report and writes
+generation ([Readmitted.lean](Readmitted.lean), [ProgressReadmit.lean](ProgressReadmit.lean)), a re-admitted tree's
+members ([ProgressMemberWaits.lean](ProgressMemberWaits.lean)), the report and writes
 (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
 [ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
@@ -160,6 +161,15 @@ premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflow
 `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`, [ProgressFact.lean](ProgressFact.lean)) where no
 hold stands at the fact's first state or after one of its writes (`AtWrites`); its other branch is the first row below.
 INFRA-6532's assumption ledger maps every other premise to the Go test that discharges it or names it a gap.
+
+Case 4, a member a re-admission owes its return while its tree waits, is stated over the record rule behind `treeWaits`
+(`MemberWaits.member_waits_on_record`, [ProgressMemberWaits.lean](ProgressMemberWaits.lean)): such a member stands in
+one of the five recorded states the owner decided, each with its next move: in admission's line for room (wait 4), the
+person's stop, the open ask, the merge read, and the operator's hold. Its premise is the loader's contract
+`OwedRootsMemberWith`, whose three parts are the three ways a tree waits with no owed member (no root, a root moved
+into another tree, a root that carries its own run in a tree not open), each backed by a Go test or a cited write. The
+merge read reads as a wait by the rule LEGION ruled, pending t-tree-runs; the member's tree-wait write is pending
+t-g1-ta. Planted faults: `Faults/ProgressMemberWaitsUnrecorded.lean`, one per branch's missing record.
 
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
 false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
