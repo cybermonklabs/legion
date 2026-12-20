@@ -367,6 +367,32 @@ func approveOnlyRequest(r *http.Request) bool {
 	return credential != nil && credential.ApproveOnly
 }
 
+// personPodRequest reports whether decideBrokerToken resolved r's caller to a token the secrets
+// broker minted for a person's pod (model.Credential.PersonPod), read as approveOnlyRequest reads
+// an approve-only one. The person actor a handler acts as (actingPerson) carries no credential, so
+// the routes that make a person's decision read it here.
+func personPodRequest(r *http.Request) bool {
+	credential := resolvedCredential(r.Context())
+	return credential != nil && credential.PersonPod
+}
+
+// refusePersonPodDecision writes 403 PERSON_POD_TOKEN and answers true for a request under a
+// person's pod's token (personPodRequest) about to make its person's decision, which decision
+// names ("an answer", "a decline", "handing the ask to another person"): the pod's agent acts for
+// its person but is not the person deciding. It answers false and writes nothing for every other
+// request. recordAnswer, recordDecline and handAskOn call it before they read anything else, and
+// putAskStateV2 before its no-op compare, so a pod's repeat of its person's own decision is
+// refused too, never answered 200. recordResolution makes its own check inside its transaction,
+// since only the close of another session's approval request is the person's.
+func refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
+	if !personPodRequest(r) {
+		return false
+	}
+	writeError(w, r, apicode.PersonPodToken, "this request's credential is a person's pod's token, which acts for its person but is not that person, and "+
+		decision+" is the person's own decision: nothing was recorded")
+	return true
+}
+
 // approveOnlyAnswerRefusal is the refusal of an answer to an ask of kind sent under an approve-only
 // token (approveOnly, from approveOnlyRequest), and nil for any other credential and for an
 // approval request: the token answers an approval request and no other ask, 403 APPROVE_ONLY_TOKEN

@@ -465,7 +465,9 @@ export const CHECK_CI_CASES_ENDED = [
 ] as const;
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
- *  its run has not concluded, no run of its name is on the head, no head is held to read at,
+ *  its run has not concluded, no run of its name that can prove the check is on the head (a run
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
+ *  tests nothing, counts as none), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
@@ -491,9 +493,12 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
  *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
  *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
- *  and true only then, marks the event of a state a release that withheld the event stored
- *  before the publishing process started, unchanged since: the backlog the first start of a
- *  release that appends it publishes, which reaches no follower of the issue as a card.
+ *  and true only then, marks an event that tells a follower of no change it can act on, which
+ *  reaches no follower of the issue as a card: a state a release that withheld the event stored
+ *  before the publishing process started, unchanged since (the backlog the first start of a
+ *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
+ *  check ended, on a head that held no state (each check of a push's new head) or after a state
+ *  of no result there.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({

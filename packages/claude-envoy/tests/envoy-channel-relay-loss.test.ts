@@ -304,9 +304,9 @@ test("a connection closed for good between a /clear's deregistration and its reg
 // connection hold when it is written: the new id registered and its relay subscribed there.
 const WINDOW_ROW_MS = 30_000
 
-/** The report's state as each write of it happens, and the wait for the report, which ends at the
- *  row's deadline (`WINDOW_ROW_MS`): a slow machine slows the row and does not decide it, and a
- *  fact that never comes fails by name. */
+/** The report's state as each write of it happens, and the wait of a window row, which ends at the
+ *  row's own deadline (`useRowGuard(WINDOW_ROW_MS)`): a slow machine slows the row and does not
+ *  decide it, and a fact that never comes fails by name. */
 function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {
   const report = `envoy: session id changed ${session} -> ${next}; re-registered`
   const written: string[] = []

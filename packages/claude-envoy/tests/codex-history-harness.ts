@@ -177,6 +177,10 @@ export function viewer(now = NOW, codexStarted?: number) {
       follower = following
       await following.read()
     },
+    /** Waits until the follower has read what is in its rollout now. */
+    async read(): Promise<void> {
+      await follower?.read()
+    },
     async watch(session = SESSION): Promise<void> {
       nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
       await until(`a viewer watches ${session}`, () =>

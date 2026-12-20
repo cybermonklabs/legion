@@ -65,16 +65,23 @@ process.stdin.on("data", (chunk) => {
 }
 
 /** A stand-in `codex` in `directory` whose app server keeps the text and the client id of the
- *  line it was last asked to queue, which `run` reads back. */
-async function storingCodex(directory: string): Promise<{
+ *  line it was last asked to queue, which `run` reads back, and then answers, or with `exitCode`
+ *  exits so before it answers. Every stand-in of one directory keeps its line in one file. */
+async function storingCodex(
+  directory: string,
+  exitCode?: number,
+): Promise<{
   readonly command: CodexCommand
   readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
 }> {
-  const binary = join(directory, "codex")
+  const binary = join(directory, exitCode === undefined ? "codex" : `codex-exit-${exitCode}`)
   const kept = join(directory, "queued-run.json")
+  const exit = exitCode === undefined ? "" : ` process.exit(${exitCode});`
   await writeFile(
     binary,
-    appServer(`writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId }));`),
+    appServer(
+      `writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId }));${exit}`,
+    ),
     { mode: 0o700 },
   )
   return {
@@ -146,6 +153,36 @@ test("a queue's return is no take: each line put in with thread/queue/add is nam
   await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
   try {
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
+    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
+  } finally {
+    follower.stop()
+  }
+})
+
+test("a queue that failed after Codex stored its line keeps its row's take apart from the next queue of the same words", async () => {
+  const directory = scratch()
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "")
+  const failing = await storingCodex(directory, 1)
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const item = (messageId: string) => ({
+    content: "identical body",
+    take: { sessionId: "recipient", messageId },
+  })
+  await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
+    "app-server exited 1",
+  )
+  const first = await failing.run()
+  await takes.queue(codex.command, "thread", item("second"), journal)
+  const second = await codex.run()
+  const follower = follow(directory, "thread", journal, takes)
+  try {
+    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
     await follower.read()
     expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
     await appendFile(journal, userLine("second-row", second.argument, second.clientId))

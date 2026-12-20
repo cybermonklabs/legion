@@ -360,10 +360,11 @@ export class AgentStreamPublisher {
   /** Keys the host has settled. A settled message is final but for the words of an event that went
    *  out with none (`bringsWords`); see the class note. */
   readonly #settled = new Set<string>();
-  /** When `#show` last put each message on the wire, the clock of its snapshot throttle, so a token
-   *  storm costs one frame per `snapshotIntervalMs` rather than one per delta. `#publishHistory`,
-   *  which sends a replacement and a backfill, sets none: a key it lacks has had no `#show` frame
-   *  since it entered the ring, though a replay may have served it. */
+  /** When each message held in the ring was last put on the wire, by a live frame (`#show`) or by
+   *  a frame `#publishHistory` sends (a replacement, a catch-up, a reannounce): the clock of
+   *  `#show`'s snapshot throttle, so a token storm costs one frame per `snapshotIntervalMs` rather
+   *  than one per delta, and `backfill` sends again only a held row no frame has carried since it
+   *  entered the ring, though a replay may have served it. */
   readonly #publishedAt = new Map<string, number>();
   /** A viewer can retain results from a transcript page, a ring page or a live frame after
    *  `#evict` or `#prepareOrder` drops them, so their later redraws must reread the history source.
@@ -611,8 +612,8 @@ export class AgentStreamPublisher {
 
   /**
    * Fill in older events from an external journal scan without displacing held live rows. A row of
-   * the scan the ring already holds goes out again, under a new `seq`, when no `#show` frame has
-   * carried it since it entered the ring (`#publishedAt`): a restore of the transcript that ran
+   * the scan the ring already holds goes out again, under a new `seq`, when no frame has put it on
+   * the wire since it entered the ring (`#publishedAt`): a restore of the transcript that ran
    * first keeps such a row for replays alone (`restoreHistory`), and the scan is how a viewer
    * already watching sees it. What goes out is the ring's own entry, which may be the host's copy
    * of the row rather than the scan's event, and which a replay serves already. Where the ring's
@@ -646,6 +647,7 @@ export class AgentStreamPublisher {
 
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
+    const sent = new Set<number>();
     for (const frame of this.#replay("", this.#attachedHistory(subject), []).frames) {
       if (
         frame.seq > after &&
@@ -654,7 +656,12 @@ export class AgentStreamPublisher {
           frame.kind === "tool-result")
       ) {
         this.#deps.publish(subject, JSON.stringify(frame));
+        sent.add(frame.seq);
       }
+    }
+    const now = this.#deps.now();
+    for (const entry of this.#history.values()) {
+      if (sent.has(entry.seq)) this.#publishedAt.set(entry.key, now);
     }
   }
 
@@ -761,7 +768,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261216-034156 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261219-064046 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,

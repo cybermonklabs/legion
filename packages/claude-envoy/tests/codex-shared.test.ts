@@ -63,8 +63,8 @@ import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and the row's guard, which its waits share, only names a step
-// that is stuck.
+// ends the moment its fact holds, or at the row's guard (`useRowGuard`), naming the step that is
+// stuck.
 setDefaultTimeout(ROW_TIMEOUT_MS)
 beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
@@ -76,6 +76,9 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 // into it (`state/codex-servers/<pid>`), which outlives the row.
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
+  // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
+  // the shared wait (`waitFor`) ends by this hook's own 60 s, naming what it waited for.
+  useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
 }, 60_000)
 

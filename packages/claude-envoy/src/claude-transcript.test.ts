@@ -215,6 +215,8 @@ function liveView(
       return message
     },
     published,
+    /** How many frames went out under `id`. */
+    framesOf: (id: string) => messagesOf(published).filter((drawn) => drawn.id === id).length,
     publisher,
     record: (event: AppendEvent, paneCard?: string) => stream.record(subject, event, paneCard),
     async restore(): Promise<void> {
@@ -485,6 +487,7 @@ test("a transcript-only row a restore keeps goes out as the replay holds it in t
   const live = ofDated(view.published)
   expect(live).toEqual([{ ...replayed, seq: expect.any(Number) }])
   expect(live[0]?.seq).toBeGreaterThan(replayed.seq)
+  expect(view.framesOf("e:dated")).toBe(1)
   expect(view.drawn("e:dated")).toMatchObject({
     at: AT,
     parts: [
@@ -582,6 +585,42 @@ test("a teammate's message shows its words under the teammate who sent it, live 
   await reloaded.restore()
   expect(reloaded.replayed().map(({ id, parts }) => [id, parts])).toEqual([["e:mailbox", shown]])
 })
+
+// A row that a frame already put on the wire does not go out again when a catch-up reads it: the
+// viewer has it. The frame can be a reannounce of the replacement after a /clear
+// (`publishReplacement`), or an earlier `backfill` of the same row; the second carrier checks
+// `backfill` itself, since the runner hands one conversation's catch-up over once.
+for (const carrier of ["a reannounce after a /clear", "an earlier catch-up"] as const) {
+  test(`a transcript-only row ${carrier} sent does not go out again on a catch-up`, async () => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    const dated = native("dated", null, {
+      attachment: { type: "date" },
+      rendered: [{ content: "Today is March 24." }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+    await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(dated)}\n`)
+    const view = liveView(configDir)
+    const subject = agentStreamFramesSubject(SESSION)
+    const row = claudeTimelineRow(dated, SESSION)
+    if (row?.event === undefined) throw new Error("Expected the row's own event")
+    const { event } = row
+    const catchUp = () => view.publisher.backfill(subject, [{ event, position: { at: AT } }])
+    if (carrier === "a reannounce after a /clear") {
+      view.publisher.replaceConversation(subject, undefined, undefined, false)
+      await view.restore()
+      view.publisher.publishReplacement(subject)
+    } else {
+      await view.restore()
+      catchUp()
+    }
+    expect(view.framesOf("e:dated")).toBe(1)
+    catchUp()
+    expect(view.framesOf("e:dated")).toBe(1)
+  })
+}
 
 // A read gives each row the place the transcript follower gives it live: its own time, or a
 // millisecond after the row before it, whether that row shows or not. A row whose identity keeps

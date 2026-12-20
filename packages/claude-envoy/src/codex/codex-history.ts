@@ -1,4 +1,4 @@
-import { type FileHandle, open } from "node:fs/promises"
+import type { FileHandle } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
@@ -186,6 +186,8 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   readonly #path: string
   readonly #deliveries: CodexDeliveries
   readonly #warn: (text: string) => void
+  /** Runs a read on the file the follower reads (`TranscriptFollower.withFile`). */
+  readonly #followed: TranscriptFollower["withFile"]
   /** The file the lines were read from. */
   #file: { readonly dev: number; readonly ino: number } | undefined
   /** The byte after the newline of the last line read: every line the index names is before it. */
@@ -196,10 +198,16 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   /** Where each row's newest entry is in `#entries`, by the row's key. */
   readonly #latest = new Map<string, number>()
 
-  constructor(path: string, deliveries: CodexDeliveries, warn: (text: string) => void) {
+  constructor(
+    path: string,
+    deliveries: CodexDeliveries,
+    warn: (text: string) => void,
+    followed: TranscriptFollower["withFile"],
+  ) {
     this.#path = path
     this.#deliveries = deliveries
     this.#warn = warn
+    this.#followed = followed
   }
 
   /**
@@ -308,36 +316,33 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     this.#warn(`a page of the Codex session's earlier turns was refused: ${reason}`)
   }
 
-  /** Hands `use` the file the index was read from, and answers undefined, with the reason, where
-   *  it can no longer read the lines the index names. The file is closed before the reason is
-   *  given. */
+  /** Hands `use` the file the follower reads, which is the one the index was read from also after
+   *  the rollout left its path, and answers undefined, with the reason, where it can no longer
+   *  read the lines the index names. */
   async #withFile<T>(use: (file: FileHandle) => Promise<T>): Promise<T | undefined> {
-    let file: FileHandle | undefined
-    let refusal: string | undefined
-    let result: T | undefined
     try {
-      file = await open(this.#path, "r")
-      const { dev, ino, size } = await file.stat()
-      // The live view may have seen the file change while this page waited for it.
-      if (this.#changed !== undefined) throw new RolloutChanged(this.#changed)
-      if (this.#file !== undefined && (dev !== this.#file.dev || ino !== this.#file.ino)) {
-        throw new RolloutChanged("the rollout was replaced since the live view read it")
-      }
-      if (size < this.#end) {
-        throw new RolloutChanged("the rollout was cut short since the live view read it")
-      }
-      result = await use(file)
+      const read = await this.#followed(async (file) => {
+        const { dev, ino, size } = await file.stat()
+        // The live view may have seen the file change while this page waited for it.
+        if (this.#changed !== undefined) throw new RolloutChanged(this.#changed)
+        if (this.#file !== undefined && (dev !== this.#file.dev || ino !== this.#file.ino)) {
+          throw new RolloutChanged("the rollout was replaced since the live view read it")
+        }
+        if (size < this.#end) {
+          throw new RolloutChanged("the rollout was cut short since the live view read it")
+        }
+        return { value: await use(file) }
+      })
+      if (read !== undefined) return read.value
+      this.#refuse("the live view holds no file of the rollout")
     } catch (error) {
       if (error instanceof RolloutChanged) this.#changed ??= error.message
-      refusal =
+      this.#refuse(
         error instanceof RolloutChanged
           ? error.message
-          : `the rollout could not be read: ${messageFor(error)}`
-    } finally {
-      await file?.close().catch(() => undefined)
+          : `the rollout could not be read: ${messageFor(error)}`,
+      )
     }
-    if (refusal === undefined) return result
-    this.#refuse(refusal)
     return undefined
   }
 
@@ -447,11 +452,11 @@ function childRollout(path: string, thread: string): string | undefined {
  * reader that names each row this plugin delivered from the session's own inbox. Each event of a
  * line goes to `onEvent` and to the live view with where it was read.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
- * (`CodexRollout`); once every line the rollout held when this began is read, the live view is
- * told so (`CodexAgentStream.caughtUp`). Each subagent the session's records, or a followed
- * subagent's own, name is followed the same way in its own rollout, from its first line, into the
- * live view alone (`CodexAgentStream.childEvent`); one whose rollout is not there yet is looked
- * for again at the next record that names it.
+ * (`CodexRollout`), read through the file this follower reads; once every line the rollout held
+ * when this began is read, the live view is told so (`CodexAgentStream.caughtUp`). Each subagent
+ * the session's records, or a followed subagent's own, name is followed the same way in its own
+ * rollout, from its first line, into the live view alone (`CodexAgentStream.childEvent`); one
+ * whose rollout is not there yet is looked for again at the next record that names it.
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
@@ -464,7 +469,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const timing = options.pollMs === undefined ? {} : { pollMs: options.pollMs }
   let rollout: CodexRollout | undefined
   if (stream !== undefined) {
-    rollout = new CodexRollout(path, deliveries, warn)
+    rollout = new CodexRollout(path, deliveries, warn, (use) => parent.withFile(use))
     stream.attachRollout(rollout)
   }
   const children = new Map<string, TranscriptFollower>()
@@ -508,6 +513,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   }
   return {
     read: (signal) => parent.read(signal),
+    withFile: (use) => parent.withFile(use),
     stop: () => {
       stopped = true
       parent.stop()

@@ -110,7 +110,9 @@ function lineReader(stream: ReadableStream<Uint8Array>): (what: string) => Promi
 const asRoot = process.getuid?.() === 0
 
 /** The timeout of each row that waits for an event, given to its `test` so the row keeps it under
- *  any runner: 60 s, inside the package's own `--timeout=150000` (`bun run test`). */
+ *  any runner: 60 s, inside the package's own `--timeout=150000` (`bun run test`). Each such row
+ *  also hands it to `useRowGuard`, so its waits end by it, naming what they waited for, before
+ *  Bun's timeout fails the row by none. */
 const WAITING_ROW_TIMEOUT_MS = 60_000
 
 describe("the owner of a codex process's Envoy session", () => {
@@ -1000,6 +1002,7 @@ describe("the shared Codex mutation gate", () => {
   test(
     "a live mutation holder is not stolen and SIGKILL cannot block the next process",
     async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
       const directory = join(root, "killed-holder")
       const entered = join(root, "holder-entered")
       const source = `
@@ -1018,7 +1021,6 @@ describe("the shared Codex mutation gate", () => {
       })
       let next: Promise<string> | undefined
       try {
-        useRowGuard(WAITING_ROW_TIMEOUT_MS)
         await waitFor(
           async () => existsSync(entered),
           "the mutation holder's critical section",

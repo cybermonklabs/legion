@@ -413,11 +413,10 @@ export function settled(): Promise<void> {
 }
 
 /**
- * Waits until `condition` holds, as every Bun test waits for its fact (`until`, which ends at the
- * row's deadline: `docs/testing.md`); a wait that gives up names `what`, followed by what `state`
- * reports at that moment (an `observedClient`'s `describe`, the test's own fakes). Real time on
- * purpose: the awaited conditions are filesystem writes the server's own heartbeat performs,
- * which no fake clock can advance.
+ * Waits until `condition` holds, through `@legion/test-fixtures/wait`'s `until`, which takes no
+ * duration: the wait ends at the fact or at its row's deadline, the command's guard (or the row's
+ * own, `useRowGuard`) less the shared margin, and then fails naming `what`, followed by what
+ * `state` reports at that moment (an `observedClient`'s `describe`, the test's own fakes).
  */
 export async function waitFor(
   condition: () => Promise<boolean>,
