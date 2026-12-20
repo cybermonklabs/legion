@@ -5,7 +5,10 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,6 +17,85 @@ import (
 // for the one issuer of a set written as a bare URL, and the URL a token of it names as its iss.
 type NamedIssuer struct {
 	Name, URL string
+}
+
+// issuerNamePattern is the form of an issuer's name in a setting of named issuers: lowercase
+// letters, digits and hyphens, at most 64.
+var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// ParseNamedIssuers reads setting's issuers from value, trimmed: comma-separated <name>=<issuer
+// URL> entries, in order, or one bare issuer URL, the list's one issuer with an empty name, which is
+// taken as written but for the refusal every issuer setting makes (IssuerRefusal), so a deployment
+// that names its one issuer that way boots on the value it holds. An entry is bare when it holds no
+// "=" or a ":" before its first one, since a name holds no ":" and a URL's scheme does, so a URL
+// with "=" in its path is still one bare URL. It refuses, naming setting, and an entry by its place
+// in the list, never any URL of the value, where a credential can be pasted (IssuerRefusal): an
+// issuer URL IssuerRefusal refuses, a bare URL being refused by the setting alone, as every issuer
+// setting's is; an entry not of the form (an empty one, a name not of issuerNamePattern, a URL not
+// absolute http(s)); two entries of one name, which it names; two of one URL, whose two names it
+// names; and a bare URL beside other entries, which would leave an issuer no entry of another
+// setting can name. Each name a refusal quotes has passed issuerNamePattern first. Empty answers no
+// issuer.
+func ParseNamedIssuers(setting, value string) ([]NamedIssuer, error) {
+	if value == "" {
+		return nil, nil
+	}
+	texts := strings.Split(value, ",")
+	var issuers []NamedIssuer
+	for i, text := range texts {
+		text = strings.TrimSpace(text)
+		entry := fmt.Sprintf("%s entry %d", setting, i+1)
+		name, issuer, named := strings.Cut(text, "=")
+		switch {
+		case text == "":
+			return nil, issuerForm(entry)
+		case !named || strings.Contains(name, ":"):
+			if len(texts) > 1 {
+				return nil, fmt.Errorf("%s gives its issuer no name beside other entries: with more than one issuer, each entry is <name>=<issuer URL>, so an entry of another setting can name it", entry)
+			}
+			if err := IssuerRefusal(setting, text); err != nil {
+				return nil, err
+			}
+			return []NamedIssuer{{URL: text}}, nil
+		}
+		if err := IssuerRefusal(entry, issuer); err != nil {
+			return nil, err
+		}
+		if !issuerNamePattern.MatchString(name) || !httpURL(issuer) {
+			return nil, issuerForm(entry)
+		}
+		// issuers holds every entry before this one, in order, so the other's place is j+1.
+		for j, other := range issuers {
+			if other.Name == name {
+				return nil, fmt.Errorf("%s entries %d and %d give the name %s to two issuers; a name is one issuer, so give each issuer its own", setting, j+1, i+1, name)
+			}
+			if other.URL == issuer {
+				return nil, fmt.Errorf("%s entries %d and %d name one issuer URL, as %s and as %s; each issuer is one entry, so name it once", setting, j+1, i+1, other.Name, name)
+			}
+		}
+		issuers = append(issuers, NamedIssuer{Name: name, URL: issuer})
+	}
+	return issuers, nil
+}
+
+// issuerForm is the refusal of an entry of a setting of named issuers that is not of the form,
+// named by its place in the list (entry) and never by its text.
+func issuerForm(entry string) error {
+	return fmt.Errorf("%s must be <name>=<issuer URL>, the name lowercase letters, digits and hyphens, at most 64, and the URL absolute http(s): the setting is one issuer URL or comma-separated such entries", entry)
+}
+
+func httpURL(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
+}
+
+// IssuerNames lists issuers' names, in order, for a refusal of a name the list does not hold.
+func IssuerNames(issuers []NamedIssuer) string {
+	names := make([]string, 0, len(issuers))
+	for _, issuer := range issuers {
+		names = append(names, issuer.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // IssuerName is the name of the issuer of issuers, a setting's list in its order, whose URL is
@@ -168,6 +250,80 @@ func (s *IssuerSet) Run(ctx context.Context, read func(NamedIssuer)) {
 				read(entry.issuer)
 			}
 		})
+	}
+	wg.Wait()
+}
+
+// VerifierSet verifies the tokens several named issuers issue to one audience, such as the
+// projected ServiceAccount tokens of several Kubernetes clusters: one LazyVerifier for each issuer,
+// each discovered when first needed or in the background, so an issuer that cannot be read stops no
+// other. A token is checked by the verifier of the issuer its iss names, read without trusting it
+// (UnverifiedIssuer), so a token of one issuer never makes another issuer's verifier read its
+// issuer; that verifier still checks the issuer with everything else.
+type VerifierSet struct {
+	entries []verifierEntry
+}
+
+// verifierEntry is one issuer of a VerifierSet: the name a token of it is answered with, and its
+// verifier, which holds its URL.
+type verifierEntry struct {
+	name     string
+	verifier *LazyVerifier
+}
+
+// NewVerifierSet returns a set verifying the tokens each of issuers issues to audience, and reads
+// nothing. The issuers' URLs are distinct, as ParseNamedIssuers refuses a repeated one. options are
+// each issuer's verifier's (NewLazyVerifier).
+func NewVerifierSet(issuers []NamedIssuer, audience string, options ...LazyOption) *VerifierSet {
+	set := &VerifierSet{entries: make([]verifierEntry, len(issuers))}
+	for i, issuer := range issuers {
+		set.entries[i] = verifierEntry{name: issuer.Name, verifier: NewLazyVerifier(issuer.URL, audience, options...)}
+	}
+	return set
+}
+
+// Verify answers the name of the issuer of the set whose verifier took raw, empty for the one
+// issuer of a bare-URL setting, and that verifier's claims (LazyVerifier.Verify). A raw whose claim
+// set cannot be read is ErrMalformed, and one whose iss names no issuer of the set is ErrIssuer,
+// each before any issuer is read; every other error is that verifier's, ErrIssuerUnavailable while
+// its issuer has not been discovered.
+func (s *VerifierSet) Verify(ctx context.Context, raw string) (string, Claims, error) {
+	iss, err := UnverifiedIssuer(raw)
+	if err != nil {
+		return "", Claims{}, fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
+	for _, entry := range s.entries {
+		if issuerNamed(entry.verifier.discovery.issuer, iss) {
+			claims, err := entry.verifier.Verify(ctx, raw)
+			return entry.name, claims, err
+		}
+	}
+	return "", Claims{}, fmt.Errorf("%w: its iss names no issuer of the set", ErrIssuer)
+}
+
+// Discover reads the discovery document of each issuer not yet read, all at once; its error joins
+// each issuer's that failed, each matching ErrIssuerUnavailable.
+func (s *VerifierSet) Discover(ctx context.Context) error {
+	errs := make([]error, len(s.entries))
+	var wg sync.WaitGroup
+	for i, entry := range s.entries {
+		wg.Go(func() { errs[i] = entry.verifier.Discover(ctx) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// Discovered reports whether every issuer's discovery document has been read.
+func (s *VerifierSet) Discovered() bool {
+	return !slices.ContainsFunc(s.entries, func(entry verifierEntry) bool { return !entry.verifier.Discovered() })
+}
+
+// Run discovers each issuer in the background, each in a goroutine of its own, until each succeeds
+// or ctx ends (LazyVerifier.Run).
+func (s *VerifierSet) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, entry := range s.entries {
+		wg.Go(func() { entry.verifier.Run(ctx) })
 	}
 	wg.Wait()
 }

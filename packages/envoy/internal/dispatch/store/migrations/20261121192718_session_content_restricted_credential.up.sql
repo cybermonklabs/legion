@@ -20,8 +20,9 @@
 -- holds differs from that text. It declares no search_path and names each table by its schema, as
 -- the function it replaces does.
 --
--- This replaces a function. It neither reads, rewrites nor refuses any row, and the census answers
--- 0. The release before this one calls the function by the same name and arguments, so under an
+-- replaces: 20261121192718_session_content_restricted_credential.up.sql sha256:b2f464beed6c818a7aab3378eb71f2fe4f7f42fbae8876dd75f49bdea5b4601f
+-- This replaces a function. It neither reads, rewrites nor refuses any row.
+-- The release before this one calls the function by the same name and arguments, so under an
 -- image rollback it answers by this rule; rollback is an image rollback alone.
 create or replace function session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable cost 0.0001
