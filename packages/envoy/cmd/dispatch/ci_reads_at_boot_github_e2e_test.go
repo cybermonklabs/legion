@@ -62,6 +62,11 @@ var bootReadsH2 = strings.Repeat("b2", 20)
 const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"
 
+// The merge-group head, which no pull request names, and its context the lane gap leaves incomplete.
+var bootReadsMergeGroupHead = strings.Repeat("e5", 20)
+
+const bootReadsMergeGrouped = "ci/merge-group"
+
 // The ids of suites A, U and W and their runs and workflow runs, and the bases the recorded suites
 // S, P and N are renumbered into (bootReadsRenumber), so no two objects of the run share an id.
 const bootReadsSuiteA int64 = 61001

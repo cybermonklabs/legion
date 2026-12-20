@@ -34,10 +34,12 @@ package main
 // the CI intake applies them; nothing is published about H2:
 //
 //   - (viii) first, since the purge it runs removes every message below its sequence from the lane:
-//     a trusted success of ci/gapped, applied; the server stopped; a newer failure of ci/gapped with
-//     no marker; `envoy-dispatch ci-purge --seq <its sequence plus 1>`, which writes the closed gap
-//     row before it purges; the server started again, whose intake counts and logs that row at its
-//     bind. ci/gapped then reads as an incomplete read to the end of the run, and no repair names it.
+//     a trusted success of ci/gapped at H1, and a trusted success of ci/merge-group at M, a
+//     merge-group head no pull request names, whose merge_group workflow run and whole suite are
+//     stored, applied; the server stopped; a newer failure of each with no marker; `envoy-dispatch
+//     ci-purge --seq <the last one's sequence plus 1>`, which writes the closed gap row before it
+//     purges; the server started again, whose intake counts and logs that row at its bind. Both
+//     contexts then read as incomplete reads to the end of the run, and no repair names either.
 //   - (i) suite A, attempt 1, count 1: R1 created, its completed delivery withheld, so need 1 reads R1.
 //   - (ii) suite U, attempt 1, count 1: R2 completed success, then completed failure with another
 //     completed_at, so need 4 reads R2.
@@ -68,30 +70,28 @@ package main
 // reconcile pass, which comes every delivery.WindowReconcileInterval and has no test setting.
 //
 // The backfill's step runs on a database, a hub and a fake of its own, against the production build
-// (no testhooks tag, so the repair's G is 2 minutes and W 10 minutes) with its CI intake on and no
-// GitHub-loop setting but its App. It publishes B2's, B3's and B4's facts and records a lane gap in
-// the seconds before it runs `envoy-dispatch ci-backfill --steady-hour cybermonklabs=5400` once, as an
-// operator runs it, against a limit of 15,000, an allowance of 600: B1 open with no row, B2 with
-// one run of its completed suite missing, B3 whole but for a status context older than the gap, B4
-// whole, and B5 merged 31 days before with no row. An answer's row takes the read's boundary pair
-// and the answer's id (cievents' laneFacts.observe), so each row the backfill adds is checked to
-// carry the id of one of its own lane messages and that message's boundary and epoch.
+// with its CI intake on and no GitHub-loop setting but its App, over B1 to B7
+// (bootReadsBackfillHeads), against a limit of 15,000, an allowance of 600. It records a lane gap and
+// runs `envoy-dispatch ci-backfill --statuses-only --steady-hour cybermonklabs=5400` as the gap's
+// alert tells an operator to, then records a second gap at B7, an open head whose record was whole,
+// and runs the backfill in full. An answer's row takes the read's boundary pair and the answer's id
+// (cievents' laneFacts.observe), so each row a run writes is checked to carry the id of one of that
+// run's own lane messages and that message's boundary and epoch.
 //
 // The negative controls are copies of the head run through this test, each failing by name: the CI
-// reconcile restored, with DISPATCH_TEST_CI_RECONCILE_AT_START=1 in that copy's settings (its reads
-// of H1 and H2); a repair that lists H1's check runs or reads every open head; one that reads a run
-// with no Unresolved mark, or lists a whole head or a suite that is not short, P among them; one that
-// repairs a status from the commit's status list or its combined status; an intake that makes
-// dispatch-ci at the stream's first sequence, so R0 reaches the record; a record that keeps the older
-// status until the answer lands, or restores it on a failed or empty answer; a count over every
-// attempt, by distinct names or by the newest run of each name (S reads whole); a count of every held
-// run of a re-run suite with no jobs (N reads whole); a record that keeps the earlier creator when the
-// answer's creator is null, changes the creator's login or drops its created_at; one that decides
-// ci/gapped from the older success after the gap, writes no gap row, or checks gaps by the consumer's
-// acknowledgement floor alone; and a backfill that writes the record without the lane, reads only
-// heads with no row, skips B3, ends an incomplete read only on a newer status, reads B4 or B5, takes
-// a status from the combined status, ignores its allowance, or sends a request without its
-// User-Agent.
+// reconcile restored (its reads of H1 and H2); a repair that lists H1's check runs or reads every
+// open head; one that reads a run with no Unresolved mark, or lists a whole head or a suite that is
+// not short, P among them; one that repairs a status from the commit's status list or its combined
+// status; an intake that makes dispatch-ci at the stream's first sequence, so R0 reaches the record;
+// a record that keeps the older status until the answer lands, or restores it on a failed or empty
+// answer; a count over every attempt, by distinct names or by the newest run of each name (S reads
+// whole); a count of every held run of a re-run suite with no jobs (N reads whole); a record that
+// keeps the earlier creator when the answer's creator is null, changes the creator's login or drops
+// its created_at; one that decides ci/gapped or M's context from the older success after the gap or
+// writes no gap row; and a backfill that writes the record without the lane, reads only heads with no
+// row, skips B3 in its --statuses-only run, ends an incomplete read only on a newer status, reads B4,
+// B5 or B6 in either run, skips B7 in its full run, ends an incomplete read at a head it does not
+// read, or takes a status from the combined status.
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server:
 //
@@ -371,13 +371,17 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 	}
 }
 
-// gap stores a trusted success of ci/gapped, stops the server, publishes a newer failure with no
-// marker, purges the lane through it with envoy-dispatch ci-purge, and starts the server again; it
-// returns once the second boot's intake has counted and logged the purge's row.
+// gap stores a trusted success of ci/gapped at H1 and of ci/merge-group at M, M's suite whole,
+// stops the server, publishes a newer failure of each with no marker, purges the lane through them
+// with envoy-dispatch ci-purge, and starts the server again; it returns once the second boot's
+// intake has counted and logged the purge's row.
 func (s *bootReadsServer) gap(first *dispatchProcess) {
 	t := s.t
 	t.Helper()
-	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender())))
+	run, suite, workflowRun := bootReadsMergeGroup(bootReadsMergeGroupHead, 91, s.base)
+	s.lane.publishWhole([]map[string]any{run}, suite, workflowRun)
+	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
+	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
 	s.firstMetrics = bootReadsMetrics(t, first)
 	before, counted := bootReadsSample(s.firstMetrics, bootReadsGapCounter)
 	if counted && before != 0 {
@@ -387,28 +391,31 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	failure := s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "failure", 9002, s.base.Add(time.Minute), bootReadsTrustedSender()))
-	out := s.purge(failure + 1)
-	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", failure+1, out)
-	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", failure+1); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
+	grouped := s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "failure", 9102, s.base.Add(time.Minute), bootReadsTrustedSender()))
+	out := s.purge(grouped + 1)
+	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", grouped+1, out)
+	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", grouped+1); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
 		t.Fatalf("ci-purge wrote %q, want the gap committed and %q", out, want)
 	}
-	if rows := s.gapRows(); len(rows) != 1 || rows[0].first > failure || rows[0].last < failure || !rows[0].closed || rows[0].counted {
-		t.Fatalf("ci_event_gaps holds %+v after the purge, want one closed row not yet counted holding sequence %d", rows, failure)
+	if rows := s.gapRows(); len(rows) != 1 || rows[0].first > failure || rows[0].last < grouped || !rows[0].closed || rows[0].counted {
+		t.Fatalf("ci_event_gaps holds %+v after the purge, want one closed row not yet counted holding sequences %d to %d", rows, failure, grouped)
 	}
-	s.restartSeq = failure
+	s.restartSeq = grouped
 	second := s.start("the boot after the purge")
 	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote", func() (string, bool) {
 		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
-		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake")
+		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, "level=ERROR")
 	})
-	t.Logf("the gap's line: %s", strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
+	// The post checks the alert policy dispatch-ci-intake-gap's log filter against this line and
+	// quotes the command the policy names, envoy-dispatch ci-backfill --statuses-only.
+	t.Logf("the gap's ERROR line: %s", strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
+	bootReadsAwait(t, bootReadsGapCounter+" up by the row's messages and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
-		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
+		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows),
+			len(rows) == 1 && rows[0].counted && after == before+float64(rows[0].last-rows[0].first+1)
 	})
-	t.Logf("the gap's counter %s is up by 1 and its row %+v is counted; the alert policy dispatch-ci-intake-gap matches the line and names envoy-dispatch ci-backfill",
-		bootReadsGapCounter, s.gapRows())
+	t.Logf("the gap's counter %s is up from %v by the messages of its row %+v, which is counted", bootReadsGapCounter, before, s.gapRows())
 }
 
 // purge runs `envoy-dispatch ci-purge --seq seq` as an operator runs it and answers its output.
@@ -714,7 +721,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("no read names H2, P, W, R3, R0, ci/gapped, the commit's status list or its combined status", func(t *testing.T) {
+	t.Run("no read names H2, P, W, R3, R0, M, ci/gapped, ci/merge-group, the commit's status list or its combined status", func(t *testing.T) {
 		names := s.forbiddenNames()
 		var offending []string
 		for _, r := range requests {
@@ -745,8 +752,8 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			}
 		}
 		for _, repair := range s.lane.repairs(s.restartSeq) {
-			if repair.read.ObjectName == bootReadsGapped {
-				offending = append(offending, fmt.Sprintf("the repair message %d names %s", repair.seq, bootReadsGapped))
+			if repair.read.ObjectName == bootReadsGapped || repair.read.ObjectName == bootReadsMergeGrouped || repair.read.HeadSHA == bootReadsMergeGroupHead {
+				offending = append(offending, fmt.Sprintf("the repair message %d names %s at %s", repair.seq, repair.read.ObjectName, repair.read.HeadSHA))
 			}
 		}
 		if len(offending) > 0 {
@@ -837,12 +844,14 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("the record holds ci/gapped as an incomplete read to the end of the run", func(t *testing.T) {
-		head := s.head(bootReadsH1)
-		if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
-			return gap.Name == bootReadsGapped && gap.Reason == cievents.GapStatusBeforeLaneGap
-		}) {
-			t.Errorf("H1's gaps are %+v, want ci/gapped read as incomplete after the lane gap", head.Missing)
+	t.Run("the record holds ci/gapped at H1 and ci/merge-group at M as incomplete reads to the end of the run", func(t *testing.T) {
+		for _, held := range []struct{ head, context string }{{bootReadsH1, bootReadsGapped}, {bootReadsMergeGroupHead, bootReadsMergeGrouped}} {
+			head := s.head(held.head)
+			if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+				return gap.Name == held.context && gap.Reason == cievents.GapStatusBeforeLaneGap
+			}) {
+				t.Errorf("%s's gaps are %+v, want %s read as incomplete after the lane gap", held.head, head.Missing, held.context)
+			}
 		}
 	})
 
@@ -905,6 +914,7 @@ func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names[strconv.FormatInt(bootReadsRunW2, 10)] = "w2"
 	names[strconv.FormatInt(bootReadsRunR3, 10)] = "R3"
 	names[strconv.FormatInt(bootReadsRunR0, 10)] = "R0, published before the bind"
+	names[bootReadsMergeGroupHead] = "M, the merge-group head"
 	names[strconv.FormatInt(bootReadsSuiteZ, 10)] = "R0's suite"
 	names[strconv.FormatInt(bootReadsWorkflowZ, 10)] = "R0's workflow run"
 	return names
