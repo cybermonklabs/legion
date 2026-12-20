@@ -80,3 +80,31 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 		t.Fatalf("the boot hears %v, want %v: the repository of LEGION-1's open pull request #86 heard beside those the records name", got, want)
 	}
 }
+
+// listedRepositories is a record store whose open pull requests name the repositories names, in
+// that order, as record.Store.OpenPullRequestRepositories lists them; nothing else of it is read.
+type listedRepositories struct {
+	record.Store
+	names []string
+}
+
+func (l listedRepositories) OpenPullRequestRepositories(context.Context, pgx.Tx, string) ([]string, error) {
+	return l.names, nil
+}
+
+// Of two open rows that spell one repository in different case, the boot keeps the spelling with
+// a capital, GitHub's, in whichever order the read lists them: the read sorts by the database's
+// collation, which decides which of the two comes last.
+func TestOfTwoOpenRowsSpellingOneRepositoryTheBootKeepsTheCapital(t *testing.T) {
+	t.Parallel()
+	for _, names := range [][]string{{"Acme/Widgets", "acme/widgets"}, {"acme/widgets", "Acme/Widgets"}} {
+		w := &workflowRuntime{records: projectRecords{Store: listedRepositories{names: names}, project: "LEGION"}, dispatchProject: "LEGION", log: quietLogger()}
+		named, err := w.openPullRequestRepositories(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("openPullRequestRepositories over %v: %v", names, err)
+		}
+		if got := named["acme/widgets"].String(); len(named) != 1 || got != "Acme/Widgets" {
+			t.Fatalf("over the rows %v the boot hears %v, want Acme/Widgets alone", names, named)
+		}
+	}
+}
