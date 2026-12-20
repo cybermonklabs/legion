@@ -3,15 +3,17 @@
 // the build that served before it, and the two newest table versions as well while the build
 // before it is not known (retainBoundQuery).
 //
-// Every path of the server that stores a text stores that text's display tree beside it
-// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
-// bytes instead of reading the markdown again. Three sets of texts have no row even so: the ones
+// Every path of the server that stores a text but a document version stores that text's display
+// tree beside it (api/text_trees.go, architecture/importer.go), so a read of it copies the stored
+// bytes instead of reading the markdown again. Four sets of texts have no row even so: the ones
 // written before their path stored trees; the lens catalogue's, which its migrations and
-// `envoy-dispatch lens-kind-add` write with no tree; and, after a parser change raises
-// pmdoc.DisplayTreeVersion, every text there is, since a stored tree is served only at the version
-// that stored it. A read of one of those still reads the markdown and stores what it read, which
-// is the fallback this pass does not touch; what the pass adds is that no reader has to be the
-// first to open a text for its tree to exist.
+// `envoy-dispatch lens-kind-add` write with no tree; a document's versions, whose write stores no
+// tree (docs/ledger.go); and, after a parser change raises pmdoc.DisplayTreeVersion, every text
+// there is, since a stored tree is served only at the version that stored it. A read of one of
+// those still reads the markdown and stores what it read, which is the fallback this pass does not
+// touch; what the pass adds is that no reader has to be the first to open a text written before
+// the pass's time bound for its tree to exist. A version written after that bound gets its tree
+// from its first display read, or from the pass after the next raise.
 //
 // Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
 // comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
@@ -130,13 +132,14 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 	return pacer{now: c.Now, rest: c.Sleep, logger: logger}
 }
 
-// The kinds of row that hold a stored text, which is one per write path that stores a tree today:
-// comments and messages (api/comment_create.go, api/messages.go), broadcasts
-// (api/broadcasts.go), asks - the question, each option's label and description, the text of the
-// answer and the reason of the resolution (api/asks.go, api/ask_transitions.go) - document
-// versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
-// (api/results.go) and component prose (architecture/importer.go). The first three are bodies,
-// whose trees are stored in the body mode (texttrees.ModeOfKind).
+// The kinds of row that hold a stored text, one per write path: comments and messages
+// (api/comment_create.go, api/messages.go), broadcasts (api/broadcasts.go), asks - the question,
+// each option's label and description, the text of the answer and the reason of the resolution
+// (api/asks.go, api/ask_transitions.go) - document versions (docs/ledger.go), review reasons
+// (api/reviews.go), a result's observed text (api/results.go) and component prose
+// (architecture/importer.go). Each of those writes stores its texts' trees but a document
+// version's, whose tree the first display read of it stores (api/text_trees.go). The first three
+// are bodies, whose trees are stored in the body mode (texttrees.ModeOfKind).
 //
 // The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
 // texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
@@ -172,10 +175,11 @@ const (
 //
 // A row is left out where its text is empty, which has no tree and no row to fill
 // (pmdoc.DisplayJSON), and where it was written at or after the pass's time bound $1
-// (text_tree_rebuild.through): the write that stored such a row stored its tree, and a pass of the
-// release before that moved the bound down stored every row it passed. Components carry no time
-// of their own - an import replaces a project's whole set - so their bound is the import's, and
-// their key is a pair.
+// (text_tree_rebuild.through): the write that stored such a row stored its tree - but for a
+// document version, whose write stores none and whose first display read stores it - and a pass
+// of the release before that moved the bound down stored every row it passed. Components carry no
+// time of their own - an import replaces a project's whole set - so their bound is the import's,
+// and their key is a pair.
 type treeSource struct {
 	kind string
 	// columns are what a batch reads of each row: the owner part of its key ('' for every kind

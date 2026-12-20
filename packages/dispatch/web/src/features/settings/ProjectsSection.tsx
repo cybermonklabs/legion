@@ -1,10 +1,11 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
-import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
+import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import {
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -444,9 +445,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
       // The cache lists mutations in the order they were made, so the last pending one is the
       // newest pick. Any other is waiting behind this save, and only it need reach the server.
-      const waiting = queryClient
-        .getMutationCache()
-        .findAll({ exact: true, mutationKey, status: "pending" });
+      const waiting = findMutations(queryClient, { exact: true, mutationKey, status: "pending" });
       const last = waiting.at(-1) as SettingSave<TAnswer, TValue> | undefined;
       if (last?.state.variables?.variables !== pick) {
         return { superseded: true };
@@ -471,7 +470,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       // and no longer the one a row reports: drop them, keeping at most the newest settled save
       // and the pending ones.
       const cache = queryClient.getMutationCache();
-      for (const older of cache.findAll({ exact: true, mutationKey })) {
+      for (const older of findMutations(queryClient, { exact: true, mutationKey })) {
         if (older.state.status !== "pending") {
           cache.remove(older);
         }
@@ -483,20 +482,12 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       }
     },
   });
-  const saves = useMutationState<
-    {
-      error: Error | null;
-      pick: SettingPick<TValue> | undefined;
-      status: SettingSave<TAnswer, TValue>["state"]["status"];
-    },
-    SettingSave<TAnswer, TValue>
-  >({
+  const saves = useKeyedMutationState({
     filters: { exact: true, mutationKey },
-    select: (save) => ({
-      error: save.state.error,
-      pick: save.state.variables?.variables,
-      status: save.state.status,
-    }),
+    select: (save) => {
+      const { state } = save as SettingSave<TAnswer, TValue>;
+      return { error: state.error, pick: state.variables?.variables, status: state.status };
+    },
   });
   const pendingPicks = saves.filter((save) => save.status === "pending");
   // The cache lists mutations in the order they were made, so the last is the newest.
@@ -513,14 +504,13 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
           : apiErrorMessage(error, `Couldn't update ${what}.`),
     retry: () => {
       // The pick is read from the mutation cache rather than from `saves`, which
-      // `useMutationState` gives: that hook shares its `select` result structurally, so it can
-      // hand back an older save's pick where the two are deep-equal. While the Retry is on screen
-      // the cache holds one settled save - each save's `onSettled` removes the project's settled
-      // saves - so the newest save is that one.
-      const newestSave = queryClient
-        .getMutationCache()
-        .findAll({ exact: true, mutationKey })
-        .at(-1) as SettingSave<TAnswer, TValue> | undefined;
+      // `useKeyedMutationState` gives: that hook shares its `select` result structurally, so it
+      // can hand back an older save's pick where the two are deep-equal. While the Retry is on
+      // screen the cache holds one settled save - each save's `onSettled` removes the project's
+      // settled saves - so the newest save is that one.
+      const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
+        | SettingSave<TAnswer, TValue>
+        | undefined;
       const press = newestSave?.state.status === "error" ? newestSave.state.variables : undefined;
       if (press === undefined) {
         return;

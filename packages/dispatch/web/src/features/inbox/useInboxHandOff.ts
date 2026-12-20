@@ -58,7 +58,6 @@ export function useInboxHandOff({
   byId,
   dismissRows,
   inboxRef,
-  leftByReader,
   listScroller,
   mode,
   ownSendLeaving,
@@ -68,12 +67,12 @@ export function useInboxHandOff({
   reach,
   rowFocusPending,
   rows,
+  takenByReader,
 }: {
   answerRecorded: (id: string) => boolean;
   byId: ReadonlyMap<string, InboxListRow>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
-  leftByReader: (id: string) => boolean;
   listScroller: RefObject<HTMLElement | null>;
   mode: "cards" | "columns" | "list" | "reading";
   /** Whether the reader's own write on item `id` lets it leave (`InboxOwnSend.leaving`): a form
@@ -88,6 +87,10 @@ export function useInboxHandOff({
    *  cancels that request. */
   rowFocusPending: () => boolean;
   rows: () => readonly HTMLElement[];
+  /** Whether a write of the reader's own is taking item `id` out of the list, or took it
+   *  (`takenByReader` in `Inbox.tsx`): the one cause this hand-off accepts for an item's loss. A
+   *  live press with no such record, such as a Reply out or a write Dispatch refused, is none. */
+  takenByReader: (id: string) => boolean;
 }) {
   const keyDismiss = useRef<WritePress>(null);
   /** Whether the reader's last press was a pointer's rather than a key's. */
@@ -109,6 +112,10 @@ export function useInboxHandOff({
   const readingHandOff = useRef<HandOff | null>(null);
   const itemPlace = useRef<ItemPlace | null>(null);
   const ownSendLoss = useRef<WritePress>(null);
+  /** The press live at a loss of the item that no write of the reader's took (`takenByReader`).
+   *  This owner answers that loss by moving nothing, so the held-control watch, which asks it
+   *  after the commit, does not walk the focus on while that press lives. */
+  const passiveLoss = useRef<WritePress>(null);
 
   const clearReadingHandOff = useCallback(() => {
     readingHandOff.current?.release();
@@ -187,6 +194,11 @@ export function useInboxHandOff({
       if (pressOfWrite() === ownPress && focusLost()) return true;
       ownSendLoss.current = null;
     }
+    const passivePress = passiveLoss.current;
+    if (passivePress !== null) {
+      if (pressOfWrite() === passivePress && focusLost()) return true;
+      passiveLoss.current = null;
+    }
     const place = itemPlace.current;
     // A later press must not take responsibility for a loss this owner answers or declines now.
     if (place !== null && !place.element.isConnected) itemPlace.current = null;
@@ -207,15 +219,20 @@ export function useInboxHandOff({
       return ownSendLoss.current !== null;
     }
     // A control can go without its item going. Leave that loss to the local walk or dialog return.
-    const left =
+    const gone =
       place.kind === "row"
         ? !place.container.isConnected
         : answerRecorded(place.id) ||
-          ((mode !== "columns" || leftByReader(place.id)) &&
-            (place.id !== paneSelection.id ||
-              place.container !== paneRef.current ||
-              !byId.has(place.id)));
-    if (!left) return false;
+          place.id !== paneSelection.id ||
+          place.container !== paneRef.current ||
+          !byId.has(place.id);
+    if (!gone) return false;
+    // Only a write of the reader's own takes the item (`takenByReader`). Another write's removal
+    // leaves the focus on the body, whatever press of theirs is live.
+    if (itemId === undefined || !takenByReader(itemId)) {
+      passiveLoss.current = pressOfWrite();
+      return true;
+    }
     // Leave presses on a row's mark to the selection hand-off.
     if (pressOnRowMark()) return false;
     const press = pressOfWrite();

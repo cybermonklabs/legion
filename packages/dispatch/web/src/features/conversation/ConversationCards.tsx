@@ -234,11 +234,9 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useTabAgents();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
   const retry = useDeliveryRetry(issueKey, reply.id, targetName, text);
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -278,7 +276,7 @@ function ConversationReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
       }
@@ -692,6 +690,14 @@ function CommentDeliveryList({
   );
 }
 
+/** What a comment's card reads of a document of its issue: the document's id, which the comment's
+ *  anchor names, and where the document stands, which the card's link to it is built from
+ *  (`documentItemPath`). A new version of the document moves none of it. */
+export type IssueDocumentAddress = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 export function CommentTurn({
   actionFailure,
   issueArtifacts,
@@ -722,7 +728,7 @@ export function CommentTurn({
   viewerLogin,
 }: {
   actionFailure: CommentActionFailure | undefined;
-  issueArtifacts: ReadonlyMap<string, Artifact>;
+  issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   composerClassName?: string;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */
@@ -958,13 +964,9 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the read of the delivery targets' rows settles (`useTabAgents`).
-  const agents = useTabAgents();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const retry = useDeliveryRetry(issueKey, item.root.id, targetName, text);
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
   return (
@@ -980,9 +982,7 @@ export function TargetedMessageTurn({
           <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
+      capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}

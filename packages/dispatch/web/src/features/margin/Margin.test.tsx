@@ -51,6 +51,7 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+import * as marginItems from "./useMarginItems";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -254,6 +255,60 @@ test("clicking a document mark opens its thread in the margin and stays on the d
     expect(screen.getByLabelText("Current path").textContent).toBe(specPath);
   } finally {
     view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// Every event of an issue reads the issue again, and the answer moves its sequence and its time
+// at least. The margin reads the issue's key, its documents and whether it is closed, so such an
+// answer draws no margin again; the issue's close does.
+test("a new answer of the issue read draws the margin again only when it moves what the margin reads", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], [comment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const draws = spyOn(marginItems, "useMarginItems");
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByTestId(`margin-comment-${comment.id}`);
+    const drawn = draws.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", issue.key], {
+        ...issue,
+        last_seq: issue.last_seq + 1,
+        updated_at: "2099-01-01T00:00:00Z",
+      });
+    });
+    expect(draws, "the margin is not drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", issue.key], {
+        ...issue,
+        closed_at: "2099-01-01T00:01:00Z",
+        status: "done",
+        updated_at: "2099-01-01T00:01:00Z",
+      });
+    });
+    expect(draws.mock.calls.length).toBeGreaterThan(drawn);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
     restoreMatchMedia();
   }
 });
