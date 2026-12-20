@@ -3,11 +3,11 @@
 # must fail: TestAnOwnerLookupWritesItsOwnCallLine
 # Applied with patch -p1 from a copy.
 
-diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index 45b94f40ed3..ba642f4849b 100644
---- a/packages/envoy/internal/cipher/proxy/github_account.go
-+++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -979,7 +979,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
+diff --git a/packages/envoy/internal/cipher/proxy/github_owner.go b/packages/envoy/internal/cipher/proxy/github_owner.go
+index e0c5d1889bb..a75142d0c6b 100644
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -111,7 +111,8 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
  	for _, secret := range routed {
  		for i, token := range secret.Tokens {
  			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
