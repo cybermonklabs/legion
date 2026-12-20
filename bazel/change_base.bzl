@@ -3,10 +3,10 @@
 The change base is the commit a change lands onto. CI names it in LEGION_BASE_SHA, which
 .github/scripts/ci-leg.sh exports to every Bazel command of a test leg from the targets job's
 base.txt; for a run outside GitHub Actions that has no base, it exports the no-base fact
-CI_COMPARISON_KIND=none in its place (.github/ci-notes/ci-job-targets.md#the-comparison-base). A
-repository rule sees the whole of Bazel's client environment, so a developer names a base the same
-way, `LEGION_BASE_SHA=<commit> bazel test <target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and
-Bazel fetches the repository again whenever either variable changes.
+CI_COMPARISON_KIND=none in its place. A repository rule sees the whole of Bazel's client
+environment, so a developer names a base the same way, `LEGION_BASE_SHA=<commit> bazel test
+<target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and Bazel fetches the repository again
+whenever either variable changes.
 
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a

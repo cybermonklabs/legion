@@ -195,8 +195,12 @@ case "$mode" in
       order=unread
       if [ "$fetched" = no ]; then
         fetched=failed
+        # No automatic maintenance: a fetch can start it in the background, writing into the
+        # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+        # make the removal fail, which then replaces the run's exit code.
         if git init --quiet --bare "$history" &&
           git -C "$history" config remote.origin.url "$remote" &&
+          git -C "$history" config maintenance.auto false &&
           fetch refs/heads/main:refs/heads/main && held "$keep_commit"; then
           fetched=yes
         fi
