@@ -342,6 +342,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
+	sup.worksCurrentRun = p.worksCurrentRun
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
@@ -389,6 +390,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
 		StepStands:                p.stepStands,
+		RecordStartFailure:        p.recordStartFailure,
 		WaitHolds:                 p.waitHolds,
 		WaitTaskCurrent:           p.waitTaskCurrent,
 		LookHolds:                 p.lookHolds,
