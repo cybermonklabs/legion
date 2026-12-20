@@ -60,9 +60,8 @@
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
 # job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why it runs on no
-# other); its tests are in check-private-names.test.sh, and those of the term list in
+# request is edited, the one event ci.yaml does not run on, so an edit of the text is checked with
+# no run of CI; its tests are in check-private-names.test.sh, and those of the term list in
 # check-private-names-terms.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
