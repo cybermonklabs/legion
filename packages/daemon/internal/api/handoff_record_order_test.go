@@ -2,20 +2,31 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The completion route writes a completion's handoff record to Dispatch only once the workflow core
@@ -86,7 +97,7 @@ func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
 }
 
 // The control of the two above: a completion the core takes writes its handoff record once, under
-// its key, and the core's row of the step names that record, as before the route judged first.
+// its key, and the core's row of the step names that record.
 func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
 	const key = "LEGION-208"
 	h, _, _ := newEntryHarness(t)
@@ -118,6 +129,101 @@ func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
 	refused(t, h.complete(fail()), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if writes := handoffWrites(h, root, "test"); len(writes) != 0 {
 		t.Fatalf("Dispatch holds %d test records of %s after the refused fail and its retry, want none: %+v", len(writes), root, writes)
+	}
+}
+
+// The same refused fail sent again with another report, under the key the core spent on its
+// refusal, is answered HANDOFF_ALREADY_RECORDED, as the identical retry is: no record holds that
+// key to tell the reports apart, since none was written for the refusal (answerKeyApplied). Dispatch
+// still holds no record.
+func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.T) {
+	const root = "LEGION-208"
+	h, tester := lateFailOffItsLine(t)
+	fail := func(report string) HandoffCompleteRequest {
+		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "the widget does not render", Verdict: "fail",
+			Report: report, ReturnTo: new(1)}
+	}
+	refused(t, h.complete(fail(tester.report("test", 1))), http.StatusConflict, "RETURN_REFUSED")
+	refused(t, h.complete(fail(tester.report("test", 2))), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if writes := handoffWrites(h, root, "test"); len(writes) != 0 {
+		t.Fatalf("Dispatch holds %d test records of %s after the refused fail and its changed retry, want none: %+v", len(writes), root, writes)
+	}
+}
+
+// Two copies of one implementer completion share a key (the same commit, no verdict) and carry two
+// reports. The second copy is sent first, and while it reads GitHub the first copy is sent and
+// answered whole, after the second copy read its key as unapplied. One copy is taken and the other
+// is refused HANDOFF_RETRY_CHANGED, as a changed retry of a taken completion is, and Dispatch holds
+// one implement record.
+func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
+	const key = "LEGION-208"
+	h := newHarness(t)
+	h.handoffs = &statusRecorder{}
+	github := newHandoffGitHub(t)
+	target, err := url.Parse(github.url)
+	if err != nil {
+		t.Fatalf("parse the GitHub stand-in's URL: %v", err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	var inject func()
+	fired := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		run := inject
+		inject = nil
+		if run != nil {
+			fired++
+		}
+		mu.Unlock()
+		if run != nil {
+			run()
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	records := record.NewStore()
+	cfg := workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}
+	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	h.completions = workflowCompletions(h, records, engine)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      cfg.Steps,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs,
+		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Tokens: handoffTokens{}, GitHubAPI: proxy.URL, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
+	}).Handler
+	implementsWithPullRequest(t, h)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	first, second := implementer.report("implement", 1), implementer.report("implement", 2)
+	firstGrant, secondGrant := implementer.grant(t), implementer.grant(t)
+	var firstAnswer *httptest.ResponseRecorder
+	mu.Lock()
+	inject = func() {
+		firstAnswer = h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete",
+			HandoffCompleteRequest{GrantID: firstGrant, Summary: "implemented", Commit: headSHA, Report: first}, nil)
+	}
+	mu.Unlock()
+	secondAnswer := h.complete(HandoffCompleteRequest{GrantID: secondGrant, Summary: "implemented", Commit: headSHA, Report: second})
+	if fired != 1 || firstAnswer == nil {
+		t.Fatalf("the first copy was not sent while the second read GitHub: the hook ran %d times", fired)
+	}
+	codeOf := func(r *httptest.ResponseRecorder) string {
+		if r.Code == http.StatusOK {
+			return "200"
+		}
+		var failure Failure
+		_ = json.Unmarshal(r.Body.Bytes(), &failure)
+		return failure.Code
+	}
+	got := []string{codeOf(firstAnswer), codeOf(secondAnswer)}
+	if !slices.Contains(got, "200") || !slices.Contains(got, "HANDOFF_RETRY_CHANGED") {
+		t.Fatalf("the two copies were answered %v (first %d %s, second %d %s), want one taken (200) and the other refused HANDOFF_RETRY_CHANGED",
+			got, firstAnswer.Code, firstAnswer.Body, secondAnswer.Code, secondAnswer.Body)
+	}
+	if writes := handoffWrites(h, key, "implement"); len(writes) != 1 {
+		t.Fatalf("Dispatch holds %d implement records of %s, want 1: %+v", len(writes), key, writes)
 	}
 }
 

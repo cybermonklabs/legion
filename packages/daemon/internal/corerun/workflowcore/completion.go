@@ -16,9 +16,12 @@ import (
 )
 
 // CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
-// completion advances.
+// completion advances: Apply applies it, and ApplyJudged applies it under a judge of what its step
+// emits (corerun.Runner.ApplyJudged).
 type CompletionRunner interface {
 	Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	ApplyJudged(ctx context.Context, subject, key string, e composed.WorkflowEvent,
+		keeps func(effects []composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error)
 }
 
 // Completion is the handler a completion is applied through: the runner's apply of the core's
@@ -31,9 +34,10 @@ func Completion(runner CompletionRunner, key string) intake.Handler {
 	return completion{runner: runner, key: key}
 }
 
-// Judge is Completion that keeps only a refusal: the apply runs under a judge (corerun.Judging)
-// that keeps a step whose answer is a refusal (AnswerOf), so a refusal is applied, saved, carried
-// and answered as Completion's is, its key spent or left unspent as the step says. A completion the
+// Judge is Completion that keeps only a refusal: the runner applies it under a judge
+// (CompletionRunner.ApplyJudged) that keeps a step whose answer is a refusal (AnswerOf), so a
+// refusal is applied, saved, carried and answered as Completion's is, its key spent or left unspent
+// as the step says. A completion the
 // step takes is not applied: the handler answers ErrTakes, which fails the fact's transaction, so
 // the fact's processed mark and every other handler's write roll back with it, nothing is saved and
 // no key is spent. The completion route judges a completion that carries a handoff record this way
@@ -58,10 +62,14 @@ func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	if !ok {
 		return intake.Result{}, nil
 	}
+	event := Event(f.Issue, workflow.NewReport(TimeOf(f.Received), ReportOf(c.key, f)))
+	var result corerun.Result[composed.WorkflowEffect]
+	var err error
 	if c.judge {
-		ctx = corerun.Judging(ctx, refuses)
+		result, err = c.runner.ApplyJudged(ctx, f.Issue, c.key, event, refuses)
+	} else {
+		result, err = c.runner.Apply(ctx, f.Issue, c.key, event)
 	}
-	result, err := c.runner.Apply(ctx, f.Issue, c.key, Event(f.Issue, workflow.NewReport(TimeOf(f.Received), ReportOf(c.key, f))))
 	if err != nil {
 		return intake.Result{}, err
 	}

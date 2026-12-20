@@ -16,15 +16,18 @@ import (
 )
 
 // Apply applies e under key to subject's state in one transaction, joining one already open on ctx,
-// or answers the result stored for key when an earlier apply spent it. Where ctx carries a judge
-// (Judging), the apply is judged by it.
+// or answers the result stored for key when an earlier apply spent it.
 func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (Result[F], error) {
+	return r.ApplyJudged(ctx, subject, key, e, nil)
+}
+
+// ApplyJudged is Apply under keeps, a judge of the effects the apply's step emits. The apply steps
+// as any apply does; where keeps answers false for those effects it saves, carries and spends
+// nothing, rolls back what it wrote, and answers those effects as Judged; where keeps answers true,
+// or is nil, it is Apply. An apply its carriers make has no judge.
+func (r *Runner[S, E, F]) ApplyJudged(ctx context.Context, subject, key string, e E, keeps func(effects []F) bool) (Result[F], error) {
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
-	}
-	keeps, _ := ctx.Value(judgeKey{}).(judge[F])
-	if keeps != nil {
-		ctx = context.WithValue(ctx, judgeKey{}, nil)
 	}
 	release, err := r.factTurn(ctx)
 	if err != nil {
@@ -55,24 +58,9 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 	return result, nil
 }
 
-// judgeKey is the context key of the judge Judging gives an apply.
-type judgeKey struct{}
-
-// judge says whether an apply keeps the effects its step emitted (Judging).
-type judge[F any] func(effects []F) bool
-
-// errJudged rolls back the transaction of an apply its judge did not keep (Apply): the subject's
-// row and what the core wrote before its step, which no later apply needs.
+// errJudged rolls back the transaction of an apply its judge did not keep (ApplyJudged): the
+// subject's row and what the core wrote before its step, which no later apply needs.
 var errJudged = errors.New("corerun: the judge kept nothing of the apply")
-
-// Judging is ctx carrying keeps, the judge of the next apply Apply makes on it. That apply steps
-// as any apply does, and where keeps answers false for the effects the step emitted it saves,
-// carries and spends nothing, rolls back what it wrote, and answers those effects as Judged; where
-// keeps answers true it goes on as an apply with no judge. The judge reaches that apply alone: an
-// apply its carriers make on ctx has none. ApplyIn and DeliverPoint read none.
-func Judging[F any](ctx context.Context, keeps func(effects []F) bool) context.Context {
-	return context.WithValue(ctx, judgeKey{}, judge[F](keeps))
-}
 
 // errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
 // the commit hooks of its carriers would have no commit to wait on.
@@ -189,8 +177,8 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 // a clock that steps back between the two applies no point below its due time. The subject's time
 // and minted id are recorded before the effects are carried, so a carrier's apply to the same
 // subject in tx mints after this apply's ids rather than over them. keeps, where not nil, is the
-// apply's judge (Judging): it reads the step's effects before anything is saved.
-func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time, keeps judge[F]) (Result[F], error) {
+// apply's judge (ApplyJudged): it reads the step's effects before anything is saved.
+func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time, keeps func(effects []F) bool) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte

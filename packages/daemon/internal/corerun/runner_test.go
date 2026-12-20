@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 )
 
 // An event applied a second time under its key changes nothing and is answered the first apply's
@@ -102,7 +101,7 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	}
 }
 
-// An apply under a judge (corerun.Judging) that keeps none of what its step emitted answers those
+// An apply under a judge (Runner.ApplyJudged) that keeps none of what its step emitted answers those
 // effects as judged and leaves nothing: no state, no queue row, no kept effect, no subject row and
 // no spent key, so the same event applied with no judge applies as if the judged apply never ran,
 // minting the same ids. An apply under a judge that keeps its step's effects applies as one with
@@ -112,12 +111,12 @@ func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
 	pool := tallyPool(t)
 	r := newTally(pool, clocktest.New(epoch))
 	var judged [][]tallyEffect
-	none := corerun.Judging(t.Context(), func(effects []tallyEffect) bool {
+	none := func(effects []tallyEffect) bool {
 		judged = append(judged, effects)
 		return false
-	})
+	}
 	want := []tallyEffect{{ID: 1, Kind: "answer", Total: 2}, {ID: 2, Kind: "ask"}}
-	result, err := r.Apply(none, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true})
+	result, err := r.ApplyJudged(t.Context(), "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true}, none)
 	if err != nil || !result.Judged || result.Spent || result.Repeat || !reflect.DeepEqual(result.Effects, want) {
 		t.Fatalf("the judged apply answered %+v, %v; want %+v judged, unspent", result, err, want)
 	}
@@ -139,8 +138,7 @@ func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
 		t.Fatalf("the same event with no judge answered %+v, want %+v applied", applied, want)
 	}
 
-	keeps := corerun.Judging(t.Context(), func([]tallyEffect) bool { return true })
-	kept, err := r.Apply(keeps, "s", "add-3", tallyEvent{Kind: "add", N: 3})
+	kept, err := r.ApplyJudged(t.Context(), "s", "add-3", tallyEvent{Kind: "add", N: 3}, func([]tallyEffect) bool { return true })
 	if err != nil || kept.Judged || !kept.Spent || total(t, pool, "s") != 5 {
 		t.Fatalf("the apply its judge kept answered %+v, %v with the tally at %d; want it applied and spent at 5", kept, err, total(t, pool, "s"))
 	}

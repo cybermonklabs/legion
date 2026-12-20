@@ -6,7 +6,9 @@ body: |-
     first, so a completion refused `RETURN_REFUSED`, `HANDOFF_STALE_ENTRY` or another refusal of
     what the issue held left a record that no step names, which Dispatch showed and counted as the
     phase's newest, while the refusal said nothing was recorded. A retry of a completion the core
-    spent on a refusal writes no record either. Where another change of the issue lands while
+    spent on a refusal writes no record either, and a retry of it with another report is answered
+    `HANDOFF_ALREADY_RECORDED`, as the identical retry is, where it was refused
+    `HANDOFF_RETRY_CHANGED`. Where another change of the issue lands while
     Dispatch takes the record and the core then refuses the completion, the refusal names that
     record and says that the workflow did not take it, and the daemon logs
     `api: the workflow refused a completion after its handoff record was written` with the issue

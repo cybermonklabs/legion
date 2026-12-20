@@ -465,9 +465,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// are left out on purpose: a call that only rewords the summary is the same completion, and the
 	// first one is what the workflow core took; a call that sends another report under the same key
 	// is that completion sent again changed, which Dispatch refuses under the record's key
-	// (HANDOFF_RETRY_CHANGED). The position is read before the fact's own transaction: should the
-	// issue move in between, the workflow core judges the completion on the issue as its apply
-	// reads it.
+	// (HANDOFF_RETRY_CHANGED) where the core took the completion, and which is answered as received
+	// under a key the core spent on its refusal, since no record holds that key (answerKeyApplied).
+	// The position is read before the fact's own transaction: should the issue move in between, the
+	// workflow core judges the completion on the issue as its apply reads it.
 	//
 	// The run the completion is attributed to is part of the key so that a completion the core
 	// refused as of a run that is over, whose key it spends, takes no key of the new run's
@@ -522,29 +523,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 		return
 	}
-	// A completion already applied that carries a report is written to Dispatch again under its
-	// key where the workflow core took it: Dispatch replays the record of the same report, which
-	// writes no second record, and refuses another report (HANDOFF_RETRY_CHANGED), so a changed
-	// retry is told so rather than answered as received. Any other answer of that write leaves the
-	// answer as received: the completion stands whatever Dispatch says now. A key the core spent on
-	// its refusal is written nothing: the core judged that completion before any record was
-	// written (below), so a write now would be the first record of a completion it refused.
+	applying := appliedCompletion{role: role, task: position.task, of: of, pass: pass, received: received, issue: grant.Issue, word: word}
 	if applied[eventID] {
-		if recordBacked {
-			refused, err := s.spentOnRefusal(r.Context(), issue.Key, eventID)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", issue.Key)
-				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-				return
-			}
-			if !refused {
-				if _, refusal := s.writeHandoffRecord(r, issue.Key, word, c.Session, req.Report, eventID); refusal != nil && refusal.Code == retryChangedCode {
-					s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-					return
-				}
-			}
-		}
-		s.completionAlreadyRecorded(w, r, role, position.task, of, pass, received)
+		s.answerKeyApplied(w, r, applying, recordBacked, c.Session, req.Report, eventID)
 		return
 	}
 	if finished {
@@ -579,7 +560,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread, Report: req.Report,
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
-	applying := appliedCompletion{role: role, task: position.task, of: of, pass: pass, received: received, issue: grant.Issue, word: word}
 	// A completion that ends with a handoff record is judged by the workflow core before the record
 	// is written (workflowcore.Judge), after every read this route makes, so a completion any of
 	// them or the core refuses for what the issue holds writes nothing to Dispatch. A refusal is
@@ -587,13 +567,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// nothing yet, and only then is its record written and the fact, which names it, applied under
 	// the same key. The requester's stream is waited for and the agents' totals are read once, for
 	// both applies (readOnce), so a read that waits out its bound waits once. A server with no
-	// workflow core (s.completions nil) judges nothing and writes first, as before; every daemon
+	// workflow core (s.completions nil) judges nothing and writes the record first; every daemon
 	// that runs the workflow has one (daemon_api.go).
 	judged := recordBacked && s.completions != nil
 	ctx := r.Context()
 	if judged {
 		ctx = s.readOnce(ctx, fact)
 		judgment, err := s.applyThrough(ctx, "api", eventID, fact, workflowcore.Judge(s.completions, eventID))
+		// A copy of this completion that applied after the key was read above makes the judgment a
+		// duplicate, or the runner's repeat of its spent key, which is answered as the key read
+		// answers it (answerKeyApplied): a changed report is told so.
+		if err == nil && (judgment.Duplicate || judgment.Refusal != nil && judgment.Refusal.Code == workflowcore.AlreadyRecordedCode) {
+			s.answerKeyApplied(w, r, applying, recordBacked, c.Session, req.Report, eventID)
+			return
+		}
 		if !errors.Is(err, workflowcore.ErrTakes) {
 			started = s.answerApplied(w, r, applying, judgment, err, dispatch.Handoff{})
 			return
@@ -643,7 +630,7 @@ type appliedCompletion struct {
 // left that no step names is counted. A FACT_APPLY_FAILED is not counted so: the same completion
 // sent again writes under its key, which Dispatch replays, and the core may take it then, or refuse
 // it at its judgment, which then names no record and logs no line, so that record stays named by
-// no step, as every refused completion's did before the judgment.
+// no step.
 func (s *server) answerApplied(w http.ResponseWriter, r *http.Request, c appliedCompletion, result intake.Result, err error, wrote dispatch.Handoff) []claim.Role {
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a completion", "issue", c.issue, "role", c.role)
@@ -674,6 +661,34 @@ func (s *server) answerApplied(w http.ResponseWriter, r *http.Request, c applied
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return result.Started
+}
+
+// answerKeyApplied answers a completion c whose key, eventID, an earlier apply spent: one the key
+// read finds applied, and one whose judgment found it applied by a copy that applied after that
+// read. A completion that carries a report, recordBacked, is written to Dispatch again under its
+// key where the workflow core took it: Dispatch replays the record of the same report, which
+// writes no second record, and refuses another report (HANDOFF_RETRY_CHANGED), so a changed copy
+// is told so rather than answered as received. Any other answer of that write leaves the answer as
+// received: the completion stands whatever Dispatch says now. A key the core spent on its refusal
+// is written nothing, since the core judged that completion before any record was written, and a
+// write now would be the first record of a completion it refused; so a copy with another report is
+// answered as received there too (contract entry 20261220094954).
+func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appliedCompletion, recordBacked bool, session, report, eventID string) {
+	if recordBacked {
+		refused, err := s.spentOnRefusal(r.Context(), c.issue, eventID)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", c.issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return
+		}
+		if !refused {
+			if _, refusal := s.writeHandoffRecord(r, c.issue, c.word, session, report, eventID); refusal != nil && refusal.Code == retryChangedCode {
+				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+				return
+			}
+		}
+	}
+	s.completionAlreadyRecorded(w, r, c.role, c.task, c.of, c.pass, c.received)
 }
 
 // spentOnRefusal reads whether the workflow core spent key, the event key of a completion of issue
