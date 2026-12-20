@@ -1024,7 +1024,7 @@ var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
     from (select kind, id, list, own,
                  row_number() over (partition by list order by r desc, updated_at desc, kind, id) as place
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
-                    from legs group by kind, id, list) per_list) placed
+                    from legs where list = 'meaning' group by kind, id, list) per_list) placed
    group by kind, id
 ),
 documents_best as (
