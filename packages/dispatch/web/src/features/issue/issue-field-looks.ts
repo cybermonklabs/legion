@@ -8,7 +8,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isPages } from "../../api/corrected-post";
-import { isIssueDetailKey, issueDetailKeys } from "../../api/issue-cache";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
@@ -218,21 +217,14 @@ function listedIssue(client: QueryClient, issueKey: string): IssueSummary | unde
   return undefined;
 }
 
-function cachedIssueDetail(client: QueryClient, issueKey: string): IssueDetails | undefined {
-  for (const queryKey of issueDetailKeys(issueKey)) {
-    const detail = client.getQueryData<IssueDetails>(queryKey);
-    if (detail !== undefined) return detail;
-  }
-  return undefined;
-}
-
 /** How `field` of `issueKey` shows in the client's caches now - its detail, else its row of a
  *  list of issues, else an Inbox row of it - or undefined where none holds the issue. */
 export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
-  const issue = cachedIssueDetail(client, issueKey) ?? listedIssue(client, issueKey);
+  const issue =
+    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,
@@ -344,8 +336,8 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
 /** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, a list
  *  of issues (`issueLists`), or the Inbox; undefined for any other. */
 export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
-  if (isIssueDetailKey(queryKey)) return "detail";
   const [head, second] = queryKey;
+  if (head === "issue" && queryKey.length === 2) return "detail";
   if (head === "issues" && issueLists.includes(second)) return "list";
   return head === inboxKey[0] ? "inbox" : undefined;
 }

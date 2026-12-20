@@ -16,15 +16,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { issuePageCountForm } from "../../api/issue-cache";
-import { issuePageQuery, whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { buildIssuePath, buildProjectPath, documentRouteOf } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  buildProjectPath,
+  documentRouteOf,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { issueOfPage } from "./bar-scope";
 
 /** How many recent items the browser keeps, which is also how many the bar lists: enough to hold
  *  a morning's work, short enough that the list a person opens is still one glance. */
@@ -109,12 +113,15 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so a visit there records nothing (`issueOfPage`, `unknownToShell`).
+  // so a visit there records nothing, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueKey = issueOfPage(address.pathname, address.search, newPage);
+  const issueRoute = unknownToShell(address.pathname, newPage)
+    ? undefined
+    : parseIssuePath(address.pathname, address.search);
+  const issueKey = issueRoute?.key;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issueTitle = useQuery({
-    ...issuePageQuery(issueKey, issuePageCountForm(newPage)),
+    ...issueQuery(issueKey),
     enabled: issueKey !== undefined,
     select: titleOf,
   }).data;

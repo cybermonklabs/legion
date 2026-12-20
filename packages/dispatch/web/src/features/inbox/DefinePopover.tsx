@@ -1,11 +1,10 @@
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { issuePageQuery } from "../../api/queries";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
@@ -25,7 +24,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { type IssuePageRead, IssuePageReadContext } from "../issue/issue-page-read";
 import { useAgentText } from "../refs/AgentName";
 import {
   buildReferencePath,
@@ -140,21 +138,10 @@ type Answered =
   | { readonly press: DOMRect; readonly definition?: undefined; readonly failure: string };
 
 /** The text of a document a citation names, with its blocks: an issue's spec by the issue's
- *  document, or another document of the issue by its slug. Undefined for any other place. The
- *  spec of the issue whose page encloses the popover (`page`) is found through that page's own
- *  entry (`issuePageQuery`), so the page's cached answer serves it and the page's issue is never
- *  read with no count form there; any other issue's spec, and every spec outside an issue page,
- *  is found by a read of its issue with no count form, as every other surface reads an issue. */
-async function citedText(
-  route: DispatchReferenceRoute,
-  queryClient: QueryClient,
-  page: IssuePageRead | undefined
-) {
+ *  document, or another document of the issue by its slug. Undefined for any other place. */
+async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
-    const issue =
-      page !== undefined && page.key === route.key
-        ? await queryClient.ensureQueryData(issuePageQuery(route.key, page.form))
-        : await api.getIssue(route.key);
+    const issue = await api.getIssue(route.key);
     return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
   }
   if (route.kind === "artifact" && "key" in route) {
@@ -167,12 +154,10 @@ async function citedText(
  *  the block carries (`citationLabel`), "PANE-5 spec · R3"; the document alone where the
  *  citation names no block, and the reference's own short form until the document is read. */
 function useCitationName(route: PagedReferenceRoute): string {
-  const queryClient = useQueryClient();
-  const page = useContext(IssuePageReadContext);
   const blockId = "block" in route ? route.block?.id : undefined;
   const text = useQuery({
     enabled: blockId !== undefined && (route.kind === "spec" || route.kind === "artifact"),
-    queryFn: () => citedText(route, queryClient, page),
+    queryFn: () => citedText(route),
     queryKey: ["define-citation", buildReferencePath(route)],
   }).data;
   const document = shortForm({ ...route, block: undefined } as DispatchReferenceRoute);

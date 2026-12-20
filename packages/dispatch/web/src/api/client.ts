@@ -1831,34 +1831,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  async getIssue(
-    key: string,
-    options?: {
-      referencedByCount?: NonNullable<Query<"/api/v1/issues/{key}", "get">["referenced_by_count"]>;
-      signal?: AbortSignal;
-    }
-  ) {
-    const form = options?.referencedByCount;
-    const init = options?.signal === undefined ? {} : { signal: options.signal };
-    const read = (query?: Query<"/api/v1/issues/{key}", "get">) =>
-      this.read("/api/v1/issues/{key}", { key }, query, init);
-    if (form !== "stored" && form !== "stored_or_live") {
-      return read(form === undefined ? undefined : { referenced_by_count: form });
-    }
-    try {
-      return await read({ referenced_by_count: form });
-    } catch (error) {
-      // While a release rolls out, and after a rollback, a page of this build can reach a Dispatch
-      // of a build before the stored forms, which takes `referenced_by_count` only left out or as
-      // `none` and refuses a stored form as `400 INVALID_QUERY`. The issue is then read once more
-      // in a form that build takes: `stored_or_live` with the form left out, which counts live,
-      // and `stored` as `none`, which answers no count, as a stored read does where none is
-      // stored. Nothing of the refusal is kept, since the next read can reach either build.
-      if (error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY") {
-        return read(form === "stored" ? { referenced_by_count: "none" } : undefined);
-      }
-      throw error;
-    }
+  getIssue(key: string) {
+    return this.read("/api/v1/issues/{key}", { key });
   }
 
   /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes

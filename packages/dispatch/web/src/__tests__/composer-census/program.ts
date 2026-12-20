@@ -24,8 +24,7 @@ export function isTestPath(rel: string): boolean {
   );
 }
 
-/** Every non-test `.ts`/`.tsx` file under `dir`, sorted, appended to `out`. */
-export function listFiles(root: string, dir: string, out: string[]): string[] {
+function listFiles(root: string, dir: string, out: string[]): string[] {
   // Sorted, so that the census meets the mounts and the places they are drawn in one order on
   // every machine.
   for (const name of readdirSync(dir).sort()) {

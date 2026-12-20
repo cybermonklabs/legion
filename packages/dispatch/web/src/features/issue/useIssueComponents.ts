@@ -1,7 +1,6 @@
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { issuePatchRequest } from "../../api/client";
-import { issueDetailKeys } from "../../api/issue-cache";
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
@@ -26,7 +25,7 @@ export interface IssueComponentsWrite {
 }
 
 interface Snapshot {
-  details: readonly (readonly [QueryKey, IssueDetails | undefined])[];
+  details: IssueDetails | undefined;
   tree: ArchitectureTree | undefined;
 }
 
@@ -60,15 +59,15 @@ export function useIssueComponents(
   issue: ArchitectureTreeIssueRef & { project: string }
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
-  const detailKeys = issueDetailKeys(issue.key);
+  const detailKey = ["issue", issue.key] as const;
   const treeKey = ["architecture", issue.project] as const;
   const mutation = useKeyedWrite({
     // A read of the issue or the tree asked while the save is out waits until Dispatch has taken
     // it - its answer, or the viewer's `issue.updated` that changed its components - for at most
     // `SEND_DEADLINE_MS`: Dispatch can answer it before, with the components from before the
-    // press. Only those detail keys and the tree: the issue's other reads under its key
+    // press. Only those two queries, by their exact keys: the issue's other reads under its key
     // (coverage, results, steps) are none of this write's.
-    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [...detailKeys, treeKey] }),
+    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [detailKey, treeKey] }),
     // The components line says why a save was refused, beside the picker it came from.
     inline: true,
     label: () => `Components of ${issue.key}`,
@@ -76,26 +75,21 @@ export function useIssueComponents(
     target: () => `issue:${issue.key}`,
     request: (input: IssueComponentsInput) => issuePatchRequest(issue.key, { components: input }),
     onMutate: async (input): Promise<Snapshot> => {
-      // The detail entries and tree the save writes, by their exact keys, as the hold names them:
-      // a coverage, results or steps read under the issue's key is none of the save's.
+      // The two queries the save writes, by their exact keys, as the hold names them: a coverage,
+      // results or steps read under the issue's key is none of the save's.
       await Promise.all([
-        ...detailKeys.map((queryKey) => queryClient.cancelQueries({ exact: true, queryKey })),
+        queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
         queryClient.cancelQueries({ exact: true, queryKey: treeKey }),
       ]);
       const snapshot: Snapshot = {
-        details: detailKeys.map((queryKey) => [
-          queryKey,
-          queryClient.getQueryData<IssueDetails>(queryKey),
-        ]),
+        details: queryClient.getQueryData<IssueDetails>(detailKey),
         tree: queryClient.getQueryData<ArchitectureTree>(treeKey),
       };
       const components = predictComponents(input);
       if (components !== undefined) {
-        for (const queryKey of detailKeys) {
-          queryClient.setQueryData<IssueDetails>(queryKey, (current) =>
-            current === undefined ? undefined : { ...current, components }
-          );
-        }
+        queryClient.setQueryData<IssueDetails>(detailKey, (current) =>
+          current === undefined ? undefined : { ...current, components }
+        );
       }
       queryClient.setQueryData<ArchitectureTree>(treeKey, (current) =>
         current === undefined
@@ -105,14 +99,8 @@ export function useIssueComponents(
       return snapshot;
     },
     onError: (_error, _input, snapshot) => {
-      for (const [queryKey, previous] of snapshot?.details ?? []) {
-        if (previous !== undefined) {
-          queryClient.setQueryData<IssueDetails>(queryKey, (current) =>
-            current === undefined
-              ? previous
-              : { ...previous, referenced_by_count: current.referenced_by_count }
-          );
-        }
+      if (snapshot?.details !== undefined) {
+        queryClient.setQueryData<IssueDetails>(detailKey, snapshot.details);
       }
       if (snapshot?.tree !== undefined) {
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);

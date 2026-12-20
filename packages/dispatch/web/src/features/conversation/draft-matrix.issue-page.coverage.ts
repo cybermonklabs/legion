@@ -66,7 +66,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] }
   ),
   ...answers(
-    "IssuePage | IssueDetail | key | <IssuePageReadProvider key={route.key}>",
+    "IssuePage | IssueDetail | key | <IssueDetail key={route.key}>",
     cells("docked composer · issue left, then back"),
     cells("phone thread · issue left, then back")
   ),

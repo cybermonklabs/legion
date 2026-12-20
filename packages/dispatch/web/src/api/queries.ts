@@ -19,7 +19,6 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { type IssuePageCountForm, issuePageQueryKey } from "./issue-cache";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -89,19 +88,18 @@ function olderIssue(next: unknown, cached: unknown): boolean {
 }
 
 /**
- * One issue with its details (`GET /api/v1/issues/{key}`), shared by readers that do not use an
- * issue page's form-bearing cache entry (`issuePageQuery`). Dispatch answers a read with
- * the issue as it was when the read reached it, so a read already out when a write changed the
- * issue - a slow GET started before a PATCH - can be answered after the write's own answer was
- * put in its place (`mergeIssue`). Such an answer is older than the cached issue, and is dropped:
- * the cache never takes an issue whose `updated_at` is earlier than the one it holds, as the event
- * log never lets a fetched page take back the events above its head (`mergeEventPages`). The rule
- * is the query's own, so it holds for every writer of the key: a read from any of its views, a
- * PATCH's answer, an optimistic pick and its rollback.
+ * One issue with its details (`GET /api/v1/issues/{key}`), the one query every view of an issue
+ * reads. Dispatch answers a read with the issue as it was when the read reached it, so a read
+ * already out when a write changed the issue - a slow GET started before a PATCH - can be answered
+ * after the write's own answer was put in its place (`mergeIssue`). Such an answer is older than
+ * the cached issue, and is dropped: the cache never takes an issue whose `updated_at` is earlier
+ * than the one it holds, as the event log never lets a fetched page take back the events above
+ * its head (`mergeEventPages`). The rule is the query's own, so it holds for every writer of the
+ * key: a read from any of its views, a PATCH's answer, an optimistic pick and its rollback.
  */
 export const issueQuery = (key: string | undefined) =>
   queryOptions({
-    queryKey: ["issue", key] as const,
+    queryKey: ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
       return api.getIssue(key);
@@ -110,32 +108,11 @@ export const issueQuery = (key: string | undefined) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-/**
- * One issue read for an issue page (`GET /api/v1/issues/{key}?referenced_by_count=<form>`).
- * Kept under `["issue", key, "page", form]` so it never shares cache space with `issueQuery(key)`
- * (which reads with no count form: the stored count, or the live one where none is stored).
- *
- * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
- * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer
- * of a fetch it cancelled, and the page starts a frame's read only once the read before it has
- * settled (`useBacklinkCountNotice`), so the newer request's answer is the one kept; `olderIssue`
- * still rejects an answer whose `updated_at` predates a newer PATCH.
- */
-export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
-  queryOptions({
-    queryKey: issuePageQueryKey(key, form),
-    queryFn: ({ signal }): Promise<IssueDetails> => {
-      if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, { referencedByCount: form, signal });
-    },
-    structuralSharing: (cached: unknown, next: unknown) =>
-      olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
-  });
-
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
  *  the Spec tab draws on each requirement's own block of the live spec
- *  (`features/doc/requirement-marks.tsx`). Issue-detail refreshes do not reach this sub-resource,
- *  so the events that move it — a document version, a recorded result — name this key themselves. */
+ *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
+ *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
+ *  events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],

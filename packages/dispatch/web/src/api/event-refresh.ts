@@ -8,7 +8,6 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
-import { issueDetailKeys } from "./issue-cache";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -228,25 +227,12 @@ function contentTargets(
   ];
 }
 
-/** The shared detail target and both issue pages' detail entries for `key`. Sub-reads such as
- *  `["issue", key, "references"]` and `["issue", key, "coverage"]` stay untouched. */
-function issueDetailTargets(key: string): RefreshTarget[] {
-  return [{ exact: true, queryKey: ["issue", key] }, { queryKey: ["issue", key, "page"] }];
-}
-
 /** The ids of `issue`'s documents the cache holds, from each read that lists them: its summary,
- *  its details (shared and page entries) and its documents list. A document none of these lists
- *  is not known here. */
+ *  its details and its documents list. A document none of these lists is not known here. */
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
-  const detailArtifacts =
-    client === undefined
-      ? []
-      : issueDetailKeys(issue).flatMap(
-          (queryKey) => client.getQueryData<IssueDetails>(queryKey)?.artifacts ?? []
-        );
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...detailArtifacts,
+    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
@@ -1126,7 +1112,7 @@ function issueWriteTargets(
     targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
-      targets.push(...issueDetailTargets(ancestor));
+      targets.push({ exact: true, queryKey: ["issue", ancestor] });
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1850,9 +1836,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const project = event.project;
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
-    // The issue's own detail (shared and page entries); reads under it such as `references` have
-    // their own rules.
-    ...issueDetailTargets(key),
+    // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
+    { exact: true, queryKey: ["issue", key] },
     { queryKey: ["events", key] },
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
@@ -1869,8 +1854,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });
   }
   if (changesCollaborators(event)) {
-    // Issue-detail refreshes do not reach this sub-resource. A claim changes collaborators, but
-    // its branch below returns early, so this target must be added before that branch.
+    // The Collaborators tab's read and the composer's "Not running" options, named here because
+    // every issue target is `exact` and because the branches below return before this point - a
+    // claim's among them, and a claim is what makes a Legion agent a collaborator.
     targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
   }
   if (changesSteps(event)) {
@@ -1940,8 +1926,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["comments", key] },
       // A reference to one of the issue's documents shows its name, kind and latest version.
       issueSummaryOf(key, event),
-      // Issue-detail refreshes do not reach these sub-resources: a spec version moves coverage,
-      // and a Verification version moves which checks the results read lists.
+      // A version of the spec moves which requirements it marks and what serves them, and a
+      // version of the Verification document moves which checks there are: the two reads hang
+      // under the issue's key but are named here, since every issue target is `exact`.
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] }
     );
@@ -2252,7 +2239,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        ...issueDetailTargets(target.id),
+        { exact: true, queryKey: ["issue", target.id] },
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

@@ -4,7 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { issuePageQuery } from "../../api/queries";
+import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -67,7 +67,7 @@ function version(number: number) {
 // the title alone for the person's recent items, so only a new title draws it again.
 test("a new answer of the issue read draws the shell again only when it brings a new title", async () => {
   const issue = issueDetails();
-  const key = issuePageQuery(issue.key, "stored_or_live").queryKey;
+  const key = issueQuery(issue.key).queryKey;
   const page = renderShell(buildIssuePath({ key: issue.key, kind: "issue" }), (queryClient) =>
     queryClient.setQueryData(key, issue)
   );

@@ -12,7 +12,7 @@ import {
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueCoverageQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
@@ -55,7 +55,6 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
-import { IssuePageReadProvider, useIssueRead } from "./issue-page-read";
 import { issuePriority } from "./issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
@@ -65,7 +64,8 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 /** Dashboard, today's first tab, in a chunk of its own that the browser fetches only when the
- *  reader opens the tab: this is the one import of today's page that reaches it. */
+ *  reader opens the tab (dispatch://INFRA-5702/spec#b-r-today-tab): this is the one import of
+ *  today's page that reaches it (R14). */
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {
@@ -74,16 +74,16 @@ export function IssuePage(): ReactNode {
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  // Today's page draws its not-found page for each address of the new issue page alone;
-  // `unknownToShell` lists those addresses.
+  // Today's page draws its not-found page for each address of the new issue page alone, as it
+  // does on main (dispatch://INFRA-5704 R18); `unknownToShell` lists those addresses.
   if (unknownToShell(pathname)) return <NotFoundPage />;
-  // Keep the count subscription and local drafts within one issue's keyed subtree, while the
-  // following watch stays mounted across issue moves (`ContinuedRedirect`).
+  // key={route.key}: switching to a different issue remounts IssueDetail
+  // fresh (discarding any unsaved local drafts); switching tabs within the
+  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
+  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
   return (
     <FollowingReaderActsProvider>
-      <IssuePageReadProvider form="stored_or_live" issueKey={route.key} key={route.key}>
-        <IssueDetail route={route} />
-      </IssuePageReadProvider>
+      <IssueDetail key={route.key} route={route} />
     </FollowingReaderActsProvider>
   );
 }
@@ -251,17 +251,15 @@ function RoleDocumentPanel({
  * draws the live spec, each requirement's block carries its own marks
  * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
  * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
- * while it is out. The no-requirement line also waits for the spec's document to settle
- * (`ProofDocument`'s `onSettled`): drawn before the document, the line would be pushed down by it.
+ * while it is out.
  */
 function SpecDocument({
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "onSettled" | "requirementCoverage"> & {
+}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey));
-  const [documentSettled, setDocumentSettled] = useState(false);
   // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
   // data of the answer before it, and an `artifact.version` event refetches this read
   // (`api/event-refresh.ts`).
@@ -272,15 +270,11 @@ function SpecDocument({
   const live = documentProps.version === undefined;
   return (
     <div className="space-y-4">
-      <ArtifactDocument
-        {...documentProps}
-        onSettled={() => setDocumentSettled(true)}
-        requirementCoverage={{ requirements }}
-      />
+      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
-      {live && documentSettled && requirements?.length === 0 ? (
+      {live && requirements?.length === 0 ? (
         <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
       ) : null}
     </div>
@@ -491,7 +485,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
-  const documentAddresses = useIssueRead(route.key, { select: documentAddressesOf }).data;
+  const documentAddresses = useQuery({
+    ...issueQuery(route.key),
+    select: documentAddressesOf,
+  }).data;
   const issueArtifacts = useMemo(
     () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
     [documentAddresses]
