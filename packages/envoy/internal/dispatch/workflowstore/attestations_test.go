@@ -275,7 +275,7 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	if _, err := tryPutOwn(pool, passedAt(uuid.NewString()), alice, minute(1)); err != nil {
 		t.Fatalf("alice's acceptance at the plan's acceptance step: %v", err)
 	}
-	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1")
+	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1", daemon.ID)
 	planned := Step{Task: "default", Place: 3, Generation: 1, Kind: StepKindStep, Role: RoleAcceptance}
 	if err != nil || len(read) != 1 || !reflect.DeepEqual(read[0].Step, planned) {
 		t.Fatalf("the plan's acceptance after alice's = %+v, %v; want its planned identity alone, %+v", read, err, planned)
@@ -283,7 +283,7 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 
 	daemons := uuid.NewString()
 	put(t, pool, passedAt(daemons), minute(2))
-	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1")
+	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1", daemon.ID)
 	if err != nil || len(read) != 1 || read[0].ID != daemons || read[0].Result != ResultPassed {
 		t.Fatalf("the plan's acceptance after the daemon's run = %+v, %v; want the daemon's run %s, passed", read, err, daemons)
 	}
@@ -370,7 +370,7 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 		})
 	}
 	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
-	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeByDaemon() {
+	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeBySession(daemon.ID) {
 		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", maker)
 	}
 }

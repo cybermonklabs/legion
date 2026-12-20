@@ -615,7 +615,7 @@ func fixtureRows(t *testing.T) []planRow {
 			},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 5}, outOfWorkflow, nil)
+					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
 				return err
 			},
 		},
@@ -691,7 +691,7 @@ func fixtureRows(t *testing.T) []planRow {
 		// No claim of planIssue records a process, so the call reads the issue's claims once and
 		// records the confirmation.
 		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
+			_, _, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
 				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
 			return err
 		}),
@@ -763,6 +763,10 @@ func projectRows() []planRow {
 				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 				return err
 			})
+		}),
+		one("internal/store Store.LongClaimIssues 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", 63)
+			return err
 		}),
 	}
 }

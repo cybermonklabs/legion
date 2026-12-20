@@ -14,8 +14,13 @@ import (
 )
 
 // wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach.
+// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
+// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
+	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
+		r.wake(issue, kind)
+		return
+	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
 	}
@@ -112,7 +117,10 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. Where the boot started its own runner of the gateway-class lane
+// (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
+// a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
+// act (outbox.gatewayClass).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -141,6 +149,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
+	if w.gatewayClassLane.Load() != nil {
+		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
@@ -176,14 +187,6 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
 //
-// The release passes and a release's teardown read the claims' machines through the outbox's one
-// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
-// every supervised machine, including retired claims (claimStopViews). The passes merge the owed
-// pause stops it reads with the store's stopped rows (pods.IdleView.PauseStops); the teardown
-// reads it again, for owed stops and a decision in flight, just before the transaction that
-// commits the release reads the store's stopped rows itself (outbox.releaseIssue,
-// store.Store.CommitIssueRelease).
-//
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
 // read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
@@ -208,5 +211,4 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
-	w.outbox.pauseStopViews = supervision.issueStopViews
 }

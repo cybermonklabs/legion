@@ -125,7 +125,6 @@ import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
-import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
 import Cores.Workflow.ReportRuleSettle
@@ -183,7 +182,6 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
-import Cores.Workflow.LoadedPlan
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -130,10 +129,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case IssueRelease:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
-		}
-		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
-			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
-				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
@@ -680,6 +675,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
 		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {

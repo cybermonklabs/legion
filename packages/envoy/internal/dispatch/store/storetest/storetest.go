@@ -444,9 +444,10 @@ func ready(t testing.TB) {
 }
 
 // SkipWithoutDatabase skips t when no test database is set (serverVariable names no URL), with the
-// reason every Postgres-backed test here skips with, and fails it with those words on GitHub
-// Actions (testdb.SkipOutsideCI): for a test that opens no database itself, such as one whose cases
-// each open their own.
+// reason every Postgres-backed test here skips with, for a test that opens no database itself, such
+// as one whose cases each open their own. On GitHub Actions, where the target starts the server, no
+// database is a misconfiguration and a skip would test nothing, so it fails there instead
+// (testdb.SkipOutsideCI).
 func SkipWithoutDatabase(t testing.TB) {
 	t.Helper()
 	if _, set, _ := serverFromEnv(); !set {

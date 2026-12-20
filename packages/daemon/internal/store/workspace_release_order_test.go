@@ -30,9 +30,8 @@ func TestAConfirmationsUseRecordsItsNewestDecisionInEitherSaveOrder(t *testing.T
 	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
 		t.Fatalf("the read of pod-a that no path can read: %v", err)
 	}
-	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 		By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."})
-	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the confirmation of pod-a recorded %t, %v; want it recorded", recorded, err)
 	}
@@ -133,7 +132,7 @@ func TestAnOlderNoReaderReadSavedLastKeepsTheNewerReadsCheckAndWork(t *testing.T
 			t.Fatalf("the idle view's decline = %+v; want it checked at %s, the read that found C, and holding the pod for C: the turn at %s came before that read",
 				v.Declined, found, at.Add(time.Minute))
 		}
-		if confirmed, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+		if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 			By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."}); !errors.Is(err, ErrPodReleaseNotNoReader) {
 			t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v while the decline keeps C", confirmed, err, ErrPodReleaseNotNoReader)
 		}
@@ -205,8 +204,7 @@ func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing
 			if controllerFirst {
 				firstRequest, repeat = controller, operator
 			}
-			firstResult, err := st.ConfirmPodRelease(ctx, "legion", firstRequest)
-			first, recorded := firstResult.Confirmation, firstResult.Recorded
+			first, recorded, err := st.ConfirmPodRelease(ctx, "legion", firstRequest)
 			if err != nil || !recorded {
 				t.Fatalf("the first confirmation = %+v, recorded %t, %v", first, recorded, err)
 			}
@@ -217,8 +215,7 @@ func TestTheFirstPodReleaseConfirmationSurvivesEitherRequestSaveOrder(t *testing
 			if !first.UsedAt.Equal(at.Add(time.Minute)) || first.UsedAct != PodReleaseLeftPodClose {
 				t.Fatalf("the first confirmation = %+v; want its saved use before the repeat", first)
 			}
-			againResult, err := st.ConfirmPodRelease(ctx, "legion", repeat)
-			again, recorded := againResult.Confirmation, againResult.Recorded
+			again, recorded, err := st.ConfirmPodRelease(ctx, "legion", repeat)
 			if err != nil || recorded || !reflect.DeepEqual(again, first) {
 				t.Fatalf("the repeat = %+v, recorded %t, %v; want the first record unchanged: %+v", again, recorded, err, first)
 			}

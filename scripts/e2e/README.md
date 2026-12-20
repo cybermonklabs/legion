@@ -91,6 +91,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
 
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
@@ -201,8 +205,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
-## [lockout-generations.sh](docs/lockout-generations.md)
-
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
 
 ## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
@@ -250,8 +252,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [parent-waits.sh](docs/parent-waits.md)
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
-
-## [left-issue-reads.sh](docs/left-issue-reads.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 

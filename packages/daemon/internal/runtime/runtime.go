@@ -374,18 +374,8 @@ func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 // runtime hands it before the replacement takes anything (internal/daemon's recordLaunchTakes):
 // the daemon keeps what the replacement is about to take, durably, so that the architect's notice
 // of it goes out even where the launch or the daemon stops once the disk is taken (Sol's points 1
-// and 2 on #5285). An error is the launch's, which then takes nothing. An error that is
-// ErrPauseStopCovers is the record's refusal of the act: the launch keeps the pod and waits for
-// its update round, charging nothing, as it does where its own reading of the stops finds one.
+// and 2 on #5285). An error is the launch's, which then takes nothing.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-// ErrPauseStopCovers is the daemon's refusal of a replacement of an issue pod at the replacement's
-// record (internal/store's RecordPodReplacement): an update round's replacement, or a launch's own
-// (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
-// stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
-// pod the act takes, and the act was not decided over the clean read of every head of that pod's
-// disk. The daemon wrote no record, and the act takes nothing.
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime
 // hands it once the act is made and confirmed (internal/daemon's tellLaunchTook): the pod gone,
@@ -830,6 +820,114 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
@@ -1003,32 +1101,6 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
-// ReadAttrs is a read of an issue's workspace as the lines of an act after it name it: what it
-// found (workspaceRead: "found work", "found no work" or "failed"), who made it (by: the role, or
-// "launcher" for the pod's launcher), its scope (shimwire.ReadScope of allHeads) and the pod it
-// read, then the working-copy commit, whether it held a change, the first work commits and how
-// many there are in all, the merged heads the read was sent (WorkspaceWork.MergedHeads) and the
-// commits the runtime left out because origin's branches or tags hold them
-// (WorkspaceWork.OriginHeld), so a reader can tell which commits kept the pod and against which
-// heads; or the error it failed with.
-// The update round's lines and the release's (internal/daemon's workspaceRead.attrs) and a
-// launch's own (internal/runtime/sandbox's launchRead.attrs) name a read by it, so each names a
-// read in the same words.
-func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
-	scope := shimwire.ReadScope(allHeads)
-	if err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-			"workspaceReadError", err.Error()}
-	}
-	found := "found no work"
-	if work.HoldsWork() {
-		found = "found work"
-	}
-	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
-		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
-}
-
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
@@ -1150,75 +1222,6 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
-
-// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
-// issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of
-// token's claim would end for a reason of its own (a live pod, or one that is not live and not
-// already being deleted). A stop covers the pod where it names that pod, or names no pod yet. The
-// stops are the store's stopped rows, of any pause, ended or open, and the stops the machines of
-// the issue's claims owe the store, from the moment a machine makes one. The runtime asks it under
-// the pod's launch turn, and the answer is one of three (PauseStopAnswer): no stop covers the pod;
-// a stop covers it, so a launcher of the pod reads every head of its disk first and the launch keeps
-// the pod where that read finds work or cannot be made, as it cannot for a pod that is not live,
-// which runs no launcher; or the launch keeps the pod now, with no read, for the reason the answer
-// gives. A launch that makes a read of its own before its act (a replacement's ordinary read of a
-// live pod) asks again after that read where its first answer was that no stop covers the pod, and
-// a stop that covers it then keeps the pod, since the stop came during a read that was not of every
-// head. An error fails the launch as any of its steps does.
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-// PauseStopAnswer is the daemon's answer to a launch's question of PauseStopCovers: its outcome,
-// and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
-	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
-	Why string
-}
-
-// PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
-type PauseStopOutcome int
-
-const (
-	// PauseStopNone is a pod no stop of a project's pause covers: the launch's act goes on as it
-	// would with no stop.
-	PauseStopNone PauseStopOutcome = iota
-	// PauseStopReadEveryHead is a pod a stop covers whose disk a launcher of the pod reads every
-	// head of before the act, which goes on only where that read finds nothing that origin lacks.
-	PauseStopReadEveryHead
-	// PauseStopKeepNow is a pod the launch keeps now, with no read, for PauseStopAnswer.Why: a
-	// stop covers it and the issue's decline of the pod stands, after a read that found work that
-	// origin lacks or could not be made, so a read now would find the same; or a pause of the
-	// project is in force and a sibling claim's machine is in a decision, which can be the
-	// pause's stop of that claim, not yet published as owed or recorded.
-	PauseStopKeepNow
-)
-
-// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
-// covers, over the launcher's read of every head of its disk that found work that origin lacks or
-// could not be made (internal/daemon's recordPauseStopKept): the issue's decline of the pod, which
-// tells nobody, as an update round's keep over that read records it. While that decline stands, the
-// daemon answers the next launch that asks of the pod PauseStopKeepNow, so a launch that waits for
-// the pod's update round, and is tried again every minute, reads the disk again only once something
-// that can change what the read finds has happened: a live claim of the issue starts a turn, a
-// claim's process is started again, the issue has another pod, or, for a read that could not be
-// made, the retry time passes. The runtime calls it under the pod's launch turn, once for each such
-// read. It returns nothing: the launch keeps the pod whatever becomes of the record, and the daemon
-// logs a record the store does not take.
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-// KeptPod is a launch's keep of a pod a stop of a project's pause covers (PauseStopKept): the claim
-// whose launch kept it, its issue, the pod's uid, the moment the launcher's read of every head of
-// the pod's disk began, and what that read found (Work) or the error it failed with (Err), a pod
-// that is not live among them.
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
 
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and

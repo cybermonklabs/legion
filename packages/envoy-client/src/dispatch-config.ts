@@ -15,7 +15,6 @@ import {
   type BrokerSessionName,
   brokerCredential,
   brokerRouteConfigured,
-  brokerTradesDeviceLogin,
 } from "./broker-credential";
 import {
   type CheckoutEnvoyConfig,
@@ -76,11 +75,6 @@ export interface ActiveDispatchConfig {
    * present half of it.
    */
   readonly credential: RequestCredential;
-  /**
-   * Set where `credential` is the secrets broker's (`brokerCredential`): whether its trade spends
-   * this machine's device login (`brokerTradesDeviceLogin`).
-   */
-  readonly broker?: { readonly deviceLogin: boolean };
   readonly publicUrl?: string;
   /**
    * Set where the link base (`publicUrl`, else `url`) is not a plain http(s) URL, so every link
@@ -275,7 +269,6 @@ export async function dispatchSettings(
     enabled: true,
     url,
     credential,
-    ...(source.kind === "broker" ? { broker: { deviceLogin: brokerTradesDeviceLogin(env) } } : {}),
     ...(publicUrl === undefined ? {} : { publicUrl: withoutTrailingSlashes(publicUrl) }),
     ...(linkNotice === undefined ? {} : { linkNotice }),
   };

@@ -331,26 +331,25 @@ export function useInboxOwnSend({
       heldPastRead.current.delete(row);
     }
   };
-  const onAskSendRefused = (press: AskPress) => {
+  // An ask's press ends once, refused or landed: it gives up its pending rows, each row's hold
+  // past the read goes, and `settle` says what the row keeps of the press.
+  const endAskSend = (
+    press: AskPress,
+    settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
+  ) => {
     const pending = pendingAsks.current.get(press.ask.id);
     if (pending?.ask.press !== press) return;
     pendingAsks.current.delete(press.ask.id);
     for (const row of pending.rows) {
       heldPastRead.current.delete(row);
-      refusedHere.current.add(row);
+      settle(row, pending);
     }
     release();
   };
-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) => {
-    const pending = pendingAsks.current.get(press.ask.id);
-    if (pending?.ask.press !== press) return;
-    pendingAsks.current.delete(press.ask.id);
-    for (const row of pending.rows) {
-      heldPastRead.current.delete(row);
-      markSent(row, readBack, pending.takesRow, pending.ask);
-    }
-    release();
-  };
+  const onAskSendRefused = (press: AskPress) =>
+    endAskSend(press, (row) => refusedHere.current.add(row));
+  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
+    endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
 
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);

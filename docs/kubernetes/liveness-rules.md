@@ -82,7 +82,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
   the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
   the termination grace; and the try's client calls at their 30 s timeout
-  — about 6 h 7 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  — about 6 h 15 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
   Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
   under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
   A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);
@@ -132,23 +132,10 @@ A graceful stop of a role sends that role's launcher a stop frame for the record
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
+Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
 That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and works in the working copy its step names: its task's, which that task's other roles share.
 Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
 The issue's release, close or pod replacement deletes the issue pod.
-
-An older process can still hold its worker stream after the runtime reported it gone.
-At the newer generation's first hello, the daemon tells the older connection to stop and keeps the newer process refused until that connection closes.
-The shim ends its wrapped process within its five-second stop grace; the newer process binds on its next hello.
-The older connection's close is fenced by its generation, so it does not probe or close the claim's current process.
-While the newer process waits, its registration deadline is held without spending a launch failure or starting another generation.
-Once the older connection closes, the newer launch gets a whole registration window from that close.
-The daemon asks the older connection for its state, again at each RPC timeout until it answers, and closes it if it sends nothing for two minutes after its stop frame.
-TCP keepalive and Linux's two-minute `TCP_USER_TIMEOUT` also end a connection whose far end acknowledges nothing.
-An older connection that sends any line in that two-minute window is kept, and after five minutes the daemon writes one `LEGION FLEET ALERT` with `case=newer_process_refused`, the claim and both generations.
-A person must end that older process on its node.
-Previous launches' boot-token hashes stay in the daemon's database, so even after a daemon restart a stale shim is told to stop before its connection closes.
-A shim from an older image may ignore that stop frame before its hello is acknowledged, until its pod runs the newer image.
-A token no launch minted is refused without a stop frame: it could belong to another project's daemon or a restored database, so that shim keeps running.
 
 A role that dies mid-task, a phase worker or an architect, is relaunched by the daemon itself.
 It starts again as the same agent one generation later, on the session it recorded.
