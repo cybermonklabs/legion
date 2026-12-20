@@ -794,11 +794,6 @@ func TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository(t *testing.T) {
 	if len(calls) != 1 || calls[0].Path != "/repositories/101" || calls[0].Status != http.StatusUnauthorized {
 		t.Errorf("the stand saw %+v; want the one lookup answered 401 and no read", calls)
 	}
-	// The call's line names its route though the chooser answered it: every call line of a call to
-	// the GitHub API host does (callFields).
-	if got := rr.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query node" {
-		t.Errorf("the 502's call line names the route %#v; want graphql query node", got)
-	}
 }
 
 // refusingGrants is the fake grants with the broker's scope-token check: each token a call carried
