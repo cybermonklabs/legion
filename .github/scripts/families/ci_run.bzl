@@ -238,7 +238,6 @@ def ci_run_targets():
         data = [
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
