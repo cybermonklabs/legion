@@ -101,6 +101,20 @@ func TestWhatTheCapabilityCensusReadsIsKeptAtItsPlace(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/gated")
 }
 
+// Each way a value that can hold an error leaves its function that the capability census reads in
+// a Drops stop's own body is a site (program.LeavesError), one row a way, each in a package of its
+// own: a channel send, its channel named by its field or variable, or by its container and its
+// constant index, and a panic. A send or a panic of a value of a type that holds no error is none.
+func TestEachWayAnErrorLeavesItsFunctionIsASite(t *testing.T) {
+	t.Parallel()
+	for _, way := range []string{"sends", "panics"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/leaves/"+way)
+		})
+	}
+}
+
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at
 // the package clause of its first _test.go file, or of its first file where it has none.
 var roots = &analysis.Analyzer{

@@ -157,8 +157,8 @@ type Package struct {
 	// Refs are the functions of other packages, and the functions of this one the summary does
 	// not keep, that a Value names.
 	Refs []Ref
-	// Strings are the keys of the variables and fields a call or a store names, and the
-	// signatures of the methods of Types and Interfaces, each once.
+	// Strings are the keys of the variables and fields a call or a store names, what each census
+	// site names, and the signatures of the methods of Types and Interfaces, each once.
 	Strings []string
 	// Imports is each import of a package of the module by the package's non-test files, in the
 	// order of its files.
@@ -302,8 +302,13 @@ type CensusSite struct {
 	At   Pos
 	Kind CensusKind
 	// Name is Strings[Name], what the site names, "<path>.<name>": the type, the variable, the
-	// receiver or the predicate CensusKind says.
+	// receiver or the predicate CensusKind says; for a LeavesError site, where the value goes
+	// (Package.Leaving).
 	Name int
+	// Leaves is how a LeavesError site's value leaves its function, and Type the value's type,
+	// Strings[Type]; zero for any other site.
+	Leaves Leave
+	Type   int
 }
 
 // CensusKind is what a CensusSite is.
@@ -332,6 +337,9 @@ const (
 	ReadsRows
 	// CallsAccess is a call of one of AccessPredicates, by its name there.
 	CallsAccess
+	// LeavesError is a send or a panic of a value whose type can hold an error (HoldsError), by
+	// how (Leave) and the channel a send is on (Package.Leaving).
+	LeavesError
 )
 
 // Shape marks what the capability census reads of a function's signature.

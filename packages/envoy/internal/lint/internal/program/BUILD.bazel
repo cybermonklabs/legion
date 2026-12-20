@@ -6,6 +6,7 @@ go_library(
         "bodies.go",
         "carriers.go",
         "census.go",
+        "leaves.go",
         "order.go",
         "program.go",
         "projection.go",

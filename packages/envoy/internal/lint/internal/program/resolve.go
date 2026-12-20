@@ -440,12 +440,12 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
 // "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
 // conversion", "refusal var", "tests type", "tests var", "code", "reads" or "access" with what it
-// names, less the module's path. A call is "<index> <what it
-// names>"; then, for a call of an interface method or through a variable or field, "-> <what it
-// runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
-// <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
-// "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
-// <argument> as <parameter>", where they apply.
+// names, less the module's path, or "leaves <how> <type> <target>" (Package.Leaving). A call is
+// "<index> <what it names>"; then, for a call of an interface method or through a variable or
+// field, "-> <what it runs>"; then "after <the calls that can come before it>", "passes <what it
+// is passed>", "hands <what the variables or fields it is handed hold>", "field <the receiver's
+// field>", "go" or "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>"
+// and "holds <argument> as <parameter>", where they apply.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {
@@ -614,6 +614,10 @@ func (p *Program) render(fn *Func) string {
 		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access",
 	}
 	for _, site := range f.Census {
+		if site.Kind == LeavesError {
+			items = append(items, "leaves "+fn.Package.Leaving(site))
+			continue
+		}
 		items = append(items, kinds[site.Kind]+" "+strings.TrimPrefix(fn.Package.Strings[site.Name], report.ModulePath+"/"))
 	}
 	for index, site := range fn.Calls {

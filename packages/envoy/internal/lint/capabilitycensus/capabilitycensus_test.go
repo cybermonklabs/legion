@@ -266,8 +266,8 @@ var counted = Census{
 // caller that passes a stopped function a 403 code, inside work an errgroup runs, and of a 403
 // written with no code are reported too, and so is each way a Drops stop's signature can carry an
 // error out: an error result, an apicode.Code, a slice of structs with an error field, a type
-// whose pointer is an error, a callback whose result is an error, a channel of errors, a struct
-// value with a callback field, an http.ResponseWriter, and a function of another package. A
+// that is an error by its value, a callback whose result is an error, a channel of errors, a
+// struct value with a callback field, an http.ResponseWriter, and a function of another package. A
 // refusal in work handed to detached work is not, nor a test against a type whose code no refusal
 // beneath the stop carries, nor a Drops stop that takes a context, a slice of structs that hold
 // any value and a pointer to a struct with a callback, and answers nothing.

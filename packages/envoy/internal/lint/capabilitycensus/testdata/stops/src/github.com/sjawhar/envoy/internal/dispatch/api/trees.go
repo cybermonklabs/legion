@@ -61,7 +61,7 @@ func sweepTrees(names []string) []treeResult {
 
 type treeFailure struct{ name string }
 
-func (f *treeFailure) Error() string { return f.name }
+func (f treeFailure) Error() string { return f.name }
 
 func failedTree(name string) treeFailure {
 	return treeFailure{name: name}

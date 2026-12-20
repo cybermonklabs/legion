@@ -30,7 +30,8 @@
 // a site stop those of its code its function makes; one that holds another number is reported, so
 // a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it. A walk
 // or a route stop whose reason is that the refusals beneath it never reach the answer (Drops)
-// holds besides only while its function's signature can carry no error out (drops).
+// holds besides only while its function's signature can carry no error out (drops), and pins each
+// panic and channel send of a value that can hold an error in its function's own body (leaves).
 package capabilitycensus
 
 import (

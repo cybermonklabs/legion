@@ -29,13 +29,15 @@ func (h holdings) text() string {
 
 // heldStop is one stop whose holdings Census.Held pins: its line's stop, how a finding names it,
 // the functions it names, the route its walk runs under ("" for a walk or a writer stop), the
-// caller of each call that enters it (none for a writer), and the functions whose tests of an
-// error it holds (testers; none for a writer or an at-call rule).
+// caller of each call that enters it (none for a writer), the functions whose tests of an error it
+// holds (testers; none for a writer or an at-call rule), and whether it is a Drops stop, which
+// holds besides each panic and send of its own body (leaves).
 type heldStop struct {
 	key, named, route string
 	nodes             []*node
 	callers           []*node
 	testers           map[*node]bool
+	drops             bool
 }
 
 // heldStops is every stop whose holdings Census.Held pins: each walk and route stop of table that
@@ -51,7 +53,8 @@ func (r *run) heldStops(table Census) []heldStop {
 	}
 	for _, name := range slices.Sorted(maps.Keys(table.Walk)) {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
-			held = append(held, heldStop{key: "walk " + name, named: "the walk stop of " + name, nodes: nodes, callers: r.callersOf(name), testers: reaching(name, mapped)})
+			held = append(held, heldStop{key: "walk " + name, named: "the walk stop of " + name, nodes: nodes, callers: r.callersOf(name), testers: reaching(name, mapped),
+				drops: table.Walk[name].Kind == Drops})
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(table.Routes)) {
@@ -62,7 +65,7 @@ func (r *run) heldStops(table Census) []heldStop {
 		for _, name := range slices.Sorted(maps.Keys(table.Routes[route])) {
 			if nodes := r.c.named[name]; len(nodes) > 0 {
 				held = append(held, heldStop{key: "route " + route + " " + name, named: route + ": the route stop of " + name, route: route, nodes: nodes,
-					callers: r.routeCallersOf(route, name), testers: reaching(name, walks)})
+					callers: r.routeCallersOf(route, name), testers: reaching(name, walks), drops: table.Routes[route][name].Kind == Drops})
 			}
 		}
 	}
@@ -245,9 +248,10 @@ func pinnedHoldings(held string) (holdings, []finding) {
 
 // heldBy is what stop holds: each refusal made in the functions it names and in every function the
 // walk reaches beneath them under every other stop, by function and code; each call that enters
-// it, by caller; and each test of an error its testers make (callerTests) whose sentinel or type
-// maps to a code one of those refusals carries, or each where one of them has a code the census
-// cannot read, by function, form and sentinel or type.
+// it, by caller; each test of an error its testers make (callerTests) whose sentinel or type maps
+// to a code one of those refusals carries, or each where one of them has a code the census cannot
+// read, by function, form and sentinel or type; and, for a Drops stop, each panic and send of its
+// function's own body (leaves).
 func (r *run) heldBy(stop heldStop) map[string]int {
 	w := &walk{run: r, route: stop.route, visited: map[*node]bool{}}
 	for _, n := range stop.nodes {
@@ -271,6 +275,11 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 			if carried[unreadable.key()] || slices.ContainsFunc(test.codes, func(each code) bool { return carried[each.key()] }) {
 				items[heldName(tester)+" tests "+test.what]++
 			}
+		}
+	}
+	if stop.drops {
+		for item, count := range r.leaves(stop) {
+			items[item] += count
 		}
 	}
 	return items

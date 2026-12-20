@@ -6,6 +6,7 @@ go_library(
         "capabilitycensus.go",
         "drops.go",
         "held.go",
+        "leaves.go",
         "matrix.go",
         "read.go",
         "stops.go",

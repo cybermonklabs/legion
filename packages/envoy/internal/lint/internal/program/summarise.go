@@ -142,9 +142,10 @@ type node struct {
 	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
 	interfaceMethods []string
 	// census is each of function.Census, and unwraps function.Unwraps, before record names them in
-	// Strings.
+	// Strings; leaves each of its LeavesError sites likewise.
 	census  []censusSite
 	unwraps string
+	leaves  []leaveSite
 	// effects is whether the body holds an effect a rule reads; handler and check whether it
 	// serves a route or is one of the checks a rule names; live whether it holds an effect or a
 	// call that can run one; recorded whether the summary keeps it, and index its place there.
@@ -617,7 +618,8 @@ func (b *builder) readEffects(n *node) {
 		b.readCall(n, c, projections)
 	}
 	b.readCensus(n)
-	n.effects = holds(fn) || len(n.census) > 0
+	b.readLeaves(n)
+	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -845,7 +847,7 @@ func (b *builder) record() {
 			fn.Within = n.within.index + 1
 		}
 		fn.Goes = n.goes
-		fn.Census = b.recordCensus(n)
+		fn.Census = b.recordLeaves(n, b.recordCensus(n))
 		if n.unwraps != "" {
 			fn.Unwraps = b.str(n.unwraps) + 1
 		}

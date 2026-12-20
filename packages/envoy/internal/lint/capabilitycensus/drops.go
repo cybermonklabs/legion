@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 // drops is the fault of each walk or route stop with no kind, of each route stop that ends the
@@ -62,11 +64,11 @@ func (c *checker) stopAt(name, check, message string) finding {
 }
 
 // carriesOut is the fault of each way the signature of n, the function of a Drops stop named
-// named, can carry an error out: a result whose type can hold an error (holdsError); a receiver or
-// a parameter that is an http.ResponseWriter, a func or a chan whose type can hold an error, or a
-// struct value with a field of such a func or chan (passesOut). A pointer, an interface, a slice
-// and a map that a parameter is pass nothing out by their type. A function of another package is a
-// fault of its own, since the summary keeps no signature of it.
+// named, can carry an error out: a result whose type can hold an error (program.HoldsError); a
+// receiver or a parameter that is an http.ResponseWriter, a func or a chan whose type can hold an
+// error, or a struct value with a field of such a func or chan (passesOut). A pointer, an
+// interface, a slice and a map that a parameter is pass nothing out by their type. A function of
+// another package is a fault of its own, since the summary keeps no signature of it.
 func (c *checker) carriesOut(n *node, named string) []finding {
 	if !n.api || n.object == nil {
 		return []finding{c.findingAt(n, checkDrops, named+" is Drops, and the census keeps no signature of a function of another package: point the stop at the "+
@@ -87,7 +89,7 @@ func (c *checker) carriesOut(n *node, named string) []finding {
 		passing("parameter", index, param)
 	}
 	for index, result := range slices.Collect(signature.Results().Variables()) {
-		if holdsError(result.Type(), map[types.Type]bool{}) {
+		if program.HoldsError(result.Type()) {
 			ways = append(ways, fmt.Sprintf("its result %s (%s) can hold an error", varName(index, result), c.typeText(result.Type())))
 		}
 	}
@@ -119,15 +121,15 @@ func (c *checker) typeText(t types.Type) string {
 
 // passesOut is how a receiver or a parameter of type t can carry an error out of its function,
 // and "" where it cannot: an http.ResponseWriter writes the answer, a func or a chan can hand out
-// an error where its type can hold one (holdsError), and a struct value can where a field of it,
-// or of a struct value it holds, is such a func or chan.
+// an error where its type can hold one (program.HoldsError), and a struct value can where a field
+// of it, or of a struct value it holds, is such a func or chan.
 func passesOut(t types.Type) string {
 	if namedKey(t) == "net/http.ResponseWriter" {
 		return "is the answer's http.ResponseWriter"
 	}
 	switch t.Underlying().(type) {
 	case *types.Signature, *types.Chan:
-		if holdsError(t, map[types.Type]bool{}) {
+		if program.HoldsError(t) {
 			return "is a func or a chan that can hold an error"
 		}
 	case *types.Struct:
@@ -152,65 +154,12 @@ func handsOut(t types.Type, seen map[types.Type]bool) bool {
 	for field := range fields.Fields() {
 		switch field.Type().Underlying().(type) {
 		case *types.Signature, *types.Chan:
-			if holdsError(field.Type(), map[types.Type]bool{}) {
+			if program.HoldsError(field.Type()) {
 				return true
 			}
 		case *types.Struct:
 			if handsOut(field.Type(), seen) {
 				return true
-			}
-		}
-	}
-	return false
-}
-
-// holdsError reports whether a value of type t can hold an error: t is error or any type whose
-// value or pointer implements it, apicode.Code, or any interface but context.Context and package
-// api's queryer, or reaches one through a struct field, an element, a map's key, a pointer, a
-// func's parameters or results, or a chan's element.
-func holdsError(t types.Type, seen map[types.Type]bool) bool {
-	t = types.Unalias(t)
-	if seen[t] {
-		return false
-	}
-	seen[t] = true
-	if named, ok := t.(*types.Named); ok {
-		switch objectKey(named.Obj()) {
-		case "context.Context", apiPath + ".queryer":
-			return false
-		case codePath + ".Code":
-			return true
-		}
-	}
-	if _, isInterface := t.Underlying().(*types.Interface); isInterface {
-		return true
-	}
-	if isErrorType(t) || isErrorType(types.NewPointer(t)) {
-		return true
-	}
-	switch u := t.Underlying().(type) {
-	case *types.Pointer:
-		return holdsError(u.Elem(), seen)
-	case *types.Slice:
-		return holdsError(u.Elem(), seen)
-	case *types.Array:
-		return holdsError(u.Elem(), seen)
-	case *types.Chan:
-		return holdsError(u.Elem(), seen)
-	case *types.Map:
-		return holdsError(u.Key(), seen) || holdsError(u.Elem(), seen)
-	case *types.Struct:
-		for field := range u.Fields() {
-			if holdsError(field.Type(), seen) {
-				return true
-			}
-		}
-	case *types.Signature:
-		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
-			for each := range tuple.Variables() {
-				if holdsError(each.Type(), seen) {
-					return true
-				}
 			}
 		}
 	}

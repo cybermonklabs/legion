@@ -31,12 +31,14 @@ type Census struct {
 	// reached). The item is "<function> <code>", the refusals of that code the function makes in
 	// or beneath the stop; "caller <function>", the calls of the stopped function a function
 	// makes: anywhere in the program for a walk stop, in the route's walk for a route stop, and
-	// none for a writer, which is called wherever a refusal is written, or for an at-call rule; or
+	// none for a writer, which is called wherever a refusal is written, or for an at-call rule;
 	// "<function> tests <form> <sentinel or type>", the tests of an error a function makes against
 	// a package-level error or a type an error writer maps to a refusal (errors.Is, errors.As, ==,
 	// !=, a type switch's case, a type assertion), for each walk or route stop that a route's walk
 	// or routeLayers' reaches from the function, where what it tests maps to a code a refusal the
-	// stop holds carries, or the stop holds a refusal whose code the census cannot read.
+	// stop holds carries, or the stop holds a refusal whose code the census cannot read; or, for a
+	// Drops stop alone, "<function> leaves <how> <type> <target>", each panic and each channel send
+	// of a value that can hold an error in the stopped function's own body (leaves).
 	Held string
 }
 
