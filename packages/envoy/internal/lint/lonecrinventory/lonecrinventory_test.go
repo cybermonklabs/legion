@@ -128,7 +128,7 @@ func TestAnEntryTheSourceDisagreesWithIsReported(t *testing.T) {
 		unreached(inventory, 70, "unchangedReaders: GET /api/v1/gone is not mounted"),
 		unreached(inventory, 71, "unchangedReaders: HEAD /api/v1/people is listed as boundary-removed but still reaches an actor/act-session boundary"),
 		unreached(inventory, 76, "notInventoried: DELETE /api/v1/gone is not mounted"),
-		unreached(inventory, 77, "notInventoried: POST /api/v1/actors/require reaches api.bearerSessionActor with a non-nil supplied actor"),
+		unreached(inventory, 77, "notInventoried: POST /api/v1/actors/require hands api.bearerSessionActor an actor the walk does not prove nil or built by the server, at internal/dispatch/api/handlers.go:17"),
 	)
 }
 
@@ -189,4 +189,46 @@ func TestTheInnerOfTwoLiteralsOnOneLineIsWalked(t *testing.T) {
 	t.Parallel()
 	expect(t, filepath.Join(analysistest.TestData(), "oneline"), InventoryFile,
 		at("api.go", 59, "reached identifier route/field/branch missing from internal/dispatch/api/testdata/identifier-inventory.json: POST /api/v1/wake: reaches api.loneCRFixCheckRefusal at internal/dispatch/api/api.go:53 with no matching inventory entry"))
+}
+
+// A notInventoried item holds only where the walk proves its value: an actor the server builds
+// from a constant and the path value its project check resolves, through a parameter and a
+// literal, past a guard that refuses a caller whose credential names no project, and labels that
+// literal leaves out, pass, and so does a nil actor. Each other item is reported at its line, and
+// its route's read at the route's declaration: an actor built from a path parameter the project
+// check reads no project from, from one other than the parameter it reads, on a read the check
+// does not wrap, with no guard, and past a guard whose answer is ignored; a decoded body's actor
+// and labels; a literal with fields copied from the decoded body; and an item whose route no
+// longer reaches the entry points or the labels' refusal.
+func TestANotInventoriedValueHoldsOnlyWhereTheWalkProvesIt(t *testing.T) {
+	t.Parallel()
+	const inventory = "identifier-inventory.json"
+	actor := func(route string, declared, item int) []string {
+		return []string{
+			at("api.go", declared, "reached identifier route/field/branch missing from internal/dispatch/api/testdata/"+inventory+": "+route+": reaches api.bearerSessionActor (body actor.id) with no row-1 inventory entry"),
+			unreached(inventory, item, "notInventoried: "+route+" hands api.bearerSessionActor an actor the walk does not prove nil or built by the server, at internal/dispatch/api/api.go:90"),
+		}
+	}
+	labels := func(route string, declared, item int) []string {
+		return []string{
+			at("api.go", declared, "reached identifier route/field/branch missing from internal/dispatch/api/testdata/"+inventory+": "+route+": reaches api.loneCRLabelsRefusal at internal/dispatch/api/api.go:95 with no matching inventory entry"),
+			unreached(inventory, item, "notInventoried: "+route+" hands api.loneCRLabelsRefusal at internal/dispatch/api/api.go:95 a value of labels the walk does not prove nil"),
+		}
+	}
+	want := slices.Concat(
+		actor("POST /api/v2/projects/{key}/members/{name}/outages", 183, 12),
+		actor("POST /api/v2/items/{id}/outages/{key}", 187, 14),
+		actor("GET /api/v2/projects/{key}/outage", 191, 16),
+		actor("POST /api/v2/projects/{key}/unguarded-outages", 195, 18),
+		actor("POST /api/v2/projects/{key}/ignored-outages", 199, 20),
+		actor("POST /api/v1/records/decoded", 203, 22),
+		labels("POST /api/v1/records/decoded", 203, 23),
+		actor("POST /api/v1/records/copied", 205, 24),
+		labels("POST /api/v1/records/copied", 205, 25),
+		[]string{
+			unreached(inventory, 27, "notInventoried: POST /api/v1/quiet no longer reaches api.bearerSessionActor"),
+			unreached(inventory, 28, "notInventoried: POST /api/v1/quiet no longer reaches a refusal helper of labels"),
+		},
+	)
+	expect(t, filepath.Join(analysistest.TestData(), "built"), InventoryFile, want...)
 }

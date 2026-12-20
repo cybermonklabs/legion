@@ -13,7 +13,7 @@ type actorInput struct {
 // Each body-actor entry point, and bearerSessionActor itself, reached with the body's actor.
 
 func (s *server) postRequire(w http.ResponseWriter, r *http.Request) {
-	var in actorInput
+	in := decodeActorInput(r)
 	s.requireActor(w, r, in.Actor)
 }
 

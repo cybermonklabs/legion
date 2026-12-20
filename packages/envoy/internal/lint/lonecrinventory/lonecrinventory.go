@@ -17,15 +17,29 @@
 // boundary of the inventory is.
 //
 // What the walk finds on a route is held to the route's entries: a reach of bearerSessionActor
-// (body actor.id, row 1, unless notInventoried names the route and every outer call of a body-actor
-// entry passes a nil actor), of actingPerson (?session, row 2, with its HEAD entry beside a GET's),
-// of actSessionFromBody (body act actor.id, row 2), a read of the label filter (row 6, with its HEAD
-// entry), each call of warnOfALoneCR or of a loneCR<Field>Refusal helper outside the boundaries,
-// and each arm of a state or kind union whose type carries an actor (row 1 or 2 naming the arm).
+// (body actor.id, row 1, unless notInventoried names the route, with no field or actor.id, and
+// every outer call of a body-actor entry point hands it nil or an actor the walk proves the server
+// built), of actingPerson (?session, row 2, with its HEAD entry beside a GET's), of
+// actSessionFromBody (body act actor.id, row 2), a read of the label filter (row 6, with its HEAD
+// entry), each call of warnOfALoneCR or of a loneCR<Field>Refusal helper outside the boundaries
+// (unless notInventoried names the route and the field the helper's first argument names, and the
+// walk proves every value the route hands that helper nil), and each arm of a state or kind union
+// whose type carries an actor (row 1 or 2 naming the arm). A proof reads a value through the
+// variables of the walked bodies and the arguments of the calls on the route that run them; a
+// value a request body or query decodes, or any call's result but a conversion and one path value,
+// proves nothing, so a decoded actor, or a literal with a field copied from one, is reported. That
+// path value is the parameter the route's project check resolves, and it proves an actor only
+// where the route is a routeRow whose Scope is scopeProject and whose ProjectOf reads that
+// parameter, the mount is a write, which register wraps in the project check, and every way to the
+// outer call passes a guard (guardFunctions) that refuses a caller whose credential names no
+// project: the check resolves the path's project, and refuses a key that names none, only for a
+// caller whose credential names one (withinProjectScope), so it alone does not make the value an
+// existing project's.
 // Each entry and side list is held to the source in turn: no duplicate id or key, a mounted route
 // at the entry's version, keyed and test-hook marks, the class a method allows, a boundary its
-// route reaches, a HEAD entry for each GET entry and the reverse; and each refuses entry's route
-// reaches its field's refusal helper (refusalHelpers). An entry of class unread-at-base records a
+// route reaches, a HEAD entry for each GET entry and the reverse; each refuses entry's route
+// reaches its field's refusal helper (refusalHelpers); and each notInventoried item that names a
+// field still reaches it, with a value the walk proves. An entry of class unread-at-base records a
 // field the base build no longer reads on its route: it is held to its route's mount and marks
 // alone, never to a boundary or a helper, and it lists no read of the route, so a route that still
 // reaches the field is reported as one the inventory misses. The rule cannot pass by seeing
@@ -257,6 +271,7 @@ func prepare(pass *analysis.Pass, inventoryFile string) (c *check, ok bool) {
 		c.mounted[name] = newRouteFacts(route, declared[route.Declaration])
 	}
 	walk := newWalk(c.graph)
+	params := c.graph.projectParams()
 	c.reaches = make(map[string]reach, len(c.mounted))
 	for _, name := range slices.Sorted(maps.Keys(c.mounted)) {
 		facts := c.mounted[name]
@@ -267,7 +282,7 @@ func prepare(pass *analysis.Pass, inventoryFile string) (c *check, ok bool) {
 		if handler == nil {
 			report.Reportf(pass, facts.at(), "the guard cannot resolve a handler for mounted route %s", name)
 		}
-		c.reaches[name] = walk.reach(handler)
+		c.reaches[name] = walk.reach(handler, c.graph.scopedProjectParam(facts, params))
 	}
 
 	var sawBodyActor, sawActQuery, sawActBody, sawLabel, sawFieldSite bool
@@ -333,6 +348,31 @@ type sideRoute struct {
 	Field   string `json:"field"`
 	Branch  string `json:"branch"`
 	site    report.Site
+}
+
+// itemKind is what a notInventoried item says of its route, by its field.
+type itemKind uint8
+
+const (
+	// itemBuiltActor, no field or actor.id: the route hands its body-actor entry points only nil or
+	// an actor the walk proves the server built (prover.built), so no request names the actor.
+	itemBuiltActor itemKind = iota
+	// itemPathValue, path:<name>: a raw path value outside the warning-stage inventory, recorded
+	// for its reader; the rule holds it to its mount alone.
+	itemPathValue
+	// itemHelperValue, any other field: the route hands each refusal helper whose first argument
+	// names that field only values the walk proves nil (prover.valuesNil).
+	itemHelperValue
+)
+
+func (r sideRoute) kind() itemKind {
+	switch {
+	case r.Field == "" || r.Field == "actor.id":
+		return itemBuiltActor
+	case strings.HasPrefix(r.Field, "path:"):
+		return itemPathValue
+	}
+	return itemHelperValue
 }
 
 type sideReader struct {
@@ -519,10 +559,18 @@ func (c *check) missing() []finding {
 		name := entry.Method + " " + entry.Pattern
 		byRoute[name] = append(byRoute[name], entry)
 	}
-	notInventoriedNilActor := map[string]bool{}
+	builtActorItems := map[string]bool{}
+	siteItems := map[string]map[string]bool{}
 	for _, item := range c.inventory.notInventoried {
-		if item.Field == "" {
-			notInventoriedNilActor[item.Method+" "+item.Pattern] = true
+		name := item.Method + " " + item.Pattern
+		switch item.kind() {
+		case itemBuiltActor:
+			builtActorItems[name] = true
+		case itemHelperValue:
+			if siteItems[name] == nil {
+				siteItems[name] = map[string]bool{}
+			}
+			siteItems[name][item.Field] = true
 		}
 	}
 	helpers := helperRows()
@@ -537,7 +585,7 @@ func (c *check) missing() []finding {
 		}
 
 		if reach.functions[unboundBodyActor] && !hasRow(routeEntries, 1) {
-			if !(notInventoriedNilActor[name] && reach.allOuterActorsNil()) {
+			if !(builtActorItems[name] && reach.allOuterActorsBuilt()) {
 				add("%s: reaches %s (body actor.id) with no row-1 inventory entry", name, unboundBodyActor)
 			}
 		}
@@ -573,9 +621,13 @@ func (c *check) missing() []finding {
 		}
 
 		for _, reached := range reach.sortedSites() {
-			if !siteCovered(reached, routeEntries, helpers) {
-				add("%s: reaches %s at %s with no matching inventory entry", name, reached.describe(), reached.where)
+			if siteCovered(reached, routeEntries, helpers) {
+				continue
 			}
+			if siteItems[name][reached.named] && reached.helper != "" && reach.siteNil[reached] {
+				continue
+			}
+			add("%s: reaches %s at %s with no matching inventory entry", name, reached.describe(), reached.where)
 		}
 
 		if len(facts.actorArms) > 0 && (reach.functions[unboundBodyActor] || reach.functions[actSessionBody]) {
@@ -702,8 +754,33 @@ func (c *check) unreached() []finding {
 			issues = append(issues, finding{site: item.site, message: fmt.Sprintf("notInventoried: %s is not mounted", name)})
 			continue
 		}
-		if item.Field == "" && c.reaches[name].functions[unboundBodyActor] && !c.reaches[name].allOuterActorsNil() {
-			issues = append(issues, finding{site: item.site, message: fmt.Sprintf("notInventoried: %s reaches %s with a non-nil supplied actor", name, unboundBodyActor)})
+		reach := c.reaches[name]
+		add := func(format string, args ...any) {
+			issues = append(issues, finding{site: item.site, message: fmt.Sprintf(format, args...)})
+		}
+		switch item.kind() {
+		case itemBuiltActor:
+			if item.Field != "" && !reach.functions[unboundBodyActor] {
+				add("notInventoried: %s no longer reaches %s", name, unboundBodyActor)
+			}
+			if reach.functions[unboundBodyActor] && !reach.allOuterActorsBuilt() {
+				add("notInventoried: %s hands %s an actor the walk does not prove nil or built by the server, at %s",
+					name, unboundBodyActor, strings.Join(reach.unproven, ", "))
+			}
+		case itemHelperValue:
+			named := false
+			for _, reached := range reach.sortedSites() {
+				if reached.helper == "" || reached.named != item.Field {
+					continue
+				}
+				named = true
+				if !reach.siteNil[reached] {
+					add("notInventoried: %s hands %s at %s a value of %s the walk does not prove nil", name, reached.helper, reached.where, item.Field)
+				}
+			}
+			if !named {
+				add("notInventoried: %s no longer reaches a refusal helper of %s", name, item.Field)
+			}
 		}
 	}
 	return issues
@@ -1084,10 +1161,12 @@ func (n node) key() nodeKey {
 }
 
 // site is a call of warnOfALoneCR, by the field it names ("" where the walk cannot resolve it), or
-// of a refusal helper, and where it is.
+// of a refusal helper, by the field its first argument names where that is a string the walk
+// resolves (named), and where it is.
 type site struct {
 	helper string
 	field  string
+	named  string
 	where  string
 }
 
@@ -1101,28 +1180,59 @@ func (s site) describe() string {
 	return fmt.Sprintf("%s(%q)", identifierWarning, s.field)
 }
 
-// step is what one function's own body does, with what the walk knows of its parameters.
+// step is what one function's own body does, with what the walk knows of its parameters: the
+// functions it runs next, and each call that runs one (calls), which a proof reads a parameter's
+// value through (prover).
 type step struct {
-	next          []node
-	sites         []site
-	helpers       []string
-	readsLabel    bool
-	outerActors   int
-	outerNilActor int
+	next        []node
+	calls       []edge
+	sites       []site
+	helperCalls []helperCall
+	helpers     []string
+	readsLabel  bool
+	actorCalls  []actorCall
 }
 
-// reach is what a route's handler reaches.
+// edge is a call of the function to runs, by call; call is nil where to runs from no call of the
+// walked body: a function literal created there, or a function handed on as a value.
+type edge struct {
+	to   node
+	call *ast.CallExpr
+}
+
+// helperCall is a call of a refusal helper outside the boundaries, and the site it is.
+type helperCall struct {
+	site site
+	call *ast.CallExpr
+}
+
+// actorCall is a call of a body-actor entry point from outside them, an outer call, whose actor
+// a route's notInventoried item holds to nil or to a value the server builds.
+type actorCall struct {
+	call   *ast.CallExpr
+	callee *types.Func
+}
+
+// reach is what a route's handler reaches. Of its outer calls of a body-actor entry point
+// (outerActors), outerNilActor hand it nil and outerBuiltActor a value the walk proves the server
+// built (prover.built); unproven names where each other one is. siteNil is, for each refusal
+// helper site, whether the walk proves every value its every call there hands it nil.
 type reach struct {
-	functions     map[string]bool
-	helpers       map[string]bool
-	sites         []site
-	readsLabel    bool
-	outerActors   int
-	outerNilActor int
+	functions       map[string]bool
+	helpers         map[string]bool
+	sites           []site
+	readsLabel      bool
+	outerActors     int
+	outerNilActor   int
+	outerBuiltActor int
+	unproven        []string
+	siteNil         map[site]bool
 }
 
-func (r reach) allOuterActorsNil() bool {
-	return r.outerActors > 0 && r.outerActors == r.outerNilActor
+// allOuterActorsBuilt is whether the route hands its body-actor entry points only nil or a value
+// the walk proves the server built: an actor no request names.
+func (r reach) allOuterActorsBuilt() bool {
+	return r.outerActors > 0 && r.outerActors == r.outerNilActor+r.outerBuiltActor
 }
 
 func (r reach) sortedSites() []site {
@@ -1151,6 +1261,11 @@ type walk struct {
 	params   map[*function][]*types.Var
 	relevant map[*function]map[*types.Var]bool
 	steps    map[nodeKey]*step
+	// owners and writes are a variable's function and where it is written, and guards each
+	// function's calls a guard comes before, which every route's proofs read (prover).
+	owners map[*types.Var]owner
+	writes map[*types.Var][]write
+	guards map[*function]map[ast.Node]bool
 }
 
 func newWalk(g *graph) *walk {
@@ -1162,16 +1277,22 @@ func newWalk(g *graph) *walk {
 	}
 }
 
-// reach walks from handler, nil where the route resolves to none.
-func (w *walk) reach(handler *function) reach {
+// reach walks from handler, nil where the route resolves to none, and then judges each outer
+// call of a body-actor entry point and each refusal helper call it ran by what the route hands it
+// (prover). scoped is the path parameter the route's project check resolves for a caller whose
+// credential names a project (scopedProjectParam), "" for none.
+func (w *walk) reach(handler *function, scoped string) reach {
 	reach := reach{
 		functions: map[string]bool{},
 		helpers:   map[string]bool{},
+		siteNil:   map[site]bool{},
 	}
 	if handler == nil {
 		return reach
 	}
 	visited := map[nodeKey]bool{}
+	callers := map[nodeKey][]caller{}
+	var order []node
 	queue := []node{{fn: handler}}
 	for len(queue) > 0 {
 		current := queue[0]
@@ -1181,6 +1302,7 @@ func (w *walk) reach(handler *function) reach {
 			continue
 		}
 		visited[key] = true
+		order = append(order, current)
 		reach.functions[current.fn.name] = true
 		if refusalHelperPattern.MatchString(current.fn.name) {
 			reach.helpers[current.fn.name] = true
@@ -1192,10 +1314,36 @@ func (w *walk) reach(handler *function) reach {
 			reach.helpers[helper] = true
 		}
 		reach.readsLabel = reach.readsLabel || step.readsLabel
-		reach.outerActors += step.outerActors
-		reach.outerNilActor += step.outerNilActor
+		for _, called := range step.calls {
+			callers[called.to.key()] = append(callers[called.to.key()], caller{from: current, call: called.call})
+		}
 		queue = append(queue, step.next...)
 	}
+
+	proof := &prover{walk: w, callers: callers, seen: map[proofKey]bool{}, scoped: scoped}
+	for _, current := range order {
+		step := w.steps[current.key()]
+		for _, called := range step.actorCalls {
+			reach.outerActors++
+			switch {
+			case passesNilActor(w.graph.info, called.callee, called.call):
+				reach.outerNilActor++
+			case proof.actorBuilt(current, called):
+				reach.outerBuiltActor++
+			default:
+				reach.unproven = append(reach.unproven, w.graph.line(called.call))
+			}
+		}
+		for _, called := range step.helperCalls {
+			proven := proof.valuesNil(current, called.call)
+			if held, seen := reach.siteNil[called.site]; seen {
+				proven = proven && held
+			}
+			reach.siteNil[called.site] = proven
+		}
+	}
+	slices.Sort(reach.unproven)
+	reach.unproven = slices.Compact(reach.unproven)
 	return reach
 }
 
@@ -1227,11 +1375,14 @@ type stepWalker struct {
 	seenNext    map[nodeKey]bool
 }
 
-func (s *stepWalker) addNext(fn *function, env bindings) {
+// addNext walks fn next with env, run by call (nil where no call of this body runs it), and keeps
+// the edge however many calls run the same node.
+func (s *stepWalker) addNext(fn *function, env bindings, call *ast.CallExpr) {
 	if fn == nil {
 		return
 	}
 	next := node{fn: fn, env: env}
+	s.step.calls = append(s.step.calls, edge{to: next, call: call})
 	key := next.key()
 	if s.seenNext[key] {
 		return
@@ -1424,7 +1575,7 @@ func (s *stepWalker) inspect(node ast.Node) {
 		case *ast.FuncLit:
 			// Every closure created inside a walked body may run as a callback or stored step.
 			if lit := s.walk.graph.literals[x]; lit != nil {
-				s.addNext(lit, nil)
+				s.addNext(lit, nil, nil)
 			}
 			return false
 		case *ast.UnaryExpr:
@@ -1490,15 +1641,19 @@ func (s *stepWalker) onCall(call *ast.CallExpr) {
 	if refusalHelperPattern.MatchString(name) {
 		s.step.helpers = append(s.step.helpers, name)
 		if !boundaryFunctions[s.fn.name] {
-			s.step.sites = append(s.step.sites, site{helper: name, where: g.line(call)})
+			found := site{helper: name, where: g.line(call)}
+			if len(call.Args) > 0 {
+				if named := s.evalValue(call.Args[0]); named.kind == boundText {
+					found.named = named.text
+				}
+			}
+			s.step.sites = append(s.step.sites, found)
+			s.step.helperCalls = append(s.step.helperCalls, helperCall{site: found, call: call})
 		}
 	}
 
 	if callee != nil && bodyActorEntrySymbols[name] && !bodyActorEntrySymbols[s.fn.name] {
-		s.step.outerActors++
-		if passesNilActor(g.info, callee, call) {
-			s.step.outerNilActor++
-		}
+		s.step.actorCalls = append(s.step.actorCalls, actorCall{call: call, callee: callee})
 	}
 
 	if fun, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
@@ -1513,22 +1668,22 @@ func (s *stepWalker) onCall(call *ast.CallExpr) {
 	switch {
 	case callee != nil:
 		for _, target := range g.funcTargets(callee) {
-			s.addNext(target, s.bind(target, callee, call))
+			s.addNext(target, s.bind(target, callee, call), call)
 		}
 	default:
 		if lit, ok := ast.Unparen(call.Fun).(*ast.FuncLit); ok {
 			if target := g.literals[lit]; target != nil {
-				s.addNext(target, s.bind(target, nil, call))
+				s.addNext(target, s.bind(target, nil, call), call)
 			}
 		} else if variable := packageVariable(g.info, call.Fun); variable != nil {
 			for _, target := range g.stored[variable.Origin()] {
-				s.addNext(target, nil)
+				s.addNext(target, nil, call)
 			}
 		}
 	}
 	for _, arg := range call.Args {
 		for _, passed := range g.functionValue(arg) {
-			s.addNext(passed, nil)
+			s.addNext(passed, nil, nil)
 		}
 	}
 }
@@ -2011,31 +2166,43 @@ func functionNameOf(fn *types.Func) string {
 // passesNilActor reports whether call hands callee the literal nil for its first *model.Actor
 // parameter.
 func passesNilActor(info *types.Info, callee *types.Func, call *ast.CallExpr) bool {
-	tuple := callee.Signature().Params()
-	offset := 0
-	if callee.Signature().Recv() != nil {
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			if selection, ok := info.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
-				offset = 1
-			}
-		}
+	argument, ok := actorArgument(info, callee, call)
+	if !ok {
+		return false
 	}
+	ident, ok := ast.Unparen(argument).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	_, isNil := info.Uses[ident].(*types.Nil)
+	return isNil
+}
+
+// actorArgument is what call hands callee's first *model.Actor parameter.
+func actorArgument(info *types.Info, callee *types.Func, call *ast.CallExpr) (ast.Expr, bool) {
+	tuple := callee.Signature().Params()
 	for index := range tuple.Len() {
 		if !isModelActorPointer(tuple.At(index).Type()) {
 			continue
 		}
-		argIndex := index + offset
-		if argIndex >= len(call.Args) {
-			return false
+		index += methodExpressionOffset(info, call)
+		if index >= len(call.Args) {
+			return nil, false
 		}
-		ident, ok := ast.Unparen(call.Args[argIndex]).(*ast.Ident)
-		if !ok {
-			return false
-		}
-		_, isNil := info.Uses[ident].(*types.Nil)
-		return isNil
+		return call.Args[index], true
 	}
-	return false
+	return nil, false
+}
+
+// methodExpressionOffset is 1 for a call of a method expression ((*server).foo(s, arg)), which
+// passes the receiver as its first argument, and 0 for any other call.
+func methodExpressionOffset(info *types.Info, call *ast.CallExpr) int {
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection, ok := info.Selections[sel]; ok && selection.Kind() == types.MethodExpr {
+			return 1
+		}
+	}
+	return 0
 }
 
 func isModelActorPointer(t types.Type) bool {
@@ -2046,4 +2213,717 @@ func isModelActorPointer(t types.Type) bool {
 	named, ok := ptr.Elem().(*types.Named)
 	return ok && named.Obj().Name() == "Actor" && named.Obj().Pkg() != nil &&
 		strings.HasSuffix(named.Obj().Pkg().Path(), "/internal/dispatch/model")
+}
+
+// caller is a call that runs a node on one route's walk, from the node whose body holds it; call
+// is nil where from runs the node by no call (edge).
+type caller struct {
+	from node
+	call *ast.CallExpr
+}
+
+// owner is the function a variable belongs to: param is its index among the function's
+// parameters, or -1 for a variable the function's body declares.
+type owner struct {
+	fn    *function
+	param int
+}
+
+// write is one place the owner of a variable writes it or a member of it: the members path names
+// ("*" for an element or a pointee), the value written, and whether a function literal inside the
+// owner's body writes it. value is nil where the walk cannot read what is written: through a
+// pointer handed on, by a call of a method with a pointer receiver, by a range, by an increment, or
+// as one of several results of one call.
+type write struct {
+	path      []string
+	value     ast.Expr
+	inLiteral bool
+}
+
+type proofKey struct {
+	variable *types.Var
+	path     string
+	at       nodeKey
+	nilProof bool
+}
+
+// prover proves what one route hands a boundary, from the route's walk alone: an actor the server
+// built (built) or a value that is nil (valuesNil). A value is followed through the variables of
+// the walked bodies: a variable's every write that sets the members read, and a parameter's value
+// at every call on the route that runs its function (callers). Anything the walk cannot read, a
+// call's result among it but a conversion and the one path value scoped names, proves nothing.
+// A value that reaches itself through a cycle of calls adds no source, so it holds while it is
+// proved (seen).
+type prover struct {
+	walk    *walk
+	callers map[nodeKey][]caller
+	seen    map[proofKey]bool
+	// scoped is the path parameter the route's project check resolves (scopedProjectParam); a
+	// proof that took its value sets fromPath, and holds only where a guard comes before the call
+	// it proves for (guardedCall).
+	scoped   string
+	fromPath bool
+}
+
+// actorBuilt is whether the actor called hands its entry point is one the server built. One built
+// from the path parameter the project check resolves is, only where every way to the call passes a
+// guard that refuses a caller whose credential names no project: the project check resolves the
+// path's project for such a caller alone (withinProjectScope), so only past the guard does that
+// value name a project that exists.
+func (p *prover) actorBuilt(at node, called actorCall) bool {
+	argument, ok := actorArgument(p.walk.graph.info, called.callee, called.call)
+	if !ok {
+		return false
+	}
+	p.fromPath = false
+	if !p.built(argument, at) {
+		return false
+	}
+	return !p.fromPath || p.guardedCall(at, called.call)
+}
+
+// valuesNil is whether every argument of call, a refusal helper's, that is no constant is nil.
+func (p *prover) valuesNil(at node, call *ast.CallExpr) bool {
+	for _, argument := range call.Args {
+		if value, ok := p.walk.graph.info.Types[argument]; ok && value.Value != nil {
+			continue
+		}
+		if !p.isNil(argument, at) {
+			return false
+		}
+	}
+	return true
+}
+
+// built is whether expr, evaluated in at, holds only values the server built: constants,
+// literals, nil, composite literals and expressions of such values, the path value the route's
+// project check resolves (scoped), and variables whose every reaching write and argument holds
+// such values. No value a request body or query decodes is one.
+func (p *prover) built(expr ast.Expr, at node) bool {
+	info := p.walk.graph.info
+	expr = ast.Unparen(expr)
+	if value, ok := info.Types[expr]; ok && value.Value != nil {
+		return true
+	}
+	switch x := expr.(type) {
+	case *ast.BasicLit:
+		return true
+	case *ast.Ident:
+		switch object := info.Uses[x].(type) {
+		case *types.Nil:
+			return true
+		case *types.Var:
+			return p.resolve(object, nil, at, false)
+		}
+	case *ast.SelectorExpr:
+		if root, path, ok := p.memberPath(x); ok {
+			return p.resolve(root, path, at, false)
+		}
+	case *ast.CompositeLit:
+		for _, element := range x.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				element = pair.Value
+			}
+			if !p.built(element, at) {
+				return false
+			}
+		}
+		return true
+	case *ast.UnaryExpr:
+		return p.built(x.X, at)
+	case *ast.BinaryExpr:
+		return p.built(x.X, at) && p.built(x.Y, at)
+	case *ast.CallExpr:
+		if conversion, ok := info.Types[x.Fun]; ok && conversion.IsType() && len(x.Args) == 1 {
+			return p.built(x.Args[0], at)
+		}
+		if p.scoped != "" && isPathValue(info, x) && len(x.Args) == 1 && constantString(info, x.Args[0]) == p.scoped {
+			p.fromPath = true
+			return true
+		}
+	}
+	return false
+}
+
+// isNil is whether expr, evaluated in at, is nil: the literal nil, or a variable or a member of
+// one that every reaching write and argument leaves nil.
+func (p *prover) isNil(expr ast.Expr, at node) bool {
+	expr = ast.Unparen(expr)
+	switch x := expr.(type) {
+	case *ast.Ident:
+		switch object := p.walk.graph.info.Uses[x].(type) {
+		case *types.Nil:
+			return true
+		case *types.Var:
+			return p.resolve(object, nil, at, true)
+		}
+	case *ast.SelectorExpr:
+		if root, path, ok := p.memberPath(x); ok {
+			return p.resolve(root, path, at, true)
+		}
+	}
+	return false
+}
+
+// member is whether the member path of expr, evaluated in at, holds what the proof asks: built,
+// or nil where nilProof is set. A member a composite literal leaves out holds its zero value,
+// which is both.
+func (p *prover) member(expr ast.Expr, path []string, at node, nilProof bool) bool {
+	expr = ast.Unparen(expr)
+	if len(path) == 0 {
+		if nilProof {
+			return p.isNil(expr, at)
+		}
+		return p.built(expr, at)
+	}
+	switch x := expr.(type) {
+	case *ast.CompositeLit:
+		value, present, keyed := literalMember(x, path[0])
+		if !keyed {
+			return false
+		}
+		if !present {
+			return true
+		}
+		return p.member(value, path[1:], at, nilProof)
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return p.member(x.X, path, at, nilProof)
+		}
+	case *ast.Ident:
+		if variable, ok := p.walk.graph.info.Uses[x].(*types.Var); ok {
+			return p.resolve(variable, path, at, nilProof)
+		}
+	case *ast.SelectorExpr:
+		if root, prefix, ok := p.memberPath(x); ok {
+			return p.resolve(root, append(slices.Clone(prefix), path...), at, nilProof)
+		}
+	}
+	return false
+}
+
+// resolve is whether member path of variable, read in at, holds what the proof asks: each write
+// of its owner that sets that member does, and for a parameter so does the argument of every call
+// on the route that runs the owner. A declared variable no write sets holds its zero value.
+func (p *prover) resolve(variable *types.Var, path []string, at node, nilProof bool) bool {
+	own, ok := p.walk.ownerOf(variable)
+	if !ok {
+		return false
+	}
+	home, ok := p.nodeOf(own.fn, at)
+	if !ok {
+		return false
+	}
+	key := proofKey{variable: variable, path: strings.Join(path, "."), at: home.key(), nilProof: nilProof}
+	if held, seen := p.seen[key]; seen {
+		return held
+	}
+	// Held while it is proved, so a cycle back to it adds no source; a proof that held may have
+	// leaned on another still open, so only a failed one is kept.
+	p.seen[key] = true
+	held := p.resolveIn(variable, own, path, home, nilProof)
+	if held {
+		delete(p.seen, key)
+	} else {
+		p.seen[key] = false
+	}
+	return held
+}
+
+func (p *prover) resolveIn(variable *types.Var, own owner, path []string, home node, nilProof bool) bool {
+	for _, written := range p.walk.writesOf(variable) {
+		if !pathsOverlap(written.path, path) {
+			continue
+		}
+		if written.inLiteral || written.value == nil || len(written.path) > len(path) {
+			return false
+		}
+		if !p.member(written.value, path[len(written.path):], home, nilProof) {
+			return false
+		}
+	}
+	if own.param < 0 {
+		return true
+	}
+	callers := p.callers[home.key()]
+	if len(callers) == 0 {
+		return false
+	}
+	for _, called := range callers {
+		argument, ok := p.argumentFor(called.call, own)
+		if !ok || !p.member(argument, path, called.from, nilProof) {
+			return false
+		}
+	}
+	return true
+}
+
+// argumentFor is what call hands own's parameter; false for no call, and for a parameter a
+// variadic function gathers.
+func (p *prover) argumentFor(call *ast.CallExpr, own owner) (ast.Expr, bool) {
+	if call == nil {
+		return nil, false
+	}
+	params := p.walk.paramsOf(own.fn)
+	if own.fn.variadic(p.walk.graph.info) && own.param == len(params)-1 {
+		return nil, false
+	}
+	index := own.param + methodExpressionOffset(p.walk.graph.info, call)
+	if index >= len(call.Args) || call.Ellipsis.IsValid() && index == len(call.Args)-1 {
+		return nil, false
+	}
+	return call.Args[index], true
+}
+
+// nodeOf is the node of fn that at runs in: at itself, or, for a function literal, the node of the
+// function whose body creates it, whose variables it reads.
+func (p *prover) nodeOf(fn *function, at node) (node, bool) {
+	visited := map[nodeKey]bool{}
+	queue := []node{at}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if current.fn == fn {
+			return current, true
+		}
+		if visited[current.key()] || current.fn.literal == nil {
+			continue
+		}
+		visited[current.key()] = true
+		for _, called := range p.callers[current.key()] {
+			queue = append(queue, called.from)
+		}
+	}
+	return node{}, false
+}
+
+// memberPath is the variable a chain of field selections starts at, and the fields it selects;
+// false for any other selector.
+func (p *prover) memberPath(sel *ast.SelectorExpr) (*types.Var, []string, bool) {
+	info := p.walk.graph.info
+	var path []string
+	var expr ast.Expr = sel
+	for {
+		switch x := ast.Unparen(expr).(type) {
+		case *ast.SelectorExpr:
+			selection, ok := info.Selections[x]
+			if !ok || selection.Kind() != types.FieldVal || len(selection.Index()) != 1 {
+				return nil, nil, false
+			}
+			path = append(path, x.Sel.Name)
+			expr = x.X
+		case *ast.Ident:
+			variable, ok := info.Uses[x].(*types.Var)
+			if !ok {
+				return nil, nil, false
+			}
+			slices.Reverse(path)
+			return variable, path, true
+		default:
+			return nil, nil, false
+		}
+	}
+}
+
+// pathsOverlap is whether a write of member written can change member read: one is the other or
+// holds it, "*" matching any member.
+func pathsOverlap(written, read []string) bool {
+	for index := range min(len(written), len(read)) {
+		if written[index] != read[index] && written[index] != "*" && read[index] != "*" {
+			return false
+		}
+	}
+	return true
+}
+
+// isPathValue is whether call is http.Request.PathValue, a value of the path the router matched.
+func isPathValue(info *types.Info, call *ast.CallExpr) bool {
+	fn := calledFunc(info, call)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "net/http" || fn.Name() != "PathValue" {
+		return false
+	}
+	receiver := fn.Signature().Recv()
+	return receiver != nil && types.TypeString(receiver.Type(), nil) == "*net/http.Request"
+}
+
+// variadic is whether fn gathers its last parameter.
+func (fn *function) variadic(info *types.Info) bool {
+	if fn.object != nil {
+		return fn.object.Signature().Variadic()
+	}
+	signature, ok := info.Types[fn.literal].Type.(*types.Signature)
+	return ok && signature.Variadic()
+}
+
+// ownerOf is the function variable belongs to, of api's non-test files; false for a package
+// variable, a receiver, a named result and a field.
+func (w *walk) ownerOf(variable *types.Var) (owner, bool) {
+	if w.owners == nil {
+		w.owners = map[*types.Var]owner{}
+		functions := slices.Collect(maps.Values(w.graph.declared))
+		functions = append(functions, slices.Collect(maps.Values(w.graph.literals))...)
+		for _, fn := range functions {
+			for index, param := range w.paramsOf(fn) {
+				if param != nil {
+					w.owners[param] = owner{fn: fn, param: index}
+				}
+			}
+			ast.Inspect(fn.body, func(n ast.Node) bool {
+				if _, nested := n.(*ast.FuncLit); nested {
+					return false
+				}
+				if ident, ok := n.(*ast.Ident); ok {
+					if declared, ok := w.graph.info.Defs[ident].(*types.Var); ok && !declared.IsField() {
+						w.owners[declared] = owner{fn: fn, param: -1}
+					}
+				}
+				return true
+			})
+		}
+	}
+	own, ok := w.owners[variable]
+	return own, ok
+}
+
+// writesOf is every write of variable in its owner's body, a function literal's inside it among
+// them. Taking its address is a write the walk cannot read, unless the address is an element of a
+// composite literal, whose readers the proof follows.
+func (w *walk) writesOf(variable *types.Var) []write {
+	if cached, ok := w.writes[variable]; ok {
+		return cached
+	}
+	if w.writes == nil {
+		w.writes = map[*types.Var][]write{}
+	}
+	own, ok := w.ownerOf(variable)
+	if !ok {
+		w.writes[variable] = nil
+		return nil
+	}
+	info := w.graph.info
+	rooted := func(expr ast.Expr) ([]string, bool) {
+		var path []string
+		for {
+			switch x := ast.Unparen(expr).(type) {
+			case *ast.SelectorExpr:
+				selection, ok := info.Selections[x]
+				if !ok || selection.Kind() != types.FieldVal {
+					return nil, false
+				}
+				name := x.Sel.Name
+				if len(selection.Index()) != 1 {
+					name = "*"
+				}
+				path = append(path, name)
+				expr = x.X
+			case *ast.IndexExpr:
+				path = append(path, "*")
+				expr = x.X
+			case *ast.StarExpr:
+				path = append(path, "*")
+				expr = x.X
+			case *ast.Ident:
+				object := info.Defs[x]
+				if object == nil {
+					object = info.Uses[x]
+				}
+				if object != variable {
+					return nil, false
+				}
+				slices.Reverse(path)
+				return path, true
+			default:
+				return nil, false
+			}
+		}
+	}
+	var found []write
+	var stack []ast.Node
+	ast.Inspect(own.fn.body, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		inLiteral := slices.ContainsFunc(stack, func(outer ast.Node) bool {
+			_, literal := outer.(*ast.FuncLit)
+			return literal
+		})
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for index, lhs := range x.Lhs {
+				path, ok := rooted(lhs)
+				if !ok {
+					continue
+				}
+				var value ast.Expr
+				if len(x.Lhs) == len(x.Rhs) && !slices.Contains(path, "*") {
+					value = x.Rhs[index]
+				}
+				found = append(found, write{path: path, value: value, inLiteral: inLiteral})
+			}
+		case *ast.ValueSpec:
+			for index, name := range x.Names {
+				if info.Defs[name] != variable || len(x.Values) == 0 {
+					continue
+				}
+				var value ast.Expr
+				if len(x.Values) == len(x.Names) {
+					value = x.Values[index]
+				}
+				found = append(found, write{value: value, inLiteral: inLiteral})
+			}
+		case *ast.RangeStmt:
+			for _, target := range []ast.Expr{x.Key, x.Value} {
+				if target == nil {
+					continue
+				}
+				if path, ok := rooted(target); ok {
+					found = append(found, write{path: path, inLiteral: inLiteral})
+				}
+			}
+		case *ast.IncDecStmt:
+			if path, ok := rooted(x.X); ok {
+				found = append(found, write{path: path, inLiteral: inLiteral})
+			}
+		case *ast.UnaryExpr:
+			if path, ok := rooted(x.X); ok && x.Op == token.AND && !literalElement(stack, x) {
+				found = append(found, write{path: path, inLiteral: inLiteral})
+			}
+		case *ast.CallExpr:
+			if fun, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+				if selection, ok := info.Selections[fun]; ok && selection.Kind() == types.MethodVal {
+					if _, pointer := selection.Obj().(*types.Func).Signature().Recv().Type().(*types.Pointer); pointer {
+						if path, ok := rooted(fun.X); ok {
+							found = append(found, write{path: path, inLiteral: inLiteral})
+						}
+					}
+				}
+			}
+		}
+		stack = append(stack, n)
+		return true
+	})
+	w.writes[variable] = found
+	return found
+}
+
+// literalElement is whether address, the innermost node of stack's parents, is an element of a
+// composite literal: its value, or the value of one of its keys.
+func literalElement(stack []ast.Node, address *ast.UnaryExpr) bool {
+	if len(stack) == 0 {
+		return false
+	}
+	switch parent := stack[len(stack)-1].(type) {
+	case *ast.CompositeLit:
+		return true
+	case *ast.KeyValueExpr:
+		if parent.Value != address || len(stack) < 2 {
+			return false
+		}
+		_, literal := stack[len(stack)-2].(*ast.CompositeLit)
+		return literal
+	}
+	return false
+}
+
+// guardFunctions are the calls whose false answer refuses a caller whose credential names no
+// project, or names another, which a guard returns on (guarded): callerIsProjectDaemon proves the
+// credential names the path's project (legion_outage.go).
+var guardFunctions = map[string]bool{"api.server.callerIsProjectDaemon": true}
+
+// guardedCall is whether every way the route runs call, in at's body, passes a guard first: one
+// earlier in at's body, or one before every call on the route that runs at.
+func (p *prover) guardedCall(at node, call *ast.CallExpr) bool {
+	return p.walk.guarded(at.fn)[call] || p.nodeGuarded(at, map[nodeKey]bool{})
+}
+
+// nodeGuarded is whether a guard comes before every call on the route that runs n: in the
+// caller's body, or before every call that runs the caller. A function literal runs after the
+// body that creates it does. A node the route's handler is, which no call runs, is not guarded; a
+// cycle back to a node being judged (visiting) adds no way in.
+func (p *prover) nodeGuarded(n node, visiting map[nodeKey]bool) bool {
+	key := n.key()
+	if visiting[key] {
+		return true
+	}
+	callers := p.callers[key]
+	if len(callers) == 0 {
+		return false
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+	for _, called := range callers {
+		var site ast.Node = called.call
+		if called.call == nil {
+			if n.fn.literal == nil {
+				return false
+			}
+			site = n.fn.literal
+		}
+		if !p.walk.guarded(called.from.fn)[site] && !p.nodeGuarded(called.from, visiting) {
+			return false
+		}
+	}
+	return true
+}
+
+// guarded is each call and function literal of fn's body, outside the function literals it
+// creates, that a guard comes before: a statement `if !guard(...) { ...; return }` (guardFunctions)
+// earlier in the same block or in a block that holds it.
+func (w *walk) guarded(fn *function) map[ast.Node]bool {
+	if marks, ok := w.guards[fn]; ok {
+		return marks
+	}
+	if w.guards == nil {
+		w.guards = map[*function]map[ast.Node]bool{}
+	}
+	marks := map[ast.Node]bool{}
+	mark := func(node ast.Node, guarded bool) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				marks[x] = guarded
+				return false
+			case *ast.CallExpr:
+				marks[x] = guarded
+			}
+			return true
+		})
+	}
+	var block func(list []ast.Stmt, guarded bool)
+	block = func(list []ast.Stmt, guarded bool) {
+		for _, stmt := range list {
+			if nested, ok := stmt.(*ast.BlockStmt); ok {
+				block(nested.List, guarded)
+				continue
+			}
+			mark(stmt, guarded)
+			guarded = guarded || w.refusesUnguarded(stmt)
+		}
+	}
+	block(fn.body.List, false)
+	w.guards[fn] = marks
+	return marks
+}
+
+// refusesUnguarded is whether stmt is a guard: `if !guard(...) { ...; return }`, with no init and
+// no else, whose call is one of guardFunctions.
+func (w *walk) refusesUnguarded(stmt ast.Stmt) bool {
+	branch, ok := stmt.(*ast.IfStmt)
+	if !ok || branch.Init != nil || branch.Else != nil || len(branch.Body.List) == 0 {
+		return false
+	}
+	if _, returns := branch.Body.List[len(branch.Body.List)-1].(*ast.ReturnStmt); !returns {
+		return false
+	}
+	negation, ok := ast.Unparen(branch.Cond).(*ast.UnaryExpr)
+	if !ok || negation.Op != token.NOT {
+		return false
+	}
+	call, ok := ast.Unparen(negation.X).(*ast.CallExpr)
+	return ok && guardFunctions[functionNameOf(calledFunc(w.graph.info, call))]
+}
+
+// projectParams maps each projectPath constant the server's resolverOf answers a resolver for to
+// the one path parameter that resolver reads: projectPathProject to key, which projectOfProject
+// reads. A resolver that reads no path parameter, or several, maps to none.
+func (g *graph) projectParams() map[types.Object]string {
+	params := map[types.Object]string{}
+	resolverOf := g.named["api.server.resolverOf"]
+	if resolverOf == nil {
+		return params
+	}
+	ast.Inspect(resolverOf.body, func(n ast.Node) bool {
+		clause, ok := n.(*ast.CaseClause)
+		if !ok || len(clause.Body) == 0 {
+			return true
+		}
+		answer, ok := clause.Body[0].(*ast.ReturnStmt)
+		if !ok || len(answer.Results) == 0 {
+			return true
+		}
+		named, ok := ast.Unparen(answer.Results[0]).(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		selection, ok := g.info.Selections[named]
+		if !ok {
+			return true
+		}
+		method, ok := selection.Obj().(*types.Func)
+		if !ok || g.declared[method.Origin()] == nil {
+			return true
+		}
+		param, ok := g.onePathValue(g.declared[method.Origin()])
+		if !ok {
+			return true
+		}
+		for _, value := range clause.List {
+			if object := g.objectOf(value); object != nil {
+				params[object] = param
+			}
+		}
+		return true
+	})
+	return params
+}
+
+// onePathValue is the one path parameter fn's body reads by a constant name; false for none, for
+// several, and for a name no constant gives.
+func (g *graph) onePathValue(fn *function) (string, bool) {
+	var names []string
+	ast.Inspect(fn.body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && isPathValue(g.info, call) {
+			name := ""
+			if len(call.Args) == 1 {
+				name = constantString(g.info, call.Args[0])
+			}
+			names = append(names, name)
+		}
+		return true
+	})
+	if len(names) != 1 || names[0] == "" {
+		return "", false
+	}
+	return names[0], true
+}
+
+// scopedProjectParam is the path parameter whose value the route's project check resolves for a
+// caller whose credential names a project: the route is a routeRow whose Scope is scopeProject and
+// whose ProjectOf answers a resolver that reads that one parameter (projectParams), and the mount
+// is a write, which register wraps in the project check (server.go, withinProjectScope); "" for
+// every other route.
+func (g *graph) scopedProjectParam(facts routeFacts, params map[types.Object]string) string {
+	if facts.declared == nil || facts.route.Method == http.MethodGet || facts.route.Method == http.MethodHead {
+		return ""
+	}
+	scope, ok := g.objectOf(facts.declared.Fields["Scope"]).(*types.Const)
+	if !ok || scope.Name() != "scopeProject" {
+		return ""
+	}
+	of := g.objectOf(facts.declared.Fields["ProjectOf"])
+	if of == nil {
+		return ""
+	}
+	return params[of]
+}
+
+// objectOf is the object an identifier or a qualified identifier names; nil for any other
+// expression.
+func (g *graph) objectOf(expr ast.Expr) types.Object {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return g.info.Uses[x]
+	case *ast.SelectorExpr:
+		return g.info.Uses[x.Sel]
+	}
+	return nil
+}
+
+// constantString is the string constant expr is; "" for any other expression.
+func constantString(info *types.Info, expr ast.Expr) string {
+	if value, ok := info.Types[expr]; ok && value.Value != nil && value.Value.Kind() == constant.String {
+		return constant.StringVal(value.Value)
+	}
+	return ""
 }
