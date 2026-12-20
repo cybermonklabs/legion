@@ -1,38 +1,36 @@
-/** @stack stub
- *  The compact popover every list built on `MultiSelect` opens (`components/field-list.tsx`):
+/** The compact popover every list built on `MultiSelect` opens (`components/field-list.tsx`):
  *  the Issues list's Status filter and the issue page's label picker pass the design audits
  *  (`e2e/design-audits.ts`) at 1440, 1024 and 390 px; a popover whose choices scroll draws no
  *  choice under its Clear row; with a finger a press on the choice above Clear is that choice's;
  *  and a choice whose words wrap grows to hold them. The Board draws no Status picker of its own:
  *  its cards stand in their status's column, and its narrowings are chips of its Filters panel.
- *  Each row reads what the browser draws over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  The rows at 390 px are tagged `@phone @phone-only`, and run with a finger on the `stub-phone`
- *  project. The issue page's priority "+" takes its press square in `status-marks.stub.e2e.ts`. */
+ *  The rows of `status-marks.stub.e2e.ts` run these readings over the recording of their own
+ *  scene, which `seedCompactPopover` adds to, so that the pull-request lane pays one row for each
+ *  pointer (its budget, `e2e/__tests__/pull-request-lane.test.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
-import { stubbed } from "./stub/stub-test";
 
 /** A label of 40 characters, more than one line of the popover's words column holds. */
 const LONG_LABEL = "release-blocker-for-the-quarterly-review";
 
-/** One project of four issues in three statuses, three of them labelled, one with a long label. */
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const labelled = await createIssue({ project: "CORE", title: "Labelled issue" });
+/** One project of its own, POP, so that no other reading's project counts its issues: four issues
+ *  in three statuses, three of them labelled, one with a long label. Runs inside a stubbed scene. */
+export async function seedCompactPopover(): Promise<PopoverScene> {
+  await createProject({ key: "POP", name: "Popover" });
+  const labelled = await createIssue({ project: "POP", title: "Labelled issue" });
   await patchIssue(labelled.key, { labels: ["frontend", "api"], status: "todo" });
-  const moving = await createIssue({ project: "CORE", title: "Moving issue" });
+  const moving = await createIssue({ project: "POP", title: "Moving issue" });
   await patchIssue(moving.key, { labels: ["frontend"], status: "in_progress" });
-  const done = await createIssue({ project: "CORE", title: "Done issue" });
+  const done = await createIssue({ project: "POP", title: "Done issue" });
   await patchIssue(done.key, { status: "done" });
-  const long = await createIssue({ project: "CORE", title: "Long label issue" });
+  const long = await createIssue({ project: "POP", title: "Long label issue" });
   await patchIssue(long.key, { labels: [LONG_LABEL, "frontend"] });
-  return { issue: labelled.key, long: long.key, project: "CORE" };
-});
+  return { issue: labelled.key, long: long.key, project: "POP" };
+}
 
 /** The open list's own panel, the one its trigger names (`aria-controls`), as a selector the
  *  audits read. */
@@ -63,15 +61,19 @@ async function openLabelPicker(page: Page, issue: string): Promise<string> {
   return panelOf(trigger);
 }
 
-/** The scene's project, its labelled issue and its issue with the long label. */
-type Scene = { readonly issue: string; readonly long: string; readonly project: string };
+/** The popover's project, its labelled issue and its issue with the long label. */
+export type PopoverScene = {
+  readonly issue: string;
+  readonly long: string;
+  readonly project: string;
+};
 
 // The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
 // the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
 // between a glyph and its words, 4 px inside a count or a key's hint, 14 px type. With a mouse
 // the bar draws no icon, so the icons audit has nothing to read there. Each audit is a soft
 // assertion that names its surface and width, so a failure at one goes on to the rest.
-async function auditsWithMouse(page: Page, scene: Scene): Promise<void> {
+async function auditsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
     const status = await openStatusFilter(page, scene.project);
@@ -93,7 +95,7 @@ async function auditsWithMouse(page: Page, scene: Scene): Promise<void> {
 // (`field-control`, `styles.css`): its choices, its search box through the line that labels it,
 // and Clear. The bar's controls are the one control height for a finger, each taking its 44 px
 // press square (`bar-control`, `styles.css`); on a phone the bar draws its icons too.
-async function auditsWithFinger(page: Page, scene: Scene): Promise<void> {
+async function auditsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   const status = await openStatusFilter(page, scene.project);
   await expectDesignAudits(page, status, "the Issues list's Status filter");
   const labels = await openLabelPicker(page, scene.issue);
@@ -176,7 +178,7 @@ async function expectFootClean(page: Page, project: string, where: string): Prom
   });
 }
 
-async function footsWithMouse(page: Page, scene: Scene): Promise<void> {
+async function footsWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   for (const width of [1440, 1024] as const) {
     await page.setViewportSize({ height: 900, width });
     await expectFootClean(page, scene.project, `${width} px`);
@@ -226,7 +228,7 @@ async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveC
 // the choice above it is that choice's, never Clear's, which would empty the whole selection. Read
 // in the Labels filter, the Status filter scrolled to its end, and the issue page's label picker,
 // after the same filters' foot is read clean as at 1440 and 1024 px.
-async function footsWithFinger(page: Page, scene: Scene): Promise<void> {
+async function footsWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await expectFootClean(page, scene.project, "390 px");
   await page.keyboard.press("Escape");
   await page.goto(`/projects/${scene.project}/issues`);
@@ -306,7 +308,11 @@ async function choicesOf(page: Page, panel: string) {
 // content edge, with a finger as with a mouse. The words' box is read against the row's, not the
 // row's scroll height, which a finger's press square (the row's `::after`, 4 px past a 36 px row)
 // adds to.
-async function expectLongChoiceWraps(page: Page, issue: string, line: number): Promise<void> {
+export async function expectLongChoiceWraps(
+  page: Page,
+  issue: string,
+  line: number
+): Promise<void> {
   // The picker lists the scene's recorded labels, which its panel draws whole in the render that
   // opens it, so one read of the opened panel holds every choice.
   const choices = await choicesOf(page, await openPageLabelPicker(page, issue));
@@ -336,27 +342,18 @@ async function expectLongChoiceWraps(page: Page, issue: string, line: number): P
   }
 }
 
-// One row for each pointer reads the whole popover, so the pull-request lane pays one row for each
-// (its budget, `e2e/__tests__/pull-request-lane.test.ts`): the design audits of the Status filter,
-// the label picker and the control bar; the foot under Clear; and, last, since it switches the
-// context to the new issue page, a choice whose words wrap.
-test("the compact popover passes the design audits and draws no choice under its Clear row at 1440 and 1024 px, and grows a choice whose words wrap at 1440 px @pr", async ({
-  page,
-  scene,
-}) => {
-  test.setTimeout(120_000);
+/** The popover with a mouse: the design audits of the Status filter, the label picker and the
+ *  control bar, and the foot under Clear, at 1440 and 1024 px. A choice whose words wrap is read
+ *  apart (`expectLongChoiceWraps`), last, since it switches the context to the new issue page. */
+export async function popoverWithMouse(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithMouse(page, scene);
   await footsWithMouse(page, scene);
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await expectLongChoiceWraps(page, scene.long, 28);
-});
+}
 
-test("with a finger at 390 px, the compact popover passes the design audits, draws no choice under its Clear row, a press on the foot of the choice above Clear is that choice's, and a choice whose words wrap grows @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  test.setTimeout(120_000);
+/** The popover with a finger at 390 px: the design audits, the foot under Clear, and a press on
+ *  the foot of the choice above Clear, which is that choice's. A choice whose words wrap is read
+ *  apart (`expectLongChoiceWraps`), last. */
+export async function popoverWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await auditsWithFinger(page, scene);
   await footsWithFinger(page, scene);
-  await expectLongChoiceWraps(page, scene.long, 36);
-});
+}

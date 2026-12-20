@@ -151,12 +151,8 @@ test("signing out revokes the session on the server and returns to the sign-in p
 //
 // It is no stubbed row: the `firefox-download-navigation` project selects it by this file's name
 // (e2e/playwright.config.ts), and the engine it covers is the point of the row.
-// Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there the
-// stubbed `shell.stub.e2e.ts` chunk rows ("a page chunk that fails on every load reloads three
-// times and then shows the failed download", and the entry-chunk rows) read a chunk that fails,
-// and `artifacts.e2e.ts` keeps "Upload and download" on the real stack. This row runs on the full
-// lane, at the merge queue and nightly, and in Firefox by its title (e2e/playwright.config.ts).
-test("a chunk that fails after a Download link was followed reloads the page", async ({
+// @pr: Upload and download, and the nearest the lane has to the rolling-release walk: a chunk that fails after a Download link was followed reloads the page.
+test("a chunk that fails after a Download link was followed reloads the page @pr", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

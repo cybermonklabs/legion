@@ -1,16 +1,14 @@
-/** @stack stub
- *  The design audits' own controls (`e2e/design-audits.ts`): each audit reads small pages this
- *  file writes into the browser with `page.setContent`, so the rows need no answer at all - no
+/** The design audits' own controls (`e2e/design-audits.ts`): each audit reads small pages this
+ *  module writes into the browser with `page.setContent`, so they need no answer at all - no
  *  recording, no server, no seed. A clean page passes every audit, and each seeded fault fails
  *  its own audit and no other. An audit whose clean reading has never been seen to fail proves
- *  nothing, and these are the failures it is seen to report. */
+ *  nothing, and these are the failures it is seen to report. The rows of
+ *  `status-marks.stub.e2e.ts` run them, before they read the app's own surfaces with the same
+ *  audits, so that the pull-request lane pays one row for each pointer (its budget,
+ *  `e2e/__tests__/pull-request-lane.test.ts`). */
 import { expect, type Page } from "@playwright/test";
 
 import { type DesignAudit, designFindings } from "./design-audits";
-import { stubbed } from "./stub/stub-test";
-
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
 
 const ROOT = "[data-audit-root]";
 
@@ -174,14 +172,11 @@ const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: 
   },
 ];
 
-// The clean page passes every audit, each fault fails its own audit and no other, an audit that
-// reads nothing says so, and an inline link's padding above and below is read as its line reads it.
-// One row reads them all, so the pull-request lane pays one row for them (its budget,
-// `e2e/__tests__/pull-request-lane.test.ts`); each reading is a soft assertion that names what it
-// reads, so a failure at one goes on to the rest.
-test("a page in the design language passes every audit at 1440 px, each fault fails its own audit and no other, an audit that reads nothing says so, and an inline link's padding above and below is not read by the spacing audit @pr", async ({
-  page,
-}) => {
+// With a mouse at 1440 px: the clean page passes every audit, each fault fails its own audit and no
+// other, an audit that reads nothing says so, and an inline link's padding above and below is read
+// as its line reads it. Each reading is a soft assertion that names what it reads, so a failure at
+// one goes on to the rest.
+export async function auditControlsWithMouse(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   expect
     .soft(await read(page, pageOf()), "the clean page")
@@ -195,7 +190,7 @@ test("a page in the design language passes every audit at 1440 px, each fault fa
   }
   await readsNothing(page);
   await inlinePadding(page);
-});
+}
 
 // A link in running text pads itself clear of the line above (`.prose a`, `styles.css`): an
 // inline box's padding above and below takes no room in its line, so the spacing audit reads its
@@ -225,12 +220,9 @@ const BAR_SEARCH = (wrapper: string, height = 36) =>
 
 // With a finger at 390 px: the bar's search field reads as the 36 px wrapper that paints it, and a
 // 40 px wrapper and the same field outside it each fail the controls audit alone; a 36 px design
-// control with its press square passes, and one without it fails the presses audit alone. One row
-// reads both, so the pull-request lane pays one row for them; the first part's readings are soft
-// assertions, so a failure there goes on to the second.
-test("with a finger at 390 px, the controls audit reads the bar's search field as the wrapper that paints it, and the presses audit reads each control's press square @phone @phone-only @pr", async ({
-  page,
-}) => {
+// control with its press square passes, and one without it fails the presses audit alone. The
+// first part's readings are soft assertions, so a failure there goes on to the second.
+export async function auditControlsWithFinger(page: Page): Promise<void> {
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
   const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
   const bar = (wrapper: string, height?: number) =>
@@ -253,7 +245,7 @@ test("with a finger at 390 px, the controls audit reads the bar's search field a
     .soft((outside.controls ?? []).join("\n"), "the field outside the wrapper's finding")
     .toContain('<input[aria-label="Search"]>: 44 px, not 36 px');
   await pressSquares(page);
-});
+}
 
 /** The press square a design control draws with a coarse pointer, as `styles.css` draws it. */
 const PRESS_SQUARE_STYLE = `<style>

@@ -12,16 +12,27 @@
  *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
  *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
- *  status's column. */
+ *  status's column. The same two rows, one for each pointer, also run the design audits' own
+ *  controls (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`)
+ *  over this scene's project POP, so that the pull-request lane pays one row for each pointer for
+ *  all of this pull request's stubbed readings (its budget, `e2e/__tests__/pull-request-lane.test.ts`). */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
+import {
+  expectLongChoiceWraps,
+  type PopoverScene,
+  popoverWithFinger,
+  popoverWithMouse,
+  seedCompactPopover,
+} from "./compact-popover";
 import {
   CONTROL_HEIGHT,
   type DesignAudit,
   designFindings,
   expectDesignAudits,
 } from "./design-audits";
+import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
 
@@ -81,10 +92,11 @@ const TONES: Record<Shown, Tone> = {
 
 /** What the seed hands each row: the issue that holds each open ask and the ask, by urgency; the
  *  project; the answered asks, by urgency, and their issue; the issue whose comment names each
- *  status's issue; and those issues, by status. */
+ *  status's issue; those issues, by status; and the compact popover's own project. */
 interface Scene {
   readonly asked: Record<string, string>;
   readonly asks: Record<string, string>;
+  readonly popover: PopoverScene;
   readonly project: string;
   readonly records: Record<string, string>;
   readonly settled: string;
@@ -94,7 +106,7 @@ interface Scene {
 
 /** One issue in each status, a comment that names each of them, in the Inbox one open ask of
  *  each urgency on issues of P0 to P3, and on one more issue a High and a Blocking ask, each
- *  answered, whose records draw the urgency notch. */
+ *  answered, whose records draw the urgency notch; and the compact popover's project. */
 const test = stubbed(async (): Promise<Scene> => {
   await createProject({ key: "CORE", name: "Core" });
   const targets: Partial<Record<Shown, string>> = {};
@@ -131,9 +143,11 @@ const test = stubbed(async (): Promise<Scene> => {
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
     records[urgency] = ask.id;
   }
+  const popover = await seedCompactPopover();
   return {
     asked,
     asks,
+    popover,
     project: "CORE",
     records,
     settled: settled.key,
@@ -593,7 +607,7 @@ async function addPriorityWithFinger(page: Page, scene: Scene): Promise<void> {
 // the design audits (`e2e/design-audits.ts`) at 1440 and 1024 px with a mouse and at 390 px with
 // a finger. A part that holds no control names `controls` and `presses` in `nothingToRead`, so a
 // control drawn into it fails the row; the compact popover and the Issues list's control bar are
-// read in `compact-popover.stub.e2e.ts`.
+// read in `compact-popover.ts`.
 
 /** Marks each element `parts` finds as a root the audits read, once the first is drawn, and
  *  answers the selector of the roots. */
@@ -687,16 +701,21 @@ const AUDITED: readonly AuditedSurface[] = [
   },
 ];
 
-// One row for each pointer reads every mark this pull request draws, so the pull-request lane pays
-// one row for each (its budget, `e2e/__tests__/pull-request-lane.test.ts`): the rings icons, the
-// colours, the priority "+", each surface's design audits, surface by surface and each at its
-// widths, and, last, "Add a priority", since the new issue page's add row and it switch the
-// context to the new issue page. Each audit is a soft assertion that names its surface and width.
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse @pr', async ({
+// One row for each pointer reads all of this pull request's stubbed readings, so the pull-request
+// lane pays one row for each (its budget, `e2e/__tests__/pull-request-lane.test.ts`): first the
+// design audits' own controls, on pages the row writes; then the compact popover over POP, before
+// any step switches the context to the new issue page; the rings icons, the colours, the priority
+// "+", each surface's design audits, surface by surface and each at its widths; and, last,
+// "Add a priority" and the popover's choice whose words wrap, since the new issue page's add row
+// and they switch the context to the new issue page. Each audit is a soft assertion that names
+// its surface and width.
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse, the design audits fail on their own seeded faults, and the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap @pr', async ({
   page,
   scene,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
+  await auditControlsWithMouse(page);
+  await popoverWithMouse(page, scene.popover);
   await ringsWithMouse(page, scene);
   await coloursWithMouse(page, scene);
   await ghostWithMouse(page, scene);
@@ -708,13 +727,17 @@ test('every status mark, colour and surface this pull request draws holds its lo
     }
   }
   await addPriorityWithMouse(page, scene);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectLongChoiceWraps(page, scene.popover.long, 28);
 });
 
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px @phone @phone-only @pr', async ({
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only @pr', async ({
   page,
   scene,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
+  await auditControlsWithFinger(page);
+  await popoverWithFinger(page, scene.popover);
   await ringsWithFinger(page, scene);
   await coloursWithFinger(page, scene);
   await ghostWithFinger(page, scene);
@@ -724,4 +747,5 @@ test('every status mark, colour and surface this pull request draws holds its lo
     await expectDesignAudits(page, roots, surface.name, { nothingToRead: surface.nothingToRead });
   }
   await addPriorityWithFinger(page, scene);
+  await expectLongChoiceWraps(page, scene.popover.long, 36);
 });

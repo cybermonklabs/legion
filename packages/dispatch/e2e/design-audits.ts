@@ -21,7 +21,7 @@
  *
  * An audit that finds nothing of its kind under `roots` - no drawn element, no control, no icon,
  * no words - answers that it read nothing, never an empty list: a clean reading of nothing is no
- * pass (`e2e/design-audits.stub.e2e.ts` holds each audit to its own seeded fault and to its own
+ * pass (`e2e/design-audits-controls.ts` holds each audit to its own seeded fault and to its own
  * empty reading).
  */
 import { expect, type Locator, type Page } from "@playwright/test";

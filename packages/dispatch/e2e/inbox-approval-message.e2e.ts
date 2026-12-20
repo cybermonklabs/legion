@@ -204,11 +204,8 @@ async function seedTwoDocuments(): Promise<Seed> {
   };
 }
 
-// Off the pull-request lane, for its budget (`e2e/__tests__/pull-request-lane.test.ts`): there the
-// stubbed `inbox-approval-layout.stub.e2e.ts` row draws an opened approval's question and document
-// in the reading pane, and `approval.e2e.ts` keeps "An approval" on the real stack. This row runs
-// on the full lane, at the merge queue and nightly.
-test("the reading pane draws the request's whole question as markdown above the document", async ({
+// @pr: An approval: the reading pane has to draw the request's whole question above the document it asks about.
+test("the reading pane draws the request's whole question as markdown above the document @pr", async ({
   browser,
 }) => {
   const seed = await seedApproval(RICH_SUMMARY);
