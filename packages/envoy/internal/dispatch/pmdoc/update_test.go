@@ -50,6 +50,52 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	}
 }
 
+// A write reads every element's attributes into one buffer it shares across the write, so a new
+// block must hold its own attributes alone: none of a block written before it, nor of its parent.
+func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
+	t.Parallel()
+	want := &Node{Type: "doc", Children: []*Node{
+		{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(2))}}, Children: []*Node{{Type: "text", Text: "Heading"}}},
+		{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Outside"}}},
+		{Type: "blockquote", Children: []*Node{
+			{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("go")}}, Children: []*Node{{Type: "text", Text: "code"}}},
+			{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Inside"}}},
+		}},
+	}}
+	doc := crdt.New(crdt.WithClientID(1))
+	fragment := doc.GetXmlFragment("prosemirror")
+	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, want) }); err != nil {
+		t.Fatal(err)
+	}
+	children := fragment.Children()
+	heading := children[0].(*crdt.YXmlElement)
+	paragraph := children[1].(*crdt.YXmlElement)
+	quote := children[2].(*crdt.YXmlElement)
+	nested := quote.Children()
+	code := nested[0].(*crdt.YXmlElement)
+	inside := nested[1].(*crdt.YXmlElement)
+	if level, ok := heading.GetAttribute("level"); !ok || level != "2" {
+		t.Fatalf("heading level = %v (held %t), want 2", level, ok)
+	}
+	if language, ok := code.GetAttributeValue("language"); !ok || language != "go" {
+		t.Fatalf("code language = %v (held %t), want go", language, ok)
+	}
+	for _, row := range []struct {
+		element *crdt.YXmlElement
+		key     string
+	}{
+		{paragraph, "level"},
+		{quote, "level"},
+		{code, "level"},
+		{inside, "level"},
+		{inside, "language"},
+	} {
+		if value, ok := row.element.GetAttributeValue(row.key); ok {
+			t.Errorf("%s inherited %s = %v from another block", row.element.NodeName, row.key, value)
+		}
+	}
+}
+
 // asTheLiveDocumentHoldsIt is doc with each table cell's null alignment written "none", and each
 // code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {

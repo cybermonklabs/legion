@@ -26,35 +26,52 @@ function savedEdits(count: number): string {
 }
 
 /** What the page shows of this browser's unsent edits: the pending store's report, `refused`, how
- *  many of the person's edits the server's last refusal of an update cost, and `refusedKept`, how
- *  many of those the store keeps, all of them where it is absent. The connection that refusal
- *  closed is gone, so the page keeps both counts. */
-export type ShownPending = PendingState & { refused?: number; refusedKept?: number };
+ *  many of the person's edits the server's last refusal of an update cost, `refusedKept`, how many
+ *  of those are kept, all of them where it is absent, and `refusedKeptInTab`, how many of the kept
+ *  ones only this tab's memory keeps, which a reload loses, none where it is absent. The connection
+ *  that refusal closed is gone, so the page keeps the counts. */
+export type ShownPending = PendingState & {
+  refused?: number;
+  refusedKept?: number;
+  refusedKeptInTab?: number;
+};
 
-/** Which of a refusal's `refused` edits the store keeps, `kept` of them, said of the edits the
- *  notice names: undefined where it keeps none. */
-function keptWords(refused: number, kept: number): string | undefined {
+/** Which of a refusal's `refused` edits are kept, `kept` of them, `inTab` of those only in this
+ *  tab's memory, said of the edits the notice names. */
+function keptWords(refused: number, kept: number, inTab: number): string {
   if (kept === 0) {
-    return undefined;
+    if (refused === 1) {
+      return "It could not be kept in this browser.";
+    }
+    return refused === 2
+      ? "Neither could be kept in this browser."
+      : "None could be kept in this browser.";
   }
+  if (inTab > 0 && inTab < kept) {
+    const inBrowser = kept - inTab;
+    return `${inBrowser} of them ${inBrowser === 1 ? "is" : "are"} kept in this browser and ${inTab} in this tab.`;
+  }
+  const place = inTab === 0 ? "this browser" : "this tab";
   if (kept < refused) {
-    return `${kept} of them ${kept === 1 ? "is" : "are"} kept in this browser.`;
+    return `${kept} of them ${kept === 1 ? "is" : "are"} kept in ${place}.`;
   }
   if (refused === 1) {
-    return "It is kept in this browser.";
+    return `It is kept in ${place}.`;
   }
-  return refused === 2 ? "Both are kept in this browser." : "All are kept in this browser.";
+  return refused === 2 ? `Both are kept in ${place}.` : `All are kept in ${place}.`;
 }
 
 /** The notice of a refusal that cost `pending.refused` edits: the refused edit, then each later
- *  edit that built on it, then which of them this browser keeps as rows the page cannot send,
- *  which the kept edits' link shows (`KeptEditsLink`); none when no refusal cost an edit. */
+ *  edit that built on it, then which of them this browser or this tab keeps as rows the page
+ *  cannot send, which the kept edits' link shows (`KeptEditsLink`), or that it could keep none of
+ *  them; none when no refusal cost an edit. */
 function refusedNotice(pending: ShownPending): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {
     return undefined;
   }
   const later = refused - 1;
+  const kept = Math.min(pending.refusedKept ?? refused, refused);
   const words = [
     "Your last edit was not saved: it holds content this document does not take.",
     later === 0
@@ -62,7 +79,7 @@ function refusedNotice(pending: ShownPending): string | undefined {
       : later === 1
         ? "1 later edit that builds on it was not saved either."
         : `${later} later edits that build on it were not saved either.`,
-    keptWords(refused, Math.min(pending.refusedKept ?? refused, refused)),
+    keptWords(refused, kept, Math.min(pending.refusedKeptInTab ?? 0, kept)),
   ];
   return words.filter((sentence) => sentence !== undefined).join(" ");
 }
