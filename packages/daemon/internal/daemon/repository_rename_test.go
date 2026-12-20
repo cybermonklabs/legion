@@ -64,7 +64,7 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			}
 			var want []string
 			for _, repo := range tc.heard {
-				want = append(want, subjectforms.GithubFiltersWithoutCI("notifications.github."+strings.ReplaceAll(repo, "/", "."))...)
+				want = append(want, subjectforms.GithubFiltersWithoutNamedOnly("notifications.github."+strings.ReplaceAll(repo, "/", "."))...)
 			}
 			slices.Sort(want)
 			got := githubFilterSubjects(t, stream)

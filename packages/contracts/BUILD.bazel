@@ -193,7 +193,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -459,7 +459,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
     ],
     visibility = [
         "//packages/envoy/internal/store:__pkg__",

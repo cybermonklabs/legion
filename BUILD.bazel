@@ -851,6 +851,7 @@ filegroup(
         "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
+        "//packages/envoy/githubbody:all_files",
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/chips:all_files",
