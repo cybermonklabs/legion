@@ -13,9 +13,9 @@ import (
 )
 
 // VersionFormMigrations are the versions of the three migrations that give a document version its
-// form: 20261220000116_artifact_versions_text_form, 20261220000117_artifact_version_text_functions
-// and 20261220000118_server_processes_version_forms.
-var VersionFormMigrations = []int{20261220000116, 20261220000117, 20261220000118}
+// form: 20261220074929_artifact_versions_text_form, 20261220074930_artifact_version_text_functions
+// and 20261220074931_server_processes_version_forms.
+var VersionFormMigrations = []int{20261220074929, 20261220074930, 20261220074931}
 
 // beforeVersionFormKey is the key of the template OpenBeforeVersionForm clones.
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
