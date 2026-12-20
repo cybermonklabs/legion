@@ -319,6 +319,29 @@ type holdReads struct {
 	heldFrom, heldUntil time.Time
 }
 
+func (r *holdReads) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := beginTestLease(ctx, r.DurableLeases)
+	if err != nil {
+		return nil, err
+	}
+	return &notedTakeTx{Tx: tx, reads: r}, nil
+}
+
+type notedTakeTx struct {
+	pgx.Tx
+	reads *holdReads
+}
+
+func (tx *notedTakeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tag, err := tx.Tx.Exec(ctx, sql, args...)
+	if strings.HasPrefix(sql, "insert into duty_holds") {
+		tx.reads.mu.Lock()
+		tx.reads.execs = append(tx.reads.execs, leaseExec{rows: tag.RowsAffected(), err: err})
+		tx.reads.mu.Unlock()
+	}
+	return tag, err
+}
+
 // holdRead is one read of the hold as holdReads noted it: forwarded is sent, or when holdUntil let
 // it go if it held it; left is how long it found the hold had left, on the database's clock, once
 // its answer or its failure is noted (holdReads.answer).

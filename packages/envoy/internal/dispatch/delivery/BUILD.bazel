@@ -199,6 +199,7 @@ go_test(
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
         "intake_take_after_stop_test.go",
+        "intake_take_idle_test.go",
         "intake_takeover_cutoff_test.go",
         "intake_takeover_lost_test.go",
         "intake_takeover_replay_test.go",

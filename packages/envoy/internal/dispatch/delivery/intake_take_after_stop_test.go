@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,16 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateTake is one process's lease pool that holds the take of a hold (duty.TryHold's insert, the
-// one statement of a hold that inserts a row) until the test lets it go. duty sends the take in a
-// transaction of the pool's, so the pool opens one of its own (Begin, lateTx): lateTx holds the
-// commit, and holds the insert only to say the take has reached the database.
-//
-// Let go while the take's context lasts, the commit lands and its answer goes back to the caller.
-// Where that context ends first, the caller is answered with its end at once, and the commit is
-// sent afterwards on a context of its own, as a commit the intake gave up and the database ran
-// later. reached closes as the take arrives, and landed carries the commit's answer. Every other
-// statement reaches the pool as sent.
+// lateTake wraps one process's lease pool. lateTx sends the take's insert to the database and
+// holds its answer until the test lets it go or its context ends. On the transaction path a take
+// whose context ended is rolled back; with the one-statement control, Exec instead lets the
+// given-up statement reach the database after the test releases it. reached closes when the take
+// reaches the wrapper, and landed carries the commit or one-statement send's answer.
 type lateTake struct {
 	DurableLeases
 	once    sync.Once
@@ -193,9 +189,8 @@ func requireHoldFree(t *testing.T, pool *store.Pool, what string) {
 //     and nothing holds the name. Without that, the take committed after the intake had given it
 //     up and held the name for one intakeHoldTTL, with no hold in this process to renew or free
 //     it: a standby then took the durable over 15 s late.
-//   - The commit's answer never reaches the intake, which the database may still have run. The
-//     take answers duty.ErrTakeUnanswered, and the intake's stop lapses the row that commit may
-//     have left (duty.LapseHeldBy), so the name is free at once.
+//   - The commit's answer never reaches the intake, though it committed. TryHold lapses the row
+//     before returning; if that lapse fails, the intake retries it before its next try and at stop.
 func TestAnIntakeWhoseRunEndsWithItsTakeInFlightLeavesTheHoldFree(t *testing.T) {
 	t.Parallel()
 	t.Run("the run ends before the take commits", func(t *testing.T) {
@@ -205,8 +200,8 @@ func TestAnIntakeWhoseRunEndsWithItsTakeInFlightLeavesTheHoldFree(t *testing.T) 
 		if !leases.takeEnded() {
 			t.Fatal("control: the run's end did not end the take's context, so the take was never given up")
 		}
-		// The take reaches the database only once the intake has stopped, after anything its stop
-		// does: a take the database runs after the stop must leave no row.
+		// On the transaction path, the insert is rolled back before the run returns. On the
+		// one-statement control, it reaches the database only after the stop.
 		testwait.Receive(t, "the intake's run to return", ran)
 		leases.letGo()
 		select {
@@ -231,4 +226,86 @@ func TestAnIntakeWhoseRunEndsWithItsTakeInFlightLeavesTheHoldFree(t *testing.T) 
 		testwait.Receive(t, "the intake's run to return", ran)
 		requireHoldFree(t, pool, "the commit whose answer it never read")
 	})
+}
+
+var errFirstLapse = errors.New("the first cleanup lapse failed")
+
+type failFirstLapse struct {
+	*lateTake
+	failed atomic.Bool
+}
+
+func (f *failFirstLapse) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(sql, "with lapsed as") && f.failed.CompareAndSwap(false, true) {
+		return pgconn.CommandTag{}, errFirstLapse
+	}
+	return f.lateTake.Exec(ctx, sql, args...)
+}
+
+// If an unanswered take's first lapse fails, the next try must retry that lapse before it reads
+// the row. Otherwise it finds its own unrenewed hold live and stands by until the TTL passes.
+func TestAnIntakeRetriesAnUnansweredTakesFailedLapseBeforeStandingBy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	client := intakeTestClient(t)
+	held := newLateTake(t, deliveryTestLeases(t, pool))
+	held.loseAnswer = true
+	leases := &failFirstLapse{lateTake: held}
+	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+	durable.holdClock = fakeIntakeClock()
+	done := make(chan struct{})
+	go func() { durable.takeHold(ctx); close(done) }()
+	testwait.Receive(t, "the take to reach the database", held.reached)
+	held.letGo()
+	if err := testwait.Receive(t, "the take's commit to land", held.landed); err != nil {
+		t.Fatalf("control: the take did not commit: %v", err)
+	}
+	testwait.Receive(t, "the unanswered take to return", done)
+	if !leases.failed.Load() || !durable.unsettledTake {
+		t.Fatal("control: the first cleanup did not fail and leave the take unanswered")
+	}
+	held.loseAnswer = false
+	durable.takeHold(ctx)
+	if durable.hold == nil {
+		t.Fatal("the next try stood by on its own unanswered take instead of retrying its failed lapse")
+	}
+	t.Cleanup(func() { _ = durable.hold.Release(context.Background()) })
+}
+
+// When the first cleanup of an unanswered take fails and the run stops before another try, its
+// stop retries the lapse. The committed row must be free rather than kept for the hold's TTL.
+func TestAnIntakeStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
+	t.Parallel()
+	pool, parent := deliveryTestPool(t)
+	seedDeliverySettings(t, parent, pool)
+	client := intakeTestClient(t)
+	held := newLateTake(t, deliveryTestLeases(t, pool))
+	held.loseAnswer = true
+	leases := &failFirstLapse{lateTake: held}
+	tuning := tuningFor(t)
+	attempted := make(chan struct{}, 1)
+	hook := func(*heldDurable) { attempted <- struct{}{} }
+	tuning.attempted.Store(&hook)
+	durable := newHeldDurable(tuning, client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+	durable.holdClock = fakeIntakeClock()
+	ctx, cancel := context.WithCancel(parent)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); durable.run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the intake run to stop", stopped)
+	})
+	testwait.Receive(t, "the take to reach the database", held.reached)
+	held.letGo()
+	if err := testwait.Receive(t, "the take's commit to land", held.landed); err != nil {
+		t.Fatalf("control: the take did not commit: %v", err)
+	}
+	testwait.Receive(t, "the failed first take to return", attempted)
+	if !leases.failed.Load() || !durable.unsettledTake {
+		t.Fatal("control: the first cleanup did not fail and leave the take unanswered")
+	}
+	cancel()
+	testwait.Receive(t, "the intake run to stop", stopped)
+	requireHoldFree(t, pool, "the unanswered take after its first lapse failed")
 }

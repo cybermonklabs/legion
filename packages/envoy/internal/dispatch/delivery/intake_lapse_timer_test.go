@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -456,6 +457,10 @@ type holdRenewals struct {
 
 	mu      sync.Mutex
 	renewed []leaseExec
+}
+
+func (r *holdRenewals) Begin(ctx context.Context) (pgx.Tx, error) {
+	return beginTestLease(ctx, r.DurableLeases)
 }
 
 func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {

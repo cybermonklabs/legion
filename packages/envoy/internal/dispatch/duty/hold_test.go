@@ -92,6 +92,23 @@ type stampedHolds struct {
 	stamps []time.Time
 }
 
+// Begin records the database transaction's start time, which is also now() for its take.
+func (s *stampedHolds) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		_ = tx.Rollback(context.Background())
+		return nil, err
+	}
+	s.mu.Lock()
+	s.stamps = append(s.stamps, now)
+	s.mu.Unlock()
+	return tx, nil
+}
+
 func (s *stampedHolds) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -459,6 +476,14 @@ type unansweredRenewal struct {
 
 	mu   sync.Mutex
 	sent []time.Time
+}
+
+func (u *unansweredRenewal) Begin(ctx context.Context) (pgx.Tx, error) {
+	beginner, ok := u.Holds.(interface{ Begin(context.Context) (pgx.Tx, error) })
+	if !ok {
+		return nil, errors.New("the renewal test pool cannot open a transaction")
+	}
+	return beginner.Begin(ctx)
 }
 
 func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

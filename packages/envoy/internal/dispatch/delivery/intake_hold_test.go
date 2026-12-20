@@ -55,6 +55,46 @@ type cuttableLeases struct {
 	afterRenewal atomic.Pointer[func()]
 }
 
+func beginTestLease(ctx context.Context, leases DurableLeases) (pgx.Tx, error) {
+	beginner, ok := leases.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, errors.New("the test lease pool cannot open a transaction")
+	}
+	return beginner.Begin(ctx)
+}
+
+func (l *cuttableLeases) Begin(ctx context.Context) (pgx.Tx, error) {
+	if l.cut.Load() {
+		return nil, errCutOff
+	}
+	tx, err := beginTestLease(ctx, l.pool)
+	if err != nil {
+		return nil, err
+	}
+	return &cuttableLeaseTx{Tx: tx, leases: l}, nil
+}
+
+type cuttableLeaseTx struct {
+	pgx.Tx
+	leases *cuttableLeases
+}
+
+func (tx *cuttableLeaseTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if tx.leases.cut.Load() {
+		return pgconn.CommandTag{}, errCutOff
+	}
+	return tx.Tx.Exec(ctx, sql, args...)
+}
+
+func (tx *cuttableLeaseTx) Commit(ctx context.Context) error {
+	if tx.leases.cut.Load() {
+		return errCutOff
+	}
+	return tx.Tx.Commit(ctx)
+}
+
 func (l *cuttableLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if l.cut.Load() {
 		return nil, errCutOff
