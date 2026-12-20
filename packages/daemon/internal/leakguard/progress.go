@@ -35,6 +35,16 @@ func init() {
 	programbound.Register(&pushReadStallBound)
 }
 
+// packSampleEvery is how often the watch over a read samples arriving, for a push the pack
+// directory (packsArriving), while the read runs, besides when its bound would run out. A pack that
+// appears after the read's last progress is seen at a sample while it arrives, and gone at a later
+// one once it is whole (packWatch.arriving); a watch that sampled only when its bound ran out would
+// miss a pack that finished just before then, and stop a read whose git still compares what it
+// fetched (diff-tree -M did for about 1 s after its fetch). So any pack that lives 5 s or more
+// counts, wherever its end falls; 5 s is a twenty-fourth of pushReadStallBound, and the sample is
+// one read of the pack directory and a stat of each tmp_pack_* in it.
+const packSampleEvery = 5 * time.Second
+
 // watch is the watch over a read that ends the read's context once the read has made no progress
 // for its bound (watchProgress). at is when the read last made progress, in nanoseconds since
 // start, which the read's goroutines and its children's output copies write and the watch's own
@@ -52,14 +62,14 @@ type watchKey struct{}
 // watchProgress is ctx under a watch that ends it, with a *stallError as its cause, once the read
 // made under it has made no progress for bound: no git of the read has written to its standard
 // output or exited (Guard.run, Guard.readOutput), nothing has called progressed with it, no record
-// has been with the rules, and arriving, where it is not nil, answers no later time, for bound.
-// arriving is told when the read last made progress of its own, and for a push answers when a pack
-// arriving in the repository was last written, or the time of the ask where one has finished since
-// the last ask with no progress between (packsArriving). The end stops every git of the read
-// through its process group, a lazy fetch and its transport among them. The read waits on one git
-// at a time, so the time since the last progress is how long the git it waits on has gone
-// unanswered. arriving is asked only once the rest has been quiet for bound. The stop it answers
-// ends the watch, and the caller calls it once the read is over.
+// has been with the rules, and arriving, where it is not nil, has answered no later time, for
+// bound. arriving is asked at least every packSampleEvery while the read runs, and told when the
+// read last made progress of its own; for a push it answers when a pack arriving in the repository
+// was last written, or the time of the sample where one has finished since the last sample with
+// no progress between (packsArriving). The end stops every git of the read through its process
+// group, a lazy fetch and its transport among them. The read waits on one git at a time, so the
+// time since the last progress is how long the git it waits on has gone unanswered. The stop it
+// answers ends the watch, and the caller calls it once the read is over.
 func watchProgress(ctx context.Context, bound time.Duration, arriving func(progressed time.Time) time.Time) (context.Context, func()) {
 	watched, cancel := context.WithCancelCause(ctx)
 	w := &watch{start: time.Now()}
@@ -67,7 +77,13 @@ func watchProgress(ctx context.Context, bound time.Duration, arriving func(progr
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		timer := time.NewTimer(bound)
+		// every is the longest the watch sleeps; packed is the latest progress arriving answered.
+		every := bound
+		if arriving != nil {
+			every = packSampleEvery
+		}
+		var packed time.Time
+		timer := time.NewTimer(min(every, bound))
 		defer timer.Stop()
 		for {
 			select {
@@ -75,17 +91,20 @@ func watchProgress(ctx context.Context, bound time.Duration, arriving func(progr
 				return
 			case <-timer.C:
 			}
-			idle := w.idle()
-			if idle >= bound && arriving != nil {
-				if at := arriving(w.start.Add(time.Duration(w.at.Load()))); !at.IsZero() {
-					idle = max(0, min(idle, time.Since(at)))
+			quiet := w.idle()
+			if arriving != nil {
+				if at := arriving(w.start.Add(time.Duration(w.at.Load()))); at.After(packed) {
+					packed = at
 				}
 			}
-			if idle >= bound {
+			if !packed.IsZero() {
+				quiet = max(0, min(quiet, time.Since(packed)))
+			}
+			if quiet >= bound {
 				cancel(&stallError{bound: bound})
 				return
 			}
-			timer.Reset(bound - idle)
+			timer.Reset(min(every, bound-quiet))
 		}
 	}()
 	return watched, func() {
@@ -218,9 +237,10 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, not string, objec
 }
 
 // packsArriving is, for the watch over the read of a push, packWatch.arriving over the pack
-// directory packs, read at each ask: its tmp_pack_* files, the packs git is receiving there (git
-// index-pack writes the pack a fetch receives to tmp_pack_* as it arrives), and when each was last
-// written. A directory that cannot be read answers the zero time. Only the watch's goroutine asks.
+// directory packs, read at each sample (packSampleEvery): its tmp_pack_* files, the packs git is
+// receiving there (git index-pack writes the pack a fetch receives to tmp_pack_* as it arrives),
+// and when each was last written. A directory that cannot be read answers the zero time. Only the
+// watch's goroutine samples.
 func packsArriving(packs string, bound time.Duration) func(progressed time.Time) time.Time {
 	remembered := &packWatch{bound: bound}
 	return func(progressed time.Time) time.Time {
@@ -244,9 +264,9 @@ func packsArriving(packs string, bound time.Duration) func(progressed time.Time)
 	}
 }
 
-// packWatch is what the watch over a read remembers of the packs arriving between its asks: the
-// tmp_pack_* files the last ask found written within bound, and the read's last progress at that
-// ask.
+// packWatch is what the watch over a read remembers of the packs arriving between its samples: the
+// tmp_pack_* files the last sample found written within bound, and the read's last progress at
+// that sample.
 type packWatch struct {
 	bound      time.Duration
 	recent     map[string]bool
@@ -255,18 +275,18 @@ type packWatch struct {
 
 // arriving is, at now, given progressed, when the read last made progress of its own, and written,
 // the tmp_pack_* files of the pack directory and when each was last written, the time a pack
-// arriving there was last written; or now, where a file the last ask found written within the
-// bound is gone, and the read has made no progress since that ask. A fetch still receiving is
+// arriving there was last written; or now, where a file the last sample found written within the
+// bound is gone, and the read has made no progress since that sample. A fetch still receiving is
 // progress, though the git that asked for the object answers nothing until the pack is whole; once
 // it is, index-pack renames it to pack-<hash>.pack, and a git that compares what it fetched, as the
 // rename detection of a listing does (Guard.fileLines), can still print nothing for a while, so the
-// ask that finds the pack gone starts the bound again. Progress since the last ask ends the quiet
-// stretch that ask's files belonged to, so they are forgotten. A finished pack, pack-*, is not
-// read: in an object store several worktrees share, some other fetch writes one every few seconds,
-// and the watch would never stop. Another worktree's fetch into a shared store still writes its
-// own tmp_pack_*, and so delays a stop for as long as that fetch runs, and a bound: a delay, not a
-// hang. A time ahead of now says nothing, so a file written with a clock ahead of this one holds
-// nothing up.
+// sample that finds the pack gone starts the bound again. Progress since the last sample ends the
+// quiet stretch that sample's files belonged to, so they are forgotten. A finished pack, pack-*, is
+// not read: in an object store several worktrees share, some other fetch writes one every few
+// seconds, and the watch would never stop. Another worktree's fetch into a shared store still
+// writes its own tmp_pack_*, and so delays a stop for as long as that fetch runs, and a bound: a
+// delay, not a hang. A time ahead of now says nothing, so a file written with a clock ahead of this
+// one holds nothing up.
 func (p *packWatch) arriving(now, progressed time.Time, written map[string]time.Time) time.Time {
 	if !progressed.Equal(p.progressed) {
 		p.recent = nil

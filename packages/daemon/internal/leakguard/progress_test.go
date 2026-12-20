@@ -301,16 +301,17 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	}
 }
 
-// A pack that finishes between two of the watch's checks, while the git that asked for it is still
-// silent, is progress (packWatch.arriving): index-pack renames a whole pack from tmp_pack_* to
-// pack-<hash>.pack, and a git that compares what it fetched answers later, so the check that finds
-// the pack gone starts the bound again. Each row runs a watch of 2 s over a pack directory of its
-// own, read from disk as a push's is (packsArriving), and a fetch that writes tmp_pack_x every
-// 300 ms for 2.7 s, then renames it at 2.8 s or leaves it. The first check, at 2 s, finds the pack
-// arriving; the next, a bound after the write it found, finds it gone. A git that answers 1.5 s
-// after the pack is whole, after that check, keeps the read; the controls are stopped: a pack that
-// stops growing, and a whole pack nothing answers after.
-func TestAPackThatFinishesBetweenTwoChecksIsProgress(t *testing.T) {
+// A pack that finishes between two of the watch's samples, while the git that asked for it is
+// still silent, is progress (packWatch.arriving): index-pack renames a whole pack from tmp_pack_* to
+// pack-<hash>.pack, and a git that compares what it fetched answers later, so the sample that finds
+// the pack gone starts the bound again. Each row runs a watch of 2 s, shorter than packSampleEvery,
+// so the watch samples when its bound would run out, over a pack directory of its own, read from
+// disk as a push's is (packsArriving), and a fetch that writes tmp_pack_x every 300 ms for 2.7 s,
+// then renames it at 2.8 s or leaves it. The first sample, at 2 s, finds the pack arriving; the
+// next, a bound after the write it found, finds it gone. A git that answers 1.5 s after the pack is
+// whole, after that sample, keeps the read; the controls are stopped: a pack that stops growing, and
+// a whole pack nothing answers after.
+func TestAPackThatFinishesBetweenTwoSamplesIsProgress(t *testing.T) {
 	t.Parallel()
 	const bound, write, writes = 2 * time.Second, 300 * time.Millisecond, 9
 	for _, row := range []struct {
