@@ -157,7 +157,7 @@ There the message names the promisor remote, the command that shows whether it a
 A fetch still receiving its pack is progress, so a slow promisor is not stopped, and neither is a read that keeps getting answers, however long the whole push takes to read.
 A pack that finishes starts the 2 minutes again, since the git that asked for it may compare what it fetched before it prints: the guard looks at the pack directory every 5 seconds while it reads, so a pack that arrives for 5 seconds or more counts wherever its end falls.
 In an object store several worktrees share, another worktree's fetch writes its own `tmp_pack_*` there, and can delay a stop for as long as that fetch runs.
-A git that works for 2 minutes and prints nothing and receives no pack in that time, such as `git rev-list --reverse` over a very long history, is stopped as well.
+A git of theirs that works for 2 minutes and prints nothing and receives no pack in that time, such as the rename detection of a commit's listing (`git diff-tree -M`) over thousands of files, is stopped as well.
 A shared public leak check reads the same push, and the guard gives it no such bound: where the batch fetch fetched the files it finds them present, and where the clone still lacks one, it fetches it with no bound.
 
 A gh call has these records:
