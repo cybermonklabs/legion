@@ -643,7 +643,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, actor model.Actor, transition askTransition) (model.Ask, []*model.Event, error) {
 	// What the transition states on the ask's node waits for its event, queued below.
 	var held graphstore.Uncaused
-	ask, scope, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
+	ask, scope, blockHeld, err := s.transitionAskTx(ctx, tx, ledger, id, transition, &held)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
@@ -674,11 +674,11 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	// parts hold and clears owed_at, and writes every part of an ask an older build left owed. The
 	// answer a transition wrote is queued before the event, so the ask's Replies rows are read by
 	// the event's insert, after it.
+	// Whether the document's block index holds the ask's block was read as a column of the ask's
+	// row (readTransitionAsk), so it costs no statement of its own. A write of that index after
+	// the read owes the ask a new index (migration 20261220035151's trigger), and the forms drain
+	// writes the edges the rule then gives.
 	at := refs.AskPartsAt(ask)
-	blockHeld, err := refs.AskBlockHeld(ctx, tx, ask)
-	if err != nil {
-		return model.Ask{}, nil, err
-	}
 	changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, at, false, model.ReferenceChanges{})
 	if err != nil {
 		return model.Ask{}, nil, err
@@ -747,49 +747,51 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 // the delete rather than for being resolved. The document's row is read with the ask in tx
 // (readTransitionAsk), under the owner's lock (a block ask's owner is its block document's), and
 // no route of this build writes or clears the mark, so the mark read is the mark as it stands.
-func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
+func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
-	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)
+	ask, document, scope, blockHeld, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	if err := document.deletedError(); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, "", false, err
 	}
 	switch ask.State {
 	case "open":
 		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, "", errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+			return model.Ask{}, "", false, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 		}
 	case "answered":
 		switch {
 		case transition.EventType != "ask.answered":
-			return model.Ask{}, "", errorf(apicode.AskAnswered, "ask is already answered")
+			return model.Ask{}, "", false, errorf(apicode.AskAnswered, "ask is already answered")
 		case transition.ReplacesAnswer == nil:
 			// A first answer to an ask someone answered first.
-			return model.Ask{}, "", errorf(apicode.AskClosed, "ask is already answered")
+			return model.Ask{}, "", false, errorf(apicode.AskClosed, "ask is already answered")
 		}
 		// A change to the current answer, which Apply checks is the answer the human reviewed.
 	case "resolved":
-		return model.Ask{}, "", errorf(apicode.AskResolved, "ask is already resolved")
+		return model.Ask{}, "", false, errorf(apicode.AskResolved, "ask is already resolved")
 	default:
-		return model.Ask{}, "", errorf(apicode.AskStateInvalid, "ask has an invalid state")
+		return model.Ask{}, "", false, errorf(apicode.AskStateInvalid, "ask has an invalid state")
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
-	return applied, scope, err
+	return applied, scope, blockHeld, err
 }
 
 // readTransitionAsk is transitionAskTx's read phase once it holds the ask's owner lock, sent in tx
 // as one batch, one round trip, since each read needs only the ask's id and none needs another's
 // answer: the ask's row, its scope and the document a write of it would write (askDocument) as
-// readAskForTransition reads them, with the transaction's now() and the issue, project and name of
-// the document that holds the ask's block beside them; the ask's opened event
+// readAskForTransition reads them, with the transaction's now(), the issue, project and name of
+// the document that holds the ask's block, and whether that document's block index holds the
+// block (refs.AskBlockHeldSQL, which decides what the ask's own indexes read of its text) beside
+// them; the ask's opened event
 // (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
 // (docs.Ledger.QueueAskReads), what its row and node hold of its answer state and its part index.
 // The ledger is given that now() (docs.Ledger.SeedNow), the time an answer records, so no later
@@ -809,7 +811,7 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id
 // as uuid.Parse spells it, and every caller's id is one it parses (the routes canonicalize the
 // path's id, canonicalizeUUIDPath, and the review route passes a row's).
-func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, error) {
+func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, bool, error) {
 	canonical := id
 	if parsed, err := uuid.Parse(id); err == nil {
 		canonical = parsed.String()
@@ -819,22 +821,23 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	var block, approval askDocument
 	var blockProject string
 	var now time.Time
+	var blockHeld bool
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
-	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
+	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+refs.AskBlockHeldSQL("a")+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)...)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &blockHeld)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", false, err
 	}
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
@@ -843,7 +846,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
-	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), blockHeld, nil
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

@@ -298,6 +298,14 @@ const tablesIfPresent = [
   // schema check counts it; where the schema lacks it, there is no queue to empty.
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // The one source rule's live and bootstrap queues (migration 20261220035148) carry no foreign
+  // key either, and the delete of refs_forms_owed relays into the live one (migration
+  // 20261220035149) as it does into the result forms queue. They are kept for one release as that
+  // queue is, so the closure takes them only where the schema holds them.
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_owed",
+  // kept for one release: one-source-ref-repair
+  "refs_one_source_seed_owed",
   // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
@@ -499,6 +507,9 @@ const kept: Readonly<Record<string, string>> = {
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
+  // kept for one release: one-source-ref-repair
+  refs_one_source_seed_cursor:
+    "the one source seed's cursor (migration 20261220035150): its four rows are the migration's own, and the forms duty's seed moves them; emptied, the seed reads no kind left and finishes at once, which a scenario's text needs nothing of, since this build indexes its own writes by its own rule (internal/dispatch/refs/one_source_seed.go)",
 };
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can

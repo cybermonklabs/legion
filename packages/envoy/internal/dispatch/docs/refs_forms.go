@@ -69,7 +69,7 @@ type RefsFormsTick struct {
 // refs_result_forms_owed (refs.RefsResultFormsOwed, migrations 20261211023000-20261211023100), of
 // every source an older build indexed and settled without reading `dispatch://result/<uuid>`; and
 // the two queues of the rule that gives each mention one source (migrations
-// 20261219031705-20261219031707): the live queue, refs_one_source_owed (refs.RefsOneSourceOwed),
+// 20261220035148-20261220035150): the live queue, refs_one_source_owed (refs.RefsOneSourceOwed),
 // of every source the release before this one indexed and settled reading a mention inside an ask
 // block under the ask as well as the document, a mention in an old ask opener's answer under the
 // document, or a key or a `#id` written bare in code as an edge, and the bootstrap queue,
@@ -211,26 +211,36 @@ func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork) bool {
 	return s.oneSourcePassOn(ctx, w, oneSourceTickBudget, clock.Real())
 }
 
-// oneSourcePassOn takes a clock and budget so the same pass can be checked with a planted cost.
+// oneSourcePassOn takes a clock and budget so the same pass can be checked with a planted cost. A
+// zero budget bounds nothing, so what the live drain spent leaves the seed unbounded too.
 func (s *Service) oneSourcePassOn(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
 	left := budget
 	more, spent := s.formsDrainPass(ctx, w.live, left, clk)
-	left -= spent
 	if ctx.Err() != nil {
 		return false
 	}
-	if budget > 0 && left <= 0 {
-		return true
+	if budget > 0 {
+		if left -= spent; left <= 0 {
+			return true
+		}
 	}
 	if !w.seeder.done {
 		seeded, err := s.seedOneSource(ctx, w.seeder, left)
-		left -= seeded
+		// A context that ended stops the seed as it stops a drain (formsDrainPass): no failure.
+		if ctx.Err() != nil {
+			return false
+		}
 		if err != nil {
 			s.log().Error("dispatch: refs forms seed", "queue", w.bootstrap.queue.Table(), "error", err)
 			return more
 		}
-		if !w.seeder.done || (budget > 0 && left <= 0) {
+		if !w.seeder.done {
 			return true
+		}
+		if budget > 0 {
+			if left -= seeded; left <= 0 {
+				return true
+			}
 		}
 	}
 	if !w.bootstrap.done {
@@ -490,7 +500,7 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // owed as the block index leaves it, for the settlement that writes its next version, and
 // remembered in liveAhead as the block index remembers one; a version an older build writes then
 // owes the row again (migration 20261117025904, and the relays of migrations 20261126040100,
-// 20261206140100, 20261211023100 and 20261219031706 once that build settles it), and one this
+// 20261206140100, 20261211023100 and 20261220035149 once that build settles it), and one this
 // build writes indexes
 // the document and settles it.
 //

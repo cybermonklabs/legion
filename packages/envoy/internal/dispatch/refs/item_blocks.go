@@ -1523,11 +1523,11 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // the text read here can move under the windows written from it.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
-		ask, _, _, found, err := askForParts(ctx, tx, itemID)
+		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
 			return nil, "", false, err
 		}
-		return AskParts(ask), ask.Question, true, nil
+		return AskParts(read.ask), read.ask.Question, true, nil
 	}
 	var body, title string
 	switch err := tx.QueryRow(ctx, `

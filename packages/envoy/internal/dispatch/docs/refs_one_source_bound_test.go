@@ -3,13 +3,19 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // plantedSourceCost is the time a test plants for each source a seed batch reads (oneSourceSeeder.held),
@@ -254,6 +260,105 @@ func TestOneSourceWorkSharesOneBudgetATick(t *testing.T) {
 			}
 			if len(helds) != 0 || work.live.logged.Texts != 5 {
 				t.Fatalf("live indexed %d, seed ran %d batches", work.live.logged.Texts, len(helds))
+			}
+		})
+	}
+}
+
+// The seed spends only what the live drain left of the tick's budget. Three live rows on a clock
+// that steps 100ms a reading spend 300ms (the pass's start, two budget checks between rows and its
+// end), so the seed, at a planted 1ms a source, has 200ms and the one batch that crosses it: it
+// holds at most oneSourceTickBudget - 300ms + oneSourceSeedBatchTarget.
+//
+// The control gives the seed the whole budget after the same live drain, as a pass that passed
+// `budget` rather than what is left would: the seed then holds past that bound, so it can fail.
+func TestTheSeedGetsWhatTheLiveDrainLeftOfTheBudget(t *testing.T) {
+	t.Parallel()
+	const liveSpent = 300 * time.Millisecond
+	bound := oneSourceTickBudget - liveSpent + oneSourceSeedBatchTarget
+	for _, row := range []struct {
+		name      string
+		wholeSeed bool
+	}{
+		{"the seed takes what is left", false},
+		{"control with a whole budget for the seed", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			ctx := context.Background()
+			storeCodeComments(t, database)
+			oweLiveComments(t, database, 3)
+			work := newFormsDuty().one
+			clk := steppingClock(100 * time.Millisecond)
+			var helds []time.Duration
+			work.seeder.held = plantedSeeder(&helds).held
+			if row.wholeSeed {
+				_, spent := service.formsDrainPass(ctx, work.live, oneSourceTickBudget, clk)
+				if spent != liveSpent {
+					t.Fatalf("the live drain of three rows spent %v, want %v", spent, liveSpent)
+				}
+				if _, err := service.seedOneSource(ctx, work.seeder, oneSourceTickBudget); err != nil {
+					t.Fatal(err)
+				}
+				if seeded := sumHeld(helds); seeded <= bound {
+					t.Fatalf("with a whole budget the seed held %v, want past %v: the bound cannot fail", seeded, bound)
+				}
+				return
+			}
+			if !service.oneSourcePassOn(ctx, work, oneSourceTickBudget, clk) {
+				t.Fatal("the one source pass reports nothing waiting, want the unfinished seed")
+			}
+			if work.live.logged.Texts != 3 || len(helds) == 0 {
+				t.Fatalf("the live drain indexed %d texts and the seed ran %d batches, want 3 and at least one", work.live.logged.Texts, len(helds))
+			}
+			if seeded := sumHeld(helds); seeded > bound {
+				t.Fatalf("the seed held %v in %d batches after the live drain spent %v, want at most %v", seeded, len(helds), liveSpent, bound)
+			}
+		})
+	}
+}
+
+// A pass whose context ends during the seed stops quietly, as one that ends during a drain does:
+// a shutdown is no failure, so it logs no error. The control fails the seed for a cause of its own
+// (its cursor table gone), and that failure is logged as an error, so the check can see one.
+func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"the context ends during the seed", true},
+		{"control with a seed that fails", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			blockIndexServiceOn(t, database)
+			var logs logtest.Buffer
+			service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+				Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			storeCodeComments(t, database)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			work := newFormsDuty().one
+			work.seeder.held = func(refs.OneSourceSeedBatch) time.Duration {
+				cancel()
+				return time.Millisecond
+			}
+			if !row.cancel {
+				if _, err := database.Pool.Exec(context.Background(), `drop table refs_one_source_seed_cursor`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			service.oneSourcePassOn(ctx, work, oneSourceTickBudget, steppingClock(0))
+			logged := logs.Lines("dispatch: refs forms seed")
+			if row.cancel && logged != "" {
+				t.Fatalf("a seed its context stopped logged %q, want no line", logged)
+			}
+			if !row.cancel && !strings.Contains(logged, `"level":"ERROR"`) {
+				t.Fatalf("a seed that failed logged %q, want an error line", logged)
 			}
 		})
 	}

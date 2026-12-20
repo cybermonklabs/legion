@@ -195,9 +195,10 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 // (document_blocks.type), the one kind of block that holds an ask's question.
 const AskBlockType = "ask"
 
-// askBlockHeldSQL is AskBlockHeld in SQL over the asks row aliased alias: it names a block its
-// document's block index holds as an ask block (AskBlockType).
-func askBlockHeldSQL(alias string) string {
+// AskBlockHeldSQL is AskBlockHeld in SQL over the asks row aliased alias: it names a block its
+// document's block index holds as an ask block (AskBlockType). A writer that already reads the
+// ask's row selects it as a column of that read, so the answer costs no statement of its own.
+func AskBlockHeldSQL(alias string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
 		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
@@ -216,9 +217,9 @@ func askBlockHeldSQL(alias string) string {
 // block's own edges (block_refs): so the ask reads its question exactly while no block of the
 // document indexes it, and a block that comes back takes the question back. A change of that index
 // owes each ask whose block it adds or drops a new index of its own (migration
-// 20261219031708's trigger), so the ask's stored edges follow it. The block must be an ask block
+// 20261220035151's trigger), so the ask's stored edges follow it. The block must be an ask block
 // (AskBlockType): an id a block of another type carries holds no ask's question, and the same test
-// runs here, in SQL (askBlockHeldSQL) and in the trigger.
+// runs here, in SQL (AskBlockHeldSQL) and in the trigger.
 //
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
 // binds no visibility predicate (visibility_census_test.go's readsWithoutAViewer).
@@ -390,45 +391,52 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // holds that block, which decide what each of the ask's own indexes reads of that text
 // (AskIndexedText).
 var askPartColumns = `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
-	askBlockHeldSQL("a")
+	AskBlockHeldSQL("a")
 
-// scanAskForParts reads one asks row through askPartColumns, and answers the ask, the time its
-// row was last written and whether its document's block index holds its block (AskBlockHeld).
-func scanAskForParts(row pgx.Row, askID string, extra ...any) (model.Ask, time.Time, bool, error) {
-	ask := model.Ask{ID: askID}
+// askRead is an ask as a plan of its parts reads it: the ask, the time its row was last written,
+// and whether its document's block index holds its block (AskBlockHeld). One value, so that
+// "held" and "the ask is there" are never two booleans a caller can swap.
+type askRead struct {
+	ask       model.Ask
+	writtenAt time.Time
+	held      bool
+}
+
+// scanAskForParts reads one asks row through askPartColumns into an askRead; extra receives the
+// columns after them.
+func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
+	read := askRead{ask: model.Ask{ID: askID}}
 	var options, answer []byte
-	var writtenAt time.Time
-	var held bool
-	targets := append([]any{&ask.Question, &options, &answer, &writtenAt, &ask.BlockID, &held}, extra...)
+	targets := append([]any{&read.ask.Question, &options, &answer, &read.writtenAt, &read.ask.BlockID, &read.held}, extra...)
 	if err := row.Scan(targets...); err != nil {
-		return model.Ask{}, time.Time{}, false, err
+		return askRead{}, err
 	}
-	if err := json.Unmarshal(options, &ask.Options); err != nil {
-		return model.Ask{}, time.Time{}, false, fmt.Errorf("decode the options of ask %s: %w", askID, err)
+	if err := json.Unmarshal(options, &read.ask.Options); err != nil {
+		return askRead{}, fmt.Errorf("decode the options of ask %s: %w", askID, err)
 	}
 	if len(answer) > 0 {
 		var value model.AskAnswer
 		if err := json.Unmarshal(answer, &value); err != nil {
-			return model.Ask{}, time.Time{}, false, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
+			return askRead{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
 		}
-		ask.Answer = &value
+		read.ask.Answer = &value
 	}
-	return ask, writtenAt, held, nil
+	return read, nil
 }
 
-// askForParts reads the ask askID for a plan of its parts: the ask, the time its row was last
-// written, whether its document's block index holds its block, and whether the ask is there.
-func askForParts(ctx context.Context, q store.Queryer, askID string) (model.Ask, time.Time, bool, bool, error) {
-	ask, writtenAt, held, err := scanAskForParts(q.QueryRow(ctx, `
+// askForParts reads the ask askID for a plan of its parts, and answers found false for an ask that
+// is gone.
+func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
+	read, err = scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+` from asks a where a.id = $1::uuid
 	`, askID), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return model.Ask{}, time.Time{}, false, false, nil
+		return askRead{}, false, nil
 	case err != nil:
-		return model.Ask{}, time.Time{}, false, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
+		return askRead{}, false, fmt.Errorf("read the parts of ask %s: %w", askID, err)
 	}
-	return ask, writtenAt, held, true, nil
+	return read, true, nil
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
@@ -444,7 +452,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var stated, owed bool
 	var sum *string
 	var author []byte
-	ask, writtenAt, held, err := scanAskForParts(q.QueryRow(ctx, `
+	scanned, err := scanAskForParts(q.QueryRow(ctx, `
 		select `+askPartColumns+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
@@ -452,6 +460,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("read the block state of ask %s: %w", askID, err)
 	}
+	ask, writtenAt := scanned.ask, scanned.writtenAt
 	parts := AskParts(ask)
 	partsSum := askPartsSum(parts)
 	if stated && !owed && sum != nil && *sum == partsSum {
@@ -467,7 +476,7 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 		return ItemRepair{}, fmt.Errorf("read the author of ask %s: %w", askID, err)
 	}
 	resolve := NewReader(ctx, q, writer, string(ItemAsk), askID, origins)
-	indexed := AskIndexedText(ask, held)
+	indexed := AskIndexedText(ask, scanned.held)
 	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, indexed, writtenAt); err != nil {
 		return ItemRepair{}, err
 	}

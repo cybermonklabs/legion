@@ -50,7 +50,7 @@ import (
 //     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
 //     answer moves, an address included, so it is not narrowed by a token.
 //
-// An ask whose block its document still holds (askBlockHeldSQL) is owed whatever its text: the
+// An ask whose block its document still holds (AskBlockHeldSQL) is owed whatever its text: the
 // release before indexed its question and options as the ask's own edges beside the document's
 // (AskIndexedText). An ask whose block has left its document is read whole by both rules, so only
 // its code can move its edges, and it is parsed as any other ask is.
@@ -117,7 +117,7 @@ var oneSourceSeedKinds = map[string]oneSourceSeedKind{
 		`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
 		OneSourceAskOwed,
 		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
-		 case when c.candidate then b.answer end, coalesce(`+askBlockHeldSQL("b")+`, false)`),
+		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),
 	"comment": oneSourceSeedRead(
 		`select id, body from comments %s order by id limit $1`,
 		OneSourceCodeOwed("body"),
@@ -275,7 +275,7 @@ type OneSourceSeedBatch struct {
 
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
 // it: it takes the cursor of the first kind not yet seeded (refs_one_source_seed_cursor, migration
-// 20261219031707), reads up to limit sources of that kind past the cursor's key in primary key
+// 20261220035150), reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
 // and moves the cursor to the last key it read. A batch that reads fewer than limit has read the
@@ -304,7 +304,7 @@ type OneSourceSeedBatch struct {
 // since the text was written moves nothing the seed can see.
 //
 // A source written after its kind's cursor passed its key is not read again, nor need it be: the
-// relay owes each text the release before indexes and settles (migration 20261219031706), and this
+// relay owes each text the release before indexes and settles (migration 20261220035149), and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
 func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {

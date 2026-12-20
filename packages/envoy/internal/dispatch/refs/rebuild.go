@@ -381,10 +381,10 @@ func sourceRead(kind, id string) (string, error) {
 		return `select markdown, authors->0, created_at from artifact_versions
 			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
 	case "ask":
-		// AskIndexedText's rule in SQL (askBlockHeldSQL): an ask a document block holds writes no
+		// AskIndexedText's rule in SQL (AskBlockHeldSQL): an ask a document block holds writes no
 		// refs rows of its own, so its text is empty here and its question is the document's to
 		// index; an ask whose block has left its document is read whole again.
-		return `select case when ` + askBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
+		return `select case when ` + AskBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
 			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
@@ -543,7 +543,7 @@ var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 
 // RefsOneSourceOwed is the queue of sources a build that read a mention from more than one source
-// indexed (migration 20261219031705, refs_one_source_owed): it indexed a mention inside an ask
+// indexed (migration 20261220035148, refs_one_source_owed): it indexed a mention inside an ask
 // block under the ask as well as the document, a mention in the `selected` or `answer` value of an
 // old ask opener under the document, and a key or a `#id` written bare in code as an edge, where
 // this build indexes the first under the document alone (AskIndexedText), the second under the
@@ -555,7 +555,7 @@ var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 // release settles RefsFormsOwed and clears the rows the settle relays into RefsDecisionsFormsOwed,
 // RefsStoreFormsOwed and RefsResultFormsOwed in the transaction that wrote the edges of its rule,
 // so nothing in any of them says the text was indexed by it. A trigger on RefsFormsOwed relays
-// each row a delete removes from it into this queue too (migration 20261219031706), whoever
+// each row a delete removes from it into this queue too (migration 20261220035149), whoever
 // deletes it, and that release knows nothing of this table, so the row it relays stays. This
 // build deletes the row its own settle relays in settleRelayedFormsStatement, after the delete
 // from RefsFormsOwed, in every transaction that indexed the source's whole text, and the forms
@@ -598,10 +598,10 @@ var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
 
-// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed (migration 20261219031705,
+// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed (migration 20261220035148,
 // refs_one_source_seed_owed): the sources already stored when this release was deployed whose
 // edges its rule can change, which the forms duty's seed owes an index by that rule, in batches by
-// primary key (SeedOneSourceBatch, its cursor migration 20261219031707): every ask a document
+// primary key (SeedOneSourceBatch, its cursor migration 20261220035150): every ask a document
 // block holds, every document whose latest version holds an old ask opener's answer, and every
 // text holding a code marker. Nothing else inserts into it, and the relay inserts nowhere else, so
 // no writer of either build waits for a seed batch's uncommitted rows. A source in both queues is
@@ -930,16 +930,16 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		// the question alone, which is what the ask's own refs are written from. They are read
 		// from the row the owner lock guards, in the read phase, and planned as every other
 		// item's blocks are.
-		ask, _, held, askFound, err := askForParts(ctx, tx, id)
+		read, found, err := askForParts(ctx, tx, id)
 		if err != nil {
 			return reindexPlan{}, err
 		}
-		if askFound {
+		if found {
 			index, err := ReadItemIndex(ctx, tx, ItemAsk, id)
 			if err != nil {
 				return reindexPlan{}, fmt.Errorf("index the parts of ask %s: %w", id, err)
 			}
-			if plan.indexing, err = PlanAskParts(index, resolve, ask, AskIndexedText(ask, held), writtenAt); err != nil {
+			if plan.indexing, err = PlanAskParts(index, resolve, read.ask, AskIndexedText(read.ask, read.held), writtenAt); err != nil {
 				return reindexPlan{}, err
 			}
 			plan.indexed = true
