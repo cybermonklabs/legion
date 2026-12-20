@@ -138,9 +138,10 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # default and the production deployment's 1,000,000 tokens a minute, loadtest/stubembed.go).
 readonly st_deployment=embed-v-4-0
 readonly st_tokens_per_minute=1000000
-# The lock-wait phase's sites a meaning-only drive runs: the window write's and the task-progress
-# publish's drives, which no meaning case stages (short-transactions.ts MEANING_ONLY_SITES).
-readonly st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
+# The lock-wait phase's sites a meaning-only drive runs: the window write's, the task-progress
+# publish's and the owner repair's drives, whose refusals no meaning case stages
+# (short-transactions.ts MEANING_ONLY_SITES).
+readonly st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try
 # The seconds sampled after the load, which R3's reading covers too.
 readonly st_tail_s=5
 # The seconds the sampler goes on after that tail, past R2's 5 s and two sampling gaps, so that
@@ -3220,9 +3221,10 @@ st_meaning_cases() {
 # The server boots again as the measured boot does (measured.log), and the drive waits for the
 # block-index tick to drain the window backlog the boot left (short-transactions.ts window-backlog,
 # window-backlog.json), since the window write's site waits for its comment's windows behind it.
-# The two converted writers no meaning case stages, the window write and the task-progress
-# publish, are staged by the lock-wait phase's own drives of them (st_meaning_only_sites,
-# lock-waits.json, under meaning_only_sites_s), so the liveness record covers every writer. Those
+# The three converted writers whose refusal no meaning case stages, the window write, the
+# task-progress publish and the owner repair, are staged by the lock-wait phase's own drives of
+# them (st_meaning_only_sites, lock-waits.json, under meaning_only_sites_s), so the liveness record
+# covers every writer. Those
 # drives read the activity, clock and lock samplers' live journals for their node-pause evidence,
 # so the samplers run from just before the sites until they end (st_start_samplers); then the
 # meaning cases and their writer drives run against the server alone, with no load or window
