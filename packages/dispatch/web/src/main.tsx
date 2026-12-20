@@ -11,6 +11,7 @@ import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -18,7 +19,7 @@ import {
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { preloadRouteAt } from "./route-table";
+import { preloadRouteAt, routeDrawsMarkdownAt } from "./route-table";
 import "./styles.css";
 
 // TanStack Query tells each query's observers in a timer of its own, so each can force a React
@@ -42,6 +43,13 @@ installChunkFailureRecovery();
 // in the shell's first render, with no loading view and no wait for React's retry throttle after
 // one (`preloadRouteAt`, `route-table.tsx`).
 void preloadRouteAt(window.location.pathname);
+// A page whose first screen draws Markdown starts the Markdown engine's load here too, so the
+// engine downloads beside the page's own chunk and before its reads; a page that draws none
+// downloads none of it (dispatch://INFRA-5939's page-weight report). The shell starts it after a
+// move inside the app (`app.tsx`).
+if (routeDrawsMarkdownAt(window.location.pathname)) {
+  void warmMarkdownRenderer().catch(() => undefined);
+}
 
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {

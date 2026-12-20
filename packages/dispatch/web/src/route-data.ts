@@ -36,8 +36,9 @@ export interface RouteEntry {
    *  as a screen. */
   readonly screen?: string;
   /** The route's first screen draws Markdown, so the shell starts the Markdown engine's load
-   *  after its first paint (`app.tsx`), in parallel with the page's reads; every other route
-   *  downloads none of the engine (dispatch://INFRA-5939's page-weight report). */
+   *  before the first render when it is the first route (`main.tsx`) and after a move to it
+   *  (`app.tsx`), beside the page's own chunk and reads; every other route downloads none of the
+   *  engine (dispatch://INFRA-5939's page-weight report). */
   readonly markdown?: true;
 }
 

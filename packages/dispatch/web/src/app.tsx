@@ -128,7 +128,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { ROUTE_COMPONENTS, routeDrawsMarkdownAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -168,22 +168,19 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-type RouteHandle = { screen?: BrowserScreen; markdown?: true };
+type ScreenHandle = { screen: BrowserScreen };
 
 /**
  * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
  * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
  * `route`. The same route objects give the shell its page and give timing the route's name and,
- * where the entry names one, the screen it times the visit as, and say whether the route's first
- * screen draws Markdown (`handle`).
+ * where the entry names one, the screen it times the visit as (`handle`).
  */
 export const DASHBOARD_ROUTES = createRoutesFromElements(
   ROUTES.flatMap((route) => {
     const Page = ROUTE_COMPONENTS[route.id];
-    const handle: RouteHandle = {
-      ...("screen" in route ? { screen: route.screen } : {}),
-      ...("markdown" in route ? { markdown: route.markdown } : {}),
-    };
+    const handle =
+      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
     return route.paths.map((path) => (
       <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
     ));
@@ -731,12 +728,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
-  // A route whose first screen draws Markdown starts the engine's load after its first paint, in
-  // parallel with its reads, so its first body draws as its data arrives; a route that draws none
-  // downloads none of the engine (dispatch://INFRA-5939's page-weight report: 358,109 bytes of each
-  // such route's first load). A move to such a route starts it as a load of one does.
-  const drawsMarkdown =
-    matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route.handle?.markdown === true;
+  // A move inside the app to a route whose first screen draws Markdown starts the engine's load
+  // after its first paint, in parallel with its reads, as `main.tsx` starts it for the first
+  // route; a route that draws none downloads none of the engine (dispatch://INFRA-5939's
+  // page-weight report: 358,109 bytes of each such route's first load).
+  const drawsMarkdown = routeDrawsMarkdownAt(pathname);
   useEffect(() => {
     if (!drawsMarkdown) return;
     const timer = window.setTimeout(() => {

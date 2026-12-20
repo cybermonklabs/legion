@@ -131,6 +131,18 @@ export function preloadRouteAt(pathname: string): Promise<RouteComponent> | unde
   return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
 }
 
+const MARKDOWN_ROUTES: ReadonlySet<string> = new Set(
+  ROUTES.filter((entry) => entry.markdown === true).map((entry) => entry.id)
+);
+
+/** Whether the page the router draws at `pathname` draws Markdown on its first screen (`markdown`
+ *  in `route-data.ts`): the shell then starts the Markdown engine's load, before the first render
+ *  for the first page (`main.tsx`) and after a move for later ones (`app.tsx`). */
+export function routeDrawsMarkdownAt(pathname: string): boolean {
+  const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
+  return id !== undefined && MARKDOWN_ROUTES.has(id);
+}
+
 /**
  * The component the router draws for each entry of ROUTES; tsc refuses an id with no component.
  * Each path of one entry draws this one component, so a change between two of its paths keeps
