@@ -7931,11 +7931,13 @@ local incluster_fixturebuckets=$tmp/incluster-fixturebuckets
 go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 reset_fake
 local envimg; envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
+local listenerimg; listenerimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})
 rm -f "$fake/gh.log"
 : >"$fake/go.log"
+: >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" \
-  --dispatch-image "$envimg" --listener-image ghcr.io/cybermonklabs/legion/envoy:listener "${cloudsql_args[@]}"
+  --dispatch-image "$envimg" --listener-image "$listenerimg" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up in in-cluster mode exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
@@ -7943,6 +7945,10 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ ! -s "$fake/gh.log" ] || fail "up in in-cluster mode called gh: $(cat "$fake/gh.log")"
 [ ! -s "$fake/git.log" ] || fail "up in in-cluster mode called git: $(cat "$fake/git.log")"
 [ ! -s "$fake/go-dispatch.log" ] || fail "up in in-cluster mode built the stored-order checker: $(cat "$fake/go-dispatch.log")"
+# The namespace's egress reaches no registry: every image, the listener, the pinned socat and runner
+# images and nats.yaml's three, goes in by its own digest, unread.
+! grep -q '/manifests/' "$fake/curl.log" || fail "up in in-cluster mode read a registry: $(grep -m1 '/manifests/' "$fake/curl.log")"
+[ "$(jq -r .images.listener "$run_dir/state.json")" = "$listenerimg" ] || fail "state.json does not record the --listener-image by its digest: $(jq -r .images.listener "$run_dir/state.json")"
 # No kubectl call passes a kubeconfig or a --context: it runs on the pod's ServiceAccount token.
 ! grep -qE -- '--kubeconfig|--context' "$fake/kubectl.log" || fail "up in in-cluster mode passed a kubeconfig or --context: $(grep -nE -- '--kubeconfig|--context' "$fake/kubectl.log" | head -n1)"
 # state.json records in-cluster and the head's image by digest; it stages no envoy-dispatch checker.
@@ -7963,11 +7969,19 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-image "
 grep -qF 'in-cluster mode' "$tmp/out" || fail "up's refusal of --dispatch-image outside in-cluster mode does not say so: $(cat "$tmp/out")"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" \
-  --dispatch-image "$envimg" --listener-image ghcr.io/cybermonklabs/legion/envoy:listener --stored-order-source "$commit_ok" "${cloudsql_args[@]}"
+  --dispatch-image "$envimg" --listener-image "$listenerimg" --stored-order-source "$commit_ok" "${cloudsql_args[@]}"
 ((RC != 0)) || fail "in-cluster up accepted --stored-order-source"
+# An image with no digest has nothing in-cluster mode can read it from, so up refuses it by name.
+: >"$fake/curl.log"
+LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
+  run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" \
+  --dispatch-image "$envimg" --listener-image ghcr.io/cybermonklabs/legion/envoy:listener "${cloudsql_args[@]}"
+((RC != 0)) || fail "in-cluster up accepted a --listener-image with no digest"
+grep -qF "image 'ghcr.io/cybermonklabs/legion/envoy:listener' names no digest" "$tmp/out" || fail "in-cluster up's refusal of a listener image with no digest does not name it: $(cat "$tmp/out")"
+! grep -q '/manifests/' "$fake/curl.log" || fail "in-cluster up read a registry for a listener image with no digest: $(grep -m1 '/manifests/' "$fake/curl.log")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the in-cluster run exited $RC: $(cat "$tmp/out")"
-pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, and refuses --dispatch-image outside the mode and --stored-order-source inside it"
+pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
 }
 
 # reuse_up ROOT: a --database cloudsql run up, Dispatch at 0, and a finished copy.json file. Sets

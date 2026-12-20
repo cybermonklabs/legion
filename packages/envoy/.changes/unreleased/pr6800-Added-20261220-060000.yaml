@@ -13,7 +13,8 @@ body: |-
   at the start and the end, each minute's 5xx answers and resets, the rollout, and, with the roles
   apart, a sizing of each role: replicas from p95 CPU at 60% of the requests, an autoscaler maximum
   that holds the busiest minute with one pod lost, and whether the worst roll's connections fit the
-  instance.
+  instance. In-cluster, `up` reads no registry: it takes every image's digest as given and refuses
+  an image without one, by name.
 time: 2026-12-20T06:00:00Z
 custom:
     Issue: pr6800

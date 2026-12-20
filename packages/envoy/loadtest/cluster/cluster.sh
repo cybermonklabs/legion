@@ -462,7 +462,10 @@
 # copy, replay-mix and tenfold, which run neither), so --stored-order-source, --stored-order-checker-commit
 # and --browsertype-commit are refused. state.json records in_cluster true and the image by digest;
 # replay-mix's --fleet-image <sha>=<ref@sha256> gives each --fleet build's image by digest, since
-# image_for_commit cannot walk to it. The copy's manifests name no ServiceAccount but the restore
+# image_for_commit cannot walk to it. The namespace's egress reaches no registry, so resolve_image
+# reads none: it takes each image's digest as given (--listener-image, the pinned images and
+# manifests/nats.yaml's) and refuses an image without one, which the submitter resolves before it
+# submits the Job. The copy's manifests name no ServiceAccount but the restore
 # Job's (the restore identity's, the one account that may read the dump's bucket), so their pods run
 # as the namespace's default account (dispatch://INFRA-7289/comment/21be0339-8d74-429d-8a28-4110f39f0ff6).
 #
@@ -851,8 +854,8 @@ LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
-RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
+RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 # In-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1, the run's Job in dispatch-scratch): the header's
 # in-cluster section documents it -- the pod's ServiceAccount token, no gh/GitHub/Google credential,
 # the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
@@ -1346,7 +1349,8 @@ registry_digest() {
 }
 
 # resolve_image REF: REF (registry/repository:tag or @sha256:digest) as registry/repository@digest,
-# read from the registry. Fails, naming REF, when it does not resolve.
+# read from the registry. Fails, naming REF, when it does not resolve. In-cluster mode reaches no
+# registry: it answers REF's own digest unread, and fails, naming REF, when REF names none.
 resolve_image() {
   local ref=$1
   if ! [[ $ref =~ ^([a-z0-9.-]+\.[a-z]+(:[0-9]+)?)/([a-z0-9._/-]+)(:([A-Za-z0-9._-]{1,128}))?(@(sha256:[0-9a-f]{64}))?$ ]]; then
@@ -1357,6 +1361,14 @@ resolve_image() {
   if [ -z "$tag$digest" ]; then
     note "image '$ref' names neither a tag nor a digest"
     return 1
+  fi
+  if [ -n "$IN_CLUSTER" ]; then
+    if [ -z "$digest" ]; then
+      note "image '$ref' names no digest: in-cluster mode reaches no registry, so give it as registry/repository@sha256:<digest>"
+      return 1
+    fi
+    printf '%s/%s@%s\n' "$registry" "$repo" "$digest"
+    return 0
   fi
   if ! got=$(registry_digest "$registry" "$repo" "${digest:-$tag}"); then
     note "image '$ref' does not resolve: $registry answered no manifest for it, or could not be reached"
@@ -6568,8 +6580,8 @@ up_run() {
   print_resources
 }
 
-# nats_manifest_images: the three images manifests/nats.yaml pins, each confirmed at its registry,
-# as a JSON object.
+# nats_manifest_images: the three images manifests/nats.yaml pins, each confirmed at its registry
+# outside in-cluster mode (resolve_image), as a JSON object.
 nats_manifest_images() {
   local nats reloader box ref
   nats=$(grep -oE 'image: [^ ]+/library/nats@sha256:[0-9a-f]{64}' "$MANIFESTS/nats.yaml" | head -n1)
