@@ -258,10 +258,11 @@ theorem control_fail_beside_own_request :
 
 /-! ## The integration case: `c` reviews `a` alone, and `a`'s work is on main (G5 and G6)
 
-A request for changes on `c`'s own pull request makes no fail of `c`'s pass, so it records nothing: `c`'s reviewer is
-told once, in words that name the request and leave the verdict to the agent, and the round waits as a round of work not
-on main does. A fail of `a` beside an approval of `c` is taken, records `a`'s defect, tells `c`'s reviewer once, and `c`
-goes on past its one step, its run ending failed. -/
+`a`'s work is on main, so GitHub does not decide `c`'s step and `c`'s report does (LEGION 2026-12-20 18:41Z: for an
+attester the work is its inputs). A request for changes on `c`'s own pull request decides nothing: `c`'s reviewer is told
+once, in words that name the request and leave the verdict to the agent, and `c`'s pass moves it past its one step. A fail
+of `a` beside an approval of `c` is taken, records `a`'s defect, tells `c`'s reviewer once, and `c` goes on past its one
+step, its run ending failed. The controls, `a` not on main, are GitHub's rounds: the request fails `a` and returns it. -/
 
 /-- The told record of a tell at `c1` on `c`'s own pull request. -/
 def integrationTold : String := "L-7:3:c:1:1:task c's pull request:c1"
@@ -272,12 +273,12 @@ def inputFailTell : String :=
 
 def inputRequestTell : String :=
   "A review of task c's pull request at head c1 requested changes in task c's step, and every task the request fails, [a], " ++
-    "is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict, naming those tasks " ++
-    "if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+    "is already on main, so no return can take that work back. Nothing was sent back. Complete this step with your verdict: a pass records nothing, " ++
+    "and a fail records a defect of the issue for each task it fails, which the issue's next change carries; name the tasks it fails where the step attests more than one."
 
 theorem case_integration_pass_beside_request :
     outcomeOf "c" (step (integration (decision DecisionChangesRequested "c1") true) (reviewOf "c" "c1" VerdictPass [])) =
-      { moved [] 1 TaskRunning with told := [integrationTold], tells := [("v", inputRequestTell)], waits := true } := by
+      { moved [(ResultPassed, 0)] 1 TaskPassed with told := [integrationTold], tells := [("v", inputRequestTell)] } := by
   decide +kernel
 
 theorem control_integration_pass_beside_request :
@@ -505,6 +506,82 @@ theorem guard_linked_tell_keys_on_decision_head :
       (review VerdictPass)).1.told.any (·.key == "L-7:3:m:1:0:o/r#13:l1") = true := by
   decide +kernel
 
+/-! ## An attester's fail verdict of work on main, naming nothing, records one defect (M1)
+
+Go's `an_integration_fail_verdict_of_work_on_main_naming_nothing_records_one_defect` and
+`an_integration_fail_verdict_beside_a_github_request_of_work_on_main_records_one_defect` (LEGION 2026-12-20 18:36Z):
+where GitHub does not decide the step (`githubDecides` false: `c`'s own work is not on main, but `a`, the one input it
+attests, is), the report decides, so the reviewer's verdict is read there (`verdictOf`). `c`'s reviewer completes with
+verdict fail and names no task: the fail of `c`'s one input stands, `a`'s defect is recorded, `c`'s reviewer is told once,
+and `c` goes on past its one step, its run ending failed, with no decision on GitHub and beside a request for changes
+alike. The controls, `a` not on main, are rounds GitHub decides: the verdict is read as none, so with no decision the
+round waits, and beside the request the request fails `a` and returns it. -/
+
+theorem case_integration_fail_verdict_naming_nothing :
+    outcomeOf "c" (step (integration default true) (reviewOf "c" "c1" VerdictFail [])) =
+      { moved [(ResultFailed, 0)] 1 TaskPassed with defects := [("a", Reviewer, "c1")], told := [integrationTold],
+                                                     tells := [("v", inputFailTell)] } := by
+  decide +kernel
+
+theorem control_integration_fail_verdict_naming_nothing :
+    outcomeOf "c" (step (integration default false) (reviewOf "c" "c1" VerdictFail [])) =
+      { moved [] 1 TaskRunning with waits := true } := by
+  decide +kernel
+
+theorem case_integration_fail_verdict_beside_request :
+    outcomeOf "c" (step (integration (decision DecisionChangesRequested "c1") true) (reviewOf "c" "c1" VerdictFail [])) =
+      { moved [(ResultFailed, 0)] 1 TaskPassed with defects := [("a", Reviewer, "c1")], told := [integrationTold],
+                                                     tells := [("v", inputFailTell)] } := by
+  decide +kernel
+
+theorem control_integration_fail_verdict_beside_request :
+    outcomeOf "c" (step (integration (decision DecisionChangesRequested "c1") false) (reviewOf "c" "c1" VerdictFail [])) =
+      moved [(ResultFailed, 0)] 1 TaskRunning := by
+  decide +kernel
+
+/-! ## A reviewer's pass naming a failed task is refused as a tester's is (L3)
+
+Go's `TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs` (LEGION 2026-12-20 18:36Z): a reviewer's completion whose
+verdict is pass and that names failed tasks contradicts itself, and is refused FAILED_TASKS_NEED_FAILURE, the tester's
+rule reused (`reportFails`: a reviewer's names count as a fail only without a pass verdict). `c` reviews `a`, `a` not on
+main, with no decision; `c`'s reviewer passes naming `a`. The controls: the tester's same report (`c` tests `a`) is
+refused the same code, and a reviewer's completion with no verdict naming `a` is taken as a fail of `a`, kept in `c`'s
+evidence. The fault it catches is a reviewer's explicit pass taken as a fail because it named a task, which on main would
+record a defect against the reviewer's pass. -/
+
+/-- The codes of the refusals a step answers with. -/
+def refusedOf (out : State × List Effect) : List String :=
+  (out.2.filter (·.kind == EffectRefuse)).map (·.refuse.code)
+
+/-- `integration` with `c` testing `a` instead of reviewing it. -/
+def testerIntegration : State :=
+  { integration default false with
+    tasks := (integration default false).tasks.map fun u => if u.id == "c" then { u with line := [testStep] } else u,
+    runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "i", entry := 1, given := true },
+             { (default : Run) with task := "c", place := 1, role := Tester, claim := "t", entry := 1, given := true }],
+    rows := [] }
+
+/-- `c`'s tester's completion at `commit` with `verdict`, failing the tasks of `failed`. -/
+def testOf (commit verdict : String) (failed : List String) : Event :=
+  NewReport 200 { (default : Report) with
+    key := "test-1", claim := "t", role := Tester, task := "c", generation := 3, serving := 3, entry := 1, commit,
+    summary := "test", body := "{\"test\":1}", record := "rec-test", version := 1, session := "s-test", verdict,
+    failedTasks := failed }
+
+theorem case_reviewer_pass_naming_refused :
+    refusedOf (step (integration default false) (reviewOf "c" "c1" VerdictPass ["a"])) =
+      ["FAILED_TASKS_NEED_FAILURE"] := by
+  decide +kernel
+
+theorem control_tester_pass_naming_refused :
+    refusedOf (step testerIntegration (testOf "c1" VerdictPass ["a"])) = ["FAILED_TASKS_NEED_FAILURE"] := by
+  decide +kernel
+
+theorem control_reviewer_naming_without_verdict_taken :
+    refusedOf (step (integration default false) (reviewOf "c" "c1" "" ["a"])) = [] ∧
+      attested (step (integration default false) (reviewOf "c" "c1" "" ["a"])).1 "c" 1 = [("a", VerdictFail)] := by
+  decide +kernel
+
 /--
 info: 'Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request' depends on axioms: [propext,
  Classical.choice,
@@ -721,5 +798,47 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.guard_linked_tell_keys_on_decision_h
  Quot.sound]
 -/
 #guard_msgs in #print axioms guard_linked_tell_keys_on_decision_head
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_naming_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_integration_fail_verdict_naming_nothing
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_naming_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_integration_fail_verdict_naming_nothing
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_verdict_beside_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_integration_fail_verdict_beside_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_verdict_beside_request' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_integration_fail_verdict_beside_request
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_naming_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms case_reviewer_pass_naming_refused
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_tester_pass_naming_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_tester_pass_naming_refused
+/--
+info: 'Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_naming_without_verdict_taken' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms control_reviewer_naming_without_verdict_taken
 
 end Workflow.Witnesses.WorkOnMainVerdict
