@@ -1818,6 +1818,7 @@ A search that finds no line for a time before the first line does not show that 
   `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
   jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.
   On a pod runtime the clone is the issue's own; on the tmux runtime every issue of a repository works one clone, so the claim named by `adopting` can be another issue's.
+  `adopting` can also name the waiting claim itself: a let-go or a rebuild cleared its earlier send while that send's adoption still ran, and its next send waits for that adoption to end.
   The end of that adoption sends the task, or the next sweep does.
   The wait costs the task nothing.
 

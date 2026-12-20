@@ -375,3 +375,66 @@ func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
 		})
 	}
 }
+
+// waitsForTheSlot is whether the clone's slot of adoption is held and keeps waiter among the
+// claims its release wakes.
+func waitsForTheSlot(rig *issueRig, adoption supervise.AdoptionCopy, waiter claim.Token) bool {
+	clone := rig.sup.adoptionClone(adoption)
+	rig.sup.adoptingMu.Lock()
+	defer rig.sup.adoptingMu.Unlock()
+	slot, held := rig.sup.adopting[clone]
+	_, waiting := slot.waiting[waiter]
+	return held && waiting
+}
+
+// A let-go or a rebuild during a claim's adoption clears the claim's send while that adoption
+// still runs, and the claim can start its next send before the old one gives the clone's slot
+// back. That send's take is refused, as any other claim's is, and kept for the old send's release
+// to wake: a second take by the holder would have the old send's release free the slot while the
+// new adoption runs, and a third claim adopt beside it. The control: a single take by a claim, then
+// another claim's, is as it was.
+func TestAClaimHoldingTheAdoptionSlotCannotTakeItAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("a second take by the holder is refused until its first adoption ends", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueRig(t)
+		planner, _ := rig.ready(claim.RolePlanner, fake.NewConn())
+		implementer, _ := rig.ready(claim.RoleImplementer, fake.NewConn())
+		planning := supervise.AdoptionCopy{Issue: "LEGION-209", Branch: "legion/LEGION-209.gateway", Claim: planner}
+		if _, taken := rig.sup.takeAdoption(planning); !taken {
+			t.Fatal("SETUP: the planner's first take of a free slot was refused")
+		}
+		if holder, taken := rig.sup.takeAdoption(planning); taken || holder != planner {
+			t.Fatalf("the planner's second take while its first adoption runs = %s, %v; want refused, held by the planner", holder, taken)
+		}
+		if !waitsForTheSlot(rig, planning, planner) {
+			t.Fatal("the planner's refused second take is not kept for the release to wake")
+		}
+		rig.sup.releaseAdoption(planning)
+		if _, taken := rig.sup.takeAdoption(planning); !taken {
+			t.Fatal("the planner's take once its first adoption gave the slot back was refused")
+		}
+		implementing := supervise.AdoptionCopy{Issue: "LEGION-209", Branch: "legion/LEGION-209.rows", Claim: implementer}
+		if holder, taken := rig.sup.takeAdoption(implementing); taken || holder != planner {
+			t.Fatalf("the implementer's take while the planner's second adoption runs = %s, %v; want refused, held by the planner", holder, taken)
+		}
+	})
+	t.Run("control: a single take, then another claim's", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueRig(t)
+		planner, _ := rig.ready(claim.RolePlanner, fake.NewConn())
+		implementer, _ := rig.ready(claim.RoleImplementer, fake.NewConn())
+		planning := supervise.AdoptionCopy{Issue: "LEGION-209", Branch: "legion/LEGION-209.gateway", Claim: planner}
+		implementing := supervise.AdoptionCopy{Issue: "LEGION-209", Branch: "legion/LEGION-209.rows", Claim: implementer}
+		if _, taken := rig.sup.takeAdoption(planning); !taken {
+			t.Fatal("the planner's take of a free slot was refused")
+		}
+		if holder, taken := rig.sup.takeAdoption(implementing); taken || holder != planner {
+			t.Fatalf("the implementer's take while the planner adopts = %s, %v; want refused, held by the planner", holder, taken)
+		}
+		rig.sup.releaseAdoption(planning)
+		if _, taken := rig.sup.takeAdoption(implementing); !taken {
+			t.Fatal("the implementer's take once the planner gave the slot back was refused")
+		}
+	})
+}

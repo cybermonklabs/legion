@@ -182,14 +182,17 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 // adoptions of one clone at once wait on each other inside one adoption budget: three planners'
 // adoptions sent at one sweep timed out together on a large tree. One at a time, each adoption has
 // its budget to itself. The check and the take are one step under adoptingMu, so two claims
-// deciding at the same moment cannot both read the clone free. A claim it refuses is kept, for the
-// release to wake.
+// deciding at the same moment cannot both read the clone free. The claim that holds the slot is
+// refused too: a let-go or a rebuild during its adoption clears its send while that adoption still
+// runs, and the next send it starts would otherwise take the slot again, whereupon the old send's
+// release would free it while the new adoption runs and a third claim could adopt beside it. A
+// claim it refuses is kept, for the release to wake.
 func (s *supervisor) takeAdoption(adoption supervise.AdoptionCopy) (claim.Token, bool) {
 	clone := s.adoptionClone(adoption)
 	s.adoptingMu.Lock()
 	defer s.adoptingMu.Unlock()
 	slot, held := s.adopting[clone]
-	if held && slot.holder != adoption.Claim {
+	if held {
 		if slot.waiting == nil {
 			slot.waiting = map[claim.Token]struct{}{}
 		}
