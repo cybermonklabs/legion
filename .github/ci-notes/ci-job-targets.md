@@ -141,7 +141,7 @@ The selector refuses an impacted file whose lines name no target of this reposit
 
 A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
 Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
-`bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read (a file a script names by its own directory counts, such as the `sandbox.bazelrc` that `setup-bazel/sandbox-rc.sh` reads beside it, whose option lines key every test), and the Bazel tools they run; comments, messages and step names do not count.
+`bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read (a file a script names by its own directory counts, such as the `sandbox.bazelrc` that `setup-bazel/sandbox-rc.sh` reads beside it, whose option lines key every test, and so does a path that climbs from that directory, such as the `$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` that setup-bazel sources), and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
 Another workflow, action or script selects only tests whose inputs declare it.
 Bazel's test cache still decides whether a selected test executes.
@@ -159,7 +159,7 @@ A widening change touches what CI executes, which can change the environment eve
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
-It then places exclusive work and then the rest, longest first within each group, each test onto the leg whose expected time it raises least.
+It then places exclusive work and then the rest, longest first within each group, each test onto the leg whose expected time is least once it holds the test.
 It preserves the full uncached sum separately for time limits.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record): its samples would be partial. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.

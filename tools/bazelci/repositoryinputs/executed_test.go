@@ -50,3 +50,41 @@ gone=$here/missing.txt
 		t.Errorf("Data = %v, want %v", execution.Data, want)
 	}
 }
+
+// A path that climbs from a file's own directory names the file it cleans to: setup-bazel and the
+// install actions source `$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh`. A path that climbs out
+// of the checkout names nothing in it.
+func TestExecutedByCIFollowsPathsThatClimbFromAFilesDirectory(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".github/workflows/ci.yaml", "jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/setup\n")
+	write(".github/actions/setup/action.yml",
+		"runs:\n  using: composite\n  steps:\n    - run: 'source \"$GITHUB_ACTION_PATH/../../scripts/tools.sh\"'\n      shell: bash\n")
+	write(".github/scripts/tools.sh", `pins="$(dirname "${BASH_SOURCE[0]}")/../tools.yaml"
+outside=$here/../../../../etc/hosts
+`)
+	write(".github/tools.yaml", "tool: 1\n")
+	// The same path from the checkout's root, which a bare `scripts/tools.sh` would name.
+	write("scripts/tools.sh", "echo decoy\n")
+
+	execution, err := ExecutedByCI(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFiles := []string{".github/actions/setup/action.yml", ".github/scripts/tools.sh", ".github/workflows/ci.yaml"}
+	if !slices.Equal(execution.Files, wantFiles) {
+		t.Errorf("Files = %v, want %v", execution.Files, wantFiles)
+	}
+	if want := []string{".github/tools.yaml"}; !slices.Equal(execution.Data, want) {
+		t.Errorf("Data = %v, want %v", execution.Data, want)
+	}
+}

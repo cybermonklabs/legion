@@ -932,7 +932,7 @@ class Partition(unittest.TestCase):
     def test_packed_partition_is_longest_processing_time_first(self):
         # Six exclusive tests, 510 s one after another: legs until none holds more than 200 s of
         # them (the reservation's floor, above the longest's 190), each test, longest first, onto
-        # the leg it raises least.
+        # the leg whose expected time is least once it holds the test.
         times = {"//a:api_test": 190, "//a:arm2_test": 120, "//a:arm_test": 100, "//b:wrapped_test": 40,
                  "//.github/scripts:disk_watch_test": 36, "//a:slow_test": 24}
         table = self.table(**{label: {"uncached_seconds": seconds} for label, seconds in times.items()})
@@ -1740,6 +1740,19 @@ class Image(unittest.TestCase):
         self.assertEqual(len(where["//x:smoke_name_test"]), 1)
         self.assertEqual(where["//x:smoke_name_test"][0][0], "test-x86_64")
         self.assertNotEqual(where["//x:smoke_name_test"][0][1], image_leg)
+
+    def test_the_image_legs_expected_time_runs_its_readers_side_by_side(self):
+        # The two readers, 300 s and 100 s, run side by side on the image leg's four CPUs: the leg
+        # takes the longer one's 300 s, not the 400 of both one after the other. Its uncached sum,
+        # which its limit reads, stays 400.
+        fixture = {label: GRAPH[label] for label in IMAGE}
+        rows = {IMAGE[0]: {"uncached_seconds": 300}, IMAGE[1]: {"uncached_seconds": 100}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("pull_request", impacted=IMAGE).returncode, 0, graph.stderr)
+        leg = graph.selection()["legs"]["test-x86_64"][graph.image_leg()]
+        self.assertEqual(leg["labels"], IMAGE)
+        self.assertEqual(leg["expected_test_seconds"], 300)
+        self.assertEqual(leg["predicted_test_seconds"], 400)
 
     def test_with_a_reader_the_other_x86_64_tests_pack_into_the_legs_before_it(self):
         others = [f"//x:other_{n:02d}_test" for n in range(41)]

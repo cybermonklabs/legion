@@ -24,6 +24,7 @@ var (
 	sibling       = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts)`)
 	siblingFile   = regexp.MustCompile(`[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*`)
 	variableEnd   = regexp.MustCompile(`(?:\$\{?\w+\}?|\}\}|\$\(dirname\s[^)]*\))/$`)
+	climb         = regexp.MustCompile(`(?:\.\./)+[\w.@-]+(?:/[\w.@-]+)*`)
 	proseKey      = regexp.MustCompile(`^(\s*)(?:-\s+)?(?:description|name):\s*(.*)$`)
 	messageLine   = regexp.MustCompile(`^\s*(?:(?:\|\||&&|then|else|do)\s+)?(?:echo|printf|fail|die|error|warn|note|log)\b|::(?:error|warning|notice)`)
 	inlineComment = regexp.MustCompile(`\s#\s.*$`)
@@ -87,7 +88,9 @@ func ExecutedByCI(root string) (Execution, error) {
 				}
 			}
 			for _, loc := range repoPath.FindAllStringIndex(line, -1) {
-				if !nameEnd(line, loc[1]) {
+				// Inside `../scripts/x.sh` the tail is no path from the checkout's root; the
+				// climb below names it.
+				if !nameEnd(line, loc[1]) || strings.HasSuffix(line[:loc[0]], "../") {
 					continue
 				}
 				candidate := path.Clean(line[loc[0]:loc[1]])
@@ -130,6 +133,30 @@ func ExecutedByCI(root string) (Execution, error) {
 					} else if err != nil && !os.IsNotExist(err) {
 						return Execution{}, fmt.Errorf("stat %s: %w", candidate, err)
 					}
+				}
+			}
+			// A path that climbs from a file's own directory, as
+			// `$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh`, names the file it cleans to.
+			for _, loc := range climb.FindAllStringIndex(line, -1) {
+				if !nameEnd(line, loc[1]) || loc[0] == 0 || !variableEnd.MatchString(line[:loc[0]]) {
+					continue
+				}
+				candidate := path.Join(here, line[loc[0]:loc[1]])
+				if candidate == ".." || strings.HasPrefix(candidate, "../") || isTest(candidate) {
+					continue
+				}
+				if isScript(candidate) {
+					queue = append(queue, candidate)
+					continue
+				}
+				if !strings.HasPrefix(candidate, ".github/") {
+					continue
+				}
+				info, err := os.Stat(filepath.Join(root, filepath.FromSlash(candidate)))
+				if err == nil && info.Mode().IsRegular() {
+					data[candidate] = true
+				} else if err != nil && !os.IsNotExist(err) {
+					return Execution{}, fmt.Errorf("stat %s: %w", candidate, err)
 				}
 			}
 			if ext == ".py" && strings.HasPrefix(line, "import ") {

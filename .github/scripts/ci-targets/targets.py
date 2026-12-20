@@ -69,12 +69,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      and hosted-runner time limits, and adds legs until no leg's expected time passes the larger
      of ten minutes and its longest test, where the caps allow. A test larger than the uncached
      budget goes first on a leg alone; otherwise exclusive work goes first, then the rest,
-     longest first, each onto the leg whose expected time it raises least. The listener image's
-     readers
-     all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
-     (ci-leg.sh prepare), and the class's other tests go to the legs before
-     it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
+     longest first, each onto the leg whose expected time is least once it holds the test. The
+     listener image's readers all go to one more leg, test-x86_64's last, whose preparation
+     builds the image once for them (ci-leg.sh prepare), and the class's other tests go to the
+     legs before it, so only that leg builds the image and no other waits for it; a selection
+     with no reader has no image leg. A class that selects no test still takes one leg, with an
+     empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
      unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
@@ -643,7 +643,7 @@ def leg_count(times, most, serial=None, cold=None, cold_limit=None):
 
 def pack(times, legs, serial=None, cold=None, cold_limit=None):
     """Longest first: tests over the cold budget, then exclusive work, then the rest, each onto the
-    leg whose expected time (leg_seconds) it raises least."""
+    leg whose expected time (leg_seconds) is least once it holds the test."""
     serial = serial or {}
     parts, cold_loads = [[] for _ in range(legs)], [0] * legs
     serial_loads, parallel = [0] * legs, [[] for _ in range(legs)]
@@ -661,7 +661,7 @@ def pack(times, legs, serial=None, cold=None, cold_limit=None):
                                                    label not in serial, -times[label], label)):
         candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
                       or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
-        # Among legs it raises alike (short tests beside a long one raise none), the least worked.
+        # Among legs whose expected time would be equal, the least worked.
         leg = min(candidates, key=lambda leg: (load(leg, label), work(leg), bool(parts[leg]), leg)) if candidates else min(
             range(legs), key=lambda leg: (cold_loads[leg], load(leg, label), leg))
         parts[leg].append(label)
@@ -868,7 +868,8 @@ def select(args):
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            expected_loads.append(sum(costs[label] for label in image))
+            expected_loads.append(leg_seconds(math.fsum(serial[label] for label in image if label in serial),
+                                              [costs[label] for label in image if label not in serial]))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, expected_loads = [[]], [0]
