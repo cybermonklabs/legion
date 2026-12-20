@@ -207,6 +207,8 @@ go_test(
         "gh_token_capture_test.go",
         "gh_watch_test.go",
         "git_commit_test.go",
+        "git_fifo_linux_test.go",
+        "git_fifo_other_test.go",
         "git_isolated_test.go",
         "git_isolated_values_test.go",
         "git_test.go",
