@@ -57,10 +57,11 @@ instance : Wire Placement := enumWire
   (by intro a; cases a <;> decide)
 
 instance : Wire ResultStatus := enumWire
-  (fun | .ok => 0 | .error => 1 | .cancelled => 2 | .timeout => 3 | .mayHaveRun => 4)
+  (fun s => match s with
+    | .ok => 0 | .error => 1 | .cancelled => 2 | .timeout => 3 | .mayHaveRun => 4 | .notStarted => 5)
   (fun i => if i = 0 then some .ok else if i = 1 then some .error
     else if i = 2 then some .cancelled else if i = 3 then some .timeout
-    else if i = 4 then some .mayHaveRun else none)
+    else if i = 4 then some .mayHaveRun else if i = 5 then some .notStarted else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire TurnCode := enumWire

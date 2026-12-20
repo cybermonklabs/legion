@@ -597,17 +597,17 @@ private theorem turnEnded_calls (s : State) (q t : Int64) (c : TurnCode) :
       if s.phase != .idle && t == s.turn then closeUnstarted s.calls q else s.calls := by
   unfold turnEnded
   by_cases h1 : (s.phase != .idle && t == s.turn) = true
-  · rw [if_pos h1, if_pos h1]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h1), ite_eq_left_of_eq_true _ _ (eq_true h1)]
     by_cases h2 : (s.session == .closing) = true
-    · rw [if_pos h2]; rfl
-    · rw [if_neg h2]
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true h2)]; rfl
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false h2)]
       by_cases h3 : (s.parent != "" && s.session == .active) = true
-      · rw [if_pos h3]; rfl
-      · rw [if_neg h3]
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]; rfl
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false h3)]
         by_cases h4 : ((endedState s q c).waiting != []) = true
-        · rw [if_pos h4]; rfl
-        · rw [if_neg h4]; rfl
-  · rw [if_neg h1, if_neg h1]
+        · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)]; rfl
+        · rw [ite_eq_right_of_eq_false _ _ (eq_false h4)]; rfl
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false h1), ite_eq_right_of_eq_false _ _ (eq_false h1)]
 
 /-- A `turn_ended` keeps the stop that stands, or starts the next turn. -/
 private theorem turnEnded_cancel (s : State) (q t : Int64) (c : TurnCode) :
@@ -615,18 +615,20 @@ private theorem turnEnded_cancel (s : State) (q t : Int64) (c : TurnCode) :
       ∃ t' ins, (turnEnded s q t c).2 = [.startTurn t' ins] := by
   unfold turnEnded
   by_cases h1 : (s.phase != .idle && t == s.turn) = true
-  · rw [if_pos h1]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h1)]
     by_cases h2 : (s.session == .closing) = true
-    · rw [if_pos h2]
+    · rw [ite_eq_left_of_eq_true _ _ (eq_true h2)]
       exact Or.inl (by simp [endSessionClosed, endedState, apply_ite State.cancel])
-    · rw [if_neg h2]
+    · rw [ite_eq_right_of_eq_false _ _ (eq_false h2)]
       by_cases h3 : (s.parent != "" && s.session == .active) = true
-      · rw [if_pos h3]; exact Or.inl (by simp [endedState, apply_ite State.cancel])
-      · rw [if_neg h3]
+      · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]
+        exact Or.inl (by simp [endedState, apply_ite State.cancel])
+      · rw [ite_eq_right_of_eq_false _ _ (eq_false h3)]
         by_cases h4 : ((endedState s q c).waiting != []) = true
-        · rw [if_pos h4]; exact Or.inr ⟨_, _, rfl⟩
-        · rw [if_neg h4]; exact Or.inl (by simp [endedState, apply_ite State.cancel])
-  · rw [if_neg h1]; exact Or.inl rfl
+        · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)]; exact Or.inr ⟨_, _, rfl⟩
+        · rw [ite_eq_right_of_eq_false _ _ (eq_false h4)]
+          exact Or.inl (by simp [endedState, apply_ite State.cancel])
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false h1)]; exact Or.inl rfl
 
 
 private theorem keeps_closeUnstarted (cs : List Call) (q : Int64) : Keeps cs (closeUnstarted cs q) := by
@@ -1181,7 +1183,7 @@ theorem limitKillsRunning : LimitKillsRunning step := by
   simp [pending, startTurn]
 
 @[simp] private theorem pending_callModel (s : State) : pending (callModel s).1 = pending s := by
-  simp [pending, callModel, List.append_assoc]
+  simp [pending, callModel]
 
 @[simp] private theorem pending_endTurn (s : State) (code : TurnCode) (b : String) :
     pending (endTurn s code b).1 = pending s := by
@@ -1311,7 +1313,7 @@ private theorem pending_input (s : State) (q : Int64) (w : Bool) :
       · simp [beq_eq_false_iff_ne, h]
     simp [input, h, hw]
   · have hw : (w && s.session == .active) = true := by
-      simp only [Bool.not_eq_true, Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false,
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false,
         bne_iff_ne, ne_eq, Decidable.not_not] at h
       simp [h.1, h.2]
     by_cases hp : (s.phase != .idle) = true
@@ -1333,7 +1335,7 @@ private theorem pending_turnEnded (s : State) (q t : Int64) (c : TurnCode) :
         endListed (if s.phase == .ending then s else settleInputs s c) else []) ++
         pending (turnEnded s q t c).1 = pending s := by
   by_cases h : (s.phase != .idle && t == s.turn) = true
-  · simp only [h, if_true, turnEnded, endedState, settleInputs, endListed]
+  · simp only [h, ite_true, turnEnded, endedState, settleInputs, endListed]
     repeat' split
     all_goals simp_all [pending, endSessionClosed, startTurn, List.append_assoc]
   · simp [h, turnEnded]
@@ -1402,7 +1404,7 @@ private theorem step_lists (s : State) (e : Event) :
       simp only [seqOfFresh, advance, input, turnStarted, reply, toolPlanned, toolStarted,
         toolResult, cancelRequested, closeRequested, limitReached, cancelApplied, turnEnded,
         checkpoint, sessionEnded, childEndPublished, compactFailed, contextFull, recovered,
-        stopTurn, afterClose, endSessionClosed, endListed, endWaits] at h ⊢ <;>
+        stopTurn, afterClose, endSessionClosed, endListed] at h ⊢ <;>
       repeat' split at h
     all_goals first
       | (obtain ⟨id, p, hp⟩ := addCalls_mem h
@@ -1415,7 +1417,7 @@ private theorem step_lists (s : State) (e : Event) :
       | (repeat' split <;>
          first
            | exact absurd h (recoverCalls_no_endTurn _ _ _ _ _ _)
-           | simp_all [endTurn, callModel, startTurn, replied, stoppedState, endedState, endListed])
+           | simp_all [endTurn, endListed])
 
 theorem noLostInput : NoLostInput step := by
   refine ⟨?_, step_lists⟩
@@ -1435,14 +1437,14 @@ theorem noLostInput : NoLostInput step := by
       by_cases hq : s.seq < q
       · have h := pending_input { s with seq := q } q w
         simp only [pending_seq] at h
-        simp only [seqOfFresh, hq, if_true, h, decide_true, Bool.and_true, Bool.true_and]
+        simp only [seqOfFresh, hq, ite_true, h, decide_true, Bool.and_true]
       · simp [seqOfFresh, hq]
     | turnEnded q t c =>
       simp only [admits, listsAt, hl', Bool.not_false, Bool.true_and, List.append_nil]
       by_cases hq : s.seq < q
       · have h := pending_turnEnded { s with seq := q } q t c
         simp only [pending_seq, settleInputs_setSeq, endListed_setSeq, apply_ite endListed] at h
-        simp only [seqOfFresh, hq, if_true, decide_true, Bool.true_and]
+        simp only [seqOfFresh, hq, ite_true, decide_true, Bool.true_and]
         simpa [apply_ite endListed] using h.symm
       · simp [seqOfFresh, hq]
     | turnStarted q t =>
@@ -1459,7 +1461,7 @@ theorem noLostInput : NoLostInput step := by
     | cancelRequested q =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ (fun s' => by
-          simpa [cancelRequested] using pending_stopTurn s' .cancelled)).symm
+          simp [cancelRequested, pending_stopTurn s' .cancelled])).symm
     | closeRequested q =>
       simpa [admits, listsAt] using (pending_seqOfFresh s q _ pending_closeRequested).symm
     | limitReached t =>

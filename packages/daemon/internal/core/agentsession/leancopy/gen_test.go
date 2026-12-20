@@ -286,7 +286,7 @@ func (g *gen) answer(e agentsession.Effect) {
 		}
 		if g.src.intn(6) == 0 {
 			// A before-tool hook refused the call: it ends with a result and never starts.
-			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultError})
+			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultNotStarted})
 			return
 		}
 		g.add(agentsession.ToolStarted{Seq: g.nextSeq(), Call: e.Call})

@@ -73,7 +73,9 @@ const (
 	PlaceDriver
 )
 
-// ResultStatus is the status of a tool_result.
+// ResultStatus is the status of a tool_result. Step reads none of them: any result closes its call.
+// ResultNotStarted is a call that ended without starting (a before-tool hook refused it, or the
+// driver closed it unstarted), as a result after cancel_applied closes a call that never started.
 type ResultStatus uint8
 
 const (
@@ -82,6 +84,7 @@ const (
 	ResultCancelled
 	ResultTimeout
 	ResultMayHaveRun
+	ResultNotStarted
 )
 
 // TurnCode is the code a turn ends with, and a session's end code.
@@ -134,7 +137,7 @@ func (f Fault) Code() TurnCode {
 // The words the log's event bodies use for each value.
 var (
 	placementWords = [...]string{"executor", "driver"}
-	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run"}
+	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
 	codeWords      = [...]string{"done", "cancelled", "busy", "cost_limit", "context_overflow", "model_refused",
 		"provider_error", "refused_loop", "closed"}
 	faultWords = [...]string{"none", "busy", "cost_limit", "context_overflow", "model_refused", "provider_error",
