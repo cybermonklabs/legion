@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -416,6 +417,40 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 				continue
 			}
 			readsTheTouchedItemsByID(t, plan.plan, subject)
+		}
+	}
+}
+
+// An after read runs its render and its reach under their generic plans from a connection's first
+// read, so the connection plans each once, which a read of a few touched items would otherwise pay
+// several times its run for on each of a connection's first five reads: two after reads that touch
+// a comment, on a pool of one connection, leave each of the two statements with two generic plans
+// and no custom one (pg_prepared_statements, the connection's own prepared statements).
+func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	single := storetest.SingleConnection(t, f.database)
+	ctx := context.Background()
+	cursor := f.position(t)
+	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
+	f.send()
+	for read := range 2 {
+		change, err := Changes(ctx, single.Pool, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+		if err != nil {
+			t.Fatalf("after read %d: %v", read+1, err)
+		}
+		if len(change.Changed) != 1 {
+			t.Fatalf("after read %d names %v changed, want the edited comment", read+1, change.Changed)
+		}
+	}
+	for name, statement := range map[string]string{"the render": changed, "the reach": reached} {
+		var generic, custom int64
+		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`,
+			statement).Scan(&generic, &custom); err != nil {
+			t.Fatalf("read how the connection planned %s: %v", name, err)
+		}
+		if generic != 2 || custom != 0 {
+			t.Errorf("two after reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
 		}
 	}
 }

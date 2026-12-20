@@ -398,6 +398,13 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 
 // renderTouched renders touched as List does (changedQuery) and names each touched item the session
 // reached that the render left out (reachedQuery), in kind and id order.
+//
+// Both statements run under their generic plans, for the transaction alone (plan_cache_mode
+// force_generic_plan): planning the render costs several times running it for a few touched
+// items, and PostgreSQL plans a prepared statement afresh for each of a connection's first five
+// runs, and for every run after them where it prices the generic plan dearer than the plans made
+// for the values. With the generic plan a connection plans each statement once. That plan reads
+// the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
 func renderTouched(ctx context.Context, tx pgx.Tx, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
 	render, reach := changed, reached
 	if commandOutcomes {
@@ -408,6 +415,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, session string, since time.Ti
 		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
 	}
 	batch := &pgx.Batch{}
+	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
 	var items []model.SessionAnswer
 	batch.Queue(render, arguments...).Query(func(rows pgx.Rows) error {
 		var err error
