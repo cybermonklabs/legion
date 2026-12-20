@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -66,6 +67,13 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// its document in search_items_queue, which the drain empties.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
+	}
+	// The builds the seed's versions owe their documents' search chunks run after that fill: each
+	// swaps a state at its document_search row's version, which queues nothing.
+	if r.documentSearchOwed {
+		if err := r.settleOwedDocumentSearch(ctx); err != nil {
+			return err
+		}
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
@@ -386,6 +394,37 @@ func (r *seedRun) settleOwedIssueSearch(ctx context.Context) error {
 		if !more && written == 0 {
 			fmt.Fprintf(r.out, "  owed issue search rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
 			return nil
+		}
+	}
+}
+
+// settleOwedDocumentSearch builds every document the seed's versions owe its search chunks
+// (document_search_owed, 20261220224510) with the server's own units (store.BuildOwedDocumentSearch)
+// until no owed row is left, as the server's loop does (api.RunDocumentSearchBuilds), so a server
+// started on the seeded database builds nothing. A unit that met a held row is tried again.
+func (r *seedRun) settleOwedDocumentSearch(ctx context.Context) error {
+	started := time.Now()
+	for swapped := 0; ; {
+		build, err := r.database.BuildOwedDocumentSearch(ctx)
+		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
+			return fmt.Errorf("build the owed document search after %d swaps: %w", swapped, err)
+		}
+		if build.Swapped {
+			swapped++
+		}
+		if build.Claimed {
+			continue
+		}
+		var left int
+		if err := r.database.Pool.QueryRow(ctx, `select count(*) from document_search_owed`).Scan(&left); err != nil {
+			return fmt.Errorf("count the owed document search builds: %w", err)
+		}
+		if left == 0 {
+			fmt.Fprintf(r.out, "  owed document search swaps %d in %s\n", swapped, time.Since(started).Round(time.Millisecond))
+			return nil
+		}
+		if err := clock.Real().Sleep(ctx, time.Second); err != nil {
+			return err
 		}
 	}
 }

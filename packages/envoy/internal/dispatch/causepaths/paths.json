@@ -916,6 +916,22 @@
       "frames": []
     },
     {
+      "id": "document-search-build",
+      "title": "a unit of a document's search chunk build (store.BuildOwedDocumentSearch: the claim, the plan, a chunk pass of at most DocumentSearchLexemeBudget lexemes, the swap; 1 ms lock_timeout, 5 s transaction_timeout)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bdocument_search_(owed|builds|plan|chunk_pass|swap)\\b"],
+      "frames": []
+    },
+    {
+      "id": "document-search-step",
+      "title": "a step of the document search passes (store.StepDocumentSearchChunks: the cutover or a fill batch; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bdocument_search_cutover\\b"],
+      "frames": []
+    },
+    {
       "id": "counts-lock",
       "title": "coverage counts advisory lock (embedqueue.countsLock)",
       "role": "census",

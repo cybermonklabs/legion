@@ -82,6 +82,10 @@ type seedRun struct {
 	// schema a version of an issue's spec writes no issues row and owes the issue its keyword
 	// vector, which the settle step writes (settleOwedIssueSearch).
 	issueSearchOwed bool
+	// documentSearchOwed is whether the schema carries document_search_owed (20261220224510): on
+	// such a schema every version owes its document its search chunks, which the settle step builds
+	// (settleOwedDocumentSearch).
+	documentSearchOwed bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -135,6 +139,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.issueSearchOwed, err = schemaCarriesTable(ctx, r.database, "issue_search_owed"); err != nil {
+		return err
+	}
+	if r.documentSearchOwed, err = schemaCarriesTable(ctx, r.database, "document_search_owed"); err != nil {
 		return err
 	}
 	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
