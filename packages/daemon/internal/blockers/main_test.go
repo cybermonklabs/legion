@@ -5,8 +5,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestMain drops the migrated template the package's tests clone their databases from
 // (testpg.Main).
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_blockers_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_blockers_test", func() int { return testwait.Run(m) }))
+}

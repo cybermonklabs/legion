@@ -107,8 +107,8 @@ type SearchIndex struct {
 // through a scan of the whole table. A query of -word conditions alone gives the index nothing to
 // look up, so its count scans search_items and stops at contracts.SearchTotalCap matches.
 // fastupdate is off, as on search_text_versions_search (20261120021308): a search never scans a
-// pending list beside the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty
-// one.
+// pending list beside the index, and no write of search_items' queue drain (the worker's
+// TryDrainSearchItemsQueue, or DrainSearchItemsQueue) pays to empty one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
 // which the body list of a query of conditions alone reads (api/search_bm25.go,
