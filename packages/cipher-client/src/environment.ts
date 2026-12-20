@@ -23,6 +23,7 @@ import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
 import { settingsFilePath } from "./settings-file";
+import { enrollmentEnded, unrenewable } from "./signin-pass-over";
 import {
   chooseSignIn,
   NoSignInClientError,
@@ -324,14 +325,20 @@ export interface ReadTrade {
  * only when Dispatch says that person may see each one; the machine's own client below names
  * none, since its entry decides its project and the broker refuses one it is told. Every error
  * while it chooses the sign-in, reads it or builds this client is thrown: nothing here answers
- * the machine's own client while a sign-in record is on the machine, so a session never writes
- * as the machine where a person signed in to act. The answer names the sign-in the client trades
- * ({@link MadeBrokerClient}'s `signIn`).
+ * the machine's own client while a sign-in that may still serve is on the machine, so a session
+ * never writes as the machine where a person signed in to act. The answer names the sign-in the
+ * client trades ({@link MadeBrokerClient}'s `signIn`).
  *
- * The one exception is a process that turns the person trade off ({@link PERSON_TRADE_VAR} set to
- * `off`): it trades the machine as when nobody signed in, even where a sign-in record is on the
+ * There are two exceptions. A process that turns the person trade off ({@link PERSON_TRADE_VAR}
+ * set to `off`) trades the machine as when nobody signed in, even where a sign-in record is on the
  * machine, because its own credentials are a service's — the controller `legion controller start`
- * launches, whose operator's sign-in sits under the HOME it keeps.
+ * launches, whose operator's sign-in sits under the HOME it keeps. And a sign-in this machine
+ * cannot renew ({@link unrenewable}: no sign-in client, or another client than the person's) that
+ * holds no live enrollment ({@link enrollmentEnded}: its record names none, or the broker answers
+ * that the one it names is not live) serves nobody, so the machine trades as itself, as Go's
+ * `agent-secrets` chain passes such a sign-in over (`signInPassedOver`,
+ * `packages/envoy/cmd/cipher/chain.go`). A check the broker does not answer with live or not live,
+ * or does not answer in time, is thrown, naming the check.
  *
  * With no sign-in, it is the machine's own client. Its key is {@link machineKey}'s: a pod role's
  * own agent-secrets key, or one this process makes here, once per client; either way only its
@@ -401,7 +408,7 @@ export async function brokerTokenClient(
     return { client, signIn: undefined };
   }
   const record = await chooseSignIn(env);
-  if (record === undefined) {
+  const machineOwn = async (): Promise<MadeBrokerClient> => {
     const client = new BrokerTokenClient({
       brokerUrl,
       key: await machineKey(env),
@@ -411,8 +418,15 @@ export async function brokerTokenClient(
       ...narrowed,
     });
     return { client, signIn: undefined };
-  }
+  };
+  if (record === undefined) return await machineOwn();
   const flow = await signInFlow(env);
+  // A sign-in this machine cannot renew, that holds no live enrollment, serves nobody: the
+  // machine trades as itself, as Go's agent-secrets chain passes such a sign-in over
+  // (`signInPassedOver`).
+  if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record))) {
+    return await machineOwn();
+  }
   if (flow === undefined) throw new NoSignInClientError(settingsFilePath(env) !== "");
   const client = new BrokerTokenClient({
     brokerUrl,
