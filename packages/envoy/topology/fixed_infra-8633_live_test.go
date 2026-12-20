@@ -69,6 +69,7 @@ func TestEveryPersistedFanoutKindHasACapacityTerm(t *testing.T) {
 		{native.MailboxStream, mailbox},
 		{bus.Stream, authority},
 		{bus.Stream, native.AuthorityPassSubject},
+		{bus.Stream, native.AuthorityIndexSubject},
 		// No shared builder names a retirement request's subject.
 		{bus.Stream, "notifications.envoy.retire." + strconv.Itoa(partition)},
 	}

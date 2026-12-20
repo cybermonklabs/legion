@@ -63,7 +63,7 @@ func Stores() []topology.Store {
 		native.ContextPrefix+">",
 		native.AuthorityRecordPrefix+">",
 		native.AuthorityPassSubject,
-		authorityIndexSubject,
+		native.AuthorityIndexSubject,
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,

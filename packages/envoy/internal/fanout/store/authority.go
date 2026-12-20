@@ -139,6 +139,11 @@ type AuthorityConfig struct {
 // GitHub owner and name hold, so a repository such as acme/a+b is one no record can name. So the
 // project's authority goes stale, and the protocol core withholds a GitHub source of it with
 // repository_withheld once no pass naming it read was stored in its freshness window.
+//
+// A project's answer whose added repositories would take the index past
+// listenerwire.CatchupAuthorityIndexKeysMax keys, which catch-up's decoder refuses, has those
+// additions refused by name (admit, IndexRefusals): the index never passes the bound, and no pass
+// is discarded for it.
 type AuthorityWriter struct {
 	owner  *Owner
 	cfg    AuthorityConfig
@@ -174,6 +179,9 @@ type AuthorityWriter struct {
 
 	refusalsMu sync.Mutex
 	refusals   map[string]uint64
+	// indexRefusals is how often each project's added repositories were refused for the index's
+	// bound (admit).
+	indexRefusals map[string]uint64
 }
 
 // keySets is a key's sets in force: each repository of the key with a set
@@ -236,18 +244,19 @@ func (o *Owner) AuthorityWriter(cfg AuthorityConfig) (*AuthorityWriter, error) {
 		return nil, errors.New("store: an authority writer's interval or read bound is negative")
 	}
 	a := &AuthorityWriter{
-		owner:        o,
-		cfg:          cfg,
-		client:       cfg.HTTPClient,
-		projects:     projects,
-		passEvery:    cmp.Or(cfg.PassEvery, AuthorityPassEvery),
-		rewriteEvery: cmp.Or(cfg.RewriteEvery, protocol.AuthorityRewriteInterval),
-		readTimeout:  cmp.Or(cfg.ReadTimeout, AuthorityReadTimeout),
-		standing:     make(map[string]*projectAuthority, len(projects)),
-		inForce:      map[string]keySets{},
-		tips:         map[string]uint64{},
-		entries:      map[string]uint64{},
-		refusals:     map[string]uint64{},
+		owner:         o,
+		cfg:           cfg,
+		client:        cfg.HTTPClient,
+		projects:      projects,
+		passEvery:     cmp.Or(cfg.PassEvery, AuthorityPassEvery),
+		rewriteEvery:  cmp.Or(cfg.RewriteEvery, protocol.AuthorityRewriteInterval),
+		readTimeout:   cmp.Or(cfg.ReadTimeout, AuthorityReadTimeout),
+		standing:      make(map[string]*projectAuthority, len(projects)),
+		inForce:       map[string]keySets{},
+		tips:          map[string]uint64{},
+		entries:       map[string]uint64{},
+		refusals:      map[string]uint64{},
+		indexRefusals: map[string]uint64{},
 	}
 	if a.client == nil {
 		a.client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
@@ -271,6 +280,14 @@ func (a *AuthorityWriter) CapRefusals() map[string]uint64 {
 	a.refusalsMu.Lock()
 	defer a.refusalsMu.Unlock()
 	return maps.Clone(a.refusals)
+}
+
+// IndexRefusals is how often each project's added repositories were refused because the index
+// would have listed more than listenerwire.CatchupAuthorityIndexKeysMax keys, by project.
+func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
+	a.refusalsMu.Lock()
+	defer a.refusalsMu.Unlock()
+	return maps.Clone(a.indexRefusals)
 }
 
 // Forget begins a new term of the writer's chains, as a writer hold that gave ENVOY_NOTIFICATIONS
@@ -332,17 +349,20 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	rewrite := a.rewrittenAt.IsZero() || !started.Before(a.rewrittenAt.Add(a.rewriteEvery/2))
 	answers, errs := a.readEach(ctx)
 	read := make(map[string]bool, len(a.projects))
+	taken := make(map[string][]string, len(a.projects))
 	for i, project := range a.projects {
 		if errs[i] == nil {
-			errs[i] = a.take(project, answers[i])
+			taken[project], errs[i] = a.take(project, answers[i])
 		}
 		if errs[i] != nil {
+			delete(taken, project)
 			a.owner.log.Warn("partition 0's authority pass could not read a project; its last answer stands, and the pass names it failed",
 				"project", project, "error", errs[i])
 			continue
 		}
 		read[project] = true
 	}
+	a.admit(taken)
 	removals, additions := a.changes(rewrite)
 	for _, change := range append(removals, additions...) {
 		if err := a.writeKey(ctx, change); err != nil {
@@ -458,25 +478,29 @@ func (a *AuthorityWriter) prove(ctx context.Context) error {
 	return nil
 }
 
-// take takes answer, project's repositories as Cipher answered them, as the project's last
-// successful answer: each repository as its key's record names it (protocol.AuthorityRepository).
-// An answer that names a repository with no authority key or one no record can name, or whose
-// authority state would pass its bound, is refused, counted under the project for the bound, and
-// the project's last answer stands.
-func (a *AuthorityWriter) take(project string, answer []string) error {
+// take reads answer, project's repositories as Cipher answered them, as the project's new answer:
+// each repository as its key's record names it (protocol.AuthorityRepository), each once and in
+// ascending order. An answer that names a repository with no authority key, one no record can name
+// or one a project's authority state cannot hold, or whose authority state would pass its bound, is
+// refused, counted under the project for the bound, and the project's last answer stands.
+func (a *AuthorityWriter) take(project string, answer []string) ([]string, error) {
 	repositories := make([]string, 0, len(answer))
 	for _, repository := range answer {
 		owner, name, ok := strings.Cut(repository, "/")
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-			return fmt.Errorf("Cipher's answer names %q, which is no owner/name", repository)
+			return nil, fmt.Errorf("Cipher's answer names %q, which is no owner/name", repository)
 		}
 		if _, err := native.RepositoryAuthoritySubject(owner, name); err != nil {
-			return fmt.Errorf("Cipher's answer names %s, which has no authority key: %w", repository, err)
+			return nil, fmt.Errorf("Cipher's answer names %s, which has no authority key: %w", repository, err)
 		}
 		owner, name = strings.ToLower(owner), strings.ToLower(name)
 		named := listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{{Owner: owner, Repo: name, Projects: []string{project}}}}
 		if _, err := listenerwire.EncodeCatchup(named); err != nil {
-			return fmt.Errorf("Cipher's answer names %s, which no record can name: %w", repository, err)
+			return nil, fmt.Errorf("Cipher's answer names %s, which no record can name: %w", repository, err)
+		}
+		held := listenerwire.FanoutAuthorityState{Project: project, Keys: []string{protocol.AuthorityRepository(owner, name)}}
+		if _, err := listenerwire.EncodeFanout(held); err != nil {
+			return nil, fmt.Errorf("Cipher's answer names %s, which a project's authority state cannot hold: %w", repository, err)
 		}
 		repositories = append(repositories, protocol.AuthorityRepository(owner, name))
 	}
@@ -486,10 +510,57 @@ func (a *AuthorityWriter) take(project string, answer []string) error {
 		a.refusalsMu.Lock()
 		a.refusals[project]++
 		a.refusalsMu.Unlock()
-		return fmt.Errorf("the project's authority state cannot be stored, so its last stored authority stands: %w", err)
+		return nil, fmt.Errorf("the project's authority state cannot be stored, so its last stored authority stands: %w", err)
 	}
-	a.standing[project].repositories = repositories
-	return nil
+	return repositories, nil
+}
+
+// admit takes each project's new answer of answers as its standing, so the index never lists more
+// than listenerwire.CatchupAuthorityIndexKeysMax keys, counting every set in force, a failed
+// project's among them, and a key two projects name once. It takes the removals of every answer
+// first, which only narrow who sees a repository, and then each answer's added repositories, in
+// byte order of the project, judged by the keys the standing then names. A project whose additions
+// would take the index past the bound keeps what its old standing and its answer share: its read
+// succeeded, so that set is fresh, and only its added repositories are withheld from its contexts.
+// The refusal is counted under the project (IndexRefusals) and reported with the count of keys its
+// additions would add.
+func (a *AuthorityWriter) admit(answers map[string][]string) {
+	for project, repositories := range answers {
+		a.standing[project].repositories = intersect(a.standing[project].repositories, repositories)
+	}
+	for _, project := range slices.Sorted(maps.Keys(answers)) {
+		keys := a.standingKeys()
+		added := 0
+		for _, repository := range answers[project] {
+			if key, err := keyOf(repository); err == nil && !keys[key] {
+				keys[key] = true
+				added++
+			}
+		}
+		if len(keys) > listenerwire.CatchupAuthorityIndexKeysMax {
+			a.refusalsMu.Lock()
+			a.indexRefusals[project]++
+			a.refusalsMu.Unlock()
+			a.owner.log.Warn("partition 0's authority index would list more keys than its bound: the project's added repositories are refused, and its answer's other repositories stand",
+				"project", project, "added_keys", added, "bound", listenerwire.CatchupAuthorityIndexKeysMax)
+			continue
+		}
+		a.standing[project].repositories = answers[project]
+	}
+}
+
+// standingKeys is each key the projects' standing repositories name: the keys the next index
+// lists.
+func (a *AuthorityWriter) standingKeys() map[string]bool {
+	keys := map[string]bool{}
+	for _, standing := range a.standing {
+		for _, repository := range standing.repositories {
+			if key, err := keyOf(repository); err == nil {
+				keys[key] = true
+			}
+		}
+	}
+	return keys
 }
 
 // widestPassAt is a stored time of the widest encoding a FanoutAuthorityState's pass_at takes:

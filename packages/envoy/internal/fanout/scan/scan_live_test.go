@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -386,12 +387,13 @@ func (w *world) requireHeld(t *testing.T, p *scan.Partition, what, sid string, s
 }
 
 // (F5) A repository event stored while no pass record is fresh is held, and copied only once a
-// read of the authority records after it reaches the first pass record. Before partition 0's pass
-// that read finds no record, and the event stays held. The pass then stores acme/alpha's change
-// record, acme/widget's, whose set names the context's project, and its pass record. The read of
-// the record after acme/alpha's answers no message, as a deposed leader or a failed load answers
-// it: the event stays held, with no copy and the checkpoint below it. Once that read is answered,
-// the chain reaches the pass record through acme/widget's change, and the event is copied.
+// read reaches the first pass record after it, the index that pass names and the record the index
+// names for acme/widget's key, each by sequence. Before partition 0's pass that read finds no pass
+// record, and the event stays held. The pass then stores acme/alpha's record and acme/widget's,
+// whose set names the context's project, each after its validation record, the index, and its
+// pass record after its own. The get of acme/widget's record answers no message, as a deposed
+// leader or a failed load answers it: the event stays held, with no copy and the checkpoint below
+// it. Once that get is answered, the event is copied.
 func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_pass", 0)
@@ -406,7 +408,7 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	}
 	t.Cleanup(p.Close)
 	readAfter := proxy.RecordAnswers(messageGet, authorityRead(event+1))
-	testwait.Until(t, "the owner to hold the event and read the authority records after it", func() (int, bool) {
+	testwait.Until(t, "the owner to hold the event and read for the pass record after it", func() (int, bool) {
 		copyStep(t, p)
 		n := len(readAfter.Answers())
 		return n, n > 0
@@ -420,24 +422,81 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	if err := p.Pass(testnats.Context(t)); err != nil {
 		t.Fatalf("partition 0's pass: %v", err)
 	}
-	records := w.messagesOn(t, bus.Stream, protocol.AuthorityRecords)
+	records := w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>")
 	var subjects []string
+	var widget uint64
 	for _, record := range records {
-		subjects = append(subjects, record.Subject)
+		kind := "record"
+		if len(record.Header[listenerwire.CatchupAuthorityValidationHeader]) > 0 {
+			kind = "validation"
+		} else if record.Subject == native.AuthorityRecordPrefix+"acme.widget" {
+			widget = record.Sequence
+		}
+		subjects = append(subjects, kind+" "+record.Subject)
 	}
-	want := []string{native.AuthorityRecordPrefix + "acme.alpha", native.AuthorityRecordPrefix + "acme.widget", native.AuthorityPassSubject}
+	want := []string{
+		"validation " + native.AuthorityRecordPrefix + "acme.alpha", "record " + native.AuthorityRecordPrefix + "acme.alpha",
+		"validation " + native.AuthorityRecordPrefix + "acme.widget", "record " + native.AuthorityRecordPrefix + "acme.widget",
+		"record " + native.AuthorityIndexSubject, "validation " + native.AuthorityPassSubject, "record " + native.AuthorityPassSubject,
+	}
 	if !slices.Equal(subjects, want) || records[0].Sequence <= event {
 		t.Fatalf("the pass stored %q from %d, want %q after the event at %d", subjects, records[0].Sequence, want, event)
 	}
 
-	noMessage := proxy.NoMessageAnswers(t, messageGet, authorityRead(records[0].Sequence+1), testnats.UntilReleased)
+	noMessage := proxy.NoMessageAnswers(t, messageGet, fmt.Sprintf(`{"seq":%d}`, widget), testnats.UntilReleased)
 	copyStep(t, p)
-	testwait.Receive(t, "the read after acme/alpha's change record to answer no message", noMessage.Replaced())
-	w.requireHeld(t, p, "with the read after acme/alpha's change record answering no message", sid, event)
+	testwait.Receive(t, "the get of acme/widget's record to answer no message", noMessage.Replaced())
+	w.requireHeld(t, p, "with the get of acme/widget's record answering no message", sid, event)
 
 	noMessage.Release()
 	copyStep(t, p)
-	w.requireCopies(t, "once the read reached the pass record", sid, ctxN(1), event)
+	w.requireCopies(t, "once the read reached the pass record, its index and acme/widget's record", sid, ctxN(1), event)
+}
+
+// A repository event stored while partition 0 had no owner for longer than the freshness window, so
+// that no pass record was stored in the window before it, is held in every partition until the
+// first pass after it. The new owner of partition 0 takes its standing from the last records its
+// validation records prove, and runs that first pass with no wait for its own core, which holds
+// the same event: so the event is copied in every partition. A shortened freshness window stands
+// for the spec's 60 seconds, so a wait past it on the wall clock stands for an owner gap past 90.
+func TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds(t *testing.T) {
+	const window = 2 * time.Second
+	w := startWorld(t, 2, fanouttest.Options{})
+	topic := contracts.GithubRepositoryPrefix("acme", "widget") + ".>"
+	sids := []string{w.sessionIn(t, "ses_gap", 0), w.sessionIn(t, "ses_gap", 1)}
+	w.cipher.answer(project, "acme/widget")
+	cfg := w.config("replica-a", unbounded)
+	cfg.FreshnessWindow = window
+	a := w.startArm(t, 0, cfg)
+	w.awaitOwned(t, a.Arm, "replica A to own every partition")
+	for _, sid := range sids {
+		w.register(t, sid, ctxN(1), topic)
+		w.awaitMarker(t, sid, ctxN(1))
+	}
+	passes := func() []bus.SubjectMessage {
+		var out []bus.SubjectMessage
+		for _, msg := range w.messagesOn(t, bus.Stream, native.AuthorityPassSubject) {
+			if len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0 {
+				out = append(out, msg)
+			}
+		}
+		return out
+	}
+	testwait.Until(t, "replica A's first pass", func() (int, bool) { n := len(passes()); return n, n > 0 })
+	a.drain(t)
+	last := passes()[len(passes())-1]
+	if wait := time.Until(last.Time.Add(window + time.Second)); wait > 0 {
+		time.Sleep(wait)
+	}
+	subject := contracts.GithubSubject("acme", "widget", "pr")
+	event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
+
+	cfg.Holder = "replica-b"
+	b := w.startArm(t, 1, cfg)
+	w.awaitOwned(t, b.Arm, "replica B to take every partition over")
+	for _, sid := range sids {
+		w.awaitCopies(t, "once the new owner's first pass decides the held event", sid, ctxN(1), event)
+	}
 }
 
 // A partition owner the copy fence stops hands back each delivery it holds, so the durable

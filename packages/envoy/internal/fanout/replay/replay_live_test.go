@@ -359,7 +359,7 @@ func (r *replay) setup() {
 		if _, ok := r.arm.(*scanArm); ok {
 			r.must("run the setup's authority pass", r.arm.pass(1))
 		}
-		pass := r.w.awaitStored("the setup's authority pass", bus.Stream, native.AuthorityPassSubject, 0)
+		pass := r.w.awaitPass("the setup's authority pass", 0)
 		r.must("decide the setup's pass", r.settleAll(1))
 		waitPast(pass.Time, freshnessWindow+time.Second)
 	}

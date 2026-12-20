@@ -551,3 +551,68 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 		})
 	})
 }
+
+// A validation record decides nothing, on the newest position of a key's subject or of the pass
+// subject: stepped, it leaves each project's set and the partition's newest pass as they were, so
+// a GitHub source after it is copied under the set of the record it names and fresh by the pass
+// before it. A backfill whose walk back along the key's chain from the index's record reaches a
+// validation record at or before a source passes over it to the record it names, and decides the
+// source under that record's set.
+func TestAValidationRecordDecidesNothingAndReadersReachTheRecordItNames(t *testing.T) {
+	const sid, githubTopic = "ses_a", "notifications.github.>"
+	key, err := native.RepositoryAuthoritySubject("acme", "widget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("stepped at the newest position", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			step(t, p, registration(t, 1, sid, ctxID(1), scope(projectP), githubTopic))
+			log := newAuthorityLog(t)
+			for _, rec := range append([]protocol.Source{log.change(2, at(0), "acme", "widget", projectP)}, log.pass(3, at(0), []string{projectP}, nil)...) {
+				step(t, p, rec)
+			}
+			before := p.State()
+			step(t, p, validationRecord(5, 2, key, at(10)))
+			step(t, p, validationRecord(6, 4, native.AuthorityPassSubject, at(10)))
+			after := p.State()
+			if !slices.Equal(after.Authority[projectP].Keys, before.Authority[projectP].Keys) || after.LastPass.Seq != before.LastPass.Seq {
+				t.Fatalf("the validation records changed the state: P's keys %q and newest pass %d, want %q and %d", after.Authority[projectP].Keys, after.LastPass.Seq, before.Authority[projectP].Keys, before.LastPass.Seq)
+			}
+			result := step(t, p, widgetPush(t, 7, at(20)))
+			if got := copiedTo(result.Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{sid + "/c1"}) {
+				t.Fatalf("the source after the validation records is copied to %q, want c1 under P's set", got)
+			}
+		})
+	})
+	t.Run("walked past by a backfill", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := onePartition(t, protocol.Config{})
+			log := newAuthorityLog(t)
+			log.change(1, at(0), "acme", "widget", projectP)
+			log.pass(2, at(0), []string{projectP}, nil)
+			validation := validationRecord(4, 1, key, at(10))
+			push := widgetPush(t, 5, at(20))
+			log.tips[key] = 4
+			log.change(6, at(30), "acme", "widget", projectQ)
+			log.pass(7, at(30), []string{projectP, projectQ}, nil)
+			read := slices.SortedFunc(slices.Values(append(slices.Clone(log.sources), validation)), func(a, b protocol.Source) int { return int(a.Seq) - int(b.Seq) })
+			for _, src := range slices.SortedFunc(slices.Values(append(slices.Clone(read), push)), func(a, b protocol.Source) int { return int(a.Seq) - int(b.Seq) }) {
+				step(t, p, src)
+			}
+			transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 3}
+			step(t, p, newContext(t, sid, ctxID(1), scope(projectP)).registerAt(10, at(400), &transfer, githubTopic))
+			firstStoredAt := t0.Add(-48 * time.Hour)
+			if _, err := p.Resume(protocol.Read{Sources: []protocol.Source{push}, FirstSeq: 1, FirstStoredAt: firstStoredAt}); err != nil {
+				t.Fatalf("Resume the backfill: %v", err)
+			}
+			result, err := p.Resume(protocol.Read{Sources: read, FirstSeq: 1, FirstStoredAt: firstStoredAt})
+			if err != nil || result.Pending != nil {
+				t.Fatalf("Resume the authority read: %+v, %v", result.Pending, err)
+			}
+			if got := copiedTo(result.Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{sid + "/c1"}) {
+				t.Fatalf("the backfilled source is copied to %q and withheld %+v, want c1 under P's set, which the validation record names", got, result.Withheld)
+			}
+		})
+	})
+}

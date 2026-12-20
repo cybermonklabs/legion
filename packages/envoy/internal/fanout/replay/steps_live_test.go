@@ -516,7 +516,7 @@ func (r *replay) writerPass(before, after modelState) error {
 	if _, appended := newRecord(before, after); !appended {
 		return nil
 	}
-	pass, found := r.w.storedAfter(bus.Stream, native.AuthorityPassSubject, last)
+	pass, found := r.w.passAfter(last)
 	if !found {
 		return errors.New("the writer stored no pass record")
 	}

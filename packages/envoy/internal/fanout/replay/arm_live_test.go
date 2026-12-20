@@ -627,10 +627,8 @@ func (a *routerArm) pass(term int) error {
 	after := a.w.streamLast(bus.Stream)
 	a.advance(term, passEvery)
 	testwait.Until(a.w.t, fmt.Sprintf("term %d's owner's pass", term), func() (bool, bool) {
-		for _, msg := range a.w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
-			if msg.Sequence > after {
-				return true, true
-			}
+		if _, found := a.w.passAfter(after); found {
+			return true, true
 		}
 		return false, o.Err() != nil
 	})
