@@ -12,7 +12,7 @@
 # and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the version read, the build and the mode script fail it at once.
+# when any failed; the three version reads, the build and the mode script fail it at once.
 #
 # The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
 # the first parent of the commit the run checked out from the checkout, which the leg's step

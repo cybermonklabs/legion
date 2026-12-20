@@ -454,13 +454,9 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
-Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent, and gives back what it did not use, by the provider's own count, when it ends.
-Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
-So set well more: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
-Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
 
-The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
 
 ## Health check
 
@@ -630,7 +626,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format.
+It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -655,9 +651,9 @@ session, or the role itself, and, where the listener keeps the copy, the first s
 the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
 it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
-`envoy_dispatch_outbox_fallback_copies_held` and
+When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
-holds for a mention whose send did not settle. The four carry no label: an issue key is private,
+holds for a mention whose send did not settle. These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
@@ -670,7 +666,8 @@ every client names one, and `envoy_dispatch_file_replacements_unguarded_total` c
 files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered.
+stored; each of those searches still answered. What each of the four logs is in
+[`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go).
 
 The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
 signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
@@ -690,6 +687,20 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+
+`envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
+request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
+the request to the end of its answer's last write, or, for an answer that streams (a websocket's
+upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
+mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
+pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+`5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
+and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
+they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
+Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
+judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
+app's pages and files write no request line, so they are not timed.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -733,12 +744,20 @@ its first reading, and after GitHub no longer has the repository it read before.
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
-  merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
-  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
-  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
-  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
-  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
-  installation's token; today it calls with the App's own credential alone.
+  merge window's reconcile and its evaluator, including the reads that confirm the conflict
+  worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
+  reads), `webhook_intake` (the delivery intakes), `results` (the results read, whichever route
+  reads it), `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading`
+  (the reading itself) and `other` (a call no part of Dispatch names, which none makes).
+  `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
+  it calls with the App's own credential alone. The merge-group cancel calls with the cancel
+  App's tokens, so its calls count under the cancel App's installations, which the reading never
+  prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
+  group cancel request` lines carry those calls and their rate headers instead.
+  Its calls with the cancel App's JWT appear in `app_jwt_own` under `merge_group_cancel`.
+  The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
+  to an installation, since its `/user` read spends the person's own limit and its token requests
+  and revocation the App's OAuth client's.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
@@ -755,10 +774,13 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
-`error` in place of the counters: for example, when GitHub refuses the installation's token, does
-not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
+`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
+the hold as its `error`. A reading that fails carries
+`error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
+refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
+gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
+before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
 more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
 For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
@@ -774,9 +796,9 @@ from. So a reading logs a line for each live installation listed. A list that ho
 installation logs one line with its `error` and no installation: `GET /app/installations listed no
 installation of the App`, or `listed only suspended installations` with the list's count. A list
 that fails logs one line with its `error` for each installation the server holds from its last
-answered list, with that list's `owner`, `permissions` and `installations`, or one line with no
-installation where it holds none. A reading that fails keeps the
-resets the server read before, so the reading before those resets is still taken.
+answered list, with that list's `owner`, `permissions` and `installations` and `before_reset` from
+the resets the server knows, or one line with no installation where it holds none. A reading that
+fails keeps the resets the server read before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
@@ -923,12 +945,11 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
-The HNSW freeze uses one lease reservation and one direct work connection.
-That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+The HNSW freeze uses one lease reservation and those direct work connections.
+Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
-A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
-A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1008,6 +1029,54 @@ Dispatch announces a new version on NATS (`server.started`) once every running s
 not as each one starts: a rollout announces once its last old server has stopped, restarting
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
+
+### Delivery-rank cutover
+
+The release that ranks the issues of every project by one board order across projects reads no
+project's delivery-rank setting: `deliveryrank`, the merge window and
+`POST /api/v2/delivery-rank` (the [HTTP API reference](/legion/dispatch/reference/api/)) all
+follow that one order. The release before it ranks each project by its row of
+`project_rank_orders` and refuses to rank a project whose value it does not know. While the
+release rolls, a server of each release answers by its own rule until the delivery-rank cutover
+(`api.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
+rank.
+
+The startup announcer makes the cutover in the transaction of the pass that holds the announcer's
+lock and finds every live server process serving this release's own stamped commit
+(`startup.Deps.Agreed`), whether or not that pass inserts a `server.started` row, so the cutover
+waits for the last live server of the earlier release and commits with that agreement or not at
+all. Every later pass that finds the fleet agreeing on such a build reads that the cutover is made
+and writes nothing, and a process of an unstamped build, which serves no commit, never agrees and
+never makes it.
+
+The cutover stores `one_board_order` in every row of `project_rank_orders`, inserts a row holding
+it for each project that has none, and makes it the column's default, which the row of every
+project created after it takes, whichever release creates the project. It appends one
+`project.updated` to every project, with the project row as every `project.updated` carries it,
+whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
+`delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board
+order across projects`. It reads the projects under the table lock its default takes, which waits
+for every project create in flight and holds the next one back until the cutover commits, so it
+sees every project created before the cutover, and it takes their owner locks then, before its
+first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
+so a Legion daemon that read a decision before the cutover discards it once it hears its project's
+event, since that decision read an earlier sequence of the project. The cutover waits for two
+kinds of lock, the table lock its default takes and then the owner lock of every project, and each
+wait is bounded at 500 ms, below Postgres's one-second `deadlock_timeout`, so in a lock cycle with
+a request the cutover gives up first and the announcer's next pass, five seconds later, tries it
+again.
+
+A server of the earlier release that serves after the cutover still answers its project reads,
+whose answers list `rank_order` as `one_board_order`. It answers
+`POST /api/v1|v2/projects/{key}/delivery-rank` with no decision, since it refuses a value it does
+not know, and its merge window evaluator stands down on every pass and posts nothing, so only this
+release posts verdicts. Like every decision over the fleet, the agreement counts a process silent
+past the [registry's live window](/legion/dispatch/reference/limits/) as gone, so a server of the
+earlier release that falls silent and serves again after the cutover answers no rank either.
+
+A rollback to the earlier release runs migration
+`20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
+project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 
 ## HNSW heap freezing
 
@@ -1151,7 +1220,7 @@ Dispatch keeps each key's answer for 24 hours, so a change tried again after a l
 `PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
 The first two are already idempotent and sign-out cannot create content twice.
 The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
-Its delivery-rank read uses an unkeyed `POST`.
+The read-only `dispatch delivery-rank` and `dispatch next-issue` commands send unkeyed `POST`s.
 A page that has not heard back keeps trying and says so.
 A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
@@ -1175,12 +1244,86 @@ The first `legion-envoy` release that carries pull request #4274 serves `/api/v2
 step of its own: the server serves both versions, so a page or a `dispatch` command of either
 release works against either while the release rolls.
 
+Migration `20261208135834_merge_window_stack_lending` creates `merge_window_stack_lending`, the
+stack lending each completed merge-window pass stores for each repository it judges: one row for
+each eligible ready upper layer that lends its delivery rank to an open lower pull request. Its
+index on `lower_issue` serves `POST /api/v2/delivery-rank`, which reads the lending of the issues
+it ranks. The table declares no foreign key, so a pass's write takes no lock on `issues` or
+`projects`, and the read answers a row only where the caller may read both of its issues. The
+earlier release neither reads nor writes the table, so the two roll side by side, and rolling
+back past it is an image rollback alone.
+
+Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
+`project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
+`board_rank_alone`: the value the delivery-rank cutover stores in every row
+([Delivery-rank cutover](#delivery-rank-cutover)), and a value the earlier release does not know,
+so from the cutover on that release answers no rank. This release reads `project_rank_orders` in
+the cutover's check, at each announcer pass that finds the fleet agreeing on its build, and writes
+the table in each project create, whose row names only the key and so holds the column's default,
+and in the cutover itself, so the table's drop ships no earlier than the release after the one
+that stops reading and writing it. The migration drops the check without `cascade` and adds the
+wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
+narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
+`projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under
+the [default migration lock timeout](/legion/dispatch/reference/limits/). The check widens what
+the table takes and narrows nothing, so the earlier release serves beside this one while it
+rolls: that release writes no value, since its create's row holds the column's default, null, and
+reads the two values it knows, which the check still takes.
+
+Before rolling Dispatch back to the release before this one, run
+`20261207062052_project_rank_orders_one_board_order.down.sql` by hand. It is one statement, so one
+transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second
+`lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it,
+changing nothing, and it is run again. It drops the default the cutover set, so a project created
+after it holds null, as the earlier release creates it; stores `board_rank_alone` wherever a row
+holds `one_board_order`; inserts a row holding `board_rank_alone` for each project that has none,
+reading `projects` with a reader's ACCESS SHARE alone; and narrows the check back to
+`priority_first` and `board_rank_alone`. It keeps the version's row, so the narrowed check and that
+row are the rollback's record. So the earlier release ranks every project that exists by board rank
+alone, within each project. The script does not undo the cutover: a project that ranked
+`priority_first` before the cutover ranks `board_rank_alone` after the rollback.
+
+A server of this release that still serves tries the cutover again at the announcer's next pass,
+every five seconds, and the narrowed check refuses it: the cutover reads the check from the
+catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
+restarts after the script applies nothing at its boot, since the version is recorded, so its
+cutover is refused too: the rollback holds across restarts of that build while the fleet's latest
+announced agreement is on it. The earlier release boots on the version's row, a version it does
+not hold, as on every database a later release migrated. Once the earlier release has served alone
+and announced its build, the fleet's next agreement on a build of this release widens the check
+again and makes the cutover again. Any other build's agreement ends the hold the same way, so
+deploying another build of this release after the script, rather than the earlier release, rolls
+forward.
+
+Run the script only while one build serves, the build `/healthz` reports as `fleet_commit`. During
+a roll between two builds of this release, the latest announced agreement is on the older build,
+so once the newer build serves alone, its first agreement ends the hold: it widens the check and
+makes the cutover again in the middle of the rollback.
+
+If the build that served when the script ran keeps serving, or restarts, and no other build
+follows it, the hold does not end on its own: every announcer pass that holds the announcer's lock
+finds the fleet agreeing on that build, is refused and rolls back. So a server restarted on that
+build records no fleet build, and its `/healthz` reports `fleet_commit` as `null` until one of its
+passes finds another server holding the announcer's lock, which at one copy never happens. To end
+the hold, deploy another build: the earlier release, which completes the rollback, or another build
+of this release, which rolls forward. Or roll forward on the same build: from a checkout of this
+release, run the migration's `.up.sql` by hand,
+
+```sh
+PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
+  psql '<the database URL, with no search_path parameter>' -v ON_ERROR_STOP=1 \
+  -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
+```
+
+which widens the check as the cutover's own widening does, so the announcer's next pass makes the
+cutover again.
+
 ## The HTTP API
 
 Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
-declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
 `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,

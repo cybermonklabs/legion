@@ -50,8 +50,8 @@ type blockIDCarrier struct {
 // before any id is carried, and an id lands only on a child a pass has already taken, so nothing
 // carried is compared again.
 func (c blockIDCarrier) carryChildren(next, live []*Node) {
-	nextChildren := normalizePNodeContent(next)
-	liveChildren := normalizePNodeContent(live)
+	nextChildren := appendPNodeContent(nil, next)
+	liveChildren := appendPNodeContent(nil, live)
 	left, right := unchangedEnds(nextChildren, liveChildren)
 	for index := range left {
 		c.carryUnchangedChild(nextChildren[index], liveChildren[index])
@@ -204,7 +204,7 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 // children, normalized as updateChildren reads them, are unchanged in their common prefix and
 // suffix.
 func childEqualityFactor(next, live *Node) int {
-	left, right := unchangedEnds(normalizePNodeContent(next.Children), normalizePNodeContent(live.Children))
+	left, right := unchangedEnds(appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children))
 	return left + right
 }
 
