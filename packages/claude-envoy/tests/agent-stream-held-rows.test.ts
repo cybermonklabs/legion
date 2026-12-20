@@ -320,6 +320,37 @@ test.each([
   }),
 )
 
+// The router's hold of a row promises only that it settles (`heldRow`): a hold that rejects ends
+// it too, so the row and every frame behind it are still drawn, once and in order, and nothing of
+// them is drawn while the hold stands.
+test("in a terminal session, a held row and the frames behind it are drawn once, in order, when its hold rejects", async () => {
+  const hold = Promise.withResolvers<void>()
+  const live = running(undefined, SESSION, {
+    heldRow: (row) => (row === "row-held" ? hold.promise : undefined),
+  })
+  const drawn = () =>
+    conversationFrames(live.frames(SESSION)).map(({ message }) => [
+      message.id,
+      message.dispatchMessageId,
+    ])
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(sdkRow("row-held"), step("turn-1", "Read it."), sdkRow("row-after"))
+    await settle()
+    expect(drawn()).toEqual([])
+    hold.reject(new Error("the hold failed"))
+    await settle()
+    expect(drawn()).toEqual([
+      ["u:row-held", undefined],
+      ["a:turn-1:0", undefined],
+      ["u:row-after", undefined],
+    ])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 // Schedule A: the mod takes the first Send as a prompt, which waits for a row of its words, and a
 // second Send of the same words writes when two rows of those words come: the second Send's own
 // appended row, then the first Send's prompt row. The second write's answer names its own row,

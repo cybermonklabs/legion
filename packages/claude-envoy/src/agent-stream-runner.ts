@@ -453,7 +453,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
 
   /** Draws the frames that wait in `behindHeld`, in order, up to the first whose row the router
-   *  still holds, and draws on from there once the router has decided that row. */
+   *  still holds, and draws on from there once the router's hold of that row ends, however it
+   *  ends: a hold that rejects ends it too (`heldRow` promises only that it settles). */
   const drawDecided = (): void => {
     for (let next = behindHeld[0]; next !== undefined; next = behindHeld[0]) {
       const { hold } = next
