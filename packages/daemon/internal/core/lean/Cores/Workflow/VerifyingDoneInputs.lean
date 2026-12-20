@@ -5,6 +5,10 @@ import Cores.Workflow.C5
 import Cores.Workflow.ProgressReportTaken
 import Cores.Workflow.Rows.Inputs
 import Cores.Workflow.ProgressSettle
+import Cores.Workflow.ProgressCloseAvail
+import Cores.Workflow.ProgressWrites
+import Cores.Workflow.AwaitAgentRepeat
+import Cores.Workflow.Rows.EnterFields
 
 /-!
 # What stays finished while a task verifies
@@ -1147,10 +1151,196 @@ theorem fact_finish_unread :
   ⟨cx6_inv, by decide +kernel, by decide +kernel, by decide +kernel, cx6_fact, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel⟩
 
+/-! ## `VerifyingStill` over the core step
+
+`VerifyingStill` (`VerifyingStill.lean`) holds while no task verifies, and while one does it says every task is
+finished (`inputDone`). The settle's last pass cannot break it: `returnsLacking` returns only a task that is not
+finished (`returnsLacking_inputDone`: not on main, and passed or running), and while `VerifyingStill` holds beside a
+verifier no such task stands. The Go red Job daemon-go-prr7x (a passed task returned while a task verifies) starts from
+a state outside `VerifyingStill`, after an engine's take (`VerifyingStill.merge_beside_passed`), where VerifyReturns'
+shared verifying predicate applies.
+
+- `verifyingStill_step_verifying`: where a task verifies before the step, every core step keeps it
+  (`inputDone_kept`: every task is finished, so none runs).
+- `verifyingStill_step_other`: every core step of a kind other than a report, a pull request event or a settle keeps
+  it under `Inv` and `EventOK`. An agent's release takes no merge (`Progress.Close.Inv2`: only a task that waits for its
+  agent at a merge could, and no held start is a merge's, `Progress.Writes.heldStart_phase`); a start the engine hands
+  the core is no merge's (`StartMatches`).
+
+The report, the pull request event and the settle, where a task enters its merge through the gate (`passAttested`,
+`mergeAttested`) on a plan that attests whose lines meet `AttestingLinesNoRetro`, are not proved here. -/
+
+/-- On a plan that attests, the line of each task that merges holds its merge at its last place, and every place
+before it is a step place (no retro, no other merge). Go builds such a line: a task that merges walks its steps, then
+its merge, the retro beside the merge, where its run's first phase starts (`corerun/workflowcore/line.go:13-16, 38-41`,
+`linesOf`, at the Go WIP 84bd9d216b56; `record/run_retro.go:73-93, 134-152`, `MarkRunStarted` with `besideMerge`). No
+loader test that pins this shape was found. -/
+def AttestingLinesNoRetro (s : State) : Prop :=
+  s.attests = true → ∀ t ∈ s.tasks, merges t = true →
+    (stepAt t (Int64.ofNat t.line.length)).1.phase = Merging ∧
+      ∀ p : Int64, 1 ≤ p → p < Int64.ofNat t.line.length → isStepPlace t p = true
+
+/-- No task of `l` verifies. -/
+def NoVer (l : List Task) : Prop := ∀ t ∈ l, t.state ≠ TaskVerifying
+
+theorem still_of_noVer {s : State} (h : NoVer s.tasks) : VerifyingStill s :=
+  fun v hv hvs => absurd hvs (h v hv)
+
+theorem noVer_of_eq {a b : List Task} (h : b = a) (ha : NoVer a) : NoVer b := h ▸ ha
+
+theorem noVer_put {l : List Task} {i : Nat} {x : Task} (h : NoVer l) (hx : x.state ≠ TaskVerifying) :
+    NoVer (putTask l i x) := by
+  intro t ht
+  rcases List.mem_or_eq_of_mem_set ht with ht | rfl
+  · exact h t ht
+  · exact hx
+
+theorem noVer_or (s : State) : NoVer s.tasks ∨ ∃ v ∈ s.tasks, v.state = TaskVerifying := by
+  by_cases h : ∃ v ∈ s.tasks, v.state = TaskVerifying
+  · exact Or.inr h
+  · exact Or.inl fun t ht hv => h ⟨t, ht, hv⟩
+
+theorem inputDone_not_running {t : Task} (h : inputDone t = true) : t.state ≠ TaskRunning := by
+  intro hr
+  unfold inputDone isDone standsOnMain stepsPassed at h
+  rw [hr] at h
+  revert h
+  cases onMain t <;> decide
+
+/-- Where `VerifyingStill` holds and a task verifies, every task is finished. -/
+theorem allDone_of_still {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hV : VerifyingStill s) {v : Task}
+    (hv : v ∈ s.tasks) (hvs : v.state = TaskVerifying) : ∀ t ∈ s.tasks, inputDone t = true := by
+  intro t ht
+  by_cases hid : t.id = v.id
+  · obtain ⟨i, hi, rfl⟩ := mem_getD' ht
+    obtain ⟨j, hj, rfl⟩ := mem_getD' hv
+    have h1 := SettleFrame.taskIndex_nodup hN hi
+    have h2 := SettleFrame.taskIndex_nodup hN hj
+    rw [hid, h2] at h1
+    have hij : j = i := (Prod.mk.inj h1).1
+    subst hij
+    unfold inputDone isDone
+    rw [hvs]
+    simp
+  · exact hV v hv hvs t ht hid
+
+/-- **Case A.** Where a task verifies before the step and `VerifyingStill` holds, every core step keeps it: every task
+is finished, so none runs (`NoRunWhileVerifying` follows), and no step takes a task out of `inputDone`
+(`inputDone_kept`). -/
+theorem verifyingStill_step_verifying (s : State) (e : Event) (hI : Inv s)
+    (hv : ∃ v ∈ s.tasks, v.state = TaskVerifying) (hV : VerifyingStill s) : VerifyingStill (step s e).1 := by
+  obtain ⟨v, hvm, hvs⟩ := hv
+  have hall := allDone_of_still hI.1.1.1 hV hvm hvs
+  have hN : NoRunWhileVerifying s := fun _ _ _ u hu => inputDone_not_running (hall u hu)
+  obtain ⟨hlen, hkeep⟩ := inputDone_kept s e hI ⟨v, hvm, hvs⟩ hN
+  intro w _ _ u hu _
+  obtain ⟨i, hi, rfl⟩ := mem_getD' hu
+  exact hkeep i (hall _ (getD_mem' (by omega)))
+
+/-- `Progress.Close.agentAvailable_inv` at any work point: each task as it was, or released from its wait. -/
+theorem agentAvailable_inv2 (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
+    (hb : s.beneath = []) (hr : s.resting = []) (hc : s.openChildren = []) :
+    ∃ st : Stepping, agentAvailable s at_ g point = (st.s, st.effects) ∧
+      Close.Inv2 { s, effects := [], «at» := at_ } st := by
+  have h0 := Close.Inv2.refl { s, effects := [], «at» := at_ }
+  have hstart := Close.start_loop (st0 := { s, effects := [], «at» := at_ }) hb hr hc g point
+  unfold agentAvailable
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨_, rfl, h0⟩
+  · split
+    · split
+      · exact ⟨_, rfl, Close.moot_loop _ _ h0⟩
+      · exact ⟨_, rfl, hstart _ _ (Close.moot_loop _ _ h0)⟩
+    · split
+      · exact ⟨_, rfl, h0⟩
+      · exact ⟨_, rfl, hstart _ _ h0⟩
+
+/-- An agent's release takes no merge: a released task that verifies waited for its agent at its merge, and no held
+start is a merge's. -/
+theorem agentAvailable_noVer (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint) (hI : Inv s)
+    (h : NoVer s.tasks) : NoVer (agentAvailable s at_ g point).1.tasks := by
+  obtain ⟨st, hst, h2⟩ := agentAvailable_inv2 s at_ g point hI.2.1.2.1 hI.2.1.2.2.1 hI.2.1.2.2.2.1
+  rw [hst]
+  show NoVer st.s.tasks
+  have hl : st.s.tasks.length = s.tasks.length := by
+    have := congrArg List.length h2.2.1
+    simpa using this
+  intro t ht hv
+  obtain ⟨k, hk, rfl⟩ := mem_getD' ht
+  have hm : s.tasks.getD k default ∈ s.tasks := getD_mem' (by omega)
+  rcases h2.2.2.1 k with he | ⟨hrun, hwait, ⟨r, hy⟩ | ⟨r, hy, hph⟩⟩
+  · rw [he] at hv
+    exact h _ hm hv
+  · rw [hy] at hv
+    exact h _ hm hv
+  · obtain ⟨i, hi⟩ := (hI.2.2.1 _ hm).2.1 hrun hwait
+    exact Progress.Writes.heldStart_phase hI.1.1.1 hm hI.1.2.2.2.2.2.2.2.2.1.2 hi hph
+
+/-- A start the engine hands the core takes no merge: it is no merge's start (`StartMatches`). -/
+theorem awaitAgent_noVer (s : State) (at_ : Core.Time) (start : Owe) (hS : StartMatches s start)
+    (h : NoVer s.tasks) : NoVer (awaitAgent s at_ start).1.tasks := by
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, step, hT, -, -, hc⟩ |
+      ⟨ti, step, since, hT, -, hc⟩
+  · rw [hc]
+    exact h
+  · rw [hc]
+    show NoVer (AwaitAgentRepeat.owes s at_ start ti step).s.tasks
+    unfold AwaitAgentRepeat.owes
+    rw [Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hT.2.2.2.2.2.1]; exact hS.1)]
+    exact h
+  · rw [hc]
+    show NoVer (AwaitAgentRepeat.held s at_ start ti step since).s.tasks
+    unfold AwaitAgentRepeat.held
+    rw [Rows.waitAgent_tasks, (SettleFrame.same_forgetRunningAgent _ _).1, (SettleFrame.same_mootOwed _ _ _).1]
+    refine noVer_put h ?_
+    show (s.tasks.getD ti default).state ≠ TaskVerifying
+    rw [hT.2.2.2.1]
+    decide
+
+/-- **Every core step but a report, a pull request event and a settle keeps `VerifyingStill`** under `Inv` and
+`EventOK`. -/
+theorem verifyingStill_step_other (s : State) (e : Event) (hI : Inv s) (hE : EventOK s e)
+    (hr : e.kind ≠ EventReport) (hp : e.kind ≠ EventPullRequest) (hs : e.kind ≠ EventSettle)
+    (hV : VerifyingStill s) : VerifyingStill (step s e).1 := by
+  rcases noVer_or s with h0 | hv
+  · apply still_of_noVer
+    unfold step
+    split
+    · rename_i h
+      exact absurd (beq_iff_eq.mp h) hr
+    split
+    · exact noVer_of_eq (Rows.closeOwed_tasks _ _ _) h0
+    split
+    · rename_i h
+      exact absurd (beq_iff_eq.mp h) hp
+    split
+    · exact agentAvailable_noVer s _ _ _ hI h0
+    split
+    · rename_i h
+      exact awaitAgent_noVer s _ _ (hE.1 (beq_iff_eq.mp h)) h0
+    split
+    · rename_i h
+      exact absurd (beq_iff_eq.mp h) hs
+    split
+    · exact noVer_of_eq (endOverRuns_tasks _ _) h0
+    split
+    · exact agentAvailable_noVer s _ _ _ hI h0
+    · exact h0
+  · exact verifyingStill_step_verifying s e hI hv hV
+
 /-- info: 'Workflow.VerifyingDoneInputs.inputDone_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms inputDone_kept
 /-- info: 'Workflow.VerifyingDoneInputs.planted_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms planted_refuted
+/--
+info: 'Workflow.VerifyingDoneInputs.verifyingStill_step_verifying' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms verifyingStill_step_verifying
+/--
+info: 'Workflow.VerifyingDoneInputs.verifyingStill_step_other' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms verifyingStill_step_other
 /-- info: 'Workflow.VerifyingDoneInputs.not_kept_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms not_kept_write
 /--
