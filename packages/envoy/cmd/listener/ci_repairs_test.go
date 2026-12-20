@@ -113,8 +113,8 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		Status: 503, Phase: contracts.RepairPhaseObject})
 	publish(contracts.RepairInput{Kind: contracts.GithubCheckSuite, ObjectID: 901, HeadSHA: repairUnheldCommit, Reason: contracts.RepairColdStart,
 		Status: 200, Phase: contracts.RepairPhaseObject, BackfillStartedAt: readAt, Body: suite(901, repairUnheldCommit)})
-	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 14, HeadSHA: repairHeldCommit, Reason: contracts.RepairOverdue,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: run(14, "tester", repairHeldCommit)})
+	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 14, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
+		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, ListingResult: contracts.ListingChanged, Body: run(14, "tester", repairHeldCommit)})
 	status := func(id int, context, state, createdAt, login string) map[string]any {
 		return map[string]any{"id": id, "context": context, "state": state, "description": state, "target_url": "https://example.invalid/" + context,
 			"created_at": createdAt, "creator": map[string]any{"login": login, "id": id, "type": "Bot"}}
@@ -166,8 +166,9 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	if _, recorded := st.Checks["lint"]; recorded {
 		t.Errorf("the replay wrote run 12 onto the record: %+v", st.Checks)
 	}
-	if _, recorded := st.Checks["tester"]; recorded || !slices.Equal(st.DroppedRuns["900"], []int64{14}) {
-		t.Errorf("the tester run of another App: checks %+v, dropped runs %v; want it unrecorded and dropped on suite 900", st.Checks, st.DroppedRuns)
+	if _, recorded := st.Checks["tester"]; recorded || !slices.Equal(st.DroppedRuns["900"], []int64{14}) || st.JobAttempts[14] != 2 {
+		t.Errorf("the tester run of another App: checks %+v, dropped runs %v, job attempts %v; want it unrecorded, dropped on suite 900 and placed in attempt 2",
+			st.Checks, st.DroppedRuns, st.JobAttempts)
 	}
 	if got := st.Statuses["deploy"]; got.State != "success" || got.CreatedAt != "2026-12-20T01:07:00Z" {
 		t.Errorf("the status answer recorded %+v, want deploy in success at 01:07, its newest status in a state the record keeps", got)

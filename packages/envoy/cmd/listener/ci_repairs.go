@@ -37,6 +37,7 @@ type ciRepairsStore interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) error
+	NoteJobAttempt(context.Context, contracts.JobAttempt) error
 }
 
 // ciRepairs folds Dispatch's repair and backfill answers onto the CI records the listener holds,
@@ -256,7 +257,15 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 	}
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
-		return r.written(answer, 0, r.store.NoteDroppedRun(ctx, observation))
+		// A dropped run is kept by id, and placed in the attempt a listing answer names as a
+		// workflow_job delivery places its job, so a re-run suite still counts it in that attempt.
+		if err := r.store.NoteDroppedRun(ctx, observation); err != nil || answer.Attempt <= 0 {
+			return r.written(answer, 0, err)
+		}
+		return r.written(answer, 0, r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
+			Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
+			JobID: int64(observation.CheckRunID), Attempt: answer.Attempt,
+		}))
 	}
 	observation.RunAttempt = answer.Attempt
 	heads, err := r.store.RecordHeld(ctx, observation)

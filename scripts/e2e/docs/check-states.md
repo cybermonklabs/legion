@@ -64,6 +64,12 @@ The case `merged-head-ci` files no issue and drives two pull requests of its own
 | | `restart` | Dispatch stopped and started again | every row as before (`rows-survive-restart`) |
 | | `record-expired` | the record of #a at H leaves the bucket at its age limit | every row as before (`rows-outlive-record`) |
 
+The case `missed-delivery` files no issue; it shows that the listener settles no head while a GitHub Actions suite of it is short of a run, and settles it once Dispatch's repair answer brings the run (`check_states_live_settlement_test.go`):
+
+| case | row | driven by | read back as |
+| :--- | :--- | :--- | :--- |
+| `missed-delivery` | `missed-delivery` | #n opened at H; two of a GitHub Actions suite's three check runs posted completed, and the suite's completion counting three (`latest_check_runs_count`); the third run withheld; two minutes; then that run's repair answer published on `notifications.github.<owner>.<repo>.ci.repair` as Dispatch's read of the suite's newest-attempt runs publishes it (reason `suite_short`, attempt 1) | the record holds the two runs (`short-recorded`); no settlement of #n in the two minutes (`short-held`); the record holds all three runs, then one settlement of #n (`settled-whole`) |
+
 Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`; each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FAIL <row> at <assertion>: …`, and every row runs whatever an earlier one did.
 `CHECK_STATES_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), the listener's (`listener.log`) and the driver's output.
 

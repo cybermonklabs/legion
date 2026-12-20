@@ -287,12 +287,21 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": 126934155799, "name": "ci-ok", "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 1000004},
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "refs/pull/42/head"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, sha), "d1")
+	// GitHub Actions' suite completes after its one run, as GitHub sends it to every App.
+	postEvent("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "refs/pull/42/head", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), "d1-suite")
 
 	c.settle(t, store, client.Conn, cistore.Key("example-org", "example-repo", "42", sha))
 	msg := nextMsg(t, sub, "the settlement of the pull request the head branch names")
@@ -449,9 +458,8 @@ func startHeldE2E(t *testing.T) *heldE2E {
 	}}
 }
 
-// openPullRequest posts the pull request's opened delivery and the completed check run of name at
-// sha that lists it, posted by an App other than GitHub Actions (1000004), whose suite holds no head
-// (contracts.GithubSuiteCanHold), so the record needs no copy of the suite the run names.
+// openPullRequest posts the pull request's opened delivery, the completed GitHub Actions check run
+// of name at sha that lists it, and its suite 900's completion, which GitHub sends every App.
 func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID int, delivery string) {
 	t.Helper()
 	r.post("pull_request", fmt.Sprintf(`{
@@ -462,27 +470,43 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "success",
-			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 1000004},
+			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "feature/x"},
 			"pull_requests": [{"number": %s}]},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha, number), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "success", "updated_at": "2026-09-07T03:01:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": [{"number": %s}]},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha, number), delivery+"-suite")
 }
 
-// postUnattributed posts the completed check run of name at sha as GitHub sends one of a merged
-// pull request's head: no pull request listed, the check suite's head branch the branch's own, and
-// posted by the App openPullRequest's run is.
+// postUnattributed posts the completed GitHub Actions check run of name at sha as GitHub sends one
+// of a merged pull request's head, no pull request listed and the check suite's head branch the
+// branch's own, and its suite 901's completion, which lists no pull request either.
 func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 1000004},
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 901, "head_branch": "feature/x"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, runID, name, sha), delivery)
+	r.post("check_suite", fmt.Sprintf(`{
+		"action": "completed",
+		"check_suite": {"id": 901, "head_sha": %q, "head_branch": "feature/x", "status": "completed",
+			"conclusion": "failure", "updated_at": "2026-09-07T03:02:00Z", "app": {"id": 15368},
+			"latest_check_runs_count": 1, "pull_requests": []},
+		"sender": {"login": "ci", "type": "Bot"},
+		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
+	}`, sha), delivery+"-suite")
 }
 
 // settlement is the subject and the summary of the next settlement on the rig's subscription.
