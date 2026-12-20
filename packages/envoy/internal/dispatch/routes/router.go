@@ -240,7 +240,9 @@ type AppContextOptions struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// TestBootID is the test hooks' boot id (api.Deps.TestBootID).
 	TestBootID string
@@ -256,6 +258,9 @@ type AppContextOptions struct {
 	// DefineBound replaces how long one Define may run; zero keeps the server's 150 seconds. See
 	// api.Deps.DefineBound.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search, a test process's alone. See
+	// api.Deps.GoingFrozenSearch.
+	GoingFrozenSearch *api.GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -402,12 +407,14 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
+		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		TestBootID:               opts.TestBootID,
 		TestRegistryConnection:   opts.TestRegistryConnection,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,
+		GoingFrozenSearch:        opts.GoingFrozenSearch,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,

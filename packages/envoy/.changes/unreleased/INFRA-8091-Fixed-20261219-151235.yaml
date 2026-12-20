@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `loadtest/cluster/cluster.sh collect`'s zstd compression fetches the pinned `zstandard==0.23.0` wheel into uv's cache first, in a `uv run` of its own on no standard input and bounded at 60 s in all, and then compresses from that cache with `uv run --offline`. The fetch was part of the `uv run` that read the tar stream, with no bound but uv's own on each request: an index that accepts and never answers held the pack for 125 s, uv's four tries of its 30 s request timeout, before uv gave up. A fetch that fails or outlasts the bound now ends the pack with "fetching zstandard==0.23.0 into uv's cache failed", naming uv's exit status or the bound, and leaves the stream unread.
+time: 2026-12-19T15:12:35Z
+custom:
+  Issue: INFRA-8091

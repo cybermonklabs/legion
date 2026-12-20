@@ -50,6 +50,20 @@ MERGE_BOT_RUNTIME = [
     "TestMergeBotPersonOrderRuntime",
 ]
 
+# The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
+# no CI configuration starts: dispatch_test skips them and dispatch_textsearch_refusals_test,
+# tagged manual, runs them by hand with the rows' variables (pg_textsearch_boot_test.go says how
+# each server is made), so no CI run reports their skips as a pass.
+# keep
+TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
+
+# The fill-length check's start of the server at scale, on the copy of the coverage corpus that
+# packages/envoy/scripts/coverage-scale.sh makes and DISPATCH_COVERAGE_FILL_URL names, which no CI
+# configuration gives: dispatch_test skips it and dispatch_measurements_test, tagged manual and
+# ci-excluded, runs it by hand, so no CI run reports its skip as a pass.
+# keep
+MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
+
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
 # Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
 # of the test's own. They need Docker, so event_store_containers_test runs them.
@@ -147,6 +161,7 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
@@ -357,7 +372,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -480,7 +495,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
@@ -552,6 +566,44 @@ go_test_part(
     deadline = 600,
     tags = ["exclusive"],
     tools = ["source_tree_git"],
+)
+
+# TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "dispatch_textsearch_refusals_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(TEXTSEARCH_REFUSALS),
+    ],
+    env_inherit = [
+        "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
+        "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
+)
+
+# MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
+# keep
+go_test_part(
+    name = "dispatch_measurements_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_COVERAGE_FILL_URL",
+        "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # CHECKOUT_BUILDS: its tests build envoy-dispatch with the declared go and module proxy and stamp

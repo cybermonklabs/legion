@@ -132,6 +132,14 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if boot.TestBootID, err = testHookBootID(env, boot.TestHooksEnabled); err != nil {
 		return bootConfig{}, err
 	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH")
+		}
+		if boot.GoingFrozenSearch, err = api.LoadGoingFrozenSearch(raw); err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err)
+		}
+	}
 	return boot, nil
 }
 

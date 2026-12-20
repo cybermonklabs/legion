@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -117,6 +118,44 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	}
 }
 
+// startRetrying calls start, which starts what and has removed whatever it started when it fails
+// (removedOnFailure), again while Docker refuses the start because a host port it picked to publish
+// one of the container's ports is in use (testport.AddressInUse), up to testport.RetryAddressInUse's
+// three calls, and writes each refusal to standard error, which the test binary's output holds
+// (telemetrytest, storeimage.go). The containers this command starts publish their ports at
+// Docker's default binding, where Docker picks each host port, and another process can hold the
+// port it picks. Docker tries ten ports in a row before it refuses (moby v28.5.2,
+// libnetwork/drivers/bridge/port_mapping_linux.go, bindHostPorts), and its allocator goes on from
+// the last port it tried, so another start tries ten more. On the test-arm64 leg of CI runs
+// 50567235157 and 50570316111 a reader's start failed so: "failed to bind host port for
+// 0.0.0.0::10.211.0.4:4195/tcp: address already in use". start makes its container's options anew
+// on each call, since testcontainers reads a file's reader to its end as it creates the container,
+// before Docker refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
+func startRetrying[S any](what string, start func() (S, error)) (S, error) {
+	var started S
+	attempt := 0
+	err := testport.RetryAddressInUse(func() error {
+		attempt++
+		var err error
+		started, err = start()
+		if testport.AddressInUse(err) {
+			fmt.Fprintf(os.Stderr, "eventstoreimage: start %s, attempt %d: Docker refused a host port it picked as in use: %v\n", what, attempt, err)
+		}
+		return err
+	})
+	return started, err
+}
+
+// removedOnFailure answers a container start's container and error for startRetrying's start: on
+// an error it removes the container and answers none.
+func removedOnFailure[C testcontainers.Container](ctr C, err error) (C, error) {
+	if err != nil {
+		var none C
+		return none, errors.Join(err, testcontainers.TerminateContainer(ctr))
+	}
+	return ctr, nil
+}
+
 // startStore runs args' NATS and ClickHouse in containers on a network of their own, where a
 // reader reaches them at natsAlias and clickHouseAlias, and answers their addresses.
 func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
@@ -139,9 +178,11 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 	fail := func(err error) (helper.StartReply, func() error, error) {
 		return helper.StartReply{}, nil, errors.Join(err, remove())
 	}
-	natsContainer, err := tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
-		tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
-		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)))
+	natsContainer, err := startRetrying("the store's NATS", func() (*tcnats.NATSContainer, error) {
+		return removedOnFailure(tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
+			tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
+			testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory))))
+	})
 	started = append(started, natsContainer)
 	if err != nil {
 		return fail(fmt.Errorf("start the store's NATS: %w", err))
@@ -154,17 +195,19 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 	if reply.NATSURL, err = natsContainer.ConnectionString(ctx); err != nil {
 		return fail(fmt.Errorf("read the store's NATS address: %w", err))
 	}
-	clickHouse, err := testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
-		network.WithNetwork([]string{clickHouseAlias}, bridge),
-		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}),
-		testcontainers.WithFiles(
-			testcontainers.ContainerFile{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
-			testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
-		),
-		testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-		testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, clickHouseMemory)),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
-	)
+	clickHouse, err := startRetrying("the store's ClickHouse", func() (*testcontainers.DockerContainer, error) {
+		return removedOnFailure(testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
+			network.WithNetwork([]string{clickHouseAlias}, bridge),
+			testcontainers.WithEnv(map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}),
+			testcontainers.WithFiles(
+				testcontainers.ContainerFile{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
+				testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
+			),
+			testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
+			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, clickHouseMemory)),
+			testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
+		))
+	})
 	started = append(started, clickHouse)
 	if err != nil {
 		return fail(fmt.Errorf("start the store's ClickHouse: %w", err))
@@ -225,7 +268,11 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 	}
 	options = append(options, testcontainers.WithHostConfigModifier(host))
 	image := cmp.Or(args.ReaderImage, ReaderImage)
-	reader, err := testcontainers.Run(ctx, image, options...)
+	// The options hold no reader a start consumes (the configuration is a host file's path), so each
+	// start takes them as they are.
+	reader, err := startRetrying("the reader's container from "+image, func() (*testcontainers.DockerContainer, error) {
+		return removedOnFailure(testcontainers.Run(ctx, image, options...))
+	})
 	reply := helper.StartReply{}
 	if err == nil {
 		reply.ID = reader.GetContainerID()
@@ -262,7 +309,9 @@ func startPostgres(ctx context.Context, args helper.StartArgs) (helper.StartRepl
 	if err != nil {
 		return helper.StartReply{}, nil, err
 	}
-	server, err := testpg.StartContainer(ctx, image, postgresCommand...)
+	server, err := startRetrying("Postgres from "+image, func() (testpg.Server, error) {
+		return testpg.StartContainer(ctx, image, postgresCommand...)
+	})
 	if err != nil {
 		return helper.StartReply{}, nil, err
 	}

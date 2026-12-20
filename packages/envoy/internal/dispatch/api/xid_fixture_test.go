@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,9 +43,9 @@ const (
 // deadline as work, would hold the quiet wait until it fired.
 const xidFixtureSettlesNothing = 24 * time.Hour
 
-// xidSpec is the fixture spec, storetest.XidSpec on the fixture's project: about 40 KB of tables
+// xidSpec is the fixture spec, xidwindowtest.XidSpec on the fixture's project: about 40 KB of tables
 // and prose as the harness's large specs, and its requirement cells.
-func xidSpec(seed uint64) (string, []string) { return storetest.XidSpec(xidProject, seed) }
+func xidSpec(seed uint64) (string, []string) { return xidwindowtest.XidSpec(xidProject, seed) }
 
 // xidDeliverySessions is the fake listener's one live session, s1, the recipient every delivery
 // window test is measured on (newXidDeliveryFixture) and the route window table's direct message
@@ -57,7 +58,7 @@ type xidFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
-	tracer   *storetest.XidTracer
+	tracer   *xidwindowtest.XidTracer
 	issueKey string
 	specID   string
 	// spec is the spec's text as the steps run on the fixture have left it (revise, accepted).
@@ -100,7 +101,7 @@ type xidFixture struct {
 func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFixture {
 	t.Helper()
 	started := time.Now()
-	fixture := &xidFixture{tracer: storetest.NewXidTracer()}
+	fixture := &xidFixture{tracer: xidwindowtest.NewXidTracer()}
 	if options.settle == 0 {
 		options.settle = xidFixtureSettlesNothing
 	}

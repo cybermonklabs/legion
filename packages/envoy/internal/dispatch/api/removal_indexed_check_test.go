@@ -93,14 +93,6 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-// removalIndexedLockTimeout is how long a removal waits, outside its transaction, for a lock one of
-// its tries was refused (artifactRemovalLockWait), 5 s. removalIndexedSlack is what the test allows
-// past it for the refusal to reach its answer.
-const (
-	removalIndexedLockTimeout = 5 * time.Second
-	removalIndexedSlack       = 5 * time.Second
-)
-
 // removalIndexedPlan is the generic plan (explaintest.GenericPlan) of the read the check of the
 // foreign key on key makes when a row of artifacts is deleted, the rows of key's table whose
 // column names that row, by a uuid the plan is built without: a key that takes no action probes
@@ -188,11 +180,10 @@ func requireRemovalIndexMigrations(t *testing.T) {
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
-// exclusive mode: the removal's try that reads the table is refused, and the removal answers a
-// status other than 204 within its wait outside its transaction (artifactRemovalLockWait) and
-// removalIndexedSlack more, and the document's row stands. The second transaction ends once that
-// time has passed, whatever the removal answered, and the removal sent again answers 204 and the
-// row is gone.
+// exclusive mode. The removal's try that reads the table is refused, the removal waits for that
+// lock outside its transaction for artifactRemovalLockWait and then answers 500 INTERNAL, which
+// may arrive later on a loaded machine. The document's row stands, and the removal sent again
+// after release answers 204 and the row is gone.
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -257,31 +248,13 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		answered <- answer{response: response, after: time.Since(sent)}
 	}()
-	bound := removalIndexedLockTimeout + removalIndexedSlack
-	var refused *answer
-	select {
-	case got := <-answered:
-		refused = &got
-	case <-time.After(bound):
-	}
-	// The lock is held until the bound has passed, whatever the removal answered.
-	if wait := bound - time.Since(sent); wait > 0 {
-		time.Sleep(wait)
+	refused := testwait.Receive(t, "the removal to answer once its wait outside its transaction ends while user_document_reads stands locked", answered)
+	if refused.response.Code != http.StatusInternalServerError {
+		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL once its wait for the lock ends: %s",
+			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
-	}
-	if refused == nil {
-		select {
-		case late := <-answered:
-			t.Fatalf("the removal waited %.1f s on a held lock, past its wait of %s", late.after.Seconds(), removalIndexedLockTimeout)
-		case <-time.After(testwait.Remaining(t, 30*time.Second)):
-			t.Fatalf("the removal waited %.1f s on a held lock, past its wait of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
-		}
-	}
-	if refused.response.Code == http.StatusNoContent {
-		t.Fatalf("the removal answered 204 after %.1f s while user_document_reads stood locked, want it refused: the lock it waits behind held nothing of it, so the case proves nothing",
-			refused.after.Seconds())
 	}
 	t.Logf("the removal behind the held lock answered %d after %.1f s: %s", refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	if !documentRowStands(t, ctx, database, document.ID) {

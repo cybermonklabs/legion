@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // The route window table holds the write routes INFRA-636 changed that had no xid window test
@@ -16,11 +16,11 @@ import (
 // whose pool carries the xid tracer and whose issue's spec is the load harness's large one
 // (xidSpec), so a document read or render a route ran inside its window would show as the gap it
 // is. The request goes through the fixture's own server under a marked context
-// (storetest.MarkXid), so only the transactions the request itself ran are judged, and once the
+// (xidwindowtest.MarkXid), so only the transactions the request itself ran are judged, and once the
 // route answered the row's own check holds it to having made the write it means, so a window
 // measured over a refusal is a rig failure and never a pass.
 //
-// Every row declares its window (storetest.XidWindowOf): the most statements one transaction of
+// Every row declares its window (xidwindowtest.XidWindowOf): the most statements one transaction of
 // the request may run while it holds its transaction id, every one of them named. A route whose
 // window holds only a write and its COMMIT passes trivially, and that is what the row is for: it
 // shows the window rather than asserting it. A route added to the table is a row added to the
@@ -39,7 +39,7 @@ type routeXidWindowCase struct {
 	// ready stands the row's server up on base and readies its request (routeOwnerLockCase.ready).
 	ready func(t *testing.T, base routeFixture) lockedItemWrite
 	// window is what each transaction of the request may hold while it holds its transaction id.
-	window storetest.XidShape
+	window xidwindowtest.XidShape
 	// closedIssue says the request is made on a closed issue, whose documents owe their
 	// settlements until it reopens, so the measurement waits for the server's background work to
 	// end and no other backend to hold an xid rather than for every settlement
