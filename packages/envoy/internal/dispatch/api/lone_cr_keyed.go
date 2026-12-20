@@ -557,8 +557,15 @@ func loneCRV2ResultsRule(dryRun bool) loneCRRule {
 	}
 }
 
+// loneCRV2StepCommitsRule judges the writer before its fix_check, as putIssueStepCommits does
+// (requireStepWriter): the act of a caller that holds the person scope, an assignee, is held as
+// any person's act is, and the daemon's fix_check only where the actor is a daemon that writes the
+// issue's records.
 func loneCRV2StepCommitsRule(s *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	body := v2Body[stepCommitsInput](r)
+	if err := loneCRCheckActBody(r, caller, body.Actor); err != nil {
+		return err
+	}
 	if err := loneCRFixCheckRefusal(body.FixCheck); err == nil {
 		return nil
 	}

@@ -35,6 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		LoneCRs:  loneCRV2ActBodyRule(func(in stepWriteInput) *model.Actor { return in.Actor }),
 		Refusals: stepWriteRefusals(),
 	}
 })

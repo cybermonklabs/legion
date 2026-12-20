@@ -235,6 +235,8 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"PATCH /api/v1/asks/{id}":                                      rewordBase,
 	"PATCH /api/v2/asks/{id}":                                      rewordBase,
 	"PUT /api/v2/asks/{id}/state":                                  askStateBase,
+	"PUT /api/v2/issues/{key}/steps/{id}":                          acceptanceBase(false),
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":               acceptanceBase(true),
 }
 
 // keyedRefusalOwner makes the object request writes the session's own: the author of the post or
@@ -298,6 +300,31 @@ func (rig *keyedRefusalRig) subscribes(session, base string) {
 	rig.listener.mu.Lock()
 	defer rig.listener.mu.Unlock()
 	rig.listener.interests[session] = []string{base + ".>"}
+}
+
+// acceptanceBase is a step route's request for entry's branch: on row 2, a person's, the
+// acceptance of a pull request that alice, the assignee of a new issue, records
+// (requireStepWriter), which on the commits route names the head it accepts of a run she made
+// first; on any other row the route tour's step, the daemon's write.
+func acceptanceBase(commits bool) keyedRefusalBase {
+	return func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
+		t.Helper()
+		if entry.Row != 2 {
+			return keyedRefusalOrdinary(t, rig, entry)
+		}
+		issue := rig.issue(t)
+		id := uuid.NewString()
+		request := tourRequest{Path: map[string]string{"key": issue.Key, "id": id}, Body: acceptanceBody(), As: tourPerson("alice")}
+		if !commits {
+			return request
+		}
+		made := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/issues/"+issue.Key+"/steps/"+id, acceptanceBody(), "alice")
+		if made.Code != http.StatusOK {
+			t.Fatalf("alice's acceptance of %s: %d %s", issue.Key, made.Code, made.Body.String())
+		}
+		request.Body = map[string]any{"end_commit": hexOf("e")}
+		return request
+	}
 }
 
 func keepDecisionBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {

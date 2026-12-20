@@ -51,6 +51,49 @@ func TestALoneCRIdentifierRefusalClaimsNoKey(t *testing.T) {
 	t.Run("body-limits", func(t *testing.T) { rig.bodyLimits(t) })
 }
 
+// TestAnAssigneesLoneCRActIsRefusedBeforeTheKeyClaim holds the person writer of the keyed step
+// and commits writes, the issue's assignee recording an acceptance (requireStepWriter), to the
+// keyed layer's boundary: a lone CR in the session of its act, named by ?session or by the body's
+// actor, sent under a fresh key by alice's personal token or by her broker token acting for its own
+// session, is refused 400 ACT_SESSION_INPUT with no key claimed and no row changed, and the clean
+// acceptance then runs under that key.
+func TestAnAssigneesLoneCRActIsRefusedBeforeTheKeyClaim(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRefusalRig(t)
+	for _, pattern := range []string{"/api/v2/issues/{key}/steps/{id}", "/api/v2/issues/{key}/steps/{id}/commit-set"} {
+		base, built := keyedRefusalBaseOf(identifierEntry{Method: http.MethodPut, Pattern: pattern})
+		if !built {
+			t.Fatalf("no request is built for PUT %s", pattern)
+		}
+		for _, field := range []string{"?session", "actor.id"} {
+			for _, branch := range []struct{ name, form string }{{"person-token", "interior"}, {"broker-own-session", "trailing"}} {
+				entry := assigneeActEntry(t, pattern, field, branch.name, branch.form)
+				t.Run(entry.ID, func(t *testing.T) { rig.freshKey(t, entry, entry, base) })
+			}
+		}
+	}
+}
+
+// assigneeActEntry is the refusal of a lone CR in field, spelled as form, that an assignee's
+// acceptance on pattern sends under the credential branch names.
+func assigneeActEntry(t *testing.T, pattern, field, branch, form string) identifierEntry {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"id": fmt.Sprintf("PUT %s %s %s", pattern, field, branch), "row": 2, "method": http.MethodPut, "pattern": pattern,
+		"version": 2, "field": field, "branch": branch, "class": classRefuses, "code": "ACT_SESSION_INPUT",
+		"status": http.StatusBadRequest, "keyed": true, "control": map[string]any{"form": form},
+		"ordinary": map[string]any{"status": http.StatusOK},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry identifierEntry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		t.Fatal(err)
+	}
+	return entry
+}
+
 const (
 	// keyedRefusalBrokerToken is a broker-issued token of a confirmed box sign-in, acting for
 	// alice under brokerTestSession with person and approve, whose own session a request's act may
