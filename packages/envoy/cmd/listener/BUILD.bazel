@@ -15,6 +15,16 @@ EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
+# The writer inventory's tests (production_terms_test.go): they run go list -deps -export over the
+# listener's packages and type-check internal/session, internal/store and cmd/listener from source,
+# so listener_writer_inventory_test runs them with the declared go and module proxy over the tree
+# of the declared files.
+# keep
+WRITER_INVENTORY = [
+    "TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm",
+    "TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -750,10 +760,11 @@ go_test(
         "write_routes_frozen_bus_test.go",
     ],
     # The race legs' second group and ungrouped tests in these cached sources (test_groups.bzl),
-    # less EVENT_STORE, which event_store_containers_test runs.
+    # less EVENT_STORE, which event_store_containers_test runs, and WRITER_INVENTORY, which
+    # listener_writer_inventory_test runs.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + EVENT_STORE),
+        anchored(GROUPS[0] + EVENT_STORE + WRITER_INVENTORY),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -761,6 +772,9 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
+    # Its inner keeps no args, so listener_writer_inventory_test (go_test_part's shared) runs this
+    # one race binary with its own args, compiled and linked once.
+    shared_inner = True,  # keep
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
     # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
@@ -885,7 +899,9 @@ go_tagged_test(
     tags = [],
 )
 
-# The first race group; listener_test runs the rest except the separate go list guards.
+# The first race group. listener_test runs the rest but EVENT_STORE and WRITER_INVENTORY, which
+# event_store_containers_test and listener_writer_inventory_test run; the go list guards compile in
+# listener_source_guards_test.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -951,6 +967,31 @@ go_test(
         "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
+)
+
+# WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy
+# in the tree of the declared files (source_tree, testcheckout): listener_test's data, the
+# listener's sources (guards_go_srcs) and the workspace and module files (the go tool's
+# //:go_work). Run in listener_test, these tests ran the runner's go over the runner's module
+# cache and the live checkout, so a module the runner had not downloaded (a raised ygo replace)
+# failed them in the sandbox. Here the tree of @go_module_proxy is their one module source, and a
+# change to a go.mod or go.sum re-keys them. They start no server.
+# keep
+go_test_part(
+    name = "listener_writer_inventory_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(WRITER_INVENTORY),
+    ],
+    data = [":guards_go_srcs"],
+    deadline = 900,
+    services = [],
+    shared = True,
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # The listener's sources and those of every package of this repository it imports, which
