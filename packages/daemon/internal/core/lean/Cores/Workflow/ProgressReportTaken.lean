@@ -25,6 +25,7 @@ theorem Pre.keeps_of
     (hmerger : ∀ st entry, K st → K (mergerCompleted { st with s.mergerOwed := false } r entry))
     (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hrows : ∀ st rows, K st → K { st with s.rows := rows })
+    (htold : ∀ st told, K st → K { st with s.told := told })
     (hlate : ∀ st ti entry c row, K st → K (tellLateReview st ti entry c row))
     (hpr : ∀ st T commit pr, K st → K (tellPullRequestAtAnotherHead st T commit pr))
     {st : Stepping} (h : Pre s t r st) : K st := by
@@ -34,6 +35,7 @@ theorem Pre.keeps_of
   | merger entry _ ih => exact hmerger _ entry ih
   | plain f _ _ ih => exact hplain _ f ih
   | rows rows _ ih => exact hrows _ rows ih
+  | told told _ ih => exact htold _ told ih
   | lateReview ti entry c row _ ih => exact hlate _ ti entry c row ih
   | pullRequest T commit pr _ ih => exact hpr _ T commit pr ih
   | ite _ _ iha ihb => split <;> assumption
